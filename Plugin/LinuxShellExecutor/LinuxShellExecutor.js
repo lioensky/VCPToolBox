@@ -1380,6 +1380,9 @@ class LinuxShellExecutor {
         this.presetExecutor = new PresetExecutor();
         // 后台任务静默探针定时器
         this.taskProbeTimers = new Map();
+        // 在途探针集合：runId -> 探针令牌(Symbol)。
+        // 用 Map 而非 Set 是为了做 owner 校验：旧探针的 finally 不得误删新探针的锁。
+        this.inFlightTaskProbes = new Map();
         
         this.securityLevels = {
             basic: ['blacklist'],
@@ -1954,7 +1957,10 @@ class LinuxShellExecutor {
                 timeout: syncWaitMs + 10000,
                 signal: options.signal,
                 bypassExecutionQueue: true,
-                disconnectOnCommandTimeout: false,
+                // 正常长命令到 syncWaitMs 时 wrapper 会主动输出 __VCP_TIMEOUT__ 正常退出，
+                // 只有 SSH TCP 通道彻底僵死才会撞上 SSH_COMMAND_TIMEOUT；此时目标机 nohup
+                // 进程已脱钩，断开僵死通道既不杀后台任务，又能让后续请求立刻自愈重连。
+                disconnectOnCommandTimeout: true,
                 usePool: options.usePool,
                 terminalId: options.terminalId
             });
@@ -2141,6 +2147,7 @@ class LinuxShellExecutor {
         try {
             raw = await this._runRaw(task.hostId, probeCommand, {
                 timeout: 15000,
+                signal: options.signal,
                 bypassExecutionQueue: true,
                 disconnectOnCommandTimeout: false
             });
@@ -2190,11 +2197,15 @@ class LinuxShellExecutor {
         };
     }
 
-    _scheduleTaskProbeLoop(task) {
+    _scheduleTaskProbeLoop(task, options = {}) {
         if (!task || !task.runId) return;
         if (!this.taskProbeTimers) this.taskProbeTimers = new Map();
+        if (!this.inFlightTaskProbes) this.inFlightTaskProbes = new Set();
         if (this.taskProbeTimers.has(task.runId)) return;
 
+        const intervalMs = Number(options.intervalMs) > 0
+            ? Number(options.intervalMs)
+            : TASK_PROBE_INTERVAL_MS;
         const scheduledAt = Date.now();
         const timer = setInterval(() => {
             const current = taskStore.getTask(task.runId);
@@ -2206,10 +2217,25 @@ class LinuxShellExecutor {
                 this._stopTaskProbeLoop(task.runId);
                 return;
             }
-            this._probeTask(current, { silent: true }).catch((error) => {
-                logDebug(`[LinuxShellExecutor] 后台任务探针失败 ${task.runId}: ${error.message}`);
-            });
-        }, TASK_PROBE_INTERVAL_MS);
+            // 防重入：远端阻塞时单次探针可能比间隔更慢，禁止叠加并发探针抢 SSH 槽位
+            if (this.inFlightTaskProbes.has(task.runId)) {
+                logDebug(`[LinuxShellExecutor] 探针仍在途，跳过本轮: ${task.runId}`);
+                return;
+            }
+            // 令牌用于 owner 校验：只有持有当前令牌的探针才能在 finally 里解锁，
+            // 避免被 stop 后重新 schedule 前遗留的旧探针误删新探针的锁。
+            const probeToken = Symbol(task.runId);
+            this.inFlightTaskProbes.set(task.runId, probeToken);
+            this._probeTask(current, { silent: true })
+                .catch((error) => {
+                    logDebug(`[LinuxShellExecutor] 后台任务探针失败 ${task.runId}: ${error.message}`);
+                })
+                .finally(() => {
+                    if (this.inFlightTaskProbes.get(task.runId) === probeToken) {
+                        this.inFlightTaskProbes.delete(task.runId);
+                    }
+                });
+        }, intervalMs);
 
         if (typeof timer.unref === 'function') {
             timer.unref();
@@ -2218,6 +2244,9 @@ class LinuxShellExecutor {
     }
 
     _stopTaskProbeLoop(runId) {
+        // 刻意不碰 inFlightTaskProbes：锁的生命周期归属于探针自身（由 .finally() owner 校验回收）。
+        // 若在此强删，正在飞的探针锁会被撬开，随后重新 schedule 会放行新探针，
+        // 导致同一 runId 两条探针并行抢 SSH 槽位。
         if (!this.taskProbeTimers) return;
         const timer = this.taskProbeTimers.get(runId);
         if (timer) {
@@ -2227,6 +2256,11 @@ class LinuxShellExecutor {
     }
 
     _stopAllTaskProbes() {
+        // shutdown 场景进程即将退出，强清在途标记是合理的；
+        // 由于 finally 带令牌比对，即便旧探针晚到也不会误删后续新锁。
+        if (this.inFlightTaskProbes) {
+            this.inFlightTaskProbes.clear();
+        }
         if (!this.taskProbeTimers) return;
         for (const timer of this.taskProbeTimers.values()) {
             clearInterval(timer);
@@ -2859,7 +2893,7 @@ async function handleExecuteCommand(executor, args = {}, options = {}) {
     });
 }
 
-async function handleQueryTask(executor, args = {}) {
+async function handleQueryTask(executor, args = {}, options = {}) {
     const requestedId = args.taskId || args.runId;
     const task = taskStore.getTask(requestedId);
     if (!task) {
@@ -2880,7 +2914,10 @@ async function handleQueryTask(executor, args = {}) {
 
     if (needsProbe) {
         try {
-            const probe = await executor._probeTask(task, { tailBytes: 1024 * 1024 });
+            const probe = await executor._probeTask(task, {
+                tailBytes: 1024 * 1024,
+                signal: options.signal
+            });
             current = probe.task || task;
             log = probe.log || log;
         } catch (error) {
@@ -2968,7 +3005,7 @@ async function handleListTasks(executor, args = {}) {
     return makeMultiToolResult(blocks, { count: tasks.length });
 }
 
-async function handleCancelTask(executor, args = {}) {
+async function handleCancelTask(executor, args = {}, options = {}) {
     const requestedId = args.taskId || args.runId;
     const task = taskStore.getTask(requestedId);
     if (!task) {
@@ -3008,6 +3045,7 @@ async function handleCancelTask(executor, args = {}) {
             taskStore.buildCancelCommand(task),
             {
                 timeout: 15000,
+                signal: options.signal,
                 bypassExecutionQueue: true,
                 disconnectOnCommandTimeout: false
             }
@@ -3129,7 +3167,7 @@ async function handlePasteText(executor, args = {}) {
     }
 }
 
-async function handleQueryVisible(executor, args = {}) {
+async function handleQueryVisible(executor, args = {}, options = {}) {
     const hostId = args.hostId || 'local';
     const terminalId = args.terminalId || 'default';
     const lines = clampLines(args.lines, 20, 500);
@@ -3150,7 +3188,10 @@ async function handleQueryVisible(executor, args = {}) {
         let log = task.lastOutput || '';
         if (['running', 'running_detached', 'detached'].includes(task.status)) {
             try {
-                const probe = await executor._probeTask(task, { tailBytes: 1024 * 1024 });
+                const probe = await executor._probeTask(task, {
+                    tailBytes: 1024 * 1024,
+                    signal: options.signal
+                });
                 log = probe.log || log;
             } catch (error) {
                 return makeToolResult({
@@ -3261,11 +3302,11 @@ async function runToolCall(args = {}, options = {}) {
             case 'listpresets':
                 return { presets: executor.presetExecutor.listPresets() };
             case 'querytask':
-                return await handleQueryTask(executor, args);
+                return await handleQueryTask(executor, args, { signal: context.signal });
             case 'listtasks':
                 return await handleListTasks(executor, args);
             case 'canceltask':
-                return await handleCancelTask(executor, args);
+                return await handleCancelTask(executor, args, { signal: context.signal });
             case 'sendkey':
             case 'sendinteractivekey':
                 return await handleSendKey(executor, args);
@@ -3273,7 +3314,7 @@ async function runToolCall(args = {}, options = {}) {
             case 'pasteinteractivetext':
                 return await handlePasteText(executor, args);
             case 'queryvisible':
-                return await handleQueryVisible(executor, args);
+                return await handleQueryVisible(executor, args, { signal: context.signal });
             case 'listterminals':
                 return await handleListTerminals(executor);
             case 'runinterminal':
