@@ -23,6 +23,40 @@ const DEFAULT_CONFIG = {
   }
 };
 
+// 视觉分支的候选链：只放**实测能看图**的模型（2026-11-29 用纯绿 64x64 PNG
+// 逐个问"什么颜色"验出来的）。不能沿用 preset.fallbackModels —— 里面大半是
+// 纯文本模型，送图直接 400 ModelArts.81001 / "没有收到图片"，第一个挂了后面
+// 还会连着挂，整条链等于空转。
+// 注意：membership 的 supportsImage 字段不可信（qodercn 13 条标 true 实测全都
+// 看不到图），这里不读该字段，只认下面这份白名单。
+const VISION_CAPABLE_MODELS = [
+  'eac/modelscope/Qwen/Qwen3.8-Flash-Next',
+  'eac/modelscope/deepseek-ai/DeepSeek-V4.1-Flash-1017',
+  'eac/officeace/deepseek-v4.1-flash',
+  'eac/trae/qwen3.8-max',
+  'eac/trae/kimi-k3',
+  'eac/codearts/deepseek-v4.1-flash',
+  'eac/cline/particle-ai/particle-1:free'
+];
+
+/**
+ * 消息里是否带图。VCP 的图片既可能是 OpenAI 的 { type: 'image_url' }，
+ * 也可能是 Anthropic 风格的 { type: 'image' } 或 Responses 的 input_image，
+ * 三种都算。
+ */
+function messagesContainImage(messages) {
+  if (!Array.isArray(messages)) return false;
+  for (const message of messages) {
+    if (!message || !Array.isArray(message.content)) continue;
+    for (const part of message.content) {
+      if (!isPlainObject(part)) continue;
+      const type = asNonEmptyString(part.type);
+      if (type === 'image_url' || type === 'image' || type === 'input_image') return true;
+    }
+  }
+  return false;
+}
+
 function isPlainObject(value) {
   return value && typeof value === 'object' && !Array.isArray(value);
 }
@@ -406,6 +440,32 @@ class SemanticModelRouter {
     };
   }
 
+  /**
+   * 带图请求直接走视觉白名单，不参与 embedding 语义匹配。
+   * 语义匹配只看最后一条 user 消息的**文本**，图片对它完全不可见 —— 问
+   * 「这张图里画的是什么」会被算成普通闲聊而落到纯文本模型上，然后被上游用
+   * 400 ModelArts.81001 顶回来。所以带图这件事必须靠结构化检测，不能靠猜。
+   */
+  buildVisionPlan({ requestedModel, presetName, preset }) {
+    const ordered = [];
+    for (const route of (preset && preset.routes) || []) {
+      if (route && route.name === 'vision' && route.model) ordered.push(route.model);
+    }
+    ordered.push(...VISION_CAPABLE_MODELS);
+    const candidates = uniqueStrings(ordered).filter(model => VISION_CAPABLE_MODELS.includes(model));
+    const selectedModel = candidates[0] || requestedModel;
+
+    return {
+      active: true,
+      requestedModel,
+      presetName,
+      selectedModel,
+      candidates: candidates.length > 0 ? candidates : [selectedModel],
+      match: null,
+      reason: 'vision_message'
+    };
+  }
+
   async resolveRoute({ requestedModel, messages, pluginManager }) {
     const presetName = this.resolvePresetName(requestedModel);
     if (!this.config.enabled || !presetName) {
@@ -431,6 +491,11 @@ class SemanticModelRouter {
         match: null,
         reason: 'preset_not_found'
       };
+    }
+
+    // 带图请求优先：图片对 embedding 不可见，必须先于语义匹配拦下来。
+    if (messagesContainImage(messages)) {
+      return this.buildVisionPlan({ requestedModel, presetName, preset });
     }
 
     try {
