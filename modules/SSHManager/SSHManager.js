@@ -129,10 +129,14 @@ class SSHManager {
         // 调试日志收集器（用于返回给调用者）
         this.debugLogs = this.debugLogs || [];
         
-        // 连接限制配置
-        this.maxConcurrentConnections = this.globalSettings.maxConcurrentConnections || 5;
-        this.activeConnections = 0;
-        
+        // 连接限制配置：槽位改为原子租约 Set，activeConnections 由 getter 派生，杜绝计数漂移
+        // 兜底默认值与 hosts.json 对齐为 10；若服务端 hosts.json 缺 globalSettings，
+        // 退回 5 会让线上并发上限静默腰斩。
+        this.maxConcurrentConnections = this.globalSettings.maxConcurrentConnections || 10;
+        this.slotWaitTimeout = this.globalSettings.slotWaitTimeout || 30000;
+        this._activeSlotLeases = new Set();
+        this._activeClients = new Set();
+
         // 重试配置
         this.retryAttempts = this.globalSettings.retryAttempts || 3;
         this.retryDelay = this.globalSettings.retryDelay || 1000;
@@ -157,6 +161,15 @@ class SSHManager {
             this._startHealthCheckTimer();
             this._warmupConnections();
         }
+    }
+
+    // 活跃连接数由租约集合派生，永远与真实持有的租约强一致，不会漂移
+    get activeConnections() {
+        return this._activeSlotLeases.size;
+    }
+
+    _createClient() {
+        return new Client();
     }
     
     /**
@@ -413,8 +426,15 @@ class SSHManager {
     _startIdleCleanupTimer() {
         if (this._idleCleanupTimer) return;
         this._idleCleanupTimer = setInterval(() => {
-            this._cleanupIdleConnections();
+            try {
+                this._cleanupIdleConnections();
+            } catch (error) {
+                this._warn(`空闲连接回收异常: ${error.message}`);
+            }
         }, this.idleCheckInterval);
+        if (typeof this._idleCleanupTimer.unref === 'function') {
+            this._idleCleanupTimer.unref();
+        }
         this._log(`空闲连接回收定时器已启动 (间隔: ${this.idleCheckInterval}ms, 超时: ${this.idleTimeout}ms)`);
     }
 
@@ -424,8 +444,13 @@ class SSHManager {
     _startHealthCheckTimer() {
         if (this._healthCheckTimer) return;
         this._healthCheckTimer = setInterval(() => {
-            this._performHealthCheck();
+            this._performHealthCheck().catch((error) => {
+                this._warn(`健康检查异常: ${error.message}`);
+            });
         }, this.healthCheckInterval);
+        if (typeof this._healthCheckTimer.unref === 'function') {
+            this._healthCheckTimer.unref();
+        }
         this._log(`健康检查定时器已启动 (间隔: ${this.healthCheckInterval}ms)`);
     }
 
@@ -464,14 +489,43 @@ class SSHManager {
             (connection.activeOperations || 0) - 1
         );
         this._touchConnection(connection);
+        // 空闲自动唤醒：如果已有请求在排队等槽位，且当前无法直接腾出槽位，
+        // 主动尝试淘汰一条空闲连接，避免干等到 idleTimeout (默认 5 分钟)
+        if (
+            !this._isConnectionBusy(connection)
+            && this.connectionQueue.length > 0
+            && !this.canCreateConnection()
+        ) {
+            this._tryEvictForPendingWaiters();
+        }
     }
 
     _isConnectionBusy(connection) {
         if (!connection) return false;
         return (
             (connection.activeOperations || 0) > 0 ||
-            (connection.activeStreamSessions || 0) > 0
+            (connection.activeStreamSessions || 0) > 0 ||
+            // activeTunnels：已建立的隧道；pendingTunnels：已预留但隧道尚未建好。
+            // 后者覆盖「拿到跳板机连接 → 等待目标槽位/主机锁」这段空窗，
+            // 否则其他并发主机触发淘汰时会把正在被依赖的跳板机踢掉。
+            (connection.activeTunnels || 0) > 0 ||
+            (connection.pendingTunnels || 0) > 0
         );
+    }
+
+    /**
+     * 为排队中的槽位等待者尝试淘汰一条最旧的空闲连接（跳过等待者声明的 excludeHostIds）。
+     */
+    _tryEvictForPendingWaiters() {
+        const nextWaiter = this.connectionQueue[0];
+        const excludeHostIds = (nextWaiter && nextWaiter.excludeHostIds) || [];
+        // 复用 LRU 淘汰逻辑：按 lastUsedAt 最旧优先。
+        // 原先直接取 Map 首条（插入顺序），可能把刚用过的热连接先踢掉。
+        const evicted = this._evictOldestConnection({ excludeHostIds });
+        if (evicted) {
+            this._log('空闲淘汰为排队请求腾出槽位');
+        }
+        return evicted;
     }
 
     /**
@@ -491,7 +545,9 @@ class SSHManager {
         }
         for (const hostId of toRemove) {
             this._log(`空闲连接回收: ${hostId} (超过 ${this.idleTimeout}ms 未使用)`);
-            this.disconnect(hostId);
+            this.disconnect(hostId).catch((error) => {
+                this._warn(`空闲连接回收失败: ${hostId} - ${error.message}`);
+            });
         }
         // 连接池状态不再持久化到文件，仅在内存中维护
     }
@@ -518,14 +574,14 @@ class SSHManager {
                     };
                     const timeout = setTimeout(() => {
                         this._warn(`健康检查超时: ${hostId}`);
-                        this.disconnect(hostId);
+                        this.disconnect(hostId).catch(() => {});
                         settle();
                     }, 5000);
                     try {
                         connection.client.exec('echo keepalive', (err, stream) => {
                             if (err) {
                                 this._warn(`健康检查失败: ${hostId} - ${err.message}`);
-                                this.disconnect(hostId);
+                                this.disconnect(hostId).catch(() => {});
                                 settle();
                                 return;
                             }
@@ -535,7 +591,7 @@ class SSHManager {
                             });
                             stream.on('error', streamErr => {
                                 this._warn(`健康检查流错误: ${hostId} - ${streamErr.message}`);
-                                this.disconnect(hostId);
+                                this.disconnect(hostId).catch(() => {});
                                 settle();
                             });
                             stream.on('data', () => {});
@@ -545,7 +601,7 @@ class SSHManager {
                         });
                     } catch (e) {
                         this._warn(`健康检查异常: ${hostId} - ${e.message}`);
-                        this.disconnect(hostId);
+                        this.disconnect(hostId).catch(() => {});
                         settle();
                     }
                 })
@@ -633,44 +689,85 @@ class SSHManager {
     canCreateConnection() {
         return this.activeConnections < this.maxConcurrentConnections;
     }
-    
+
     /**
-     * 等待连接槽位可用
+     * 原子获取一个连接槽位租约。
+     * 整个判断-占位过程中间无 await，彻底消除 TOCTOU 超卖窗口。
+     * @returns {Promise<{released: boolean, release: Function}>}
      */
-    async waitForConnectionSlot(signal) {
+    async acquireConnectionSlot({ hostId, signal, timeoutMs, excludeHostIds, bypassPool } = {}) {
         this._throwIfAborted(signal, 'SSH 连接槽位等待已取消');
-        if (this.canCreateConnection()) {
-            return;
+
+        if (
+            this._activeSlotLeases.size >= this.maxConcurrentConnections ||
+            (!bypassPool && this.connectionPool.size >= this.connectionPoolSize)
+        ) {
+            this._ensureConnectionSlotAvailable(hostId, { excludeHostIds });
         }
-        
+
+        // 同步检查并立刻占位：这一步和上面的淘汰之间没有 await，
+        // 下面这个 if 判断到 Set.add 之间也没有 await，天然原子。
+        if (this._activeSlotLeases.size < this.maxConcurrentConnections) {
+            return this._createLease();
+        }
+
         this._log(`连接数已达上限 (${this.activeConnections}/${this.maxConcurrentConnections})，等待槽位...`);
-        
+        const waitTimeoutMs = Number.isFinite(Number(timeoutMs)) ? Number(timeoutMs) : this.slotWaitTimeout;
+
         return new Promise((resolve, reject) => {
             let settled = false;
             let entry = null;
+            let timer = null;
             const cleanup = () => {
+                if (timer) {
+                    clearTimeout(timer);
+                    timer = null;
+                }
                 if (signal && abortHandler) {
                     signal.removeEventListener('abort', abortHandler);
                 }
             };
-            const finish = () => {
-                if (settled) return;
-                settled = true;
-                cleanup();
-                resolve();
-            };
-            const abortHandler = () => {
-                if (settled) return;
-                settled = true;
+            const removeFromQueue = () => {
                 const index = this.connectionQueue.indexOf(entry);
                 if (index >= 0) {
                     this.connectionQueue.splice(index, 1);
                 }
-                cleanup();
-                reject(this._createAbortError(signal, 'SSH 连接槽位等待已取消'));
+            };
+            // resolve(lease) 由 releaseConnectionSlot 在移交时同步创建并传入，
+            // 保证“出队”和“占位”在同一个同步段内完成，杜绝插队超卖。
+            entry = {
+                excludeHostIds: excludeHostIds || [],
+                isSettled: () => settled,
+                // 返回 true 表示本次 settle 生效；false 表示条目已失效（超时/取消），
+                // 调用方（releaseConnectionSlot）据此回收未使用的租约，避免泄漏。
+                settle: (lease, error) => {
+                    if (settled) return false;
+                    settled = true;
+                    cleanup();
+                    if (error) {
+                        reject(error);
+                    } else {
+                        resolve(lease);
+                    }
+                    return true;
+                }
+            };
+            const abortHandler = () => {
+                if (settled) return;
+                removeFromQueue();
+                entry.settle(null, this._createAbortError(signal, 'SSH 连接槽位等待已取消'));
             };
 
-            entry = finish;
+            if (waitTimeoutMs > 0) {
+                timer = setTimeout(() => {
+                    if (settled) return;
+                    removeFromQueue();
+                    const err = new Error(`等待 SSH 连接槽位超时 (${waitTimeoutMs}ms)`);
+                    err.code = 'SSH_SLOT_WAIT_TIMEOUT';
+                    entry.settle(null, err);
+                }, waitTimeoutMs);
+            }
+
             this.connectionQueue.push(entry);
             if (signal) {
                 signal.addEventListener('abort', abortHandler, { once: true });
@@ -680,21 +777,53 @@ class SSHManager {
             }
         });
     }
-    
+
+    _createLease() {
+        const lease = {
+            released: false,
+            release: () => this.releaseConnectionSlot(lease)
+        };
+        this._activeSlotLeases.add(lease);
+        return lease;
+    }
+
     /**
-     * 释放连接槽位
+     * 原子交接连接槽位租约：释放后若有排队者，同步创建下一个租约再 resolve，
+     * 中间无 await，杜绝插队和虚假唤醒导致的超卖。
      */
-    releaseConnectionSlot() {
-        this.activeConnections = Math.max(0, this.activeConnections - 1);
-        
-        // 唤醒等待队列中的下一个
-        if (this.connectionQueue.length > 0) {
+    releaseConnectionSlot(lease) {
+        if (lease) {
+            if (lease.released) return;
+            lease.released = true;
+            this._activeSlotLeases.delete(lease);
+        } else {
+            // 兼容旧式无参调用：按一个租约量释放（仅应在迁移期间触发）
+            const [any] = this._activeSlotLeases;
+            if (any) {
+                any.released = true;
+                this._activeSlotLeases.delete(any);
+            }
+        }
+
+        // 逐个唤醒队首等待者，跳过已 settle（超时/取消）的失效条目。
+        // 原实现无条件 return：一旦队首是失效条目，新建租约会被 settle 静默吞掉，
+        // 永久滞留 _activeSlotLeases 造成泄漏，且后续健康等待者不会被唤醒。
+        while (this.connectionQueue.length > 0 && this._activeSlotLeases.size < this.maxConcurrentConnections) {
             const next = this.connectionQueue.shift();
-            next();
+            if (!next) continue;
+            if (next.isSettled && next.isSettled()) continue;
+            const nextLease = this._createLease();
+            const accepted = next.settle(nextLease, null);
+            if (accepted !== false) {
+                return;
+            }
+            // 兜底：settle 拒收时回收刚建的租约，继续唤醒下一位
+            nextLease.released = true;
+            this._activeSlotLeases.delete(nextLease);
         }
     }
 
-    _ensureConnectionSlotAvailable(hostId) {
+    _ensureConnectionSlotAvailable(hostId, { excludeHostIds } = {}) {
         if (
             this.canCreateConnection() &&
             this.connectionPool.size < this.connectionPoolSize
@@ -702,36 +831,61 @@ class SSHManager {
             return;
         }
 
-        const evicted = this._evictOldestConnection({ excludeHostId: hostId });
+        const excludeSet = new Set([hostId, ...(excludeHostIds || [])].filter(Boolean));
+        const evicted = this._evictOldestConnection({ excludeHostIds: excludeSet });
         if (!evicted && this.connectionPool.size >= this.connectionPoolSize) {
             this._warn('连接池已满，但现有连接均在使用中，暂时保留所有连接');
         }
     }
     
     /**
-     * 带重试的连接方法
+     * 带重试的连接方法。仅对瞬态错误重试，取消/槽位超时/环路/主机不存在等
+     * 永久性错误直接抛出，避免傻等 retryAttempts * retryDelay。
      */
     async connectWithRetry(hostId, options = {}) {
         let lastError;
         const signal = options.signal;
-        
+        const isNonRetryable = (error) =>
+            error?.name === 'AbortError' ||
+            error?.code === 'SSH_SLOT_WAIT_TIMEOUT' ||
+            error?.code === 'SSH_SLOT_WAIT_CANCELLED' ||
+            error?.code === 'SSH_HOST_LOCK_CANCELLED' ||
+            error?.code === 'SSH_JUMP_HOST_CYCLE' ||
+            error?.code === 'SSH_HOST_NOT_FOUND' ||
+            error?.code === 'SSH_HOST_DISABLED' ||
+            // getHostConfig 抛的是无 code 的普通 Error，需按消息兜底识别
+            /主机 ".*" (不存在|未启用)/.test(error?.message || '') ||
+            signal?.aborted === true;
+
         for (let attempt = 1; attempt <= this.retryAttempts; attempt++) {
             this._throwIfAborted(signal, `SSH 连接已取消: ${hostId}`);
+            // 跳板机可能在上一轮尝试后闪断；沿用死引用会让后续重试必然失败。
+            // 此处尚未申请目标槽位，重新解析不会触发跳板机/目标机互抢死锁。
+            if (options.jumpHostId && (!options.jumpConn || !options.jumpConn.isConnected)) {
+                options = {
+                    ...options,
+                    jumpConn: await this.connect(options.jumpHostId, { signal })
+                };
+            }
             try {
                 this._debug(`连接尝试 ${attempt}/${this.retryAttempts}: ${hostId}`);
+                // 每次 attempt 独立申请/释放槽位租约，重试退避期间不占用全局槽位
                 return await this._connectInternal(hostId, options);
             } catch (error) {
                 lastError = error;
                 this._warn(`连接失败 (尝试 ${attempt}/${this.retryAttempts}): ${error.message}`);
+                if (isNonRetryable(error)) {
+                    throw error;
+                }
                 this._throwIfAborted(signal, `SSH 连接已取消: ${hostId}`);
-                
+
                 if (attempt < this.retryAttempts) {
                     this._debug(`${this.retryDelay}ms 后重试...`);
                     await this._delay(this.retryDelay, signal);
                 }
             }
         }
-        
+
         throw lastError;
     }
     
@@ -782,18 +936,19 @@ class SSHManager {
      * @param {string} hostId - 主机ID
      * @param {Object} [options] - 连接选项
      * @param {boolean} [options.bypassPool] - 是否强制跳过连接池（新建连接）
+     * @param {Set<string>} [options._jumpChain] - 内部使用：跳板机链路环路检测
      */
     async connect(hostId, options = {}) {
         this._throwIfAborted(options.signal, `SSH 连接已取消: ${hostId}`);
         const config = await this.getHostConfig(hostId);
         const bypassPool = options.bypassPool === true || !this.usePool;
-        
+
         // 本地执行不需要 SSH 连接
         if (config.type === 'local') {
             return { type: 'local', hostId };
         }
-        
-        // 检查连接池中是否已有可用连接
+
+        // 快路径：免锁查池
         if (!bypassPool) {
             const existingConn = this.connectionPool.get(hostId);
             if (existingConn && existingConn.isConnected) {
@@ -805,22 +960,59 @@ class SSHManager {
             this._log(`非池化模式: 将为 ${hostId} 创建独立连接`);
         }
 
-        this._ensureConnectionSlotAvailable(hostId);
-        
-        // 1. 等待全局连接槽位
-        await this.waitForConnectionSlot(options.signal);
-        this._throwIfAborted(options.signal, `SSH 连接已取消: ${hostId}`);
-        
-        // 2. 获取主机级锁 (主机串行化，防止 PAM 并发错误)
-        await this.acquireHostLock(hostId, options.signal);
-        this._throwIfAborted(options.signal, `SSH 连接已取消: ${hostId}`);
-        
+        // 跳板机前置解析：必须在拿本机槽位/主机锁之前完成，
+        // 否则 maxConcurrentConnections=1 时跳板机与目标机互抢槽位会自死锁。
+        let jumpConn = null;
+        let jumpReserved = false;
+        if (config.jumpHost) {
+            const jumpChain = new Set(options._jumpChain || []);
+            if (jumpChain.has(hostId)) {
+                const err = new Error(`跳板机循环依赖: ${[...jumpChain, hostId].join(' -> ')}`);
+                err.code = 'SSH_JUMP_HOST_CYCLE';
+                throw err;
+            }
+            jumpChain.add(hostId);
+            jumpConn = await this.connect(config.jumpHost, { signal: options.signal, _jumpChain: jumpChain });
+            this._throwIfAborted(options.signal, `SSH 连接已取消: ${hostId}`);
+            // 预留引用：此时隧道尚未建立(activeTunnels=0)，仅靠 excludeHostIds
+            // 只能挡住本请求的淘汰，挡不住其他并发主机。pendingTunnels 让
+            // _isConnectionBusy 在此期间也判忙，避免跳板机被误回收。
+            jumpConn.pendingTunnels = (jumpConn.pendingTunnels || 0) + 1;
+            jumpReserved = true;
+        }
+
+        let hostLockAcquired = false;
         try {
+            // 1. 获取主机级锁 (主机串行化，防止 PAM 并发错误)
+            await this.acquireHostLock(hostId, options.signal);
+            hostLockAcquired = true;
+            this._throwIfAborted(options.signal, `SSH 连接已取消: ${hostId}`);
+
+            // 二次查池：拿到主机锁时，前一个并发请求可能刚把冷连接建好入池
+            if (!bypassPool) {
+                const existingConn = this.connectionPool.get(hostId);
+                if (existingConn && existingConn.isConnected) {
+                    this._log(`复用现有连接(拿锁后二次命中): ${hostId}`);
+                    existingConn.lastUsedAt = Date.now();
+                    return existingConn;
+                }
+            }
+
             // 使用带重试的连接
-            return await this.connectWithRetry(hostId, options);
+            return await this.connectWithRetry(hostId, {
+                ...options,
+                jumpConn,
+                jumpHostId: config.jumpHost || null,
+                bypassPool
+            });
         } finally {
-            // 无论成功失败，都必须释放主机锁
-            this.releaseHostLock(hostId);
+            // 无论成功失败，都必须释放主机锁与跳板机预留引用
+            if (hostLockAcquired) {
+                this.releaseHostLock(hostId);
+            }
+            if (jumpReserved) {
+                jumpConn.pendingTunnels = Math.max(0, (jumpConn.pendingTunnels || 0) - 1);
+            }
         }
     }
 
@@ -832,7 +1024,7 @@ class SSHManager {
         if (!this.hostQueues.has(hostId)) {
             this.hostQueues.set(hostId, { locked: false, queue: [] });
         }
-        
+
         const hostState = this.hostQueues.get(hostId);
         if (!hostState.locked) {
             hostState.locked = true;
@@ -849,23 +1041,25 @@ class SSHManager {
                     signal.removeEventListener('abort', abortHandler);
                 }
             };
-            const finish = () => {
+            const settle = (error) => {
                 if (settled) return;
                 settled = true;
                 cleanup();
-                resolve();
+                if (error) {
+                    reject(error);
+                } else {
+                    resolve();
+                }
             };
             const abortHandler = () => {
                 if (settled) return;
-                settled = true;
                 const index = hostState.queue.indexOf(entry);
                 if (index >= 0) {
                     hostState.queue.splice(index, 1);
                 }
-                cleanup();
-                reject(this._createAbortError(signal, `SSH 主机锁等待已取消: ${hostId}`));
+                settle(this._createAbortError(signal, `SSH 主机锁等待已取消: ${hostId}`));
             };
-            entry = finish;
+            entry = { settle };
             hostState.queue.push(entry);
             if (signal) {
                 signal.addEventListener('abort', abortHandler, { once: true });
@@ -886,7 +1080,7 @@ class SSHManager {
         if (hostState.queue.length > 0) {
             const next = hostState.queue.shift();
             this._debug(`[Lock] 移交主机锁给下一个等待者: ${hostId}`);
-            next();
+            next.settle(null);
         } else {
             hostState.locked = false;
             this._debug(`[Lock] 释放主机锁 (队列空): ${hostId}`);
@@ -901,17 +1095,33 @@ class SSHManager {
         this._throwIfAborted(signal, `SSH 连接已取消: ${hostId}`);
         const config = await this.getHostConfig(hostId);
         const bypassPool = options.bypassPool === true || !this.usePool;
-        
-        // 增加活跃连接计数
-        this.activeConnections++;
-        
+        // 跳板机已在 connect() 中前置解析好，这里直接复用，避免重复走限流/锁路径
+        const jumpConn = options.jumpConn || null;
+
+        // 原子获取连接槽位租约。
+        // 关键：排除依赖的跳板机——此时隧道尚未建立，jumpConn.activeTunnels 仍为 0，
+        // 若不排除，_evictOldestConnection 可能把正在被依赖的跳板机当空闲连接淘汰掉。
+        const lease = await this.acquireConnectionSlot({
+            hostId,
+            signal,
+            bypassPool,
+            excludeHostIds: config.jumpHost ? [config.jumpHost] : undefined
+        });
+
         // 创建新连接
         let conn;
         let sshConfig;
+        let tunnelAcquired = false;
+        const releaseTunnelOnce = () => {
+            if (!tunnelAcquired || !jumpConn) return;
+            tunnelAcquired = false;
+            jumpConn.activeTunnels = Math.max(0, (jumpConn.activeTunnels || 0) - 1);
+        };
         try {
             this._throwIfAborted(signal, `SSH 连接已取消: ${hostId}`);
-            conn = new Client();
-        
+            conn = this._createClient();
+            this._activeClients.add(conn);
+
             // 构建连接配置
             sshConfig = {
                 host: config.host,
@@ -935,37 +1145,35 @@ class SSHManager {
                 sshConfig.password = config.password;
             }
 
-            // 如果有跳板机，先连接跳板机
-            if (config.jumpHost) {
-                const jumpConn = await this.connect(config.jumpHost, { signal });
-                if (jumpConn.type !== 'local') {
-                    // 通过跳板机建立隧道
-                    const stream = await this.forwardConnection(jumpConn.client, config.host, config.port || 22);
-                    this._throwIfAborted(signal, `SSH 连接已取消: ${hostId}`);
-                    sshConfig.sock = stream;
-                    delete sshConfig.host;
-                    delete sshConfig.port;
-                }
+            // 通过前置解析好的跳板机建立隧道
+            if (config.jumpHost && jumpConn && jumpConn.type !== 'local') {
+                const stream = await this.forwardConnection(jumpConn.client, config.host, config.port || 22);
+                this._throwIfAborted(signal, `SSH 连接已取消: ${hostId}`);
+                jumpConn.activeTunnels = (jumpConn.activeTunnels || 0) + 1;
+                tunnelAcquired = true;
+                stream.once('close', releaseTunnelOnce);
+                sshConfig.sock = stream;
+                delete sshConfig.host;
+                delete sshConfig.port;
             }
         } catch (error) {
-            this.releaseConnectionSlot();
+            releaseTunnelOnce();
+            if (conn) this._activeClients.delete(conn);
+            lease.release();
             throw error;
         }
-        
+
         // 建立连接
         this._debug(`开始连接 ${hostId}...`);
         this._debug(`连接配置: host=${sshConfig.host}, port=${sshConfig.port}, user=${sshConfig.username}, timeout=${sshConfig.readyTimeout}ms`);
         this._debug(`认证方式: ${config.authMethod}, 私钥长度: ${sshConfig.privateKey ? sshConfig.privateKey.length : 'N/A'}`);
-        
+
         return new Promise((resolve, reject) => {
             this._throwIfAborted(signal, `SSH 连接已取消: ${hostId}`);
-            let slotReleased = false;
             let connected = false;
             let settled = false;
             const releaseSlotOnce = () => {
-                if (slotReleased) return;
-                slotReleased = true;
-                this.releaseConnectionSlot();
+                lease.release();
             };
             const cleanup = () => {
                 clearTimeout(timeout);
@@ -977,6 +1185,8 @@ class SSHManager {
                 if (settled) return;
                 settled = true;
                 cleanup();
+                releaseTunnelOnce();
+                this._activeClients.delete(conn);
                 reject(error);
             };
             const resolveOnce = (result) => {
@@ -1010,15 +1220,19 @@ class SSHManager {
             if (signal) {
                 signal.addEventListener('abort', abortHandler, { once: true });
             }
-            
+
             conn.on('ready', () => {
-                if (signal?.aborted) {
-                    abortHandler();
+                // 已超时/已取消/已 settled：晚到的 ready 绝不能把连接塞进池子
+                if (settled || signal?.aborted) {
+                    this._warn(`SSH 握手晚到，连接已被取消/超时，立即销毁: ${hostId}`);
+                    releaseSlotOnce();
+                    this._activeClients.delete(conn);
+                    closeConnection();
                     return;
                 }
                 connected = true;
                 this._debug(`SSH 握手成功: ${hostId}`);
-                
+
                 const connection = {
                     type: 'ssh',
                     hostId,
@@ -1029,27 +1243,38 @@ class SSHManager {
                     lastUsedAt: Date.now(),
                     activeOperations: 0,
                     activeStreamSessions: 0,
+                    activeTunnels: 0,
                     releaseSlot: releaseSlotOnce,
                     config
                 };
-                
+
                 if (!bypassPool) {
+                    // 覆盖兜底：若并发请求已抢先把另一条连接写入同一 hostId，销毁旧连接再覆盖
+                    const previous = this.connectionPool.get(hostId);
+                    if (previous && previous.client !== conn) {
+                        this._warn(`检测到并发覆盖，销毁旧连接: ${hostId}`);
+                        try {
+                            if (typeof previous.releaseSlot === 'function') previous.releaseSlot();
+                            previous.client.destroy ? previous.client.destroy() : previous.client.end();
+                        } catch (_) {}
+                    }
+
                     // 检查连接池大小限制
-                    if (this.connectionPool.size >= this.connectionPoolSize) {
+                    if (this.connectionPool.size >= this.connectionPoolSize && !this.connectionPool.has(hostId)) {
                         // 移除最旧的未使用连接
-                        const evicted = this._evictOldestConnection();
+                        const evicted = this._evictOldestConnection({ excludeHostId: hostId });
                         if (!evicted) {
                             this._warn('连接池已满，但现有连接均在使用中，暂时保留所有连接');
                         }
                     }
-                    
+
                     // 存入连接池
                     this.connectionPool.set(hostId, connection);
                     this._log(`连接已存入池中: ${hostId}`);
                 }
-                
+
                 this.connectionStatus.set(hostId, 'connected');
-                
+
                 this._log(`已连接到 ${hostId} (${config.host})，当前连接数: ${this.activeConnections}/${this.maxConcurrentConnections}`);
 
                 // 更新连接统计
@@ -1058,51 +1283,71 @@ class SSHManager {
 
                 resolveOnce(connection);
             });
-            
+
             conn.on('error', (err) => {
                 this._warn(`SSH 错误 (${hostId}): ${err.message}`);
                 this._debug(`错误详情: ${JSON.stringify(err, Object.getOwnPropertyNames(err))}`);
-                this.connectionStatus.set(hostId, 'error');
+                // 与 close/end 一致做身份校验：旧连接迟到的 error 不得覆写新连接状态
+                const pooled = this.connectionPool.get(hostId);
+                if (pooled && pooled.client === conn) {
+                    this.connectionStatus.set(hostId, 'error');
+                }
                 if (!connected) {
                     releaseSlotOnce();
                 }
                 rejectOnce(new Error(`SSH 连接错误 (${hostId}): ${err.message}`));
             });
-            
+
             conn.on('close', () => {
-                const connection = this.connectionPool.get(hostId);
-                if (connection) {
-                    connection.isConnected = false;
+                this._activeClients.delete(conn);
+                const pooled = this.connectionPool.get(hostId);
+                // 只有仍然是“这条连接”本身在池中时才改状态/清池，
+                // 避免旧连接迟到的 close 把刚建好的新连接误标为断开
+                if (pooled && pooled.client === conn) {
+                    pooled.isConnected = false;
+                    this.connectionPool.delete(hostId);
+                    this.connectionStatus.set(hostId, 'disconnected');
                 }
-                this.connectionStatus.set(hostId, 'disconnected');
+                // 关键：目标连接关闭时必须归还跳板机隧道引用。
+                // 原先只在 tunnel stream 的 close 上挂了 releaseTunnelOnce，
+                // 若 stream 未随之关闭（例如直接 destroy 目标 client），
+                // jumpConn.activeTunnels 会永久卡在 1，跳板机被判忙而无法回收。
+                releaseTunnelOnce();
+                if (sshConfig && sshConfig.sock && typeof sshConfig.sock.destroy === 'function') {
+                    try {
+                        sshConfig.sock.destroy();
+                    } catch (destroyError) {
+                        this._debug(`销毁隧道流失败: ${destroyError.message}`);
+                    }
+                }
                 releaseSlotOnce();
                 this._debug(`连接已关闭: ${hostId}，当前连接数: ${this.activeConnections}/${this.maxConcurrentConnections}`);
             });
-            
+
             conn.on('end', () => {
-                const connection = this.connectionPool.get(hostId);
-                if (connection) {
-                    connection.isConnected = false;
+                const pooled = this.connectionPool.get(hostId);
+                if (pooled && pooled.client === conn) {
+                    pooled.isConnected = false;
+                    this.connectionStatus.set(hostId, 'disconnected');
                 }
-                this.connectionStatus.set(hostId, 'disconnected');
             });
-            
+
             // 添加更多事件监听用于调试
             conn.on('keyboard-interactive', (name, instructions, instructionsLang, prompts, finish) => {
                 this._debug(`键盘交互认证请求: ${name}`);
                 // 不支持键盘交互，直接失败
                 finish([]);
             });
-            
+
             conn.on('change password', (message, done) => {
                 this._warn(`密码更改请求: ${message}`);
                 done();
             });
-            
+
             conn.on('tcp connection', (details, accept, reject) => {
                 this._debug(`TCP 连接请求: ${JSON.stringify(details)}`);
             });
-            
+
             this._debug(`正在发起 SSH 连接...`);
             conn.connect(sshConfig);
         });
@@ -1447,7 +1692,7 @@ class SSHManager {
         const disconnectOnTimeout = options.disconnectOnCommandTimeout !== undefined
             ? options.disconnectOnCommandTimeout !== false
             : this.disconnectOnCommandTimeout;
-        
+
         return new Promise((resolve, reject) => {
             if (signal?.aborted) {
                 reject(this._createAbortError(signal, `SSH 命令已取消 (${connection.hostId})`));
@@ -1461,6 +1706,9 @@ class SSHManager {
             let settled = false;
             let operationStarted = false;
             let timeoutTriggered = false;
+            // 命令是否已正常结束（stream close 已触发）：
+            // 用于区分「命令执行中途断连」与「命令已完成后连接被回收/淘汰」
+            let commandCompleted = false;
 
             const beginOperation = () => {
                 if (operationStarted) return;
@@ -1492,6 +1740,9 @@ class SSHManager {
                 if (signal && abortHandler) {
                     signal.removeEventListener('abort', abortHandler);
                 }
+                if (connection.client && onClientClose) {
+                    connection.client.removeListener('close', onClientClose);
+                }
             };
             const rejectOnce = (error) => {
                 if (settled) return;
@@ -1516,8 +1767,18 @@ class SSHManager {
                     });
                 } else if (connection.client) {
                     try {
-                        connection.client.end();
+                        // 网络黑洞时 TCP FIN 可能永不返回，end() 会让槽位租约一直占着。
+                        // 脏连接必须 destroy() 强断，并立即释放租约（release 幂等，
+                        // 后续 conn.on('close') 里的 releaseSlotOnce 不会重复扣减）。
+                        if (typeof connection.client.destroy === 'function') {
+                            connection.client.destroy();
+                        } else {
+                            connection.client.end();
+                        }
                         connection.isConnected = false;
+                        if (typeof connection.releaseSlot === 'function') {
+                            connection.releaseSlot();
+                        }
                     } catch (err) {
                         this._warn(`关闭非池化超时连接失败: ${connection.hostId} - ${err.message}`);
                     }
@@ -1530,7 +1791,22 @@ class SSHManager {
                 disconnectDirtyConnection();
                 rejectOnce(this._createAbortError(signal, `SSH 命令已取消 (${connection.hostId})`));
             };
-            
+
+            // 底层 SSH 连接中途断开：立即失败并释放执行队列，不等 timeout(默认 30s) 才醒来
+            const onClientClose = () => {
+                if (settled || commandCompleted) return;
+                this._warn(`SSH 底层连接在命令执行期间断开: ${connection.hostId}`);
+                closeStream();
+                releaseOperation();
+                connection.isConnected = false;
+                const err = new Error(`SSH 连接在命令执行期间断开 (${connection.hostId})`);
+                err.code = 'SSH_CONNECTION_CLOSED';
+                rejectOnce(err);
+            };
+            if (connection.client) {
+                connection.client.once('close', onClientClose);
+            }
+
             const timeoutId = setTimeout(() => {
                 timeoutTriggered = true;
                 closeStream();
@@ -1545,62 +1821,85 @@ class SSHManager {
             if (signal) {
                 signal.addEventListener('abort', abortHandler, { once: true });
             }
-            
-            connection.client.exec(command, (err, stream) => {
-                if (err) {
-                    rejectOnce(new Error(`SSH 执行失败: ${err.message}`));
-                    return;
-                }
 
-                streamRef = stream;
-                beginOperation();
-                if (signal?.aborted) {
-                    abortHandler();
-                    return;
-                }
+            // 关键：必须在调用 exec 之前同步标记连接为忙。
+            // 若等到 exec 回调里才 beginOperation，则从 connect() 返回连接到
+            // exec 回调触发之间存在一个窗口期，此时 activeOperations 仍为 0，
+            // 这条即将执行命令的连接会被 _tryEvictForPendingWaiters 当作空闲连接
+            // 淘汰掉，导致命令被误判为「连接在命令执行期间断开」。
+            beginOperation();
 
-                stream.on('close', (code, signal) => {
-                    releaseOperation();
-
-                    // 如果是非池化连接，执行完毕后立即断开
-                    if (!timeoutTriggered && !connection.isPooled && connection.client) {
-                        this._log(`非池化连接任务完成，正在断开: ${connection.hostId}`);
-                        connection.client.end();
-                        connection.isConnected = false;
+            try {
+                connection.client.exec(command, (err, stream) => {
+                    if (err) {
+                        releaseOperation();
+                        // exec 报错常见于半开连接 (Not connected / Channel open failure)，
+                        // 池化连接需要立即摘除，避免毒害该主机后续排队命令
+                        if (connection.isPooled) {
+                            this.disconnect(connection.hostId).catch(() => {});
+                        }
+                        rejectOnce(new Error(`SSH 执行失败: ${err.message}`));
+                        return;
                     }
 
-                    resolveOnce({
-                        stdout,
-                        stderr,
-                        code,
-                        signal,
-                        hostId: connection.hostId,
-                        executionType: 'ssh'
+                    streamRef = stream;
+                    if (signal?.aborted) {
+                        abortHandler();
+                        return;
+                    }
+
+                    stream.on('close', (code, signal) => {
+                        // 顺序至关重要：必须先交付结果并拆除 onClientClose 监听，
+                        // 再 releaseOperation()。因为 releaseOperation 会把连接标记为空闲，
+                        // 进而触发 _tryEvictForPendingWaiters 淘汰空闲连接为排队者腾槽位；
+                        // 若此时尚未 settled，被淘汰连接的 close 事件会让 onClientClose
+                        // 把一条已经成功执行完的命令误判为「连接在命令执行期间断开」。
+                        commandCompleted = true;
+                        resolveOnce({
+                            stdout,
+                            stderr,
+                            code,
+                            signal,
+                            hostId: connection.hostId,
+                            executionType: 'ssh'
+                        });
+                        releaseOperation();
+
+                        // 如果是非池化连接，执行完毕后立即断开
+                        if (!timeoutTriggered && !connection.isPooled && connection.client) {
+                            this._log(`非池化连接任务完成，正在断开: ${connection.hostId}`);
+                            connection.client.end();
+                            connection.isConnected = false;
+                        }
+                    });
+
+                    stream.on('data', data => {
+                        this._touchConnection(connection);
+                        if (totalLength < maxOutputLength) {
+                            const chunk = data.toString();
+                            stdout += chunk;
+                            totalLength += chunk.length;
+                            if (totalLength >= maxOutputLength) {
+                                stdout += "\n[Output Truncated due to length limit]";
+                            }
+                        }
+                    });
+
+                    stream.stderr.on('data', data => {
+                        this._touchConnection(connection);
+                        stderr += data.toString();
+                    });
+
+                    stream.on('error', err => {
+                        releaseOperation();
+                        rejectOnce(new Error(`SSH 流错误: ${err.message}`));
                     });
                 });
-                
-                stream.on('data', data => {
-                    this._touchConnection(connection);
-                    if (totalLength < maxOutputLength) {
-                        const chunk = data.toString();
-                        stdout += chunk;
-                        totalLength += chunk.length;
-                        if (totalLength >= maxOutputLength) {
-                            stdout += "\n[Output Truncated due to length limit]";
-                        }
-                    }
-                });
-                
-                stream.stderr.on('data', data => {
-                    this._touchConnection(connection);
-                    stderr += data.toString();
-                });
-
-                stream.on('error', err => {
-                    releaseOperation();
-                    rejectOnce(new Error(`SSH 流错误: ${err.message}`));
-                });
-            });
+            } catch (syncError) {
+                // exec 同步抛错时 timeoutId/signal 监听器也必须释放，否则泄漏
+                releaseOperation();
+                rejectOnce(new Error(`SSH 执行失败: ${syncError.message}`));
+            }
         });
     }
     
@@ -2628,24 +2927,30 @@ class SSHManager {
      * 移除最旧的未使用连接
      */
     _evictOldestConnection(options = {}) {
-        const { excludeHostId } = options;
+        const { excludeHostId, excludeHostIds } = options;
+        const excludeSet = excludeHostIds instanceof Set
+            ? excludeHostIds
+            : new Set([excludeHostId, ...(excludeHostIds || [])].filter(Boolean));
         let oldestHostId = null;
-        let oldestTime = Date.now();
-        
+        // 用 Infinity 而非 Date.now()：高并发下连接可能在本毫秒内刚归还，
+        // lastUsedAt === Date.now() 会让 `<` 判断失败，池里明明有空闲连接却淘汰不掉。
+        let oldestTime = Infinity;
+
         for (const [hostId, connection] of this.connectionPool) {
-            if (hostId === excludeHostId) continue;
+            if (excludeSet.has(hostId)) continue;
             if (this._isConnectionBusy(connection)) continue;
             const lastUsedAt =
                 connection.lastUsedAt ||
                 (connection.connectedAt instanceof Date
                     ? connection.connectedAt.getTime()
                     : 0);
-            if (lastUsedAt && lastUsedAt < oldestTime) {
+            // 用 <= 让同毫秒连接也能被选中；去掉 falsy 检查使 lastUsedAt=0 的老连接同样可淘汰
+            if (lastUsedAt <= oldestTime) {
                 oldestTime = lastUsedAt;
                 oldestHostId = hostId;
             }
         }
-        
+
         if (oldestHostId) {
             this._log(`连接池已满，移除最旧连接: ${oldestHostId}`);
             this.disconnect(oldestHostId);
@@ -2698,13 +3003,46 @@ class SSHManager {
         // 停止定时器
         this._stopTimers();
 
-        for (const [hostId, connection] of this.connectionPool) {
-            if (connection.client) {
-                connection.client.end();
+        // 拒绝所有排队等待连接槽位的请求，避免 Promise 永久悬挂
+        const slotError = new Error('SSHManager 正在断开所有连接，已取消等待中的连接槽位申请');
+        slotError.code = 'SSH_SLOT_WAIT_CANCELLED';
+        while (this.connectionQueue.length > 0) {
+            const entry = this.connectionQueue.shift();
+            try {
+                entry.settle(null, slotError);
+            } catch (_) {}
+        }
+
+        // 拒绝所有排队等待主机锁的请求，避免 Promise 永久悬挂
+        const lockError = new Error('SSHManager 正在断开所有连接，已取消等待中的主机锁申请');
+        lockError.code = 'SSH_HOST_LOCK_CANCELLED';
+        for (const [, hostState] of this.hostQueues) {
+            while (hostState.queue.length > 0) {
+                const entry = hostState.queue.shift();
+                try {
+                    entry.settle(lockError);
+                } catch (_) {}
             }
+            hostState.locked = false;
+        }
+
+        // 销毁所有活跃的底层 Client（含池化与非池化，含晚到/半握手中的连接）
+        for (const client of this._activeClients) {
+            try {
+                if (typeof client.destroy === 'function') {
+                    client.destroy();
+                } else {
+                    client.end();
+                }
+            } catch (_) {}
+        }
+        this._activeClients.clear();
+
+        for (const [, connection] of this.connectionPool) {
+            connection.isConnected = false;
         }
         this.connectionPool.clear();
-        this.activeConnections = 0;
+        this._activeSlotLeases.clear();
         this.connectionQueue = [];
         this._log('已断开所有连接');
     }

@@ -150,8 +150,12 @@
     "defaultHost": "local",
     
     "globalSettings": {
-        "maxConcurrentConnections": 5,
+        "maxConcurrentConnections": 10,
         "connectionPoolSize": 10,
+        "slotWaitTimeout": 30000,
+        "connectionTimeout": 30000,
+        "keepAliveInterval": 10000,
+        "queueWaitTimeout": 60000,
         "defaultTimeout": 30000,
         "retryAttempts": 3,
         "retryDelay": 1000,
