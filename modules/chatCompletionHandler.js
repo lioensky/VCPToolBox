@@ -390,6 +390,19 @@ async function getRealAuthCode(debugMode = false) {
   }
 }
 
+// 上游「这个模型看不到图」的错误指纹。带图请求落到不支持视觉的模型上时，上游用 400
+// 顶回来，措辞各渠道不同：ModelArts 报 unsupported content type: 'image_url'，
+// workbuddy 报「您似乎没有附加图片」，别家报 invalid image / cannot read image。
+// 只认这些指纹而不是放宽整个 400，是为了避免参数非法、上下文超长也被当成可重试——
+// 那会把整条候选链白跑一遍，还掩盖真正需要看的那条报错。
+// 指纹取自真实上游返回：ModelArts 的 `unsupported content type: 'image_url'`、
+// 魔搭的 `invalid image format: not a valid image URL or base64 data` / `invalid base64 url`
+// / `The image format is illegal`、workbuddy 的「您似乎没有附加图片」。
+const VISION_REJECTION_PATTERN = /unsupported content type|image_url|input_image|invalid image|invalid_image|invalid base64|image format is illegal|cannot read image|image is not supported|没有收到图片|没有附加图片|未收到图片|图片.*不支持|不支持.*图片/i;
+
+// 带图请求整条候选链都拒图时，给用户的说明。上游原始 JSON 直接甩到界面上等于没解释。
+const VISION_ALL_REJECTED_HINT = '所有支持看图的模型都拒绝了这次请求里的图片。可能是图片体积/尺寸超过上游限制、图片编码损坏，或上游临时对多模态接口做了限制。可尝试压缩图片后重发，或改用纯文本描述。';
+
 function applyModelFallbackForAttempt(options, candidates, attemptIndex, debugMode = false) {
   if (!Array.isArray(candidates) || candidates.length === 0 || !options || typeof options.body !== 'string') {
     return options;
@@ -536,6 +549,25 @@ async function fetchWithRetry(
           timelineTrace?.emit('upstream_retry_body_read_failed', { attempt });
           if (debugMode) {
             console.warn(`[Fetch Retry] Failed to inspect 401 response body: ${bodyReadError.message}`);
+          }
+        }
+      }
+
+      // 带图请求落到了看不到图的模型上：上游用 400 拒图（ModelArts.81001 unsupported
+      // content type: 'image_url'、workbuddy「您似乎没有附加图片」等）。这不是参数错误，
+      // 换下一张支持视觉的候选就能过；不进重试码的话整条视觉链原地空转，用户只看到
+      // 一段 [UPSTREAM_ERROR] 文本。
+      // 判定同时要求 candidates.length > 1：直连单模型时没有备胎，重试只会得到同样的 400。
+      if (response.status === 400 && Array.isArray(modelFallbackCandidates) && modelFallbackCandidates.length > 1) {
+        try {
+          const visionRejectText = await response.clone().text();
+          if (VISION_REJECTION_PATTERN.test(visionRejectText)) {
+            shouldRetryStatus = true;
+            retryMessage = visionRejectText.slice(0, 200) || response.statusText;
+          }
+        } catch (bodyReadError) {
+          if (debugMode) {
+            console.warn(`[Fetch Retry] Failed to inspect 400 response body: ${bodyReadError.message}`);
           }
         }
       }
@@ -1469,7 +1501,15 @@ class ChatCompletionHandler {
           console.error(`[Upstream Error Stream Proxy] Upstream API returned status ${upstreamStatus}. Streaming error to client: ${errorBodyText}`);
 
           // Construct the error message for the client
-          const errorContent = `[UPSTREAM_ERROR] 上游API返回状态码 ${upstreamStatus}，错误信息: ${errorBodyText}`;
+          // 带图请求整条候选链都拒图时，上游原始 JSON 对用户没有解释力，换成能照着做的说明。
+          const visionAllRejected = semanticRoutePlan
+            && semanticRoutePlan.reason === 'vision_message'
+            // 不限状态码：cline 之类会把上游的 400 拒图包成 500 再吐回来，
+            // 只看状态码会漏掉这种，而错误体里的指纹照样准确。
+            && VISION_REJECTION_PATTERN.test(errorBodyText);
+          const errorContent = visionAllRejected
+            ? `[UPSTREAM_ERROR] ${VISION_ALL_REJECTED_HINT}`
+            : `[UPSTREAM_ERROR] 上游API返回状态码 ${upstreamStatus}，错误信息: ${errorBodyText}`;
 
           // Send an error chunk
           const errorPayload = {
@@ -1512,6 +1552,24 @@ class ChatCompletionHandler {
           }
           // We are done with this request. Return early.
           return;
+        }
+
+        // 非流式请求整条视觉候选链都被上游拒图：上游错误体对用户没有解释力，
+        // 直接甩 400 + 原始 JSON 等于没告诉他怎么办。换成可读文案仍返回 400，
+        // 保持「失败就是失败」的语义，不伪装成 200。
+        // 用 clone() 探针而不是消费原 body，非拒图类错误交回既有逻辑原样透传。
+        if (!isOriginalRequestStreaming && upstreamStatus !== 200 && semanticRoutePlan
+          && semanticRoutePlan.reason === 'vision_message') {
+          const visionErrorBody = await firstAiAPIResponse.clone().text();
+          if (VISION_REJECTION_PATTERN.test(visionErrorBody)) {
+            console.error(`[Upstream Error Vision] 视觉候选链全部拒图，返回可读提示。status=${upstreamStatus}`);
+            if (writeChatLog) {
+              writeChatLog(originalBody, [ { request: originalBody, response: { error: true, status: upstreamStatus, body: visionErrorBody } } ]);
+            }
+            return res.status(400).json({
+              error: { message: VISION_ALL_REJECTED_HINT, type: 'invalid_request_error', code: 'vision_all_rejected' }
+            });
+          }
         }
 
         // Normal header setting for non-streaming or successful streaming responses
@@ -1569,6 +1627,11 @@ class ChatCompletionHandler {
         vcpToolUseForbidden,
         apiConnectionTimeoutMs,
         semanticModelFallbackCandidates,
+        // 本次请求是否是「消息里带图」，以及整链拒图时给用户的说明。流式链路里
+        // 上游可能收下图片却不报错、直接回空正文（trae 系列就是），此时
+        // streamHandler 的「上游空回」兜底需要知道这是带图请求，才能给出能照着做的提示。
+        visionMessageRoute: Boolean(semanticRoutePlan && semanticRoutePlan.reason === 'vision_message'),
+        visionAllRejectedHint: VISION_ALL_REJECTED_HINT,
         oneRingResponseMeta,
         budgetGuard,
         agentDelegation,
@@ -1758,6 +1821,21 @@ class ChatCompletionHandler {
 // 暴露纯刷新入口供安全回归测试和内部复用；请求主链路仍通过 handler context 调用同一实现。
 Object.defineProperty(ChatCompletionHandler, 'refreshRagBlocksIfNeeded', {
   value: _refreshRagBlocksIfNeeded,
+  writable: false,
+  configurable: false,
+  enumerable: false
+});
+
+// 视觉拒图识别与整链失败文案，供回归测试直接断言；不可枚举，不影响模块对外形状。
+Object.defineProperty(ChatCompletionHandler, 'VISION_REJECTION_PATTERN', {
+  value: VISION_REJECTION_PATTERN,
+  writable: false,
+  configurable: false,
+  enumerable: false
+});
+
+Object.defineProperty(ChatCompletionHandler, 'VISION_ALL_REJECTED_HINT', {
+  value: VISION_ALL_REJECTED_HINT,
   writable: false,
   configurable: false,
   enumerable: false

@@ -93,6 +93,10 @@ class StreamHandler {
       vcpToolUseForbidden,
       apiConnectionTimeoutMs,
       semanticModelFallbackCandidates,
+      // 带图请求走视觉链时，整链被拒不一定会拿到上游错误体：trae 这类渠道会把图
+      // 静默丢掉、直接回空正文。下面的「上游空回」兜底要据此换成人能看懂的原因。
+      visionMessageRoute,
+      visionAllRejectedHint,
       oneRingResponseMeta,
       budgetGuard,
       shouldProcessMedia,
@@ -1109,12 +1113,18 @@ class StreamHandler {
               }
               if (lastAIResponseData?.hasPayloadError) reasonParts.push('上游payload报错');
               const emptyReason = reasonParts.length > 0 ? reasonParts.join(', ') : '上游未返回任何正文';
+              // 带图请求拿到空正文，几乎都是候选模型看不到图：有的渠道返回 400 让
+              // fetchWithRetry 换下一个候选（那条链路走得到），有的直接把图丢掉照常
+              // 回空（trae 系列）。后者原先只吐一句「上游空回」，用户看不出问题出在图上。
+              const emptyText = visionMessageRoute
+                ? `\n[上游空回：${emptyReason}]\n\n${visionAllRejectedHint || '本次请求带图片，但候选模型都没有实际看到图。'}\n`
+                : `\n[上游空回：${emptyReason}]\n`;
               res.write(`data: ${JSON.stringify({
                 id: `chatcmpl-VCP-empty-${Date.now()}`,
                 object: 'chat.completion.chunk',
                 created: Math.floor(Date.now() / 1000),
                 model: originalBody.model,
-                choices: [{ index: 0, delta: { content: `\n[上游空回：${emptyReason}]\n` }, finish_reason: null }],
+                choices: [{ index: 0, delta: { content: emptyText }, finish_reason: null }],
               })}\n\n`);
             }
             if (!lastTurnSawNativeToolCall) {
