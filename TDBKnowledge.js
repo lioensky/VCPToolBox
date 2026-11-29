@@ -9,6 +9,7 @@ const Database = require('better-sqlite3');
 const chokidar = require('chokidar');
 const { chunkText } = require('./TextChunker');
 const { getEmbeddingsBatch } = require('./EmbeddingUtils');
+const { prepareColdLibraries, generationPath } = require('./modules/tdbStartupMigration');
 
 let TriviumDB = null;
 try {
@@ -86,6 +87,9 @@ class TDBKnowledgeManager {
         this.initialized = false;
         this.metaDb = null;
         this.libs = new Map();
+        this.frozenLibraries = new Map();
+        this.startupMigration = null;
+        this.startupController = null;
         this.pendingFiles = new Set(); // 兼容旧字段：可靠队列启用后不再承载大规模扫描任务
         this.fileRetryCount = new Map(); // 兼容旧字段：重试状态已迁移到 ingest_queue
         this.batchTimer = null;
@@ -110,6 +114,14 @@ class TDBKnowledgeManager {
 
     async initialize() {
         if (this.initialized) return;
+        if (this.startupMigration) return this.startupMigration;
+        this.startupController = new AbortController();
+        this.startupMigration = this._initialize(this.startupController.signal);
+        try { await this.startupMigration; }
+        finally { this.startupMigration = null; this.startupController = null; }
+    }
+
+    async _initialize(signal) {
         if (!this.config.enabled) {
             console.log('[TDBKnowledge] Disabled by TDB_KNOWLEDGE_ENABLED=false.');
             return;
@@ -128,6 +140,13 @@ class TDBKnowledgeManager {
         this.metaDb.pragma('journal_mode = WAL');
         this.metaDb.pragma('synchronous = NORMAL');
         this._initSchema();
+        this.frozenLibraries.clear();
+        await prepareColdLibraries({
+            store: this.config.storePath, meta: this.metaDb, blocked: this.frozenLibraries,
+            dimension: this.config.dimension, open: file => this._openTriviumDb(file, 'readOnly'),
+            tool: this.config.migrationTool || process.env.TDB_KNOWLEDGE_MIGRATOR || undefined, signal
+        });
+        signal.throwIfAborted();
         this._recoverStaleQueueJobs();
 
         this._startWatcher();
@@ -141,6 +160,10 @@ class TDBKnowledgeManager {
 
     _initSchema() {
         this.metaDb.exec(`
+            CREATE TABLE IF NOT EXISTS tdb_generations (
+                library TEXT PRIMARY KEY,
+                generation TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS files (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 library TEXT NOT NULL,
@@ -225,11 +248,21 @@ class TDBKnowledgeManager {
 
     _getDbPath(library) {
         const safeName = safeLibraryName(library);
-        return path.join(this.config.storePath, `${safeName}.tdb`);
+        const row = this.metaDb?.prepare('SELECT generation FROM tdb_generations WHERE library = ?').get(safeName);
+        if (!row) return path.join(this.config.storePath, `${safeName}.tdb`);
+        const file = generationPath(this.config.storePath, row.generation);
+        if (!fsSync.existsSync(file)) throw new Error(`Missing published TDB generation for ${safeName}`);
+        return file;
     }
 
     getOrOpenLibrary(library) {
         const safeName = safeLibraryName(library);
+        const reason = this.frozenLibraries.get(safeName);
+        if (this.startupMigration || reason) {
+            const error = new Error(`TDB library "${safeName}" is frozen: ${reason || 'startup check in progress'}`);
+            error.code = 'TDB_LIBRARY_FROZEN';
+            throw error;
+        }
         if (this.libs.has(safeName)) {
             const existing = this.libs.get(safeName);
             existing.lastUsedAt = Date.now();
@@ -320,21 +353,22 @@ class TDBKnowledgeManager {
         return true;
     }
 
-    _openTriviumDb(dbPath) {
+    _openTriviumDb(dbPath, accessMode = 'readWrite') {
         try {
             return new TriviumDB(dbPath, {
                 dim: this.config.dimension,
                 dtype: 'f32',
                 syncMode: this.config.syncMode,
                 storageMode: 'mmap',
-                autoBuildQuiver: this.config.autoBuildQuiver,
+                autoBuildQuiver: accessMode === 'readWrite' && this.config.autoBuildQuiver,
+                accessMode,
                 loadTextIndex: true,
                 expectedNodes: this.config.expectedNodes,
                 memoryLimitMb: this.config.memoryLimitMb
             });
         } catch (error) {
             const hint = error?.code === 'TDB_MIGRATION_REQUIRED'
-                ? ' (Offline migration required: run TriviumDB scripts/migrate.py while server is stopped)'
+                ? ' (TDB formats are upgraded during VCP startup. Restart with the matching migrator installed; see docs/TDB_COLD_KNOWLEDGE_BASE.md.)'
                 : '';
             const wrapped = new Error(`Failed to open TriviumDB at ${dbPath}: ${error.message}${hint}`);
             if (error?.code) wrapped.code = error.code;
@@ -429,9 +463,10 @@ class TDBKnowledgeManager {
                 FROM ingest_queue
                 WHERE (status = 'pending' OR status = 'retry')
                   AND next_attempt_at <= ?
+                  AND library NOT IN (SELECT value FROM json_each(?))
                 ORDER BY priority DESC, updated_at ASC, id ASC
                 LIMIT ?
-            `).all(now, this.config.maxBatchSize);
+            `).all(now, JSON.stringify([...this.frozenLibraries.keys()]), this.config.maxBatchSize);
 
             const mark = this.metaDb.prepare(`
                 UPDATE ingest_queue
@@ -859,7 +894,7 @@ class TDBKnowledgeManager {
 
         const libraries = Array.isArray(options.libraries) && options.libraries.length > 0
             ? options.libraries.map(safeLibraryName)
-            : this.listLibraries();
+            : this.listLibraries().filter(name => !this.frozenLibraries.has(name));
 
         const safeQueryText = typeof queryText === 'string' ? queryText : '';
         const results = [];
@@ -1096,7 +1131,7 @@ class TDBKnowledgeManager {
     listLibraries() {
         if (!fsSync.existsSync(this.config.storePath)) return [];
         const fromMeta = this.metaDb
-            ? this.metaDb.prepare('SELECT DISTINCT library FROM files').all().map(r => r.library)
+            ? this.metaDb.prepare('SELECT library FROM files UNION SELECT library FROM tdb_generations').all().map(r => r.library)
             : [];
 
         const fromDisk = fsSync.readdirSync(this.config.storePath)
@@ -1504,6 +1539,7 @@ class TDBKnowledgeManager {
             },
             libraries: {
                 openedCount: this.libs.size,
+                frozen: Array.from(this.frozenLibraries, ([name, reason]) => ({ name, reason })),
                 estimatedBytes: openedLibrariesEstimatedBytes,
                 items: libraries
             },
@@ -1521,6 +1557,8 @@ class TDBKnowledgeManager {
         console.log('[TDBKnowledge] shutting down...');
         this.stopping = true;
         this.initialized = false;
+        this.startupController?.abort();
+        if (this.startupMigration) await this.startupMigration.catch(() => {});
         if (this.watcherEventPoller) {
             clearInterval(this.watcherEventPoller);
             this.watcherEventPoller = null;

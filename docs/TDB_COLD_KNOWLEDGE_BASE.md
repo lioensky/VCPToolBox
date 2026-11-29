@@ -264,3 +264,32 @@ Plugin.js loadPlugins() (LightMemo 初始化时)
 - ✅ LightMemo 冷知识库检索指令接入完成
 
 **全量测试通过。**
+
+## 冷库离线迁移（`TDB_MIGRATION_REQUIRED`）
+
+`scripts/migrate.py` 在 **TriviumDB 上游源码**中，不随 VCPToolBox 或 npm SDK 发货。使用与实际安装 SDK 一致的源码版本；例如 `0.9.3` 用[上游 v0.9.3 迁移指南](https://github.com/Astrmira/TriviumDB/blob/v0.9.3/docs/migration.md)，支持主格式 5–15 转为格式 15。VCP 的 `scripts/migrate_tdb_legacy16.js` 仅处理特定 v5 布局，`scripts/migrate-musicdiary-to-tdb.js` 是热转冷发布器，两者不是通用格式转换器。
+
+停止所有打开源库的进程并暂停同步后，备份整套 `.tdb` 和配套文件以及 `tdb_knowledge_meta.sqlite` 文件组。在上游源码中构建 `crates/triviumdb-migrate`，先对副本执行 `scripts/migrate.py --check`，再向新的暂存目录执行 `--execute`。官方工具输出 `database.tdb` 及配套文件，不直接更新 VCP 的元数据或安装目录。替换生产库前，核对库名、完整制品集合、VCP 元数据引用的节点 ID 及检索结果；不要只替换主文件或把新旧配套文件混放。
+
+### VCP 启动自动升级（TriviumDB 0.9.3）
+
+Windows/Linux 常规更新和 Docker 构建会安装匹配 SDK 的迁移器；只更新源码的部署须先运行 `npm run build:tdb-migrator`，也可用 `TDB_KNOWLEDGE_MIGRATOR` 指定经验证的本地可执行文件。启动不下载、不编译。不要让其他部署、离线客户端或同步任务并行写入同一冷库目录。
+
+TDB 在 watcher 与入库 worker 启动前检查主文件格式。旧库冻结后交给官方执行器迁到 `.tdb-generations/`，再用当前 SDK 重开，并核对 SQLite 中已有节点引用。通过后以 SQLite 事务记录发布路径，随后解冻；原文件组保留，不能用旧版本 VCP 自动回退，否则会读到过时的旧库。迁移失败时只冻结相关库，保留入库任务并在冷库诊断中报告原因；修复原因后重启重试。从旧格式迁移或手工回滚前，应备份完整冷库目录（含隐藏代际目录与 SQLite 文件组）。
+
+### VCP 离线批量入口（可选）
+
+从上游 `v0.9.3`（提交 `9ff59031dfc4cd71e7ba5d4b56df05e2bbbc90c4`）构建原生工具：
+
+```powershell
+# 在上游 TriviumDB 源码目录运行。
+cargo build --locked --manifest-path crates/triviumdb-migrate/Cargo.toml --target-dir target/migration
+```
+
+回到 VCPToolBox，停止服务和同步、备份库文件组后运行：
+
+```powershell
+npm run tdb:migrate -- --store .\VectorStoreTDB --out .\TDBMigrationStage --tool C:\path\to\TriviumDB\target\migration\debug\triviumdb-migrate.exe --library MusicDiary
+```
+
+省略 `--library` 扫描指定目录下全部 `.tdb`，主格式已是 15 的跳过。默认只检查；加 `--execute` 会先完整检查本批次，再逐库写入新暂存目录。`--out` 必须不存在，父目录须已存在，并放在冷库目录之外。若转换中断，已完成的暂存库仍保留，生产文件与 VCP 元数据不会被替换。离线入口直接调用经协议校验的原生执行器，不依赖 Python；正常启动另走上面的自动升级流程。
