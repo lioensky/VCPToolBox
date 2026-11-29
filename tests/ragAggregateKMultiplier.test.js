@@ -57,6 +57,44 @@ test('aggregate refresh keeps the resolved K with new and legacy metadata', asyn
     }
 });
 
+test('single diary refresh keeps the resolved K across successive tool rounds', async () => {
+    const rag = createFixture();
+    const modifiers = ':2';
+    const metadata = readMetadata(await rag._processRAGPlaceholder({
+        dbName: 'A',
+        modifiers,
+        dynamicK: 5,
+        queryVector: [1, 0],
+        userContent: 'fixture'
+    }));
+    assert.equal(metadata.k, 10, 'initial retrieval still applies the multiplier');
+    assert.equal(metadata.kMultiplierApplied, true);
+    const { kMultiplierApplied, ...legacyMetadata } = metadata;
+
+    for (const initialBlock of [metadata, legacyMetadata]) {
+        let block = initialBlock;
+        for (let round = 1; round <= 3; round++) {
+            const refreshed = await rag.refreshRagBlock(
+                block, { toolResultsText: JSON.stringify({ round }) }, 'fixture'
+            );
+            block = readMetadata(refreshed);
+            assert.equal(block.k, 10, `round ${round}: K must not compound`);
+            assert.equal(block.modifiers, modifiers);
+            assert.equal(block.kMultiplierApplied, kMultiplierApplied);
+        }
+    }
+});
+
+test('refresh falls back to the default final K when the stored quota is invalid', async () => {
+    const rag = createFixture();
+    for (const k of [undefined, 0, -1, 1.5, 'invalid', Infinity]) {
+        const refreshed = await rag.refreshRagBlock(
+            { dbName: 'A', modifiers: ':2', k }, { toolResultsText: '{}' }, 'fixture'
+        );
+        assert.equal(readMetadata(refreshed).k, 5);
+    }
+});
+
 test('resolved aggregate K does not share a cache key with unscaled base K', () => {
     const rag = createFixture();
     const params = { dbName: 'A|B', dynamicK: 6, modifiers: '::Expand:0.6' };

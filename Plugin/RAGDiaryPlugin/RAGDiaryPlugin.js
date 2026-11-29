@@ -2734,7 +2734,7 @@ class RAGDiaryPlugin {
 
     /**
      * 刷新一个RAG区块
-     * @param {object} metadata - 从HTML注释中解析出的元数据 {dbName, modifiers, k}
+     * @param {object} metadata - 从HTML注释中解析出的元数据 {dbName, modifiers, k}，k 为最终召回配额
      * @param {object} contextData - 包含最新上下文的对象 { lastAiMessage, toolResultsText }
      * @param {string} originalUserQuery - 从 chatCompletionHandler 回溯找到的真实用户查询
      * @returns {Promise<string>} 返回完整的、带有新元数据的新区块文本
@@ -2805,16 +2805,18 @@ class RAGDiaryPlugin {
             : (metadata.virtualIndex && typeof metadata.dbName === 'string'
                 ? metadata.dbName.split('|').map(name => name.trim()).filter(Boolean)
                 : metadata.dbName);
+        const storedK = Number(metadata.k);
+        const refreshK = Number.isSafeInteger(storedK) && storedK > 0 ? storedK : 5;
         const refreshedContent = await this._processRAGPlaceholder({
             dbName: refreshDbScope,
             modifiers: metadata.modifiers,
-            // 联合区块（含旧元数据）的 k 已是最终配额，刷新不能再次缩放。
-            kMultiplierApplied: metadata.kMultiplierApplied === true || metadata.virtualIndex === true,
+            // 区块保存的是最终 K，旧版单本区块即使没有标记也不能再次缩放。
+            kMultiplierApplied: true,
             queryVector: queryVector, // ✅ 使用加权后的向量
             userContent: combinedSanitizedContext, // ✅ 使用组合后的上下文进行内容处理
             aiContent: null,
             combinedQueryForDisplay: combinedSanitizedContext, // ✅ 使用组合后的上下文进行显示
-            dynamicK: metadata.k || 5,
+            dynamicK: refreshK,
             timeRanges: this.timeParser.parse(combinedSanitizedContext), // ✅ 基于组合后的上下文重新解析时间
         });
 
@@ -2974,7 +2976,7 @@ class RAGDiaryPlugin {
             dbName: dbScopeKey,
             diaryNames: isVirtualIndex ? diaryNames : undefined,
             virtualIndex: isVirtualIndex || undefined,
-            kMultiplierApplied: kMultiplierApplied || undefined,
+            kMultiplierApplied: true, // 元数据中的 k 始终是已应用倍率的最终配额
             modifiers: modifiers,
             k: finalK,
             engine: useRiverMemo ? 'RiverMemo V5' : '双曲 ANN',
