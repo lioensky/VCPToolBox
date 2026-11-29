@@ -722,40 +722,15 @@ const serverKey = process.env.Key;
 
 const cachedEmojiLists = new Map();
 
-// Authentication middleware for Admin Panel and Admin API
-const adminAuth = (req, res, next) => {
-    // This middleware protects both the Admin Panel static files and its API endpoints.
-    const isAdminPath = req.path.startsWith('/admin_api') || req.path.startsWith('/AdminPanel');
-
-    if (isAdminPath) {
-        // ========== 新增：允许登录页面和相关资源无需认证 ==========
-        const publicPaths = [
-            '/AdminPanel/login.html',
-            '/AdminPanel/VCPLogo2.png',
-            '/AdminPanel/favicon.ico',
-            '/AdminPanel/style.css',
-            '/AdminPanel/woff.css',
-            '/AdminPanel/font.woff2'
-        ];
-
-        // 验证登录的端点也需要特殊处理（允许无凭据时返回401而不是重定向）
-        const isVerifyEndpoint = req.path === '/admin_api/verify-login';
-
-        // ========== 新增：只读仪表板接口白名单（不计入登录失败次数）==========
-        const readOnlyDashboardPaths = [
-            '/admin_api/system-monitor',
-            '/admin_api/newapi-monitor',
-            '/admin_api/server-log',
-            '/admin_api/user-auth-code',
-            '/admin_api/weather'
-        ];
-        const isReadOnlyPath = readOnlyDashboardPaths.some(path => req.path.startsWith(path));
-        // ========== 新增结束 ==========
-
-        if (publicPaths.includes(req.path)) {
-            return next(); // 直接放行登录页面相关资源
-        }
-        // ========== 新增结束 ==========
+// The mount chooses the security domain; request spelling never chooses the credential.
+const publicPanelAssets = new Set(['/login.html', '/VCPLogo2.png', '/favicon.ico', '/style.css', '/woff.css', '/font.woff2']);
+const dashboardPaths = ['/system-monitor', '/newapi-monitor', '/server-log', '/user-auth-code', '/weather'];
+function adminAuth(domain) {
+    const isApi = domain === 'api';
+    return (req, res, next) => {
+        if (!isApi && (req.method === 'GET' || req.method === 'HEAD') && publicPanelAssets.has(req.path)) return next();
+        const pathname = req.path.toLowerCase();
+        const isReadOnlyPath = isApi && dashboardPaths.some(p => pathname === p || pathname.startsWith(p + '/'));
 
         let clientIp = req.ip;
         if (clientIp && clientIp.substr(0, 7) === "::ffff:") {
@@ -766,7 +741,7 @@ const adminAuth = (req, res, next) => {
         if (!ADMIN_USERNAME || !ADMIN_PASSWORD) {
             console.error('[AdminAuth] AdminUsername or AdminPassword not set in config.env. Admin panel is disabled.');
             // 对API和页面请求返回不同的错误格式
-            if (req.path.startsWith('/admin_api') || (req.headers.accept && req.headers.accept.includes('application/json'))) {
+            if (isApi || (req.headers.accept && req.headers.accept.includes('application/json'))) {
                 res.status(503).json({
                     error: 'Service Unavailable: Admin credentials not configured.',
                     message: 'Please set AdminUsername and AdminPassword in the config.env file to enable the admin panel.'
@@ -870,21 +845,11 @@ const adminAuth = (req, res, next) => {
 
             // ========== 修改：根据请求类型决定响应方式 ==========
             // API 请求或验证端点：返回 401 JSON
-            if (isVerifyEndpoint || req.path.startsWith('/admin_api') ||
-                (req.headers.accept && req.headers.accept.includes('application/json'))) {
+            if (isApi || (req.headers.accept && req.headers.accept.includes('application/json'))) {
                 // 不设置 WWW-Authenticate 头，避免触发浏览器弹窗
                 return res.status(401).json({ error: 'Unauthorized' });
             }
-            // AdminPanel 页面请求：重定向到登录页面
-            else if (req.path.startsWith('/AdminPanel')) {
-                return res.redirect('/AdminPanel/login.html');
-            }
-            // 其他情况
-            else {
-                res.setHeader('WWW-Authenticate', 'Basic realm="Admin Panel"');
-                return res.status(401).send('<h1>401 Unauthorized</h1><p>Authentication required to access the Admin Panel.</p>');
-            }
-            // ========== 修改结束 ==========
+            return res.redirect('/AdminPanel/login.html');
         }
 
         // 4. 认证成功
@@ -892,19 +857,15 @@ const adminAuth = (req, res, next) => {
             loginAttempts.delete(clientIp); // 成功后清除尝试记录
         }
         return next();
-    }
-
-    // 非管理面板路径，继续
-    return next();
-};
-// Apply admin authentication to all /AdminPanel and /admin_api routes.
-// This MUST come before serving static files to protect the panel itself.
-app.use(adminAuth);
+    };
+}
+const adminRoot = express.Router();
+app.use('/admin_api', adminAuth('api'), adminRoot, (_req, res) => res.sendStatus(404));
 
 // 🌟 AdminPanel 独立进程解耦：主进程不再直接提供 AdminPanel 页面
 // 访问主端口的 /AdminPanel 会被重定向到 PORT+1 的独立后台进程
 const ADMIN_PORT = parseInt(port) + 1;
-app.use('/AdminPanel', (req, res) => {
+app.use('/AdminPanel', adminAuth('panel'), (req, res) => {
     // 构建重定向 URL，保留原始路径和查询参数
     const host = req.hostname;
     const protocol = req.protocol;
@@ -926,11 +887,6 @@ require('./routes/memorySearch').mountMemorySearch(app, {
 
 // General API authentication (Bearer token) - This was the original one, now adminAuth handles its paths
 app.use((req, res, next) => {
-    // Skip bearer token check for admin panel API and static files, as they use basic auth or no auth
-    if (req.path.startsWith('/admin_api') || req.path.startsWith('/AdminPanel')) {
-        return next();
-    }
-
     const imageServicePathRegex = /^\/pw=[^/]+\/images\//;
     if (imageServicePathRegex.test(req.path)) {
         return next();
@@ -1121,7 +1077,7 @@ app.post('/v1/schedule_task', async (req, res) => {
 });
 
 // 新增：生命周期状态查询路由
-app.get('/admin_api/server/lifecycle', (req, res) => {
+adminRoot.get('/server/lifecycle', (req, res) => {
     res.status(200).json({
         status: 'success',
         lifecycle: getServerLifecycleStatus(),
@@ -1463,10 +1419,9 @@ async function initialize() {
     pluginManager.setWebSocketServer(webSocketServer);
 
     await pluginManager.initializeServices(app, adminPanelRoutes, __dirname);
-    // 在所有服务插件都注册完路由后，再将 adminApiRouter 挂载到主 app 上
-    app.use('/admin_api', adminPanelRoutes);
-    // 挂载 VCP 论坛 API 路由
-    app.use('/admin_api/forum', forumApiRoutes);
+    // Register children only on the authenticated parent (including late plugin routes).
+    adminRoot.use(adminPanelRoutes);
+    adminRoot.use('/forum', forumApiRoutes);
     console.log('服务类插件初始化完成，管理面板 API 路由和 VCP 论坛 API 路由已挂载。');
 
     // --- 新增：通用依赖注入 ---
