@@ -6,6 +6,7 @@
   "description": "日记管理与整理混合插件，提供列出(list)、整理(organize)和联想(associate)三个功能。list 可按日期范围查看指定文件夹内的所有日记及其URL；organize 可将多篇旧日记归档到「已整理」文件夹并创建一篇新的合并日记；associate 可基于一篇或多篇日记通过向量语义搜索发现关联日记。",
   "author": "VCP",
   "pluginType": "hybridservice",
+  "requiresJevClient": true,
   "entryPoint": {
     "type": "nodejs",
     "script": "daily-note-manager.js"
@@ -18,7 +19,7 @@
     "invocationCommands": [
       {
         "commandIdentifier": "list",
-        "description": "「列出日记」：按日期范围读取指定文件夹内的所有日记文件，返回每篇日记的URL和完整内容。\n\n**参数说明：**\n- folder: 日记文件夹名称（如 Nova、VCP开发 等，对应 dailynote/ 下的子文件夹）\n- startDate: 起始日期，格式 YYYY-MM-DD\n- endDate: 结束日期，格式 YYYY-MM-DD\n\n**返回内容：**\n每条日记以 `--- [文件夹/文件名.txt] ---` 标记URL，后跟完整日记内容。这些URL可以直接用于 organize 或 associate 命令。\n\n**调用格式：**\n",
+        "description": "「列出日记」：按日期范围读取指定文件夹的日记，返回 URL 与完整内容。\n\n**参数说明：**\n- folder: 日记文件夹名称（如 Nova、VCP开发）\n- startDate / endDate: 起止日期，格式 YYYY-MM-DD\n- jevprompt: 可选，填写希望保留的日记应满足的条件。留空不调用 Jev。启用时，每篇候选的完整文本（含原序 Tag）及筛选条件会发送至配置的 Jev 服务；逐篇判定，每次调用最多 10 篇同时在途。\n\n**返回内容：**\n符合条件的日记按原文件名顺序返回（`--- [文件夹/文件名.txt] ---` 后跟完整正文），可用于 organize 或 associate。启用 Jev 时报告符合、不符合与未判定数量；未判定仅列出 URL。筛选不修改日记。\n\n**调用格式：**\n",
         "parameters": [
           {
             "name": "folder",
@@ -37,9 +38,15 @@
             "description": "结束日期，格式 YYYY-MM-DD。",
             "required": true,
             "type": "string"
+          },
+          {
+            "name": "jevprompt",
+            "description": "保留条件；例如：这篇日记是否并列记录了两个或更多互不依赖的事件？选填，留空不向 Jev 发送日记。",
+            "required": false,
+            "type": "string"
           }
         ],
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」DailyNoteManager「末」,\ncommand:「始」list「末」,\nfolder:「始」Nova「末」,\nstartDate:「始」2026-04-01「末」,\nendDate:「始」2026-04-30「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」DailyNoteManager「末」,\ncommand:「始」list「末」,\nfolder:「始」Nova「末」,\nstartDate:「始」2026-04-01「末」,\nendDate:「始」2026-04-30「末」\n<<<[END_TOOL_REQUEST]>>>\n\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」DailyNoteManager「末」,\ncommand:「始」list「末」,\nfolder:「始」VCP开发「末」,\nstartDate:「始」2026-11-01「末」,\nendDate:「始」2026-11-29「末」,\njevprompt:「始」这篇日记是否并列记录了两个或更多彼此独立的事件，而非同一事件的前因后果？「末」\n<<<[END_TOOL_REQUEST]>>>"
       },
       {
         "commandIdentifier": "organize",
