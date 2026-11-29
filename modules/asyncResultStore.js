@@ -28,7 +28,7 @@ function taskPath(root, taskId) {
 
 // Atomic publication avoids partial JSON and never follows an existing target symlink.
 // Directory checks do not defend against a concurrent privileged local directory swap.
-async function writeJson(root, destination, data) {
+async function writeJson(root, destination, data, { createOnly = false } = {}) {
     await assertSafePath(root, destination);
     await fs.mkdir(root, { recursive: true });
     await assertSafePath(root, destination);
@@ -36,7 +36,9 @@ async function writeJson(root, destination, data) {
     try {
         await fs.writeFile(temporary, JSON.stringify(data, null, 2), { encoding: 'utf8', flag: 'wx', mode: 0o600 });
         await assertSafePath(root, destination);
-        await fs.rename(temporary, destination);
+        // Publishing a hard link is atomic and fails if the destination already exists.
+        if (createOnly) await fs.link(temporary, destination);
+        else await fs.rename(temporary, destination);
     } finally {
         await fs.unlink(temporary).catch(error => { if (error.code !== 'ENOENT') throw error; });
     }

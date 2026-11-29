@@ -16,6 +16,41 @@ let isDraining = false;
 let shutdownPromise = null;
 
 const WEBSOCKET_HEARTBEAT_INTERVAL_MS = 60 * 1000;
+const MAX_DISTRIBUTED_CALLBACK_BYTES = 256 * 1024;
+const MAX_CONCURRENT_DISTRIBUTED_CALLBACKS = 4;
+const DISTRIBUTED_WRITE_LIMITS = new Map([
+    ['plugin_callback_forward', { bytes: MAX_DISTRIBUTED_CALLBACK_BYTES, perMinute: 60 }],
+    ['music_playlist_update', { bytes: 8 * 1024 * 1024, perMinute: 6 }],
+    ['update_static_placeholders', { bytes: 512 * 1024, perMinute: 30 }]
+]);
+let activeDistributedCallbacks = 0;
+
+function acceptDistributedWrite(server, type, bytes) {
+    const limits = DISTRIBUTED_WRITE_LIMITS.get(type);
+    if (!limits) return true;
+    if (!server || bytes > limits.bytes) return false;
+    const minute = Math.floor(Date.now() / 60000);
+    if (server.writeMinute !== minute) {
+        server.writeMinute = minute;
+        server.writeCounts = new Map();
+    }
+    const count = server.writeCounts.get(type) || 0;
+    if (count >= limits.perMinute) return false;
+    server.writeCounts.set(type, count + 1);
+    return true;
+}
+
+function isBoundedCallbackData(data) {
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
+    let count = 0;
+    function visit(value, depth) {
+        if (++count > 4096 || depth > 16) return false;
+        if (!value || typeof value !== 'object') return true;
+        return Object.values(value).every(child => visit(child, depth + 1));
+    }
+    return visit(data, 0)
+        && Buffer.byteLength(JSON.stringify(data, null, 2)) <= MAX_DISTRIBUTED_CALLBACK_BYTES;
+}
 
 let serverConfig = {
     debugMode: false,
@@ -95,7 +130,7 @@ async function ensureAsyncResultsDir() {
 
 async function handleDistributedPluginCallback(serverId, message) {
     const callbackData = message?.data?.callbackData;
-    if (!callbackData || typeof callbackData !== 'object') {
+    if (!isBoundedCallbackData(callbackData)) {
         writeLog(`Invalid plugin_callback_forward payload from server ${serverId}.`);
         return;
     }
@@ -108,21 +143,24 @@ async function handleDistributedPluginCallback(serverId, message) {
         return;
     }
 
-    if (serverConfig.debugMode) {
-        console.log(`[WebSocketServer] Received distributed callback for plugin: ${pluginName}, taskId: ${taskId}, serverId: ${serverId}`);
-    }
-
     const pluginManifest = pluginManager.getPlugin(pluginName);
-    if (!pluginManifest) return;
+    if (pluginManifest?.isDistributed !== true || pluginManifest.serverId !== serverId
+        || pluginManifest.pluginType !== 'asynchronous'
+        || activeDistributedCallbacks >= MAX_CONCURRENT_DISTRIBUTED_CALLBACKS) return;
+    activeDistributedCallbacks++;
     try {
         const resultFilePath = resultPath(VCP_ASYNC_RESULTS_DIR, pluginName, taskId);
-        await writeJson(VCP_ASYNC_RESULTS_DIR, resultFilePath, callbackData);
+        await writeJson(VCP_ASYNC_RESULTS_DIR, resultFilePath, callbackData, { createOnly: true });
         if (serverConfig.debugMode) {
             console.log(`[WebSocketServer] Saved distributed async result for ${pluginName}-${taskId} to ${resultFilePath}`);
         }
     } catch (fileError) {
-        console.error('[WebSocketServer] Distributed callback rejected:', fileError.code || fileError.name);
+        if (fileError.code !== 'EEXIST') {
+            console.error('[WebSocketServer] Distributed callback rejected:', fileError.code || fileError.name);
+        }
         return;
+    } finally {
+        activeDistributedCallbacks--;
     }
 
     if (pluginManifest.webSocketPush && pluginManifest.webSocketPush.enabled) {
@@ -380,7 +418,10 @@ function initialize(httpServer, config) {
                     console.log(`[WebSocketServer] Received message from ${ws.clientId} (${ws.clientType}): ${messageString.substring(0, 300)}...`);
                 }
                 if (ws.clientType === 'DistributedServer') {
-                    module.exports.handleDistributedServerMessage(ws.serverId, parsedMessage);
+                    if (!acceptDistributedWrite(distributedServers.get(ws.serverId), parsedMessage?.type, message.length)) return;
+                    module.exports.handleDistributedServerMessage(ws.serverId, parsedMessage).catch(error => {
+                        console.warn('[WebSocketServer] Distributed message rejected:', error.code || error.name);
+                    });
                 } else if (ws.clientType === 'ChromeObserver') {
                     if (parsedMessage.type === 'heartbeat') {
                         // 收到心跳包，发送确认
@@ -756,7 +797,7 @@ async function handleDistributedServerMessage(serverId, message) {
         console.error('[WebSocketServer] PluginManager not set, cannot handle distributed server message.');
         return;
     }
-    writeLog(`Received message from Distributed Server ${serverId}: ${JSON.stringify(message).substring(0, 200)}...`);
+    if (!message || typeof message.type !== 'string') return;
     switch (message.type) {
         case 'register_tools':
             const serverEntry = distributedServers.get(serverId);
@@ -816,9 +857,17 @@ async function handleDistributedServerMessage(serverId, message) {
         case 'music_playlist_update':
             try {
                 const serverInfo = distributedServers.get(serverId);
+                const payload = message.data;
+                if (!serverInfo || !payload || typeof payload !== 'object' || Array.isArray(payload)) break;
+                const shortText = (value, max) => typeof value === 'string'
+                    && Buffer.byteLength(value) <= max && !/[\x00-\x1f\x7f]/.test(value) ? value : '';
                 const data = {
-                    ...(message.data || {}),
-                    serverName: message.data?.serverName || serverInfo?.serverName || serverId
+                    serverName: shortText(payload.serverName, 128) || shortText(serverInfo.serverName, 128) || serverId,
+                    tracks: payload.tracks,
+                    exists: payload.exists === true,
+                    playlistPath: shortText(payload.playlistPath, 1024),
+                    updatedAt: shortText(payload.updatedAt, 64) || null,
+                    error: payload.error ? 'remote_playlist_error' : null
                 };
 
                 if (!serverConfig.distributedMusicPlaylistSyncEnabled) {

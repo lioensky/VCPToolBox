@@ -2195,11 +2195,37 @@ class PluginManager extends EventEmitter {
 
     // 新增：更新分布式静态占位符
     updateDistributedStaticPlaceholders(serverId, serverName, placeholders) {
-        if (this.debugMode) {
-            console.log(`[PluginManager] Updating static placeholders from distributed server ${serverName} (${serverId})`);
+        if (!placeholders || typeof placeholders !== 'object' || Array.isArray(placeholders)) return false;
+        const updates = Object.entries(placeholders);
+        if (updates.length > 64) return false;
+
+        const owned = new Set();
+        let distributedCount = 0;
+        for (const [key, entry] of this.staticPlaceholderValues) {
+            if (entry?.serverId && entry.serverId !== 'local') distributedCount++;
+            if (entry?.serverId === serverId) owned.add(key);
         }
 
-        for (const [placeholder, value] of Object.entries(placeholders)) {
+        const staged = new Map();
+        for (const [key, value] of updates) {
+            const placeholder = key.match(/^(?:\{\{([A-Za-z0-9_.-]{1,96})\}\}|([A-Za-z0-9_.-]{1,96}))$/)?.slice(1).find(Boolean);
+            if (!placeholder || staged.has(placeholder)) return false;
+            const aliases = [placeholder, `{{${placeholder}}}`];
+            if (aliases.some(alias => this.staticPlaceholderValues.has(alias)
+                && this.staticPlaceholderValues.get(alias)?.serverId !== serverId)) return false;
+
+            let nodes = 0;
+            const bounded = (item, depth = 0) => {
+                if (++nodes > 1024 || depth > 12) return false;
+                if (item === null || typeof item === 'boolean'
+                    || (typeof item === 'number' && Number.isFinite(item))) return true;
+                if (typeof item === 'string') return Buffer.byteLength(item) <= 16 * 1024;
+                return item && typeof item === 'object' && Object.entries(item).every(([name, child]) =>
+                    Buffer.byteLength(name) <= 128 && bounded(child, depth + 1));
+            };
+            if (typeof value !== 'string'
+                && (!value || typeof value !== 'object' || Array.isArray(value) || value.vcp_dynamic_fold !== true)) return false;
+            if (!bounded(value) || Buffer.byteLength(JSON.stringify(value)) > 16 * 1024) return false;
             // 兼容 JSON 折叠对象与共享文本折叠协议
             let parsedValue = value;
             if (typeof value === 'string') {
@@ -2209,7 +2235,7 @@ class PluginManager extends EventEmitter {
                 if (trimmedValue.startsWith('{')) {
                     try {
                         const jsonObj = JSON.parse(trimmedValue);
-                        if (jsonObj && jsonObj.vcp_dynamic_fold) {
+                        if (jsonObj && jsonObj.vcp_dynamic_fold === true) {
                             parsedValue = jsonObj; // 保持对象形式以供折叠处理
                         }
                     } catch (e) {
@@ -2230,17 +2256,23 @@ class PluginManager extends EventEmitter {
                 }
             }
 
-            // 为分布式占位符添加服务器来源标识
-            this.staticPlaceholderValues.set(placeholder, { value: parsedValue, serverId: serverId });
-
-            if (this.debugMode) {
-                const logVal = typeof parsedValue === 'object' ? JSON.stringify(parsedValue) : parsedValue;
-                console.log(`[PluginManager] Updated distributed placeholder ${placeholder} from ${serverName}: ${logVal.substring(0, 100)}${logVal.length > 100 ? '...' : ''}`);
-            }
+            nodes = 0;
+            if (!bounded(parsedValue) || Buffer.byteLength(JSON.stringify(parsedValue)) > 16 * 1024) return false;
+            // 保留已存在的同节点键形态；新值统一存为无括号键。
+            const storedKey = aliases.find(alias => owned.has(alias)) || placeholder;
+            staged.set(placeholder, { storedKey, value: parsedValue });
         }
 
-        // 强制日志记录分布式静态占位符更新
-        console.log(`[PluginManager] Updated ${Object.keys(placeholders).length} static placeholders from distributed server ${serverName}.`);
+        const additions = [...staged.values()].filter(item => !owned.has(item.storedKey)).length;
+        if (owned.size + additions > 64 || distributedCount + additions > 512) return false;
+
+        for (const { storedKey, value } of staged.values()) {
+            this.staticPlaceholderValues.set(storedKey, { value, serverId });
+        }
+        if (this.debugMode) {
+            console.log(`[PluginManager] Updated ${staged.size} distributed static placeholders (${serverId}).`);
+        }
+        return true;
     }
 
     // 新增：清理分布式静态占位符
