@@ -35,20 +35,27 @@ function partitionConfig(input) {
     return { core, changed, content: changed ? `${marker}\n${clean.replace(/^\n+/, '')}` : input.toString() };
 }
 
-function passwordVerifier(password) {
-    const salt = randomBytes(16);
-    return { salt: salt.toString('hex'), hash: scryptSync(password, salt, 32).toString('hex') };
+function validAdminPassword(password) {
+    return typeof password === 'string' && !!password.trim() && Buffer.byteLength(password) <= 4096;
+}
+
+function matchesAdminPassword(expected, provided) {
+    // Compare fixed-size digests without changing the exact JS string being compared.
+    const digest = value => createHash('sha256').update(value, 'utf16le').digest();
+    return timingSafeEqual(digest(expected), digest(provided));
 }
 
 function verifyAdmin(vault, username, password) {
     if (typeof username !== 'string' || typeof password !== 'string' || Buffer.byteLength(password) > 4096) return false;
     if (username !== vault.AdminUsername) return false;
+    if (typeof vault.AdminPassword === 'string') return matchesAdminPassword(vault.AdminPassword, password);
     const { salt, hash } = vault.adminVerifier;
     return timingSafeEqual(scryptSync(password, Buffer.from(salt, 'hex'), 32), Buffer.from(hash, 'hex'));
 }
 
 async function verifyAdminAsync(vault, username, password) {
     if (username !== vault.AdminUsername || typeof password !== 'string' || Buffer.byteLength(password) > 4096) return false;
+    if (typeof vault.AdminPassword === 'string') return matchesAdminPassword(vault.AdminPassword, password);
     const { salt, hash } = vault.adminVerifier;
     return new Promise(resolve => {
         scrypt(password, Buffer.from(salt, 'hex'), 32, (error, key) => {
@@ -166,20 +173,26 @@ function normalizeHumanTool(h, data) {
 
 function validate(data) {
     if (!data || typeof data !== 'object' || Array.isArray(data) || data.version !== 1 ||
-        Object.keys(data).length !== (Object.hasOwn(data, 'humanTool') ? 8 : 7) || Object.hasOwn(data, 'AdminPassword')) throw fail('INVALID_VAULT');
+        Object.keys(data).length !== (Object.hasOwn(data, 'humanTool') ? 8 : 7)) throw fail('INVALID_VAULT');
+    const hasPassword = Object.hasOwn(data, 'AdminPassword');
+    if (hasPassword === Object.hasOwn(data, 'adminVerifier')) throw fail('INVALID_VAULT');
     for (const key of CORE_FIELDS.filter(key => key !== 'AdminPassword')) {
         const value = data[key];
         if (typeof value !== 'string' || !value.trim() || Buffer.byteLength(value) > 4096 ||
             Array.from(value).some(ch => ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127)) throw fail('INVALID_VAULT');
     }
-    const v = data.adminVerifier;
-    if (!v || typeof v !== 'object' || Object.keys(v).length !== 2 ||
-        typeof v.salt !== 'string' || !/^[a-f\d]{32}$/.test(v.salt) ||
-        typeof v.hash !== 'string' || !/^[a-f\d]{64}$/.test(v.hash)) throw fail('INVALID_VAULT');
+    if (hasPassword) {
+        if (!validAdminPassword(data.AdminPassword)) throw fail('INVALID_VAULT');
+    } else {
+        const v = data.adminVerifier;
+        if (!v || typeof v !== 'object' || Object.keys(v).length !== 2 ||
+            typeof v.salt !== 'string' || !/^[a-f\d]{32}$/.test(v.salt) ||
+            typeof v.hash !== 'string' || !/^[a-f\d]{64}$/.test(v.hash)) throw fail('INVALID_VAULT');
+        Object.freeze(v);
+    }
     let url;
     try { url = new URL(data.API_URL); } catch { throw fail('INVALID_VAULT'); }
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw fail('INVALID_VAULT');
-    Object.freeze(v);
     if (Object.hasOwn(data, 'humanTool')) {
         try {
             data.humanTool = normalizeHumanTool(data.humanTool, data);
@@ -300,9 +313,9 @@ function resolvePrivateVault(vaultDir) {
 
 function initializeLocalTrust({ vaultDir, fields, password }) {
     const target = resolvePrivateVault(vaultDir);
-    if (typeof password !== 'string' || !password.trim() || Buffer.byteLength(password) > 4096) throw fail('INVALID_ADMIN_PASSWORD');
+    if (!validAdminPassword(password)) throw fail('INVALID_ADMIN_PASSWORD');
     const values = Object.fromEntries(CORE_FIELDS.filter(key => key !== 'AdminPassword').map(key => [key, fields?.[key]]));
-    const candidate = validate({ version: 1, ...values, adminVerifier: passwordVerifier(password) });
+    const candidate = validate({ version: 1, ...values, AdminPassword: password });
     publish(target, `${JSON.stringify({ ...candidate, humanTool: disabledHumanTool() }, null, 2)}\n`, { mode: 0o600, exclusive: true });
     const vault = readVault(target);
     ensureTrustReadme(target);
@@ -339,9 +352,8 @@ function migrateLocalTrust({ vaultDir, configPath, env = process.env }) {
     if (!vault) {
         const missing = CORE_FIELDS.filter(key => typeof core[key] !== 'string' || !core[key].trim());
         if (missing.length) throw fail(`MISSING_CORE_FIELDS: ${missing.join(', ')}`);
-        const { AdminPassword, ...remaining } = core;
-        if (typeof AdminPassword !== 'string' || !AdminPassword.trim() || Buffer.byteLength(AdminPassword) > 4096) throw fail('INVALID_ADMIN_PASSWORD');
-        const candidate = validate({ version: 1, ...remaining, adminVerifier: passwordVerifier(AdminPassword) });
+        if (!validAdminPassword(core.AdminPassword)) throw fail('INVALID_ADMIN_PASSWORD');
+        const candidate = validate({ version: 1, ...core });
         try {
             publish(target, `${JSON.stringify({ ...candidate, humanTool: disabledHumanTool() }, null, 2)}\n`, { mode: 0o600, exclusive: true });
         } catch (error) { if (error.code !== 'EEXIST') throw error; }

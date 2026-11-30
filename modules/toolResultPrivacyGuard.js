@@ -53,7 +53,7 @@ function normalizeConfig(config = {}) {
 }
 
 function isSensitiveKey(key) {
-    return typeof key === 'string' && SENSITIVE_KEY_PATTERN.test(key);
+    return typeof key === 'string' && (/^AdminPassword$/i.test(key) || SENSITIVE_KEY_PATTERN.test(key));
 }
 
 function isDataBase64Uri(value) {
@@ -187,14 +187,24 @@ function sanitizeValue(value, config, depth, seen, keyHint = '') {
 function containsProtectedSalt(result, salt) {
     if (typeof salt !== 'string' || !/^[a-f0-9]{32}$/i.test(salt)) return false;
     const marker = new RegExp(salt, 'i');
+    return containsProtectedText(result, text => marker.test(text));
+}
+
+function containsProtectedPassword(result, password) {
+    if (typeof password !== 'string' || !password.length) return false;
+    const escaped = JSON.stringify(password).slice(1, -1);
+    return containsProtectedText(result, text => text.includes(password) || text.includes(escaped));
+}
+
+function containsProtectedText(result, matches) {
     const pending = [result];
     const seen = new WeakSet();
     while (pending.length) {
         const value = pending.pop();
         if (typeof value === 'string') {
-            if (marker.test(value)) return true;
+            if (matches(value)) return true;
         } else if (Buffer.isBuffer(value)) {
-            if (marker.test(value.toString('utf8'))) return true;
+            if (matches(value.toString('utf8'))) return true;
         } else if (value && typeof value === 'object' && !seen.has(value)) {
             seen.add(value);
             if (value instanceof Error) pending.push(value.message, value.stack, value.cause);
@@ -216,6 +226,7 @@ function sanitizeToolResult(result, rawConfig = {}) {
 module.exports = {
     DEFAULT_CONFIG,
     containsProtectedSalt,
+    containsProtectedPassword,
     sanitizeToolResult,
     normalizeConfig,
     isSensitiveKey,

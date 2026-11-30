@@ -50,7 +50,9 @@ test('migrates before erasing and never uses legacy overrides again', t => {
     assert.equal(verifyAdmin(vault, 'fake-admin', 'fake-password\ncontinued'), true);
     assert.equal(verifyAdmin(vault, 'fake-admin', 'wrong'), false);
     assert.equal(verifyAdmin(vault, 'wrong', 'fake-password\ncontinued'), false);
-    assert.doesNotMatch(fs.readFileSync(options.target, 'utf8'), /fake-password|continued/);
+    const saved = JSON.parse(fs.readFileSync(options.target, 'utf8'));
+    assert.equal(saved.AdminPassword, 'fake-password\ncontinued');
+    assert.equal(Object.hasOwn(saved, 'adminVerifier'), false);
     assert.doesNotMatch(fs.readFileSync(options.configPath, 'utf8'), /fake-|continued/);
     fs.appendFileSync(options.configPath, 'Key=fake-obsolete\n');
     options.env.Key = 'fake-new-env';
@@ -124,12 +126,13 @@ test('invalid first-run values do not create a vault or erase the legacy file', 
     assert.equal(fs.readFileSync(options.configPath, 'utf8'), invalid);
 });
 
-test('first-run initializer writes only the verifier and will not overwrite', t => {
+test('first-run initializer saves AdminPassword and will not overwrite', t => {
     const options = setup(t);
     const { AdminPassword, ...fields } = partitionConfig(fixture).core;
     const vault = initializeLocalTrust({ vaultDir: options.vaultDir, fields, password: AdminPassword });
     assert.equal(verifyAdmin(vault, fields.AdminUsername, AdminPassword), true);
-    assert.doesNotMatch(fs.readFileSync(options.target, 'utf8'), /fake-password/);
+    assert.equal(vault.AdminPassword, AdminPassword);
+    assert.equal(Object.hasOwn(vault, 'adminVerifier'), false);
     assert.throws(() => initializeLocalTrust({ vaultDir: options.vaultDir, fields, password: 'different' }), { code: 'EEXIST' });
     assert.deepEqual(JSON.parse(fs.readFileSync(options.target, 'utf8')), {
         ...vault, humanTool: { token: null, http: [], https: [] }
@@ -179,7 +182,7 @@ test('other directories inside the application tree are rejected', t => {
     assert.equal(fs.readFileSync(options.configPath, 'utf8'), fixture);
 });
 
-test('manually edited vault keys load without changing the administrator verifier', t => {
+test('manually edited vault keys load without changing the administrator password', t => {
     const options = setup(t);
     const initial = migrateLocalTrust(options);
     const token = 'Tea+12';
@@ -192,7 +195,7 @@ test('manually edited vault keys load without changing the administrator verifie
     write({ token, allow });
     const vault = readLocalTrust(options);
     assert.equal(vault.API_Key, 'fixture-rotated-api-key');
-    assert.deepEqual(vault.adminVerifier, initial.adminVerifier);
+    assert.equal(vault.AdminPassword, initial.AdminPassword);
     assert.deepEqual(vault.humanTool, { tokenHash, allow });
     assert.equal(Object.hasOwn(vault.humanTool, 'token'), false);
     write({ tokenHash, allow });
@@ -223,10 +226,29 @@ test('manually edited vault keys load without changing the administrator verifie
         const core = readLocalTrust(options);
         assert.equal(core.humanTool, undefined);
         assert.equal(core.API_Key, 'fixture-rotated-api-key');
-        assert.deepEqual(core.adminVerifier, initial.adminVerifier);
+        assert.equal(core.AdminPassword, initial.AdminPassword);
     }
 });
 
+test('existing hashed vault stays authoritative and can be explicitly converted', async t => {
+    const options = setup(t);
+    const { AdminPassword, ...fields } = partitionConfig(fixture).core;
+    const salt = Buffer.alloc(16, 4);
+    const legacy = { version: 1, ...fields, adminVerifier: {
+        salt: salt.toString('hex'), hash: scryptSync(AdminPassword, salt, 32).toString('hex')
+    } };
+    const write = data => fs.writeFileSync(options.target, JSON.stringify(data), { mode: 0o600 });
+    write(legacy);
+    assert.deepEqual(migrateLocalTrust(options), legacy);
+    assert.equal(verifyAdmin(readLocalTrust(options), fields.AdminUsername, AdminPassword), true);
+    write({ ...legacy, AdminPassword: 'fixture-new-password' });
+    assert.throws(() => readLocalTrust(options), { code: 'INVALID_VAULT' });
+    write({ version: 1, ...fields, AdminPassword: 'fixture-new-password' });
+    const changed = readLocalTrust(options);
+    assert.equal(await verifyAdminAsync(changed, fields.AdminUsername, AdminPassword), false);
+    assert.equal(await verifyAdminAsync(changed, fields.AdminUsername, 'fixture-new-password'), true);
+});
+ 
 test('async admin verification handles valid authentication and rejects mismatches', async () => {
     const salt = Buffer.alloc(16, 4);
     const password = 'fake:password';
@@ -251,7 +273,11 @@ test('bootstrap uses the file selector before env and survives a fresh process',
             assert.equal(trust.upstream().apiKey, 'fake-upstream#key');
             assert.equal(process.env.Key, undefined);
             assert.equal(process.env.OtherOption, 'keep');
-            const check = (password = 'fake-password\\ncontinued') => trust.checkAdmin('fake-admin', password);
+            const password = 'fake-password\\ncontinued';
+            assert.equal(trust.containsVaultMarker({ password }), true);
+            assert.equal(trust.containsVaultMarker(Buffer.from(JSON.stringify({ password }))), true);
+            assert.equal(trust.containsVaultMarker({ text: 'ordinary output' }), false);
+            const check = (candidate = password) => trust.checkAdmin('fake-admin', candidate);
             const wrong = Array.from({ length: 3 }, (_, i) => check('wrong-' + i));
             const burst = Array.from({ length: 40 }, () => check());
             assert.equal(await check('overflow'), null);

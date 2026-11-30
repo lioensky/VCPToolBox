@@ -6,7 +6,7 @@ const { createHmac, randomBytes } = require('node:crypto');
 const { performance } = require('node:perf_hooks');
 const { scanDotenv } = require('./dotenvPatch');
 const { CORE_FIELDS, readConfig, readLocalTrust, migrateLocalTrust, verifyAdminAsync } = require('./localTrustVault');
-const { containsProtectedSalt } = require('./toolResultPrivacyGuard');
+const { containsProtectedSalt, containsProtectedPassword } = require('./toolResultPrivacyGuard');
 
 const reserved = new Set(CORE_FIELDS.map(key => key.toLowerCase()));
 let vault;
@@ -60,7 +60,7 @@ async function checkAdmin(username, password) {
 
     // The vault has one administrator. Keep only a process-keyed fingerprint,
     // never the plaintext credential, and never cache failed verifications.
-    const fingerprint = createHmac('sha256', adminCheckKey).update(password).digest('hex');
+    const fingerprint = createHmac('sha256', adminCheckKey).update(password, 'utf16le').digest('hex');
     if (lastVerifiedAdmin && performance.now() >= lastVerifiedAdmin.expiresAt) lastVerifiedAdmin = undefined;
     if (lastVerifiedAdmin?.fingerprint === fingerprint) return true;
 
@@ -80,6 +80,9 @@ async function checkAdmin(username, password) {
 }
 
 function humanToolConfig() { return vault?.humanTool; }
-function containsVaultMarker(value) { return containsProtectedSalt(value, vault?.adminVerifier.salt); }
+function containsVaultMarker(value) {
+    return containsProtectedSalt(value, vault?.adminVerifier?.salt) ||
+        containsProtectedPassword(value, vault?.AdminPassword);
+}
 
 module.exports = { bootstrapTrust, loadTrustForMaintenance, upstream, apiKey, websocketKey, checkAdmin, humanToolConfig, containsVaultMarker };

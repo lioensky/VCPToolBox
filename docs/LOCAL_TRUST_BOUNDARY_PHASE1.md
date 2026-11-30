@@ -1,7 +1,7 @@
 # 后端一期：本地信任库与 HumanTool 隔离
 
 ## 不变量
-- `API_URL`、`API_Key`、`Key`、`AdminUsername`、`AdminPassword`、`VCP_Key` 逐消费方迁移。`AdminPassword` 只保留加盐验证值；秘密不重新导入 `process.env`，不进入管理 API、日志、工具结果。
+- `API_URL`、`API_Key`、`Key`、`AdminUsername`、`AdminPassword`、`VCP_Key` 逐消费方迁移。新库在宿主私有 JSON 内以同名字段保存 `AdminPassword` 明文；旧库仍可使用加盐校验值。秘密不重新导入 `process.env`，不应进入管理 API、日志或工具结果。库文件及其备份都应按明文凭据保护。
 - 固定名 `vcp-local-trust-vault--7f3c9a2e61d84b0f.json` 存放于独立宿主私有目录。先安全持久化、回读验证，再原子清理 `config.env`；已存在即唯一权威，损坏或清理失败不得启用受影响接口。两个进程同时首次启动也必须安全。目录、挂载和运行身份是权限边界，名称过滤只是补充。
 - HumanTool 保留路径与请求协议，不再挂到主 HTTP 应用。默认 `local` 回环独立监听，`off` 不创建；独立凭据和宿主侧精确允许的工具/子命令。显式非回环模式不得把凭据发在未保护的连接上。
 - 普通 API 密钥与其派生的模型调用没有通用执行权限。需覆盖直调、模糊/别名解析、原生/文本模型执行、异步计划及分布式转发；缺失身份或未知分类时拒绝危险执行。授权须基于实际解析目标，不从请求 JSON 自报身份。
@@ -27,7 +27,12 @@
 | `Key` | 普通 VCP API 密钥；不能用作 HumanTool 凭据 |
 | `AdminUsername` | 管理登录名 |
 | `VCP_Key` | WebSocket 鉴权密钥，与受信客户端保持一致 |
-| `adminVerifier` | 由脚本生成的 `salt`（32 位小写十六进制）及 `hash`（64 位小写十六进制）；禁止填写 `AdminPassword` 字段 |
+| `AdminPassword` | 新库的管理员登录密码，JSON 字符串 |
+| `adminVerifier` | 仅兼容旧库：原有的 `salt` 和 `hash`；与 `AdminPassword` 二选一 |
+
+**修改密码**：停止主服务及独立管理服务，在私有位置备份保险库。新库直接编辑 `AdminPassword`；旧库如果需要改用明文格式，将整个 `adminVerifier` 属性替换为 `AdminPassword`，填入新密码，保留其他字段。保存后重启服务，并用原用户名和新密码登录验证。旧哈希不能自动恢复成明文。
+
+**验证首次迁移**：运行 `node --test tests/localTrustVault.test.js`，测试使用临时目录和假凭据。不要把真实密码写回正式 `config.env`；已有库时，配置文件中的同名字段不会覆盖保险库。
 
 主服务和独立管理服务已接线；尚未完成宿主权限、安装器、子进程兼容与端到端验证。不要部署此中间态。
 
