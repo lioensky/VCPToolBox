@@ -6,6 +6,7 @@ const finalContextStore = require('../finalContextStore.js');
 const roleDivider = require('../roleDivider.js');
 const { formatToolResultBatch, projectToolBatchForUpstream, buildToolPayloadMessage } = require('../toolResultBatch.js');
 const { NATIVE_CALL_ID, collectStreamToolCalls, admitNativeCalls, rejectionNotice, buildNativeToolMessages } = require('../nativeToolLoop');
+const { recordObservedTool, applyTavernToolLoop } = require('./tavernLoopHook.js');
 
 const {
   extractReasoningText,
@@ -936,10 +937,21 @@ class StreamHandler {
       };
 
       // 执行 Archery 调用
+      const stepToolEvents = [];
       const archeryLogs = await Promise.all(archeryCalls.map(async (toolCall, index) => {
         try {
           const result = await toolExecutor.execute(toolCall, clientIp, currentMessagesForLoop);
           const isError = !result.success || (result.raw && this.context.isToolResultError(result.raw));
+          const event = {
+            name: toolCall.name,
+            args: toolCall.args || {},
+            success: !isError,
+            error: isError ? (result.error || result.content?.[0]?.text || null) : null,
+            raw: result.raw,
+            archery: true,
+          };
+          stepToolEvents.push(event);
+          recordObservedTool(requestPreprocessorConfig, event);
 
           if (isError) {
             archeryStatusSummaryItems.push(`${toolCall.name} 调用失败${result.recordId ? ` (记录ID: ${result.recordId})` : ''}`);
@@ -960,6 +972,16 @@ class StreamHandler {
           return { tool: toolCall, result: result.content };
         } catch (e) {
           console.error(`[VCP Stream Loop Archery Error] ${toolCall.name}:`, e);
+          const event = {
+            name: toolCall.name,
+            args: toolCall.args || {},
+            success: false,
+            error: String(e.message),
+            raw: null,
+            archery: true,
+          };
+          stepToolEvents.push(event);
+          recordObservedTool(requestPreprocessorConfig, event);
           return { tool: toolCall, result: [{ type: 'text', text: String(e.message) }] };
         }
       }));
@@ -970,6 +992,24 @@ class StreamHandler {
       if (normalCalls.length === 0 && archeryErrorContents.length > 0) {
         if (nativeTurn) currentMessagesForLoop.push(...buildNativeToolMessages(nativeTurn.calls, archeryGroups));
         else currentMessagesForLoop.push(await buildToolPayloadMessage(archeryGroups));
+
+        currentMessagesForLoop = await applyTavernToolLoop({
+          pluginManager,
+          messages: currentMessagesForLoop,
+          requestPreprocessorConfig,
+          requestId: id,
+          model: originalBody?.model,
+          recursionDepth,
+          maxRecursion,
+          budget: budgetGuard
+            ? {
+                estimated: budgetGuard.estimate({ ...originalBody, messages: currentMessagesForLoop }),
+                limit: budgetGuard.limit || 0,
+              }
+            : null,
+          toolEvents: stepToolEvents,
+          loggerPrefix: '[VCP Stream Loop Archery]',
+        });
 
         if (!res.writableEnded && !res.destroyed) {
           try {
@@ -1104,6 +1144,17 @@ class StreamHandler {
         const statusText = isRejected ? '调用拒绝' : (isTimeout ? '调用超时' : (isError ? '调用失败' : '调用成功'));
         toolStatusSummaryItems.push(`${toolCall.name} ${statusText}${result?.recordId ? ` (记录ID: ${result.recordId})` : ''}`);
 
+        const normalEvent = {
+          name: toolCall.name,
+          args: toolCall.args || {},
+          success: !isError,
+          error: isError ? errorText : null,
+          raw: result?.raw,
+          archery: false,
+        };
+        stepToolEvents.push(normalEvent);
+        recordObservedTool(requestPreprocessorConfig, normalEvent);
+
         if ((shouldShowVCP || forceThisOne) && !res.writableEnded && !res.destroyed) {
           const text = vcpInfoHandler.streamVcpInfo(null, originalBody.model, toolCall.name, result.success ? 'success' : 'error', result.raw || result.error, abortController);
           if (text) visibleToolResults.push(text);
@@ -1140,6 +1191,24 @@ class StreamHandler {
       ];
       if (nativeTurn) currentMessagesForLoop.push(...buildNativeToolMessages(nativeTurn.calls, modelResultGroups));
       else currentMessagesForLoop.push(await buildToolPayloadMessage(modelResultGroups, maybeTranslateToolPayloadMedia));
+
+      currentMessagesForLoop = await applyTavernToolLoop({
+        pluginManager,
+        messages: currentMessagesForLoop,
+        requestPreprocessorConfig,
+        requestId: id,
+        model: originalBody?.model,
+        recursionDepth,
+        maxRecursion,
+        budget: budgetGuard
+          ? {
+              estimated: budgetGuard.estimate({ ...originalBody, messages: currentMessagesForLoop }),
+              limit: budgetGuard.limit || 0,
+            }
+          : null,
+        toolEvents: stepToolEvents,
+        loggerPrefix: '[VCP Stream Loop]',
+      });
 
       if (!res.writableEnded && !res.destroyed) {
         try {
