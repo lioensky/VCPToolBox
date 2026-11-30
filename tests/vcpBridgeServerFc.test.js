@@ -14,7 +14,8 @@ const {
     toEnvCompatConfig,
     resolveTriState
 } = require('../Plugin/VCPBridgeServer/bridgeConfig');
-const { withNativeToolDebug } = require('../modules/nativeToolDebug');
+const { withNativeToolDebug, resolveNativeVcpTools } = require('../modules/nativeToolDebug');
+const StreamHandler = require('../modules/handlers/streamHandler');
 
 function listen(target) {
     return new Promise((resolve, reject) => {
@@ -69,15 +70,31 @@ test('attachProtectedChatToolFields drops orphan tool_choice/parallel_tool_calls
     assert.equal(Object.hasOwn(explicitNone, 'parallel_tool_calls'), false);
     assert.equal(withNativeToolDebug(explicitNone, 'true'), explicitNone);
 
-    // Strip client tools option removes non-empty client tools too
+    // Strip client tools option replaces non-empty client tools with explicit hostedNativeFc=vcptools-v1 contract
     const stripped = bridgeTest.attachProtectedChatToolFields(
         { model: 'test', messages: [] },
         { tools: [{ type: 'function', function: { name: 'ide_edit', parameters: {} } }], tool_choice: 'auto', parallel_tool_calls: true },
         { stripClientTools: true }
     );
-    assert.equal(Object.hasOwn(stripped, 'tools'), false);
-    assert.equal(Object.hasOwn(stripped, 'tool_choice'), false);
-    assert.equal(withNativeToolDebug(stripped, 'true').tools[0].function.name, 'vcptools');
+    assert.equal(stripped.tools.length, 1);
+    assert.equal(stripped.tools[0].function.name, 'vcptools');
+    assert.equal(stripped.tool_choice, 'auto');
+    assert.equal(Object.hasOwn(stripped, 'parallel_tool_calls'), false);
+    assert.equal(stripped.vcpchatExtensions.hostedNativeFc, 'vcptools-v1');
+    // Even with VCP_FC_DEBUG='false', 6005 resolveNativeVcpTools recognizes and claims ownership!
+    const resolvedAt6005 = resolveNativeVcpTools(stripped, stripped.vcpchatExtensions, false, 'false');
+    assert.equal(resolvedAt6005.owned, true);
+    assert.equal(resolvedAt6005.explicitlyHosted, true);
+
+    // If client explicitly specifies tool_choice: 'none', stripClientTools respects opt-out and does not force vcptools
+    const strippedNone = bridgeTest.attachProtectedChatToolFields(
+        { model: 'test', messages: [] },
+        { tools: [{ type: 'function', function: { name: 'ide_edit', parameters: {} } }], tool_choice: 'none' },
+        { stripClientTools: true }
+    );
+    assert.equal(Object.hasOwn(strippedNone, 'tools'), false);
+    assert.equal(strippedNone.tool_choice, 'none');
+    assert.equal(Object.hasOwn(strippedNone, 'vcpchatExtensions'), false);
 });
 
 test('protocolBridge /v1/responses does not leak orphan tool_choice on empty tools', async t => {
@@ -599,7 +616,9 @@ test('Pass-3 chaos: live /v1/responses input_image, max_output_tokens, tool.stri
         })
     });
     assert.equal(capturedBody.max_tokens, 4321);
-    assert.equal(Object.hasOwn(capturedBody, 'tools'), false); // inherited stripClientTools=true!
+    assert.equal(capturedBody.tools.length, 1); // inherited stripClientTools=true -> explicit vcptools!
+    assert.equal(capturedBody.tools[0].function.name, 'vcptools');
+    assert.equal(capturedBody.vcpchatExtensions.hostedNativeFc, 'vcptools-v1');
     assert.equal(Array.isArray(capturedBody.messages[0].content), true);
     assert.equal(capturedBody.messages[0].content[1].image_url.url, 'https://example.com/ui.png');
     assert.equal(capturedBody.messages[0].content[1].image_url.detail, 'high');
@@ -652,4 +671,152 @@ test('Pass-3 chaos: live /v1/responses input_image, max_output_tokens, tool.stri
         ['fn_one', '{"a":1}'],
         ['fn_two', '{"b":2}']
     ]);
+});
+
+test('end-to-end 6003 stripClientTools=true -> 6005 resolveNativeVcpTools + StreamHandler works when VCP_FC_DEBUG=false and VCP_FC_FORWARD_TO_CLIENT=false', async t => {
+    const prevDebug = process.env.VCP_FC_DEBUG;
+    const prevForward = process.env.VCP_FC_FORWARD_TO_CLIENT;
+    process.env.VCP_FC_DEBUG = 'false';
+    process.env.VCP_FC_FORWARD_TO_CLIENT = 'false';
+
+    const executedTools = [];
+    const receivedAt6005 = [];
+
+    // Mock 6005 main server using real resolveNativeVcpTools + real StreamHandler
+    const main6005 = express();
+    main6005.use(express.json());
+    main6005.post('/v1/chat/completions', async (req, res) => {
+        const body = req.body;
+        const ext = body.vcpchatExtensions;
+        delete body.vcpchatExtensions;
+        const forbidden = JSON.stringify(body.messages || []).includes('[[VCPToolUse=Forbidden]]');
+        const resolved = resolveNativeVcpTools(body, ext, forbidden, process.env.VCP_FC_DEBUG);
+        receivedAt6005.push({ body: resolved.body, owned: resolved.owned, explicitlyHosted: resolved.explicitlyHosted });
+
+        if (!resolved.owned) {
+            res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+            res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: 'unowned-passthrough' }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`);
+            res.end();
+            return;
+        }
+
+        const firstUpstream = {
+            ok: true,
+            status: 200,
+            body: Readable.from([
+                `data: ${JSON.stringify({
+                    choices: [{
+                        index: 0,
+                        delta: {
+                            tool_calls: [{
+                                index: 0,
+                                id: 'call_hosted_1',
+                                type: 'function',
+                                function: { name: 'vcptools', arguments: '{"tool_name":"DemoPlugin","query":"ping"}' }
+                            }]
+                        },
+                        finish_reason: 'tool_calls'
+                    }]
+                })}\n\ndata: [DONE]\n\n`
+            ])
+        };
+        const secondUpstream = {
+            ok: true,
+            status: 200,
+            body: Readable.from([
+                `data: ${JSON.stringify({
+                    choices: [{ index: 0, delta: { content: 'Final answer after hosted tool.' }, finish_reason: 'stop' }]
+                })}\n\ndata: [DONE]\n\n`
+            ])
+        };
+
+        res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+        const handler = new StreamHandler({
+            originalBody: resolved.body,
+            pluginManager: { messagePreprocessors: new Map() },
+            abortController: new AbortController(),
+            ownsNativeVcpTools: resolved.owned,
+            explicitlyHostedNativeFc: resolved.explicitlyHosted,
+            ToolCallParser: { parse: () => [], separate: calls => ({ normal: calls, archery: [] }) },
+            toolExecutor: {
+                executeAll: async calls => calls.map(c => {
+                    executedTools.push({ name: c.name, args: c.args });
+                    return { success: true, recordId: 'tcr-e2e', content: [{ type: 'text', text: 'pong' }] };
+                })
+            },
+            isToolResultError: () => false,
+            fetchWithRetry: async () => secondUpstream
+        });
+        await handler.handle({}, res, firstUpstream);
+    });
+
+    const info6005 = await listen(main6005);
+    bridgeTest.applyBridgeRuntimeConfig({
+        port: 0,
+        upstreamUrl: `http://127.0.0.1:${info6005.port}`,
+        upstreamType: 'chat',
+        hijackMode: 'off',
+        stripClientTools: true,
+        filterHostedVcptools: true
+    }, {}, true);
+    const info6003 = await listen(http.createServer(createBridgeApp()));
+
+    t.after(async () => {
+        if (prevDebug === undefined) delete process.env.VCP_FC_DEBUG;
+        else process.env.VCP_FC_DEBUG = prevDebug;
+        if (prevForward === undefined) delete process.env.VCP_FC_FORWARD_TO_CLIENT;
+        else process.env.VCP_FC_FORWARD_TO_CLIENT = prevForward;
+        await close(info6003.server);
+        await close(info6005.server);
+    });
+
+    // 1. External IDE sends its own client tools to 6003 /v1/chat/completions; 6003 strips them & triggers 6005 hosted vcptools
+    const chatSse = await (await fetch(`http://127.0.0.1:${info6003.port}/v1/chat/completions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            model: 'test-model',
+            stream: true,
+            tools: [{ type: 'function', function: { name: 'ide_local_tool', parameters: {} } }],
+            tool_choice: 'auto',
+            messages: [{ role: 'user', content: 'run hosted tool' }]
+        })
+    })).text();
+
+    assert.equal(receivedAt6005[0].owned, true);
+    assert.equal(receivedAt6005[0].explicitlyHosted, true);
+    assert.deepEqual(executedTools, [{ name: 'DemoPlugin', args: { query: 'ping' } }]);
+    // 6003 must filter out the explicitlyHosted vcptools display frame so the external IDE never sees unknown tool_calls
+    assert.doesNotMatch(chatSse, /"name":"vcptools"/);
+    assert.match(chatSse, /Final answer after hosted tool\./);
+
+    // 2. External Responses client (e.g. Codex) with stripClientTools=true also triggers hosted vcptools and filters display frame
+    const respSse = await (await fetch(`http://127.0.0.1:${info6003.port}/v1/responses`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            model: 'test-model',
+            stream: true,
+            tools: [{ type: 'function', name: 'codex_bash', parameters: {} }],
+            input: 'run hosted via responses'
+        })
+    })).text();
+    assert.equal(receivedAt6005[1].owned, true);
+    assert.equal(executedTools.length, 2);
+    assert.doesNotMatch(respSse, /vcptools/);
+    assert.match(respSse, /Final answer after hosted tool\./);
+
+    // 3. Request with [[VCPToolUse=Forbidden]] is cleanly disarmed by 6005 resolveNativeVcpTools
+    const forbiddenSse = await (await fetch(`http://127.0.0.1:${info6003.port}/v1/chat/completions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            model: 'test-model',
+            stream: true,
+            messages: [{ role: 'system', content: '[[VCPToolUse=Forbidden]]' }, { role: 'user', content: 'summarize' }]
+        })
+    })).text();
+    assert.equal(receivedAt6005[2].owned, false);
+    assert.equal(Object.hasOwn(receivedAt6005[2].body, 'tools'), false);
+    assert.match(forbiddenSse, /unowned-passthrough/);
 });
