@@ -24,14 +24,50 @@ class VCPTavern {
         this.pluginManager = null;
         this.accessLogSaveQueue = Promise.resolve();
         this.sessionStateSaveQueue = Promise.resolve();
+        this._presetLoadQueue = Promise.resolve();
+        this._lastSelfWriteAt = 0;
         this.presetsWatcher = null;
         this._reloadPresetsTimer = null;
+    }
+
+    async _writeFileAtomic(filePath, content) {
+        if (typeof fs.rename !== 'function') {
+            await fs.writeFile(filePath, content, 'utf-8');
+            return;
+        }
+        const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2, 8)}`;
+        try {
+            await fs.writeFile(tmpPath, content, 'utf-8');
+            let lastErr = null;
+            for (let attempt = 0; attempt < 3; attempt++) {
+                try {
+                    await fs.rename(tmpPath, filePath);
+                    return;
+                } catch (err) {
+                    lastErr = err;
+                    if (err && (err.code === 'EPERM' || err.code === 'EACCES' || err.code === 'EBUSY') && attempt < 2) {
+                        await new Promise(resolve => setTimeout(resolve, 25 * (attempt + 1)));
+                        continue;
+                    }
+                    throw err;
+                }
+            }
+            if (lastErr) throw lastErr;
+        } catch (err) {
+            if (typeof fs.unlink === 'function') {
+                try { await fs.unlink(tmpPath); } catch { /* ignore cleanup error */ }
+            }
+            throw err;
+        }
     }
 
     _rebuildActivePhases() {
         const phases = new Set(['turn_start']);
         for (const preset of this.presets.values()) {
             if (!preset || !Array.isArray(preset.rules)) continue;
+            // 未开启 autoTrigger 的预设不会被动激活 tool_loop / post_preprocess / before_upstream，
+            // 仅显式 {{VCPTavern::PresetName}} 或开启 autoTrigger 时才会按规则相位生效。
+            if (preset.autoTrigger !== true) continue;
             for (const rule of preset.rules) {
                 if (!rule?.enabled) continue;
                 const rulePhases = ruleEngine.getRulePhases(rule);
@@ -41,10 +77,15 @@ class VCPTavern {
         this.activePhases = phases;
     }
 
-    shouldRunPhase(phase) {
+    shouldRunPhase(phase, requestPreprocessorConfig = null) {
         const normalized = String(phase || 'turn_start').trim().toLowerCase();
         if (normalized === 'turn_start') return true;
-        return this.activePhases.has(normalized);
+        if (this.activePhases.has(normalized)) return true;
+        const explicitPhases = requestPreprocessorConfig?.tavernInteraction?._tavernMeta?.explicitPhases;
+        if (explicitPhases instanceof Set && explicitPhases.has(normalized)) {
+            return true;
+        }
+        return false;
     }
 
     _startPresetsWatcher() {
@@ -52,6 +93,7 @@ class VCPTavern {
         try {
             this.presetsWatcher = fsSync.watch(PRESETS_DIR, (eventType, filename) => {
                 if (filename && !String(filename).endsWith('.json')) return;
+                if (Date.now() - this._lastSelfWriteAt < 400) return;
                 if (this._reloadPresetsTimer) clearTimeout(this._reloadPresetsTimer);
                 this._reloadPresetsTimer = setTimeout(() => {
                     this._reloadPresetsTimer = null;
@@ -96,7 +138,7 @@ class VCPTavern {
     _saveAccessLogs() {
         this.accessLogSaveQueue = this.accessLogSaveQueue.then(async () => {
             const logs = Object.fromEntries(this.accessLogs);
-            await fs.writeFile(ACCESS_LOG_FILE, JSON.stringify(logs, null, 2));
+            await this._writeFileAtomic(ACCESS_LOG_FILE, JSON.stringify(logs, null, 2));
         }).catch(error => {
             console.error('[VCPTavern] 保存访问日志失败:', error);
         });
@@ -131,7 +173,7 @@ class VCPTavern {
                 }
             }
             const serialized = Object.fromEntries(this.sessionStates);
-            await fs.writeFile(SESSION_STATE_FILE, JSON.stringify(serialized, null, 2));
+            await this._writeFileAtomic(SESSION_STATE_FILE, JSON.stringify(serialized, null, 2));
         }).catch(error => {
             console.error('[VCPTavern] 保存会话注入状态失败:', error);
         });
@@ -196,7 +238,8 @@ class VCPTavern {
         const prev = this.sessionStates.get(sessionKey) || {};
         const nextTurnCount = (Number(prev.turnCount) || 0) + 1;
         const nextFlowlockRounds = isFlowlock ? ((Number(prev.flowlockRounds) || 0) + 1) : 0;
-        const toolStats = { ...(prev.toolStats || {}) };
+        const prevToolStats = prev.toolStats || {};
+        const toolStats = {};
         const ruleStats = { ...(prev.ruleStats || {}) };
 
         const succeededTools = new Set();
@@ -205,14 +248,17 @@ class VCPTavern {
             succeededTools.add(String(event.name).trim().toLowerCase());
         }
 
-        const allKnownTools = new Set([
-            ...Object.keys(toolStats),
-            ...trackedTools,
-            ...succeededTools,
-        ]);
+        // 仅持久化规则实际追踪的工具集合，避免任意一次性工具永久粘在 session_state.json 里无限膨胀
+        const trackedSet = new Set(
+            (Array.isArray(trackedTools) ? trackedTools : Array.from(trackedTools || []))
+                .map(t => String(t || '').trim().toLowerCase())
+                .filter(Boolean)
+        );
+        for (const fallbackTool of ruleEngine.DEFAULT_DIARY_TOOLS) {
+            trackedSet.add(fallbackTool);
+        }
 
-        for (const toolKey of allKnownTools) {
-            if (!toolKey) continue;
+        for (const toolKey of trackedSet) {
             if (succeededTools.has(toolKey)) {
                 toolStats[toolKey] = {
                     turnsSince: 0,
@@ -220,7 +266,7 @@ class VCPTavern {
                     lastUsedTurn: nextTurnCount,
                 };
             } else {
-                const existing = toolStats[toolKey];
+                const existing = prevToolStats[toolKey];
                 toolStats[toolKey] = {
                     turnsSince: existing && typeof existing.turnsSince === 'number'
                         ? existing.turnsSince + 1
@@ -363,6 +409,31 @@ class VCPTavern {
                 return part;
             });
             if (!updated) {
+                nextParts.push({ type: 'text', text: updateFn('') });
+            }
+            return nextParts;
+        }
+        return content;
+    }
+
+    // 辅助方法：更新消息内容中最后一个文本块（专为 tail 尾部内联追加设计，避免插到多模态图片前面）
+    _updateLastTextInContent(content, updateFn) {
+        if (typeof content === 'string') {
+            return updateFn(content);
+        }
+        if (Array.isArray(content)) {
+            let lastTextIdx = -1;
+            for (let i = content.length - 1; i >= 0; i--) {
+                const part = content[i];
+                if (part && part.type === 'text' && typeof part.text === 'string') {
+                    lastTextIdx = i;
+                    break;
+                }
+            }
+            const nextParts = content.slice();
+            if (lastTextIdx !== -1) {
+                nextParts[lastTextIdx] = { ...nextParts[lastTextIdx], text: updateFn(nextParts[lastTextIdx].text) };
+            } else {
                 nextParts.push({ type: 'text', text: updateFn('') });
             }
             return nextParts;
@@ -595,27 +666,37 @@ class VCPTavern {
     }
 
     async _loadPresets() {
-        try {
-            await fs.mkdir(PRESETS_DIR, { recursive: true });
-            const presetFiles = await fs.readdir(PRESETS_DIR);
-            const nextPresets = new Map();
-            for (const file of presetFiles) {
-                if (file.endsWith('.json')) {
-                    const presetName = path.basename(file, '.json');
-                    try {
-                        const content = await fs.readFile(path.join(PRESETS_DIR, file), 'utf-8');
-                        nextPresets.set(presetName, JSON.parse(content));
-                        if (this.debugMode) console.log(`[VCPTavern] 已加载预设: ${presetName}`);
-                    } catch (e) {
-                        console.error(`[VCPTavern] 加载预设文件失败 ${file}:`, e);
+        const runLoad = async () => {
+            try {
+                await fs.mkdir(PRESETS_DIR, { recursive: true });
+                const presetFiles = await fs.readdir(PRESETS_DIR);
+                const nextPresets = new Map();
+                for (const file of presetFiles) {
+                    if (file.endsWith('.json')) {
+                        const presetName = path.basename(file, '.json');
+                        try {
+                            const content = await fs.readFile(path.join(PRESETS_DIR, file), 'utf-8');
+                            nextPresets.set(presetName, JSON.parse(content));
+                            if (this.debugMode) console.log(`[VCPTavern] 已加载预设: ${presetName}`);
+                        } catch (e) {
+                            const previous = this.presets.get(presetName);
+                            if (previous) {
+                                nextPresets.set(presetName, previous);
+                                console.warn(`[VCPTavern] 预设文件 ${file} 解析失败，已保留旧快照避免失效:`, e.message);
+                            } else {
+                                console.error(`[VCPTavern] 加载预设文件失败 ${file}:`, e);
+                            }
+                        }
                     }
                 }
+                this.presets = nextPresets;
+                this._rebuildActivePhases();
+            } catch (error) {
+                console.error('[VCPTavern] 加载预设目录失败:', error);
             }
-            this.presets = nextPresets;
-            this._rebuildActivePhases();
-        } catch (error) {
-            console.error('[VCPTavern] 加载预设目录失败:', error);
-        }
+        };
+        this._presetLoadQueue = this._presetLoadQueue.then(runLoad, runLoad);
+        return this._presetLoadQueue;
     }
 
     _parseTriggerSpec(triggerContent) {
@@ -1068,7 +1149,7 @@ class VCPTavern {
                 && lastMsg.content !== null;
 
             if (canAppendInline) {
-                const updatedContent = this._updateTextInContent(lastMsg.content, (originalText) => {
+                const updatedContent = this._updateLastTextInContent(lastMsg.content, (originalText) => {
                     const base = String(originalText || '').trimEnd();
                     return base ? `${base}\n\n${textToAppend.trim()}` : textToAppend.trim();
                 });
@@ -1110,7 +1191,7 @@ class VCPTavern {
             autoBlacklist = interaction._tavernMeta.autoBlacklist || [];
         }
 
-        const detectedNow = ruleEngine.detectAgentName(workingMessages);
+        const detectedNow = ruleEngine.detectAgentName(workingMessages, tavernContext);
         const agentName = detectedNow || interaction?._tavernMeta?.agentName || '';
         const model = String(tavernContext.model || interaction?._tavernMeta?.model || '').trim();
         const source = String(tavernContext.source || interaction?._tavernMeta?.source || 'chat').trim().toLowerCase() || 'chat';
@@ -1122,8 +1203,19 @@ class VCPTavern {
 
         if (interaction) {
             if (phase === 'turn_start' || !interaction._tavernMeta) {
+                const explicitPhases = new Set();
+                if (explicit?.presetName) {
+                    const explicitPresetObj = this.presets.get(explicit.presetName);
+                    if (explicitPresetObj && Array.isArray(explicitPresetObj.rules)) {
+                        for (const r of explicitPresetObj.rules) {
+                            if (!r?.enabled) continue;
+                            for (const p of ruleEngine.getRulePhases(r)) explicitPhases.add(p);
+                        }
+                    }
+                }
                 interaction._tavernMeta = {
                     activeExplicit: explicit,
+                    explicitPhases,
                     autoBlacklist,
                     sessionKey,
                     isFlowlock,
@@ -1270,7 +1362,8 @@ class VCPTavern {
             const presetData = this._mergePreservedPresetExtensions(req.body, existingPreset);
             try {
                 const filePath = await safeFilePath(PRESETS_DIR, `${presetName}.json`, { singleSegment: true });
-                await fs.writeFile(filePath, JSON.stringify(presetData, null, 2));
+                this._lastSelfWriteAt = Date.now();
+                await this._writeFileAtomic(filePath, JSON.stringify(presetData, null, 2));
                 this.presets.set(presetName, presetData);
                 this._rebuildActivePhases();
                 if (this.debugMode) console.log(`[VCPTavern] 预设已保存: ${presetName}`);
@@ -1307,6 +1400,7 @@ class VCPTavern {
             const presetName = req.params.name;
             try {
                 const filePath = await safeFilePath(PRESETS_DIR, `${presetName}.json`, { singleSegment: true });
+                this._lastSelfWriteAt = Date.now();
                 await fs.unlink(filePath);
                 this.presets.delete(presetName);
                 this._rebuildActivePhases();
@@ -1340,7 +1434,7 @@ const vcPTavernInstance = new VCPTavern();
 // 使得插件能被 Plugin.js 正确加载和初始化
 module.exports = {
     VCPTavern,
-    shouldRunPhase: (phase) => vcPTavernInstance.shouldRunPhase(phase),
+    shouldRunPhase: (phase, requestPreprocessorConfig) => vcPTavernInstance.shouldRunPhase(phase, requestPreprocessorConfig),
     initialize: (config, dependencies) => vcPTavernInstance.initialize(config, dependencies),
     processMessages: (messages, config) => vcPTavernInstance.processMessages(messages, config),
     registerRoutes: (app, adminApiRouter, config, projectBasePath) => vcPTavernInstance.registerRoutes(app, adminApiRouter, config, projectBasePath),

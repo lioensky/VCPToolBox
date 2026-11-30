@@ -308,7 +308,8 @@ async function callSummaryModel(model, systemPrompt, input, memoConfig) {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json',
-            Authorization: `Bearer ${key}`
+            Authorization: `Bearer ${key}`,
+            'X-VCP-Source': 'onering_memo'
         },
         body: JSON.stringify({
             model,

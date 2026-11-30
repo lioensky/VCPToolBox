@@ -829,6 +829,10 @@ class ChatCompletionHandler {
     const requestedModelName = originalBody.model || null;
     const explicitSourceHeader = typeof req.headers?.['x-vcp-source'] === 'string' ? req.headers['x-vcp-source'].trim().toLowerCase() : '';
     const initialRequestSource = explicitSourceHeader || (isAgentDelegation(req) ? 'delegation' : 'chat');
+    const explicitFlowlockSignal = Boolean(
+      vcpchatExtensions?.requestContext?.flowlock === true ||
+      req.headers?.['x-vcp-flowlock'] === '1'
+    );
     requestPreprocessorConfig.tavernInteraction = { observedTools: [] };
     requestPreprocessorConfig.tavernContext = {
       phase: 'turn_start',
@@ -836,7 +840,7 @@ class ChatCompletionHandler {
       model: requestedModelName,
       requestedModel: requestedModelName,
       source: initialRequestSource,
-      isFlowlock: Boolean(vcpchatExtensions?.requestContext?.flowlock === true || isAgentDelegation(req)),
+      isFlowlock: explicitFlowlockSignal,
     };
     const isOriginalRequestStreaming = originalBody.stream === true;
     const responseCacheKey = this.responseReplayCache.buildKey(clientIp, id);
@@ -1032,9 +1036,9 @@ class ChatCompletionHandler {
           ...requestPreprocessorConfig.tavernContext,
           phase: 'turn_start',
           model: originalBody.model || requestPreprocessorConfig.tavernContext?.model || null,
-          budget: effectiveTurnLimit > 0
+          budget: effectiveTurnLimit > 0 && typeof inboundBudgetEstimate === 'number'
             ? {
-                estimated: inboundBudgetEstimate || contextBudget.estimateBodyTokens(originalBody),
+                estimated: inboundBudgetEstimate,
                 limit: effectiveTurnLimit,
                 slimmedCount: 0,
                 pruned: false,
@@ -1362,9 +1366,6 @@ class ChatCompletionHandler {
 
       if (pluginManager.messagePreprocessors.has('VCPTavern')) {
         const beforeUpstreamMessages = processedMessages;
-        const estimatedTokens = Array.isArray(processedMessages)
-          ? budgetGuard.estimate({ ...originalBody, messages: processedMessages })
-          : 0;
         const upstreamTavernMessages = await applyTavernPhase({
           pluginManager,
           phase: 'before_upstream',
@@ -1374,13 +1375,15 @@ class ChatCompletionHandler {
           model: originalBody.model,
           requestedModel: requestedModelName,
           source: initialRequestSource,
-          isFlowlock: Boolean(vcpchatExtensions?.requestContext?.flowlock === true || agentDelegation),
-          budget: {
-            estimated: estimatedTokens,
+          isFlowlock: explicitFlowlockSignal,
+          getBudget: () => ({
+            estimated: Array.isArray(processedMessages)
+              ? budgetGuard.estimate({ ...originalBody, messages: processedMessages })
+              : 0,
             limit: budgetGuard.limit || 0,
             slimmedCount: tavernSlimmedCount,
             pruned: tavernPruned,
-          },
+          }),
           loggerPrefix: '[Server BeforeUpstream]',
         });
         if (upstreamTavernMessages !== beforeUpstreamMessages) {

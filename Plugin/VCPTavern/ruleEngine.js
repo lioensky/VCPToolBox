@@ -5,7 +5,9 @@ const DEFAULT_TODO_COMMANDS = ['updatetodos', 'submitreport', 'taskaction'];
 const DEFAULT_TODO_TASK_ACTIONS = ['complete', 'advance', 'start', 'handoff'];
 const DEFAULT_DIARY_TOOLS = ['dailynote'];
 const FLOWLOCK_REQUEST_ID_RE = /^flowlock_/i;
-const DEFAULT_FLOWLOCK_PROMPT_RE = /\[\[Flowlock::Stop\]\]|心流锁|心流心跳/i;
+const DEFAULT_FLOWLOCK_PROMPT_RE = /\[\[Flowlock::Stop\]\]|^\s*\[系统提示[:：]\][^\n]*(?:心流锁|心流心跳)/i;
+const ONERING_AGENT_MARKER_RE = /\[OneRing系统已启动[，,]?\s*当前Agent([^\]]+)\]/i;
+const MAX_TOOL_OUTPUT_INSPECT_LEN = 8000;
 
 function extractTextFromContent(content) {
     if (typeof content === 'string') return content;
@@ -34,8 +36,14 @@ function getLastMessageByRole(messages, role) {
     return null;
 }
 
-function detectAgentName(messages) {
+function detectAgentName(messages, tavernContext = null) {
+    if (tavernContext && typeof tavernContext.agentName === 'string' && tavernContext.agentName.trim()) {
+        return tavernContext.agentName.trim();
+    }
     if (!Array.isArray(messages)) return '';
+    if (messages.__oneRingMeta && typeof messages.__oneRingMeta.agentName === 'string' && messages.__oneRingMeta.agentName.trim()) {
+        return messages.__oneRingMeta.agentName.trim();
+    }
     const assistantMsg = messages.find(m => m && m.role === 'assistant' && m.name);
     if (assistantMsg && assistantMsg.name) {
         return String(assistantMsg.name).trim();
@@ -43,6 +51,10 @@ function detectAgentName(messages) {
     const systemMsg = messages.find(m => m && m.role === 'system');
     if (systemMsg && systemMsg.content) {
         const text = extractTextFromContent(systemMsg.content);
+        const oneRingMatch = text.match(ONERING_AGENT_MARKER_RE);
+        if (oneRingMatch && oneRingMatch[1]) {
+            return oneRingMatch[1].trim();
+        }
         const match = text.match(/(?:Name|Char|Character|姓名|角色)\s*[:：]\s*([^\n\r]+)/i)
             || text.match(/\{\{agent:([^}]+)\}\}/i);
         if (match && match[1]) {
@@ -315,13 +327,24 @@ function hasToolUsage(events, tools, { commands = null, onlySuccess = true } = {
     });
 }
 
-function getToolEventOutputText(event) {
+function getToolEventOutputText(event, maxLen = MAX_TOOL_OUTPUT_INSPECT_LEN) {
     if (!event) return '';
-    return [
-        event.error,
-        event.resultText,
-        typeof event.raw === 'string' ? event.raw : (event.raw !== undefined ? JSON.stringify(event.raw) : ''),
-    ].filter(Boolean).join('\n');
+    const parts = [];
+    if (event.error) parts.push(String(event.error));
+    if (typeof event.resultText === 'string' && event.resultText) parts.push(event.resultText);
+    if (!event.resultText && event.raw !== undefined && event.raw !== null) {
+        if (typeof event.raw === 'string') {
+            parts.push(event.raw.slice(0, maxLen));
+        } else {
+            try {
+                parts.push(JSON.stringify(event.raw).slice(0, maxLen));
+            } catch {
+                parts.push(String(event.raw).slice(0, maxLen));
+            }
+        }
+    }
+    const joined = parts.filter(Boolean).join('\n');
+    return joined.length > maxLen ? joined.slice(0, maxLen) : joined;
 }
 
 function matchesDeclarativeToolEvent(event, cond = {}) {
@@ -407,16 +430,14 @@ function collectDefaultPhasesFromWhen(when, targetSet) {
     } else if (type === 'regex' && String(when.target || '').trim().toLowerCase() === 'tool_result') {
         targetSet.add('tool_loop');
     } else if (type === 'context_pressure') {
-        if (when.onSlimmed === true || when.onPruned === true) {
-            targetSet.add('before_upstream');
-            targetSet.add('tool_loop');
-        } else {
-            targetSet.add('turn_start');
-            targetSet.add('tool_loop');
-        }
+        targetSet.add('before_upstream');
+        targetSet.add('tool_loop');
     } else if (type === 'fact' && typeof when.path === 'string') {
         const p = when.path.trim().toLowerCase();
         if (p.startsWith('loop.') || p.startsWith('tool')) {
+            targetSet.add('tool_loop');
+        } else if (p.startsWith('budget.')) {
+            targetSet.add('before_upstream');
             targetSet.add('tool_loop');
         } else {
             targetSet.add('turn_start');
@@ -648,7 +669,7 @@ function evaluateCondition(cond, ctx) {
                 text = extractTextFromContent(getLastMessageByRole(ctx.messages, 'assistant')?.content);
             } else if (target === 'tool_result') {
                 text = (ctx.toolEvents || [])
-                    .map(e => [e.name, e.error, typeof e.raw === 'string' ? e.raw : JSON.stringify(e.raw || '')].filter(Boolean).join('\n'))
+                    .map(e => [e?.name, getToolEventOutputText(e)].filter(Boolean).join('\n'))
                     .join('\n');
             } else if (target === 'any') {
                 text = (ctx.messages || []).map(m => extractTextFromContent(m?.content)).join('\n');

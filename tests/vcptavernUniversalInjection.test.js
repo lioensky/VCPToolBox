@@ -6,7 +6,13 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const { VCPTavern } = require('../Plugin/VCPTavern/VCPTavern.js');
-const { recordObservedTool, applyTavernPhase, applyTavernToolLoop } = require('../modules/handlers/tavernLoopHook.js');
+const ruleEngine = require('../Plugin/VCPTavern/ruleEngine.js');
+const {
+  recordObservedTool,
+  extractToolResultText,
+  applyTavernPhase,
+  applyTavernToolLoop,
+} = require('../modules/handlers/tavernLoopHook.js');
 
 function createIsolatedTavern(presetsObj = {}) {
   const tavern = new VCPTavern();
@@ -80,11 +86,18 @@ test('老显式预设 100% 向后兼容：turn_start 生效、tool_loop 不重�
   assert.equal(tavern.accessLogs.has('legacy:S_LEGACY'), true);
 });
 
-test('todo_relay：精确捕获 UpdateTodos 状态推进 / SubmitReport / TaskAction，保缓存尾部注入并防刷屏', async () => {
-  const diaryPreset = JSON.parse(
+test('todo_relay：默认零侵入关闭，启用后精确捕获 UpdateTodos 状态推进 / SubmitReport / TaskAction 并保缓存尾部注入', async () => {
+  const diskPreset = JSON.parse(
     fs.readFileSync(path.resolve(__dirname, '../Plugin/VCPTavern/presets/diary_relay.json'), 'utf8')
   );
+  assert.equal(diskPreset.autoTrigger, false, '内置范本必须默认 autoTrigger=false 以保证老用户零侵入');
+  const defaultTavern = createIsolatedTavern({ diary_relay: diskPreset });
+  assert.equal(defaultTavern.shouldRunPhase('tool_loop'), false, '默认配置下 tool_loop 惰性门必须关闭');
+  assert.equal(defaultTavern.shouldRunPhase('before_upstream'), false, '默认配置下 before_upstream 惰性门必须关闭');
+
+  const diaryPreset = { ...diskPreset, autoTrigger: true };
   const tavern = createIsolatedTavern({ diary_relay: diaryPreset });
+  assert.equal(tavern.shouldRunPhase('tool_loop'), true);
 
   const cfg = makeTurnConfig({ requestId: 'req-dev-1' });
   const baseMsgs = [
@@ -121,7 +134,7 @@ test('todo_relay：精确捕获 UpdateTodos 状态推进 / SubmitReport / TaskAc
   });
   assert.equal(afterFail.length, nativeLoopBase.length);
 
-  // 3) 成功的 UpdateTodos(done=1, doing=2) 触发，且默认内联追加至末条 tool 消息末尾（保 KV Cache 前缀且不插入破坏 Native FC 序列的独立 user 消息）
+  // 3) 成功的 UpdateTodos(done=1, doing=2) 触发，且默认内联追加至末条 tool 消息末尾（不破坏 Native FC 序列且不含易撞 IPI 护栏的 [系统提示:] 前缀）
   const afterDone = await tavern.processMessages(nativeLoopBase, {
     ...cfg,
     tavernContext: {
@@ -133,7 +146,7 @@ test('todo_relay：精确捕获 UpdateTodos 状态推进 / SubmitReport / TaskAc
   assert.deepEqual(afterDone.slice(0, nativeLoopBase.length - 1), nativeLoopBase.slice(0, -1));
   assert.equal(afterDone[afterDone.length - 1].role, 'tool');
   assert.equal(afterDone[afterDone.length - 1].tool_call_id, 'c1');
-  assert.match(afterDone[afterDone.length - 1].content, /^ok\n\n\[系统提示:\] 【日记检视·Todo接力】/);
+  assert.match(afterDone[afterDone.length - 1].content, /^ok\n\n【日记检视·Todo接力】/);
   assert.match(afterDone[afterDone.length - 1].content, /ProjectForge:UpdateTodos\(done=1,doing=2\)/);
 
   // 4) 同轮再次 SubmitReport 受 maxPerTurn=1 抑制，不连环轰炸
@@ -160,13 +173,21 @@ test('todo_relay：精确捕获 UpdateTodos 状态推进 / SubmitReport / TaskAc
   assert.equal(suppressedByDiary.length, nativeLoopBase.length);
 });
 
-test('flowlock_relay：按 requestId 与心跳提示识别、everyNRounds 节流、近期日记抑制与非心流归零', async () => {
-  const diaryPreset = JSON.parse(
+test('flowlock_relay：按 requestId 与权威信号识别、普通聊天不误触发、everyNRounds 节流、近期日记抑制与非心流归零', async () => {
+  const diskPreset = JSON.parse(
     fs.readFileSync(path.resolve(__dirname, '../Plugin/VCPTavern/presets/diary_relay.json'), 'utf8')
   );
-  const tavern = createIsolatedTavern({ diary_relay: diaryPreset });
+  const tavern = createIsolatedTavern({ diary_relay: { ...diskPreset, autoTrigger: true } });
   const baseSys = { role: 'system', content: 'Name: FlowAgent' };
   const heartbeatUser = { role: 'user', content: '[系统提示:] 请继续。若当前已无值得继续推进的任务或话题，请输出 [[Flowlock::Stop]] 关闭心流锁心跳。' };
+
+  // 0) 普通聊天提到“心流锁”或“心流心跳”绝不误触发 flowlock_relay
+  const casualCfg = makeTurnConfig({ requestId: 'req-casual-1' });
+  const casualOut = await tavern.processMessages([
+    baseSys,
+    { role: 'user', content: '心流锁今天怎么没触发？我给心流心跳提了个 PR' },
+  ], casualCfg);
+  assert.equal(casualOut[1].content, '心流锁今天怎么没触发？我给心流心跳提了个 PR');
 
   // 第 1 拍（triggerOnFirst=true）：命中，FlowlockRound=1，内联追加至末条 user 消息
   const c1 = makeTurnConfig({ requestId: 'flowlock_FlowAgent_1001' });
@@ -186,7 +207,7 @@ test('flowlock_relay：按 requestId 与心跳提示识别、everyNRounds 节流
   const c3 = makeTurnConfig({ requestId: 'req-delegation-3', isFlowlock: true });
   const m3 = await tavern.processMessages([baseSys, heartbeatUser, { role: 'assistant', content: 'step 2' }, { role: 'user', content: '继续委托步骤 3' }], c3);
   assert.equal(m3.length, 4);
-  assert.match(m3[3].content, /^继续委托步骤 3\n\n\[系统提示:\] .*第 3 拍/);
+  assert.match(m3[3].content, /^继续委托步骤 3\n\n【日记检视·心流接力】.*第 3 拍/);
   // 本轮顺手写了日记（archery）
   recordObservedTool(c3, { name: 'DailyNote', args: { command: 'create' }, success: true, archery: true });
   await c3.tavernInteraction.commit();
@@ -622,4 +643,141 @@ test('idle_gap 久别重逢、loop_depth 循环触顶、context_pressure 水位�
   });
   assert.equal(preprocCallCount, 1);
   assert.match(budgetOut[1].content, /水位 80%（80000\/100000，压缩 3 条）/);
+});
+
+test('P0/P1 评审硬伤回归：真惰性 getBudget、默认相位覆盖 before_upstream、resultText 截断不留 raw、OneRing 元数据保真与多模态末段追加', async () => {
+  // 1) 真惰性 getBudget：无规则订阅 before_upstream / tool_loop 时，getBudget 必须 0 次调用
+  const idleTavern = createIsolatedTavern({
+    disabled_pack: {
+      autoTrigger: false,
+      rules: [{ id: 'r1', enabled: true, type: 'tail', when: { type: 'context_pressure', minRatio: 0.5 }, content: 'hi' }],
+    },
+  });
+  let budgetCalls = 0;
+  const idlePM = {
+    messagePreprocessors: new Map([['VCPTavern', idleTavern]]),
+    async executeMessagePreprocessor(name, m, cfg) {
+      return idleTavern.processMessages(m, cfg);
+    },
+  };
+  const baseMsgs = [{ role: 'system', content: '你是 Nova' }, { role: 'user', content: '测试' }];
+  await applyTavernPhase({
+    pluginManager: idlePM,
+    phase: 'before_upstream',
+    messages: baseMsgs,
+    requestPreprocessorConfig: makeTurnConfig(),
+    getBudget: () => {
+      budgetCalls++;
+      return { estimated: 90000, limit: 100000 };
+    },
+  });
+  assert.equal(budgetCalls, 0, '无规则订阅 before_upstream 时 getBudget 回调不得被调用');
+
+  // 2) fact(budget.ratio) 与不带 onSlimmed 的 context_pressure 必须默认覆盖 before_upstream + tool_loop
+  const factBudgetPhases = ruleEngine.getRulePhases({
+    enabled: true,
+    when: { type: 'fact', path: 'budget.ratio', gte: 0.75 },
+  });
+  assert.equal(factBudgetPhases.has('before_upstream'), true);
+  assert.equal(factBudgetPhases.has('tool_loop'), true);
+
+  const pressurePhases = ruleEngine.getRulePhases({
+    enabled: true,
+    when: { type: 'context_pressure', minRatio: 0.75 },
+  });
+  assert.equal(pressurePhases.has('before_upstream'), true);
+  assert.equal(pressurePhases.has('tool_loop'), true);
+
+  // 3) extractToolResultText 截断超长文本与省略 base64，recordObservedTool 不长持原始 raw，regex(tool_result) 复用 resultText
+  const bigStr = 'A'.repeat(6000) + 'MARKER_END';
+  const extracted = extractToolResultText({
+    content: [
+      { type: 'image_url', image_url: { url: 'data:image/png;base64,' + 'B'.repeat(5000) } },
+      { type: 'text', text: bigStr },
+    ],
+    raw: { huge: 'C'.repeat(9000) },
+  });
+  assert.equal(extracted.length, 4000);
+  const obsCfg = makeTurnConfig();
+  recordObservedTool(obsCfg, {
+    name: 'MyPlugin',
+    args: { q: 'hi' },
+    success: true,
+    raw: { huge: 'should_not_retain' },
+    resultText: 'HIT_RESULT_TOKEN',
+  });
+  assert.equal('raw' in obsCfg.tavernInteraction.observedTools[0], false, 'observedTools 不应长持未截断 raw');
+  assert.equal(obsCfg.tavernInteraction.observedTools[0].resultText, 'HIT_RESULT_TOKEN');
+
+  const regexEval = ruleEngine.evaluateRule(
+    { id: 'rx', enabled: true, when: { type: 'regex', target: 'tool_result', pattern: 'HIT_RESULT_TOKEN' } },
+    { phase: 'tool_loop', messages: baseMsgs, toolEvents: obsCfg.tavernInteraction.observedTools, now: Date.now() }
+  );
+  assert.equal(regexEval.matched, true, 'regex(tool_result) 必须能匹配 resultText');
+
+  // 4) detectAgentName 识别 __oneRingMeta 且 applyTavernPhase 返回新数组时保留 __oneRingMeta；多模态 [text1, image, text2] 改最后一段 text2
+  const ringTavern = createIsolatedTavern({
+    nova_pack: {
+      autoTrigger: true,
+      match: { agents: ['Nova'] },
+      rules: [
+        {
+          id: 'r-post',
+          enabled: true,
+          phase: 'post_preprocess',
+          type: 'tail',
+          when: { type: 'always' },
+          content: { role: 'user', content: '【尾部锚点:{{AgentName}}】' },
+        },
+      ],
+    },
+  });
+  const ringPM = {
+    messagePreprocessors: new Map([['VCPTavern', ringTavern]]),
+    async executeMessagePreprocessor(name, m, cfg) {
+      return ringTavern.processMessages(m, cfg);
+    },
+  };
+  const multiMsgs = [
+    { role: 'system', content: '你是 Nova，生活在深海终端里。' },
+    {
+      role: 'user',
+      content: [
+        { type: 'text', text: '第一段文字' },
+        { type: 'image_url', image_url: { url: 'https://example.com/a.png' } },
+        { type: 'text', text: '第二段文字' },
+      ],
+    },
+  ];
+  Object.defineProperty(multiMsgs, '__oneRingMeta', {
+    value: { agentName: 'Nova', frontendSource: 'test' },
+    enumerable: false,
+    configurable: true,
+  });
+  const postOut = await applyTavernPhase({
+    pluginManager: ringPM,
+    phase: 'post_preprocess',
+    messages: multiMsgs,
+    requestPreprocessorConfig: makeTurnConfig(),
+  });
+  assert.equal(postOut.__oneRingMeta?.agentName, 'Nova', 'applyTavernPhase 返回新数组后必须保留 __oneRingMeta');
+  assert.equal(postOut[1].content[0].text, '第一段文字', '不得插到第一段文字和图片前面');
+  assert.equal(postOut[1].content[2].text, '第二段文字\n\n【尾部锚点:Nova】', '必须追加在最后一段 text 之后');
+
+  // 5) toolStats 仅持久化 trackedTools，不被大量随机一次性工具撑爆
+  const statsTavern = createIsolatedTavern({
+    cadence: {
+      autoTrigger: true,
+      rules: [
+        { id: 'c1', enabled: true, type: 'tail', when: { type: 'turn_cadence', minTurns: 5, resetByTools: ['DailyNote'] }, content: 'x' },
+      ],
+    },
+  });
+  const sCfg = makeTurnConfig();
+  await statsTavern.processMessages([{ role: 'system', content: 'Name: TrimBot' }, { role: 'user', content: 'hello' }], sCfg);
+  recordObservedTool(sCfg, { name: 'RandomOneShotToolA', success: true });
+  recordObservedTool(sCfg, { name: 'RandomOneShotToolB', success: true });
+  await sCfg.tavernInteraction.commit();
+  const savedState = Array.from(statsTavern.sessionStates.values())[0];
+  assert.deepEqual(Object.keys(savedState.toolStats), ['dailynote'], 'toolStats 仅应保留追踪工具集合，防止无限膨胀');
 });

@@ -1,6 +1,6 @@
 {
-  "description": "万能日记检视与护栏自动注入预设（纯 JSON 声明式范本：V工程Todo接力 / 心流接力 / 长对话轮次 / 上下文水位 / 循环触顶收敛）",
-  "autoTrigger": true,
+  "description": "万能日记检视与护栏自动注入预设（纯 JSON 声明式范本，默认 autoTrigger=false 保持老用户零侵入；启用后自动覆盖 V工程Todo接力 / 心流接力，另附可选模板）",
+  "autoTrigger": false,
   "priority": 200,
   "match": {
     "agents": [],
@@ -9,7 +9,9 @@
     "excludeModels": [],
     "sources": [],
     "excludeSources": [
-      "dream"
+      "dream",
+      "onering_memo",
+      "timeline"
     ]
   },
   "placeholderAllowlist": [],
@@ -74,7 +76,7 @@
       },
       "content": {
         "role": "user",
-        "content": "[系统提示:] 【日记检视·Todo接力】检测到阶段任务刚发生推进（{{TriggeredTools}}）。趁当前排障细节、踩坑因果与决策脉络还在上下文中，请快速评估是否值得通过 DailyNote 沉淀一条高密度开发日记（含关键文件、根因与结论）；若本步属琐碎改动且无新沉淀价值，请直接忽略本提示继续当前工作。"
+        "content": "【日记检视·Todo接力】检测到阶段任务刚发生推进（{{TriggeredTools}}）。趁当前排障细节、踩坑因果与决策脉络还在上下文中，请快速评估是否值得通过 DailyNote 沉淀一条高密度开发日记（含关键文件、根因与结论）；若本步属琐碎改动且无新沉淀价值，请直接忽略本提示继续当前工作。"
       }
     },
     {
@@ -102,7 +104,7 @@
       },
       "content": {
         "role": "user",
-        "content": "[系统提示:] 【日记检视·心流接力】当前为心流连续推进换气点（第 {{FlowlockRound}} 拍，距上次日记已过 {{TurnsSinceDiary}} 轮）。若此前探索已形成阶段性发现、思路转折或可复用结论，可趁换气顺手调用 DailyNote 落盘后再继续；无新增量则直接忽略本提示。"
+        "content": "【日记检视·心流接力】当前为心流连续推进换气点（第 {{FlowlockRound}} 拍，距上次日记已过 {{TurnsSinceDiary}} 轮）。若此前探索已形成阶段性发现、思路转折或可复用结论，可趁换气顺手调用 DailyNote 落盘后再继续；无新增量则直接忽略本提示。"
       }
     },
     {
@@ -126,7 +128,7 @@
       },
       "content": {
         "role": "user",
-        "content": "[系统提示:] 【日记检视·轮次提醒】本会话已连续 {{TurnsSinceDiary}} 轮未写入 DailyNote。若近期对话中产生了值得长期记住的新结论、偏好、踩坑经验或重要节点，请在回复末尾顺手沉淀一篇日记；纯闲聊或无实质增量则静默忽略。"
+        "content": "【日记检视·轮次提醒】本会话已连续 {{TurnsSinceDiary}} 轮未写入 DailyNote。若近期对话中产生了值得长期记住的新结论、偏好、踩坑经验或重要节点，请在回复末尾顺手沉淀一篇日记；纯闲聊或无实质增量则静默忽略。"
       }
     },
     {
@@ -149,7 +151,7 @@
       },
       "content": {
         "role": "user",
-        "content": "[系统提示:] 【日记检视·上下文水位】当前上下文占用约 {{ContextUsagePercent}}（{{ContextTokens}} / {{ContextLimit}} tokens，已压缩旧工具结果 {{SlimmedToolCount}} 条）。建议优先通过 DailyNote 沉淀关键结论与待办现场，防止后续裁剪丢失细节；若无新增量请忽略。"
+        "content": "【日记检视·上下文水位】当前上下文占用约 {{ContextUsagePercent}}（{{ContextTokens}} / {{ContextLimit}} tokens，已压缩旧工具结果 {{SlimmedToolCount}} 条）。建议优先通过 DailyNote 沉淀关键结论与待办现场，防止后续裁剪丢失细节；若无新增量请忽略。"
       }
     },
     {
@@ -166,7 +168,7 @@
       },
       "content": {
         "role": "user",
-        "content": "[系统提示:] 【循环收敛提醒】当前工具内循环已执行至第 {{LoopDepth}} 步，距本轮上限仅剩 {{RemainingLoopSteps}} 步。请尽快收敛结论并直接回复用户；如有尚未收尾的关键进度，可先调用 DailyNote 留档。"
+        "content": "【循环收敛提醒】当前工具内循环已执行至第 {{LoopDepth}} 步，距本轮上限仅剩 {{RemainingLoopSteps}} 步。请尽快收敛结论并直接回复用户；如有尚未收尾的关键进度，可先调用 DailyNote 留档。"
       }
     }
   ]

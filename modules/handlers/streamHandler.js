@@ -6,7 +6,7 @@ const finalContextStore = require('../finalContextStore.js');
 const roleDivider = require('../roleDivider.js');
 const { formatToolResultBatch, projectToolBatchForUpstream, buildToolPayloadMessage } = require('../toolResultBatch.js');
 const { NATIVE_CALL_ID, collectStreamToolCalls, admitNativeCalls, rejectionNotice, buildNativeToolMessages } = require('../nativeToolLoop');
-const { recordObservedTool, applyTavernToolLoop } = require('./tavernLoopHook.js');
+const { recordObservedTool, extractToolResultText, applyTavernToolLoop } = require('./tavernLoopHook.js');
 
 const {
   extractReasoningText,
@@ -947,7 +947,7 @@ class StreamHandler {
             args: toolCall.args || {},
             success: !isError,
             error: isError ? (result.error || result.content?.[0]?.text || null) : null,
-            raw: result.raw,
+            resultText: extractToolResultText(result),
             archery: true,
           };
           stepToolEvents.push(event);
@@ -1001,12 +1001,12 @@ class StreamHandler {
           model: originalBody?.model,
           recursionDepth,
           maxRecursion,
-          budget: budgetGuard
+          getBudget: () => (budgetGuard
             ? {
                 estimated: budgetGuard.estimate({ ...originalBody, messages: currentMessagesForLoop }),
                 limit: budgetGuard.limit || 0,
               }
-            : null,
+            : null),
           toolEvents: stepToolEvents,
           loggerPrefix: '[VCP Stream Loop Archery]',
         });
@@ -1149,7 +1149,7 @@ class StreamHandler {
           args: toolCall.args || {},
           success: !isError,
           error: isError ? errorText : null,
-          raw: result?.raw,
+          resultText: extractToolResultText(result),
           archery: false,
         };
         stepToolEvents.push(normalEvent);
@@ -1200,12 +1200,12 @@ class StreamHandler {
         model: originalBody?.model,
         recursionDepth,
         maxRecursion,
-        budget: budgetGuard
+        getBudget: () => (budgetGuard
           ? {
               estimated: budgetGuard.estimate({ ...originalBody, messages: currentMessagesForLoop }),
               limit: budgetGuard.limit || 0,
             }
-          : null,
+          : null),
         toolEvents: stepToolEvents,
         loggerPrefix: '[VCP Stream Loop]',
       });

@@ -5,7 +5,7 @@ const finalContextStore = require('../finalContextStore.js');
 const roleDivider = require('../roleDivider.js');
 const { formatToolResultBatch, projectToolBatchForUpstream, buildToolPayloadMessage } = require('../toolResultBatch.js');
 const { NATIVE_CALL_ID, entriesOf, admitNativeCalls, rejectionNotice, buildNativeToolMessages } = require('../nativeToolLoop');
-const { recordObservedTool, applyTavernToolLoop } = require('./tavernLoopHook.js');
+const { recordObservedTool, extractToolResultText, applyTavernToolLoop } = require('./tavernLoopHook.js');
 
 const {
   buildClientVisibleContent,
@@ -438,7 +438,7 @@ class NonStreamHandler {
               args: toolCall.args || {},
               success: !isError,
               error: isError ? (result.error || result.content?.[0]?.text || null) : null,
-              raw: result.raw,
+              resultText: extractToolResultText(result),
               archery: true,
             };
             stepToolEvents.push(event);
@@ -499,16 +499,16 @@ class NonStreamHandler {
             pluginManager,
             messages: currentMessagesForNonStreamLoop,
             requestPreprocessorConfig,
-            requestId: originalBody.requestId || originalBody.messageId,
+            requestId: requestPreprocessorConfig?.tavernContext?.requestId || originalBody.requestId || originalBody.messageId,
             model: originalBody?.model,
             recursionDepth,
             maxRecursion,
-            budget: budgetGuard
+            getBudget: () => (budgetGuard
               ? {
                   estimated: budgetGuard.estimate({ ...originalBody, messages: currentMessagesForNonStreamLoop }),
                   limit: budgetGuard.limit || 0,
                 }
-              : null,
+              : null),
             toolEvents: stepToolEvents,
             loggerPrefix: '[VCP NonStream Loop Archery]',
           });
@@ -633,7 +633,7 @@ class NonStreamHandler {
             args: toolCall.args || {},
             success: !isError,
             error: isError ? errorText : null,
-            raw: result?.raw,
+            resultText: extractToolResultText(result),
             archery: false,
           };
           stepToolEvents.push(normalEvent);
@@ -678,16 +678,16 @@ class NonStreamHandler {
           pluginManager,
           messages: currentMessagesForNonStreamLoop,
           requestPreprocessorConfig,
-          requestId: originalBody.requestId || originalBody.messageId,
+          requestId: requestPreprocessorConfig?.tavernContext?.requestId || originalBody.requestId || originalBody.messageId,
           model: originalBody?.model,
           recursionDepth,
           maxRecursion,
-          budget: budgetGuard
+          getBudget: () => (budgetGuard
             ? {
                 estimated: budgetGuard.estimate({ ...originalBody, messages: currentMessagesForNonStreamLoop }),
                 limit: budgetGuard.limit || 0,
               }
-            : null,
+            : null),
           toolEvents: stepToolEvents,
           loggerPrefix: '[VCP NonStream Loop]',
         });
