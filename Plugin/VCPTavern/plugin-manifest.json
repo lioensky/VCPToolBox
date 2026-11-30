@@ -1,8 +1,8 @@
 {
     "name": "VCPTavern",
     "displayName": "VCP 上下文注入器",
-    "version": "0.1.0",
-    "description": "一个强大的、可视化的上下文注入插件，类似于 SillyTavern 的高级上下文编辑功能。依赖支持解析 {{VCPTavern::PresetName::SessionID}} 格式以及 {{VCPTavern::PresetName::blacklist:规则名}} 格式的占位符来启用。",
+    "version": "0.3.0",
+    "description": "VCP 声明式万能上下文注入引擎（兼容 {{VCPTavern::PresetName}} 显式占位符与免占位符 autoTrigger JSON 规则包热加载）。预留全周期按需惰性钩子（turn_start / post_preprocess / before_upstream / tool_loop），支持通用 tool_call(argsMatch/argsAnyPresent/resultPattern) / fact 路径断言 / idle_gap / loop_depth / context_pressure / flowlock_relay / turn_cadence / regex、冷却抑制与保缓存内联尾部注入。",
     "author": "Kilo Code",
     "pluginType": "hybridservice",
     "entryPoint": {
