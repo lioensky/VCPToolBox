@@ -105,6 +105,13 @@
               <UiInput v-model.number="draft.memo.maxOutputTokens" type="number" min="128" />
             </UiField>
           </div>
+          <UiField :label="`自定义摘要系统提示词（留空使用内置提示词，支持 ${'{{agentName}}'}）`">
+            <UiTextarea
+              v-model="draft.memo.summaryPrompt"
+              rows="5"
+              :placeholder="`留空使用内置提示词；分段压缩与递归合并均以此提示词为基座，可用 ${'{{agentName}}'}（或 ${'{{agent}}'}）代表当前角色名。`"
+            />
+          </UiField>
           <p class="helper">超过最大上下文时会先分段摘要，再递归合并摘要；群聊和跨端消息保留发送者、来源及时间信息。</p>
         </div>
       </section>
@@ -192,6 +199,7 @@ const defaultConfig: OneRingConfig = {
     model: '',
     maxContextTokens: 32000,
     maxOutputTokens: 2000,
+    summaryPrompt: '',
   },
 }
 
@@ -238,6 +246,7 @@ function normalizeDraft(): OneRingConfig {
       model: String(draft.value.memo.model || '').trim(),
       maxContextTokens: Math.max(1024, Math.floor(Number(draft.value.memo.maxContextTokens) || 32000)),
       maxOutputTokens: Math.max(128, Math.floor(Number(draft.value.memo.maxOutputTokens) || 2000)),
+      summaryPrompt: String(draft.value.memo.summaryPrompt || '').trim(),
     },
   }
 }

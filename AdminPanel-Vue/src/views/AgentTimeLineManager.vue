@@ -57,8 +57,26 @@
         <UiField label="忽略目录（逗号分隔）">
           <UiInput v-model="ignoreFolders" placeholder="node_modules,.git" />
         </UiField>
-        <UiField class="wide" label="一句话摘要自定义提示词（留空使用内置提示词）">
-          <UiTextarea v-model="config.summaryPrompt" rows="3" />
+        <UiField class="wide" :label="`月度时间线生成自定义提示词（留空使用内置提示词，支持 ${'{{agentName}}'} 与 ${'{{month}}'}）`">
+          <UiTextarea
+            v-model="config.timelinePrompt"
+            rows="4"
+            :placeholder="`留空使用内置提示词；分段整理与多段归并共用此系统提示词，可用 ${'{{agentName}}'}（或 ${'{{agent}}'}）代表角色名、${'{{month}}'} 代表 YYYY-MM 月份。`"
+          />
+        </UiField>
+        <UiField class="wide" :label="`一句话摘要自定义提示词（留空使用内置提示词，支持 ${'{{agentName}}'} 与 ${'{{month}}'}）`">
+          <UiTextarea
+            v-model="config.summaryPrompt"
+            rows="3"
+            :placeholder="`留空使用内置提示词；可用 ${'{{agentName}}'}（或 ${'{{agent}}'}）代表角色名、${'{{month}}'} 代表 YYYY-MM 月份。`"
+          />
+        </UiField>
+        <UiField class="wide" :label="`月度正文精简自定义提示词（留空使用内置提示词，支持 ${'{{agentName}}'} 与 ${'{{month}}'}）`">
+          <UiTextarea
+            v-model="config.compactPrompt"
+            rows="3"
+            :placeholder="`留空使用内置提示词；用于下方编辑器的“精简当前 Timeline 内容”（自动保留首行日期署名与末尾 Tag 行），可用 ${'{{agentName}}'} 与 ${'{{month}}'}。`"
+          />
         </UiField>
       </div>
       <div v-if="config.autoSync" class="config-grid">
@@ -280,7 +298,9 @@ const defaults: VcpTimelineConfig = {
   maxConcurrentTasks: 3,
   publicFolderPrefixes: ['公共'],
   ignoreFolders: ['node_modules', '.git'],
+  timelinePrompt: '',
   summaryPrompt: '',
+  compactPrompt: '',
   aliases: {},
   agentFolders: {},
 }
@@ -394,7 +414,9 @@ function normalizedConfig(): VcpTimelineConfig {
     publicFolderPrefixes: commaList(publicPrefixes.value),
     ignoreFolders: commaList(ignoreFolders.value),
     model: String(config.value.model || '').trim(),
+    timelinePrompt: String(config.value.timelinePrompt || '').trim(),
     summaryPrompt: String(config.value.summaryPrompt || '').trim(),
+    compactPrompt: String(config.value.compactPrompt || '').trim(),
     aliases: aliasesMap,
     agentFolders: agentFoldersMap,
     ...(config.value.autoSync ? {
