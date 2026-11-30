@@ -7,6 +7,7 @@ const path = require('path');
 const fs = require('fs');
 const chokidar = require('chokidar');
 const { CONFIG_PATH, PROFILES_DIR, migrateBridgeConfig, normalizeBridgeConfig, resolveTriState, parseModelMap, profileExists, readProfile, listProfiles } = require('./bridgeConfig');
+const { withNativeToolDebug } = require('../../modules/nativeToolDebug');
 
 let server = null;
 let configWatcher = null;
@@ -286,11 +287,28 @@ function normalizeToolChoice(toolChoice, body) {
 }
 
 function attachProtectedChatToolFields(targetBody, sourceBody, { stripClientTools = false } = {}) {
-    if (stripClientTools) return targetBody;
+    const toolChoice = normalizeToolChoice(sourceBody?.tool_choice, sourceBody);
+    if (stripClientTools) {
+        if (toolChoice === 'none') {
+            targetBody.tool_choice = 'none';
+            return targetBody;
+        }
+        const hosted = withNativeToolDebug(targetBody, 'true');
+        Object.assign(targetBody, hosted);
+        const existingExt = sourceBody?.vcpchatExtensions && typeof sourceBody.vcpchatExtensions === 'object' && !Array.isArray(sourceBody.vcpchatExtensions)
+            ? sourceBody.vcpchatExtensions
+            : (targetBody.vcpchatExtensions && typeof targetBody.vcpchatExtensions === 'object' && !Array.isArray(targetBody.vcpchatExtensions)
+                ? targetBody.vcpchatExtensions
+                : {});
+        targetBody.vcpchatExtensions = {
+            ...existingExt,
+            hostedNativeFc: 'vcptools-v1'
+        };
+        return targetBody;
+    }
     const tools = extractProtectedTools(sourceBody);
     if (tools.length > 0) targetBody.tools = tools;
 
-    const toolChoice = normalizeToolChoice(sourceBody?.tool_choice, sourceBody);
     if (toolChoice !== undefined && (tools.length > 0 || toolChoice === 'none')) {
         targetBody.tool_choice = toolChoice;
     }
@@ -1549,9 +1567,10 @@ async function proxyRequest(req, res, { messages, model, body, downstreamFormat 
             upstreamBody = buildUpstreamChatBody(sanitizedMessages, finalModel, body, toolOptions);
     }
 
+    const isExplicitlyHostedVcptools = upstreamBody?.vcpchatExtensions?.hostedNativeFc === 'vcptools-v1';
     const filterHostedVcptools = allowFilterHosted
         && endpoint.type === 'chat'
-        && (!Array.isArray(upstreamBody?.tools) || upstreamBody.tools.length === 0);
+        && (isExplicitlyHostedVcptools || !Array.isArray(upstreamBody?.tools) || upstreamBody.tools.length === 0);
 
     // 4. 构建请求头
     const requestToken = extractBearerToken(req.headers.authorization);
