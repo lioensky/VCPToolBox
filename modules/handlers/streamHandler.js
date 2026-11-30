@@ -424,7 +424,7 @@ class StreamHandler {
               return;
             }
             ownedNativeTurn = { calls, normalized };
-            if (process.env.VCP_FC_FORWARD_TO_CLIENT === 'true') {
+            if (this.context.explicitlyHostedNativeFc || process.env.VCP_FC_FORWARD_TO_CLIENT === 'true') {
               res.write(`data: ${JSON.stringify({
                 object: 'chat.completion.chunk',
                 model: originalBody.model,

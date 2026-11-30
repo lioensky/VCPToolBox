@@ -4,12 +4,15 @@ const assert = require('node:assert/strict');
 const { Readable } = require('node:stream');
 const StreamHandler = require('../modules/handlers/streamHandler');
 const { createHandoffGate } = require('../modules/vcpLoop/handoffGate');
+const { withNativeToolDebug, resolveNativeVcpTools } = require('../modules/nativeToolDebug');
 const response = text => ({ ok: true, body: Readable.from([
     `data: ${JSON.stringify({ choices: [{ delta: { content: text }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`,
 ]) });
-for (const [native, archery, forward = false] of [[false, false], [false, true], [true, false], [true, true], [true, false, true], [true, true, true]]) {
+for (const [native, archery, forward = false, hosted = false] of [
+    [false, false], [false, true], [true, false], [true, true], [true, false, true], [true, true, true], [true, false, false, true],
+]) {
     for (const abort of [false, true]) {
-        test(`actual loop holds after receipts: native=${native} archery=${archery} forward=${forward} abort=${abort}`, { timeout: 4000 }, async t => {
+        test(`actual loop holds after receipts: native=${native} archery=${archery} forward=${forward} hosted=${hosted} abort=${abort}`, { timeout: 4000 }, async t => {
             const previous = process.env.VCP_FC_FORWARD_TO_CLIENT;
             process.env.VCP_FC_FORWARD_TO_CLIENT = String(forward);
             t.after(() => {
@@ -35,11 +38,15 @@ for (const [native, archery, forward = false] of [[false, false], [false, true],
             const nativeResponse = () => ({ ok: true, body: Readable.from([
                 `data: ${JSON.stringify({ choices: [{ index: 0, delta: { tool_calls: [...nativeBatch, { index: 9, id: 'bad', function: { name: 'vcptools', arguments: '{' } }] }, finish_reason: 'tool_calls' }] })}\n\ndata: [DONE]\n\n`,
             ]) });
+            const baseBody = { model: 'test', messages: [], requestId: 'r' };
+            const fc = hosted ? resolveNativeVcpTools(withNativeToolDebug(baseBody, 'true'),
+                { hostedNativeFc: 'vcptools-v1' }, false, 'false') : { body: baseBody, owned: native };
             const ctx = {
-                originalBody: { model: 'test', messages: [], requestId: 'r' },
+                originalBody: fc.body,
                 pluginManager: { messagePreprocessors: new Map() },
                 abortController: controller,
-                ownsNativeVcpTools: native,
+                ownsNativeVcpTools: fc.owned,
+                explicitlyHostedNativeFc: fc.explicitlyHosted,
                 handoffGate: { isReady: () => gate.isReady(), wait() { waiting(); return gate.wait(); } },
                 ToolCallParser: {
                     parse: text => text === 'CALL' ? [{ name: 'Demo' }] : [],
@@ -72,8 +79,8 @@ for (const [native, archery, forward = false] of [[false, false], [false, true],
             assert.ok(writes.some(text => text.includes('VCP_TOOL_BATCH_END') && text.includes('tcr-test')));
             assert.doesNotMatch(writes.join(''), /\[DONE\]|"finish_reason":"tool_calls"/);
             const fcFrames = writes.filter(text => text.includes('"tool_calls":'));
-            assert.equal(fcFrames.length, forward ? 1 : 0);
-            if (forward) {
+            assert.equal(fcFrames.length, forward || hosted ? 1 : 0);
+            if (forward || hosted) {
                 assert.ok(writes.indexOf(fcFrames[0]) < writes.findIndex(text => text.includes('VCP_TOOL_BATCH_END')));
                 const [choice] = JSON.parse(fcFrames[0].slice(6)).choices;
                 assert.equal(choice.finish_reason, null);

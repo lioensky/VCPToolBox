@@ -6,7 +6,7 @@ const contextBudget = require('./contextBudget.js');
 const { isAgentDelegation, delegationLimit } = require('./agentDelegationBudget.js');
 const roleDivider = require('./roleDivider.js');
 const { projectToolBatchForUpstream } = require('./toolResultBatch.js');
-const { withNativeToolDebug } = require('./nativeToolDebug.js');
+const { resolveNativeVcpTools } = require('./nativeToolDebug.js');
 
 const { createHandoffGate } = require('./vcpLoop/handoffGate.js');
 const fs = require('fs').promises;
@@ -1339,9 +1339,8 @@ class ChatCompletionHandler {
       });
 
       const willStreamResponse = isOriginalRequestStreaming;
-      const nativeToolBody = vcpToolUseForbidden ? originalBody : withNativeToolDebug(originalBody);
-      const ownsNativeVcpTools = nativeToolBody !== originalBody;
-      originalBody = nativeToolBody;
+      const nativeTools = resolveNativeVcpTools(originalBody, vcpchatExtensions, vcpToolUseForbidden);
+      originalBody = nativeTools.body;
       const finalUpstreamBody = projectToolBatchForUpstream({ ...originalBody, stream: willStreamResponse });
 
       // --- 出站前预算：检查 ---
@@ -1505,7 +1504,8 @@ class ChatCompletionHandler {
         handoffGate,
         touchRequestActivity,
         toolExecutor: this.toolExecutor,
-        ownsNativeVcpTools,
+        ownsNativeVcpTools: nativeTools.owned,
+        explicitlyHostedNativeFc: nativeTools.explicitlyHosted,
         ToolCallParser,
         abortController,
         originalBody,

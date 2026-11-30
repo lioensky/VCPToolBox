@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { withNativeToolDebug } = require('../modules/nativeToolDebug');
+const { withNativeToolDebug, resolveNativeVcpTools } = require('../modules/nativeToolDebug');
 const { projectToolBatchForUpstream } = require('../modules/toolResultBatch');
 
 test('FC debug is disabled unless explicitly enabled', () => {
@@ -40,3 +40,37 @@ for (const stream of [false, true]) {
         assert.deepEqual(body, { model: 'test', messages: [], stream });
     });
 }
+
+const hostedExtension = { hostedNativeFc: 'vcptools-v1' };
+
+test('only a valid explicitly hosted declaration is owned with debug disabled', () => {
+    const textBody = { model: 'test', messages: [] };
+    const body = withNativeToolDebug(textBody, 'true');
+    assert.deepEqual(resolveNativeVcpTools(body, hostedExtension, false, 'false'), {
+        body, owned: true, explicitlyHosted: true,
+    });
+    for (const candidate of [textBody, body]) {
+        assert.deepEqual(resolveNativeVcpTools(candidate, {}, false, 'false'), {
+            body: candidate, owned: false, explicitlyHosted: false,
+        });
+    }
+    for (const candidate of [
+        textBody, { ...body, tool_choice: 'none' }, { ...body, tools: [] },
+        { ...body, tools: [...body.tools, ...body.tools] }, { ...body, functions: [] },
+        { ...body, tools: [{ type: 'function', function: { name: 'vcptools' } }] },
+    ]) {
+        assert.deepEqual(resolveNativeVcpTools(candidate, hostedExtension, false, 'true'), {
+            body: candidate, owned: false, explicitlyHosted: false,
+        });
+    }
+});
+
+test('tool prohibition strips only the recognized hosted declaration, without mutating caller input', () => {
+    const textBody = { model: 'test', messages: [] };
+    const body = { ...withNativeToolDebug(textBody, 'true'), parallel_tool_calls: true };
+    assert.deepEqual(resolveNativeVcpTools(body, hostedExtension, true, 'true'), {
+        body: textBody, owned: false, explicitlyHosted: false,
+    });
+    assert.equal(body.tools.length, 1);
+    assert.equal(resolveNativeVcpTools(body, {}, true, 'true').body, body);
+});

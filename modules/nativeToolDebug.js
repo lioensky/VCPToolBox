@@ -19,4 +19,27 @@ function withNativeToolDebug(body, enabled = process.env.VCP_FC_DEBUG) {
     };
 }
 
-module.exports = { withNativeToolDebug };
+function hasHostedNativeDeclaration(body) {
+    if (!Array.isArray(body?.tools) || body.tools.length !== 1 || body.tool_choice !== 'auto' ||
+        Object.hasOwn(body, 'functions') || Object.hasOwn(body, 'function_call')) return false;
+    const [tool] = body.tools;
+    const fn = tool?.function;
+    const params = fn?.parameters;
+    return tool?.type === 'function' && fn?.name === 'vcptools' && fn.strict === false &&
+        params?.type === 'object' && params.additionalProperties === true && Object.keys(params).length === 2;
+}
+
+// Call only from the authenticated VCP chat handler. The extension expresses intent, not authority.
+function resolveNativeVcpTools(body, extension, forbidden, debugEnabled) {
+    if (extension?.hostedNativeFc === 'vcptools-v1') {
+        if (!hasHostedNativeDeclaration(body)) return { body, owned: false, explicitlyHosted: false };
+        if (!forbidden) return { body, owned: true, explicitlyHosted: true };
+        const textBody = { ...body };
+        for (const key of ['tools', 'tool_choice', 'parallel_tool_calls']) delete textBody[key];
+        return { body: textBody, owned: false, explicitlyHosted: false };
+    }
+    const outbound = forbidden ? body : withNativeToolDebug(body, debugEnabled);
+    return { body: outbound, owned: outbound !== body, explicitlyHosted: false };
+}
+
+module.exports = { withNativeToolDebug, resolveNativeVcpTools };
