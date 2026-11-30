@@ -23,6 +23,8 @@ const PLACEHOLDER_REGEX = /\[\[VCPTimeLine(Summary|Recall)?::([^:\]\r\n]+?)(?::(
 const HEADER_REGEX = /^\[?\s*(\d{4})[.-](\d{1,2})[.-](\d{1,2})(?:\.\d+)?\s*\]?\s*-\s*(.+?)\s*$/;
 const MONTH_FILE_REGEX = /^(\d{4})-(\d{2})\.md$/i;
 
+const VCP_TOOL_USE_FORBIDDEN_PLACEHOLDER = '[[VCPToolUse=Forbidden]]';
+
 const DEFAULT_CONFIG = Object.freeze({
     enabled: true,
     defaultExpandK: 3,
@@ -34,7 +36,9 @@ const DEFAULT_CONFIG = Object.freeze({
     maxConcurrentTasks: 3,
     publicFolderPrefixes: ['公共'],
     ignoreFolders: ['node_modules', '.git'],
+    timelinePrompt: '',
     summaryPrompt: '',
+    compactPrompt: '',
     aliases: {},
     agentFolders: {}
 });
@@ -95,7 +99,9 @@ class VCPTimeLine {
             ignoreFolders: Array.isArray(raw.ignoreFolders)
                 ? raw.ignoreFolders.map(String).map(item => item.trim()).filter(Boolean)
                 : [...DEFAULT_CONFIG.ignoreFolders],
+            timelinePrompt: String(raw.timelinePrompt || '').trim(),
             summaryPrompt: String(raw.summaryPrompt || '').trim(),
+            compactPrompt: String(raw.compactPrompt || '').trim(),
             aliases: this._normalizeStringArrayMap(raw.aliases),
             agentFolders: this._normalizeStringArrayMap(raw.agentFolders),
             autoSync: this.normalizeAutoSync(raw.autoSync)
@@ -316,6 +322,9 @@ class VCPTimeLine {
         const config = this.normalizeConfig({
             autoSync: this.config.autoSync,
             modelTimeoutMs: this.config.modelTimeoutMs,
+            timelinePrompt: this.config.timelinePrompt,
+            summaryPrompt: this.config.summaryPrompt,
+            compactPrompt: this.config.compactPrompt,
             ...raw
         });
         await this.writeJsonAtomic(this.getConfigPath(), config);
@@ -691,6 +700,26 @@ class VCPTimeLine {
         return chunks;
     }
 
+    withToolUseForbidden(systemPrompt) {
+        const normalized = String(systemPrompt || '').trim();
+        if (normalized.includes(VCP_TOOL_USE_FORBIDDEN_PLACEHOLDER)) {
+            return normalized;
+        }
+        return normalized
+            ? `${VCP_TOOL_USE_FORBIDDEN_PLACEHOLDER}\n${normalized}`
+            : VCP_TOOL_USE_FORBIDDEN_PLACEHOLDER;
+    }
+
+    renderPromptTemplate(customPrompt, fallbackPrompt, variables = {}) {
+        const custom = String(customPrompt || '').trim();
+        if (!custom) return fallbackPrompt;
+        const agentName = String(variables.agentName ?? '');
+        const month = String(variables.month ?? '');
+        return custom
+            .replace(/\{\{\s*(?:agentName|agent)\s*\}\}/g, () => agentName)
+            .replace(/\{\{\s*month\s*\}\}/g, () => month);
+    }
+
     async callModel(systemPrompt, userPrompt, maxTokens = this.config.maxOutputTokens) {
         const port = this.runtimeConfig.PORT || process.env.PORT || 3000;
         const key = this.runtimeConfig.Key || process.env.Key || '';
@@ -701,6 +730,7 @@ class VCPTimeLine {
         const timeoutMs = this.config.modelTimeoutMs;
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), timeoutMs);
+        const guardedSystemPrompt = this.withToolUseForbidden(systemPrompt);
         let stage = 'response_headers';
         try {
             const response = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
@@ -712,7 +742,7 @@ class VCPTimeLine {
                     stream: false,
                     max_tokens: maxTokens,
                     messages: [
-                        { role: 'system', content: systemPrompt },
+                        { role: 'system', content: guardedSystemPrompt },
                         { role: 'user', content: userPrompt }
                     ]
                 })
@@ -736,7 +766,8 @@ class VCPTimeLine {
     }
 
     async summarizeMonth(agentName, month, memories) {
-        const prompt = `你是个人记忆时间线整理器。请把 Agent「${agentName}」在 ${month} 的记忆碎片整理为客观、完整、连贯的月度时间线 Markdown。输入中的每篇日记都以“[YYYY-MM-DD] - 作者”日期作者行开头；必须把事件尽可能按具体日期组织，并在每条事件或事件段落中保留对应的 YYYY-MM-DD 日期，不能把具体日期概括丢失为只有月份。保留明确人物、事件、结果、观点归属和时间线索；不得虚构，不得编造输入中没有的日期。末尾仅保留一行“Tag: 标签1, 标签2, ...”。`;
+        const defaultPrompt = `你是个人记忆时间线整理器。请把 Agent「${agentName}」在 ${month} 的记忆碎片整理为客观、完整、连贯的月度时间线 Markdown。输入中的每篇日记都以“[YYYY-MM-DD] - 作者”日期作者行开头；必须把事件尽可能按具体日期组织，并在每条事件或事件段落中保留对应的 YYYY-MM-DD 日期，不能把具体日期概括丢失为只有月份。保留明确人物、事件、结果、观点归属和时间线索；不得虚构，不得编造输入中没有的日期。末尾仅保留一行“Tag: 标签1, 标签2, ...”。`;
+        const prompt = this.renderPromptTemplate(this.config.timelinePrompt, defaultPrompt, { agentName, month });
         const budget = Math.max(512, this.config.maxContextTokens - this.config.maxOutputTokens - 1000);
         let chunks = this.splitByBudget(memories, budget);
         let outputs = [];
@@ -757,8 +788,8 @@ class VCPTimeLine {
     }
 
     async generateOneLineSummary(agentName, month, timeline) {
-        const custom = this.config.summaryPrompt;
-        const prompt = custom || `你是月度时间线摘要器。请把 Agent「${agentName}」在 ${month} 的时间线压缩成严格的一句话。只输出一句摘要，不要标题、列表、Tag、解释或前后缀；保留最重要事件和状态变化。`;
+        const defaultPrompt = `你是月度时间线摘要器。请把 Agent「${agentName}」在 ${month} 的时间线压缩成严格的一句话。只输出一句摘要，不要标题、列表、Tag、解释或前后缀；保留最重要事件和状态变化。`;
+        const prompt = this.renderPromptTemplate(this.config.summaryPrompt, defaultPrompt, { agentName, month });
         return this.callModel(prompt, timeline, this.config.maxOutputTokens);
     }
 
@@ -783,7 +814,8 @@ class VCPTimeLine {
         const body = lines.join('\n').trim();
         if (!body) throw new Error('当前 Timeline 没有可精简的正文');
 
-        const prompt = `你是个人记忆时间线精简编辑器。请进一步精简 Agent「${agentName}」在 ${month} 的 Timeline 正文，删除重复、冗余和次要表述，同时保留关键人物、事件、结果、观点归属、状态变化及时间线索，不得虚构。保持清晰、连贯的 Markdown；只输出精简后的正文，不要添加日期作者行、Tag 行、解释、前后缀或代码围栏。`;
+        const defaultPrompt = `你是个人记忆时间线精简编辑器。请进一步精简 Agent「${agentName}」在 ${month} 的 Timeline 正文，删除重复、冗余和次要表述，同时保留关键人物、事件、结果、观点归属、状态变化及时间线索，不得虚构。保持清晰、连贯的 Markdown；只输出精简后的正文，不要添加日期作者行、Tag 行、解释、前后缀或代码围栏。`;
+        const prompt = this.renderPromptTemplate(this.config.compactPrompt, defaultPrompt, { agentName, month });
         let compactedBody = await this.callModel(prompt, body, this.config.maxOutputTokens);
         compactedBody = compactedBody
             .replace(/^```(?:markdown|md)?\s*\n?/i, '')

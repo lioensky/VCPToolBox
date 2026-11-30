@@ -150,7 +150,16 @@ module.exports = function() {
     router.put('/onering-config', async (req, res) => {
         const configPath = getOneRingConfigPath();
         try {
-            const nextConfig = normalizeOneRingConfig(req.body || {});
+            const existingConfig = await readOneRingConfig().catch(() => normalizeOneRingConfig(DEFAULT_ONERING_CONFIG));
+            const rawBody = req.body && typeof req.body === 'object' ? req.body : {};
+            const rawMemo = rawBody.memo && typeof rawBody.memo === 'object' ? rawBody.memo : {};
+            const nextConfig = normalizeOneRingConfig({
+                ...rawBody,
+                memo: {
+                    ...(Object.hasOwn(rawMemo, 'summaryPrompt') ? {} : { summaryPrompt: existingConfig.memo.summaryPrompt }),
+                    ...rawMemo
+                }
+            });
             const payload = {
                 ...nextConfig,
                 description: {

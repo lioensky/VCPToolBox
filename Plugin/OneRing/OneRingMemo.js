@@ -5,6 +5,25 @@ const path = require('path');
 const db = require('./OneRingDB.js');
 
 const MEMO_TRIGGER_REGEX = /\[\[OneRingMemo::([^:\]\r\n]+?)\]\]/g;
+const VCP_TOOL_USE_FORBIDDEN_PLACEHOLDER = '[[VCPToolUse=Forbidden]]';
+
+function withToolUseForbidden(systemPrompt) {
+    const normalized = String(systemPrompt || '').trim();
+    if (normalized.includes(VCP_TOOL_USE_FORBIDDEN_PLACEHOLDER)) {
+        return normalized;
+    }
+    return normalized
+        ? `${VCP_TOOL_USE_FORBIDDEN_PLACEHOLDER}\n${normalized}`
+        : VCP_TOOL_USE_FORBIDDEN_PLACEHOLDER;
+}
+
+function renderPromptTemplate(customPrompt, fallbackPrompt, variables = {}) {
+    const custom = String(customPrompt || '').trim();
+    if (!custom) return fallbackPrompt;
+    const agentName = String(variables.agentName ?? '');
+    return custom.replace(/\{\{\s*(?:agentName|agent)\s*\}\}/g, () => agentName);
+}
+
 const DEFAULT_CONFIG = Object.freeze({
     enabled: true,
     autoGenerate: false,
@@ -13,7 +32,8 @@ const DEFAULT_CONFIG = Object.freeze({
     fallbackMessageCount: 30,
     model: '',
     maxContextTokens: 32000,
-    maxOutputTokens: 2000
+    maxOutputTokens: 2000,
+    summaryPrompt: ''
 });
 
 let projectBasePath = '';
@@ -81,7 +101,8 @@ function normalizeConfig(raw = {}) {
         fallbackMessageCount: normalizePositiveInteger(raw.fallbackMessageCount, DEFAULT_CONFIG.fallbackMessageCount, 1, 1000),
         model: String(raw.model || '').trim(),
         maxContextTokens: normalizePositiveInteger(raw.maxContextTokens, DEFAULT_CONFIG.maxContextTokens, 1024, 1000000),
-        maxOutputTokens: normalizePositiveInteger(raw.maxOutputTokens, DEFAULT_CONFIG.maxOutputTokens, 128, 100000)
+        maxOutputTokens: normalizePositiveInteger(raw.maxOutputTokens, DEFAULT_CONFIG.maxOutputTokens, 128, 100000),
+        summaryPrompt: String(raw.summaryPrompt || '').trim()
     };
 }
 
@@ -294,7 +315,7 @@ async function callSummaryModel(model, systemPrompt, input, memoConfig) {
             stream: false,
             max_tokens: memoConfig.maxOutputTokens,
             messages: [
-                { role: 'system', content: systemPrompt },
+                { role: 'system', content: withToolUseForbidden(systemPrompt) },
                 { role: 'user', content: input }
             ]
         })
@@ -308,7 +329,7 @@ async function callSummaryModel(model, systemPrompt, input, memoConfig) {
 }
 
 async function recursivelySummarize(agentName, timeline, memoConfig, onProgress = () => {}) {
-    const systemPrompt = `你是 OneRingMemo 客观短期时间线压缩器。请为 Agent「${agentName}」仅整理近期交互中明确发生、被观察或被直接陈述的事实。
+    const defaultSystemPrompt = `你是 OneRingMemo 客观短期时间线压缩器。请为 Agent「${agentName}」仅整理近期交互中明确发生、被观察或被直接陈述的事实。
 
 必须遵守：
 1. 只保留时间、人物、消息来源、实际事件、已执行操作、明确结果及客观状态变化。
@@ -318,6 +339,7 @@ async function recursivelySummarize(agentName, timeline, memoConfig, onProgress 
 5. 禁止输出你的主观立场和主观认知，只陈述客观时间线事实和实际AI表达观点。
 6. 不得替主 Agent 作判断，不得推断人物长期偏好或意图，不得使用命令式措辞，不得虚构。
 7. 使用简洁的按日期时间线；没有明确日期时标记为“时间未明确”。仅输出客观时间线正文，不输出分析、结论或额外章节。`;
+    const systemPrompt = renderPromptTemplate(memoConfig.summaryPrompt, defaultSystemPrompt, { agentName });
     const mergePrompt = `${systemPrompt}
 
 输入内容是若干分段产生的客观时间线。请只做事实去重、时间排序和同一事件合并。递归合并时仍须删除决定、判断、偏好、评价、建议、承诺、待办和可续写锚点，禁止从多个事实推导新结论。`;
@@ -470,6 +492,7 @@ function scheduleAutoGenerate(agentName, rawConfig) {
 module.exports = {
     DEFAULT_CONFIG,
     normalizeConfig,
+    renderPromptTemplate,
     configure,
     injectMemo,
     readMemo,

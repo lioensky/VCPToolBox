@@ -354,6 +354,7 @@ export interface OneRingMemoConfig {
   model: string;
   maxContextTokens: number;
   maxOutputTokens: number;
+  summaryPrompt: string;
 }
 
 export interface OneRingConfig {

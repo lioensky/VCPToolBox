@@ -10,7 +10,9 @@ export interface VcpTimelineConfig {
   maxConcurrentTasks: number
   publicFolderPrefixes: string[]
   ignoreFolders: string[]
+  timelinePrompt: string
   summaryPrompt: string
+  compactPrompt: string
   aliases: Record<string, string[]>
   agentFolders: Record<string, string[]>
   autoSync?: {
