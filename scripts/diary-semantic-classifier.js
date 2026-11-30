@@ -23,33 +23,33 @@ const fs = require('fs');
 const fsPromises = require('fs').promises;
 const path = require('path');
 const Database = require('better-sqlite3');
-const dotenv = require('dotenv');
+const trust = require('../modules/trustRuntime');
+const root = path.resolve(__dirname, '..');
 const { program } = require('commander');
 const crypto = require('crypto');
 
 // 尝试加载 Rust Vexus 引擎 (用于重建索引)
 let VexusIndex;
 try {
-    const vexusModule = require('./rust-vexus-lite');
+    const vexusModule = require('../rust-vexus-lite');
     VexusIndex = vexusModule.VexusIndex;
 } catch (e) {
     console.warn('[Warning] Vexus-Lite engine not found. Index rebuilding might fail.');
 }
 
 // 加载环境变量
-dotenv.config({ path: path.join(__dirname, 'config.env') });
+trust.loadTrustForMaintenance(root);
 
 // 引入 Embedding 工具
-const { getEmbeddingsBatch } = require('./EmbeddingUtils');
+const { getEmbeddingsBatch } = require('../EmbeddingUtils');
 
 // 配置
 const config = {
-    storePath: process.env.KNOWLEDGEBASE_STORE_PATH || path.join(__dirname, 'VectorStore'),
-    rootPath: process.env.KNOWLEDGEBASE_ROOT_PATH || path.join(__dirname, 'dailynote'),
+    storePath: process.env.KNOWLEDGEBASE_STORE_PATH || path.join(root, 'VectorStore'),
+    rootPath: process.env.KNOWLEDGEBASE_ROOT_PATH || path.join(root, 'dailynote'),
     dbName: 'knowledge_base.sqlite',
     dimension: parseInt(process.env.VECTORDB_DIMENSION) || 3072,
-    apiKey: process.env.API_Key,
-    apiUrl: process.env.API_URL,
+    ...trust.upstream(),
     model: process.env.WhitelistEmbeddingModel || 'google/gemini-embedding-001'
 };
 

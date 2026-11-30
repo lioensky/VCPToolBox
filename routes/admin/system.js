@@ -8,6 +8,8 @@ const execAsync = util.promisify(exec);
 const pm2 = require('pm2');
 const { getAuthCode } = require('../../modules/captchaDecoder');
 const { getFreshWeather } = require('../../Plugin/WeatherReporter/weather-data');
+const trust = require('../../modules/trustRuntime');
+const { BROWSER_NOTIFICATION_PATH, issueBrowserNotificationTicket } = require('../../modules/browserNotificationTicket');
 
 const CPU_TEMPERATURE_URL = 'http://localhost:8085/data.json';
 const CPU_TEMPERATURE_TIMEOUT_MS = 800;
@@ -327,44 +329,30 @@ module.exports = function(options) {
         }
     });
 
-    // 获取 VCPLog WebSocket 通知通道连接信息（VCP_Key + PORT）
-    // 用于 Vue 管理面板的右上角通知中心直连 VCP 主服务器的 VCPLog 频道
     router.get('/notifications/connection', (req, res) => {
+        res.set('Cache-Control', 'no-store');
+        const ticket = issueBrowserNotificationTicket(trust.websocketKey());
+        if (!ticket) {
+            return res.status(503).json({ success: false, error: 'Browser notification credentials are unavailable.' });
+        }
+
+        const port = Number(process.env.PORT || 6005);
+        if (!Number.isInteger(port) || port < 1 || port > 65535) {
+            return res.status(503).json({ success: false, error: 'Invalid notification server port.' });
+        }
+        const rawHost = (req.get('x-forwarded-host') || req.get('host') || 'localhost').split(',')[0].trim();
+        if (!/^(?:[a-z0-9.-]+|\[[0-9a-f:.]+\])(?::\d+)?$/i.test(rawHost)) {
+            return res.status(400).json({ success: false, error: 'Invalid notification host.' });
+        }
+
         try {
-            const vcpKey = process.env.VCP_Key || '';
-            const port = parseInt(process.env.PORT, 10) || 6005;
-            if (!vcpKey) {
-                return res.status(503).json({
-                    success: false,
-                    error: 'VCP_Key 未在 config.env 中配置，无法建立 VCPLog 通知连接。'
-                });
-            }
-
-            // 优先使用请求的 Host (反向代理后的对外域名/IP)；fallback 到 localhost
-            const rawHost = req.headers['x-forwarded-host'] || req.headers.host || `localhost:${port}`;
-            const hostname = String(rawHost).split(':')[0] || 'localhost';
-            const forwardedProto = (req.headers['x-forwarded-proto'] || '').toString().split(',')[0].trim();
-            const proto = forwardedProto || (req.protocol === 'https' ? 'https' : 'http');
-            const wsProto = proto === 'https' ? 'wss' : 'ws';
-
-            const deviceName = 'AdminPanel-Vue-Notifications';
-            res.json({
-                success: true,
-                connection: {
-                    vcpKey,
-                    port,
-                    hostname,
-                    deviceName,
-                    wsUrl: `${wsProto}://${hostname}:${port}/VCPlog/VCP_Key=${encodeURIComponent(vcpKey)}?deviceName=${encodeURIComponent(deviceName)}`
-                }
-            });
-        } catch (error) {
-            console.error('[Notifications] Failed to build VCPLog connection info:', error);
-            res.status(500).json({
-                success: false,
-                error: '获取 VCPLog 连接信息失败。',
-                details: error.message
-            });
+            const hostname = new URL(`http://${rawHost}`).hostname;
+            const proto = req.protocol === 'https' ? 'wss' : 'ws';
+            const wsUrl = new URL(`${proto}://${hostname}:${port}${BROWSER_NOTIFICATION_PATH}`);
+            wsUrl.searchParams.set('ticket', ticket);
+            return res.json({ success: true, connection: { port, hostname, wsUrl: wsUrl.href } });
+        } catch {
+            return res.status(400).json({ success: false, error: 'Invalid notification host.' });
         }
     });
 

@@ -1103,8 +1103,7 @@ function getModelSig() {
 
 function createDefaultEmbeddingProvider() {
   return async (texts) => {
-    const apiUrl = process.env.API_URL;
-    const apiKey = process.env.API_Key;
+    const { apiUrl, apiKey } = require('../../modules/trustRuntime').upstream();
     if (!apiUrl || !apiKey) return null;
     return getEmbeddingsBatch(texts, { apiUrl, apiKey });
   };

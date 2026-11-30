@@ -142,6 +142,7 @@ dist
 # 所有插件的实际 config.env（保留 .example）
 config.env
 config.env.local
+/VCPSafe/
 **/config.env
 !**/config.env.example
 

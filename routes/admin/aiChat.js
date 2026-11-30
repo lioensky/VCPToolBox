@@ -9,7 +9,7 @@ function getMainServerBaseUrl() {
 }
 
 function getServerKey() {
-    return process.env.Key || '';
+    return require('../../modules/trustRuntime').apiKey() || '';
 }
 
 function normalizeTimeout(value, fallback) {

@@ -1,6 +1,23 @@
 const express = require('express');
 const fs = require('fs').promises;
 const path = require('path');
+const { partitionConfig } = require('../../modules/localTrustVault');
+const { scanDotenv } = require('../../modules/dotenvPatch');
+const hostSetting = key => /^(?:HUMAN_TOOL_|VCP_LOCAL_TRUST_)/i.test(key);
+function projectHostSettings(content) {
+    const { entries, text } = scanDotenv(content);
+    const settings = [];
+    let ordinary = '';
+    let cursor = 0;
+    for (const { key, start, end } of entries) {
+        if (!hostSetting(key)) continue;
+        ordinary += text.slice(cursor, start) + '\n';
+        settings.push(text.slice(start, end));
+        cursor = end;
+    }
+    return { ordinary: ordinary + text.slice(cursor), settings };
+}
+const publicConfig = content => projectHostSettings(partitionConfig(content).content).ordinary;
 
 module.exports = function(options) {
     const router = express.Router();
@@ -87,8 +104,8 @@ module.exports = function(options) {
             }
 
             res.json({
-                content,
-                exampleContent: exampleExists ? exampleResult.content : '',
+                content: publicConfig(content),
+                exampleContent: exampleExists ? publicConfig(exampleResult.content) : '',
                 source,
                 configExists,
                 exampleExists,
@@ -105,7 +122,7 @@ module.exports = function(options) {
         try {
             const configPath = path.join(__dirname, '..', '..', 'config.env');
             const content = await fs.readFile(configPath, 'utf-8');
-            res.json({ content: content });
+            res.json({ content: publicConfig(content) });
         } catch (error) {
             console.error('Error reading raw main config for admin panel:', error);
             res.status(500).json({ error: 'Failed to read raw main config file', details: error.message });
@@ -119,7 +136,19 @@ module.exports = function(options) {
         }
         try {
             const configPath = path.join(__dirname, '..', '..', 'config.env');
-            await fs.writeFile(configPath, content, 'utf-8');
+            let parsed;
+            try { parsed = partitionConfig(content); } catch {
+                return res.status(400).json({ error: 'Invalid or reserved configuration fields' });
+            }
+            if (parsed.changed || projectHostSettings(content).settings.length) {
+                return res.status(400).json({ error: 'Local trust settings must be managed on the host' });
+            }
+            const current = await readFileIfExists(configPath);
+            if (current.exists && partitionConfig(current.content).changed) {
+                return res.status(409).json({ error: 'Migrate legacy trust settings on the host before saving this file' });
+            }
+            const { settings } = projectHostSettings(current.content);
+            await fs.writeFile(configPath, settings.length ? `${settings.join('\n')}\n${content}` : content, 'utf-8');
             await pluginManager.loadPlugins();
             res.json({ message: '主配置已成功保存并已重新加载。' });
         } catch (error) {

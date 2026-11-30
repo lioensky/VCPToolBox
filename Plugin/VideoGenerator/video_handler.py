@@ -211,10 +211,10 @@ def download_video(video_url, request_id):
         return None
 
 def send_completion_callback(callback_url, payload, timeout):
-    # Key authenticates the VCP server; SILICONFLOW_API_KEY authenticates the upstream.
-    key = os.getenv("Key")
+    # Callback credentials are separate from both public API keys and upstream keys.
+    key = os.getenv("VCP_PLUGIN_CALLBACK_TOKEN")
     if not key:
-        raise ValueError("Server Key not configured; callback was not sent")
+        raise ValueError("Plugin callback credential not configured")
     response = requests.post(
         callback_url, json=payload,
         headers={"Authorization": f"Bearer {key}"},

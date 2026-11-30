@@ -7,7 +7,8 @@ const crypto = require('crypto'); // 尽管主要用于查找，但保持一致�
 // 加载环境变量
 // 先加载主目录的 config.env，然后加载插件目录的 config.env
 // 插件目录的配置会覆盖主目录的同名配置
-dotenv.config({ path: path.join(__dirname, '..', '..', 'config.env') }); // 加载主目录的 config.env
+const trust = require('../../modules/trustRuntime');
+trust.loadTrustForMaintenance(path.resolve(__dirname, '..', '..'));
 dotenv.config({ path: path.join(__dirname, 'config.env') }); // 加载插件目录的 config.env
 
 const mediaCacheFilePath = path.join(__dirname, 'multimodal_cache.json'); // 使用新的缓存文件名
@@ -22,8 +23,7 @@ try {
 }
 
 function resolveMultiModalConfig() {
-    const apiKey = process.env.API_Key;
-    const apiUrl = process.env.API_URL;
+    const { apiKey, apiUrl } = trust.upstream();
     let multiModalModelName = process.env.MultiModalModel;
     let multiModalPromptText = process.env.MultiModalPrompt;
     let multiModalModelOutputMaxTokens = parseInt(process.env.MultiModalModelOutputMaxTokens, 10) || 50000;

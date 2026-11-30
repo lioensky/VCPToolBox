@@ -25,14 +25,21 @@ const vcpRoot = path.resolve(__dirname, '..');
 const inVcpRepo = path.basename(__dirname) === 'scripts'
     && existsSync(path.join(vcpRoot, 'diary-tag-processor-package.json'));
 const configPath = path.join(inVcpRepo ? vcpRoot : __dirname, 'config.env');
-require('dotenv').config({ path: configPath });
+let upstream;
+if (inVcpRepo) {
+    const trust = require('../modules/trustRuntime');
+    trust.loadTrustForMaintenance(vcpRoot);
+    upstream = trust.upstream();
+} else {
+    require('dotenv').config({ path: configPath });
+    upstream = { apiKey: process.env.API_Key, apiUrl: process.env.API_URL };
+}
 
 // --- 配置 ---
 const TAG_MODEL = process.env.TagModel || 'gemini-2.5-flash-preview-09-2025-thinking';
 const TAG_MODEL_MAX_TOKENS = parseInt(process.env.TagModelMaxTokens || '40000', 10);
 const TAG_MODEL_PROMPT_FILE = process.env.TagModelPrompt || 'TagMaster.txt';
-const API_KEY = process.env.API_Key;
-const API_URL = process.env.API_URL;
+const { apiKey: API_KEY, apiUrl: API_URL } = upstream;
 
 // 统计数据
 const stats = {

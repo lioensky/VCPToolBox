@@ -4,9 +4,7 @@ const dotenv = require('dotenv');
 // 自定义支持 @ 和 #%&^+-_ 符号的 LINE 正则
 const CUSTOM_LINE = /(?:^|^)\s*(?:export\s+)?([\w.@#%&^+_\-]+)(?:\s*=\s*?|:\s+?)(\s*'(?:\\'|[^'])*'|\s*"(?:\\"|[^"])*"|\s*`(?:\\`|[^`])*`|[^#\r\n]+)?\s*(?:#.*)?(?:$|$)/mg;
 
-// 重写 dotenv.parse
-dotenv.parse = function (src) {
-  const obj = {};
+function scanDotenv(src) {
 
   // Convert buffer to string
   let lines = src.toString();
@@ -15,10 +13,9 @@ dotenv.parse = function (src) {
   lines = lines.replace(/\r\n?/mg, '\n');
 
   let match;
-  // 每次执行前重置正则的 lastIndex
-  CUSTOM_LINE.lastIndex = 0;
-  
-  while ((match = CUSTOM_LINE.exec(lines)) != null) {
+  const entries = [];
+  const pattern = new RegExp(CUSTOM_LINE);
+  while ((match = pattern.exec(lines)) != null) {
     const key = match[1];
 
     // Default undefined or null to empty string
@@ -39,11 +36,12 @@ dotenv.parse = function (src) {
       value = value.replace(/\\r/g, '\r');
     }
 
-    // Add to object
-    obj[key] = value;
+    entries.push({ key, value, start: match.index, end: pattern.lastIndex });
   }
+  return { text: lines, entries };
+}
 
-  return obj;
-};
+dotenv.parse = src => Object.fromEntries(scanDotenv(src).entries.map(({ key, value }) => [key, value]));
+module.exports = { scanDotenv };
 
 console.log('[dotenvPatch] Successfully patched dotenv.parse to support @ and #%&^+-_ in keys.');

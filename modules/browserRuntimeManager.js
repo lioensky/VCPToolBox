@@ -93,7 +93,7 @@ function getRuntimeConfig() {
         restrictExtensions: readBooleanEnv('VCP_BROWSER_RESTRICT_EXTENSIONS', false),
         maxTabs: readIntegerEnv('VCP_BROWSER_MAX_TABS', 8, 1, 200),
         serverUrl: String(process.env.VCP_BROWSER_SERVER_URL || `ws://localhost:${process.env.PORT || 6005}`).trim(),
-        vcpKey: String(process.env.VCP_Key || process.env.VCP_KEY || '').trim()
+        vcpKey: require('./trustRuntime').websocketKey() || ''
     };
 }
 

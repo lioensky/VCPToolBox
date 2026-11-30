@@ -6,7 +6,7 @@ const crypto = require('crypto');
 
 // --- Load environment variables ---
 require('dotenv').config({ path: path.join(__dirname, 'config.env') });
-require('dotenv').config({ path: path.join(__dirname, '..', '..', 'config.env') }); // Load root config
+
 
 // --- Configuration ---
 const DEBUG_MODE = (process.env.DebugMode || "false").toLowerCase() === "true";
@@ -38,8 +38,7 @@ const TAG_MODEL = process.env.TagModel || 'gemini-2.5-flash-preview-09-2025-thin
 const TAG_MODEL_MAX_OUTPUT_TOKENS = parseInt(process.env.TagModelMaxOutPutTokens || '30000', 10);
 const TAG_MODEL_MAX_TOKENS = parseInt(process.env.TagModelMaxTokens || '40000', 10);
 const TAG_MODEL_PROMPT_FILE = process.env.TagModelPrompt || 'TagMaster.txt';
-const API_KEY = process.env.API_Key;
-const API_URL = process.env.API_URL;
+const trust = require('../../modules/trustRuntime');
 
 // Fuzzy Diff for Update Failures
 const FUZZY_DIFF_ENABLED = (process.env.DAILY_NOTE_FUZZY_DIFF || "false").toLowerCase() === "true";
@@ -361,6 +360,7 @@ async function generateTagsWithAI(content, maxRetries = 3) {
         return null;
     }
 
+    const { apiKey: API_KEY, apiUrl: API_URL } = trust.upstream();
     if (!API_KEY || !API_URL) {
         console.error('[DailyNote] API configuration missing. Cannot generate tags.');
         return null;

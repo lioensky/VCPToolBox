@@ -1254,7 +1254,7 @@ async function forwardToChatCompletions(req, res, {
     originalBody // 保留原始 body 中的其他字段（如 tools 等）
 }) {
     const port = process.env.PORT || 3000;
-    const serverKey = process.env.Key;
+    const serverKey = require('../modules/trustRuntime').apiKey();
     const localBaseUrl = `http://127.0.0.1:${port}`;
 
     // 构造标准 chat completions 请求体

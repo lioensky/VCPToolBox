@@ -1,12 +1,11 @@
 // routes/specialModelRouter.js
 const express = require('express');
-const dotenv = require('dotenv');
 
-dotenv.config({ path: 'config.env' });
+
+
 
 const router = express.Router();
-const API_URL = process.env.API_URL;
-const API_KEY = process.env.API_Key;
+const { apiUrl: API_URL, apiKey: API_KEY } = require('../modules/trustRuntime').upstream();
 const DEBUG_MODE = (process.env.DebugMode || "False").toLowerCase() === "true";
 const http = require('http');
 const https = require('https');

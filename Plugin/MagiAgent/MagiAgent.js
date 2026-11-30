@@ -27,7 +27,9 @@ async function initialize(config, services) { // 移除了 export
         const rootEnvPath = path.resolve(__dirname, '../../config.env');
         const rootEnvContent = await fs.readFile(rootEnvPath, 'utf-8');
         const rootConfig = dotenv.parse(rootEnvContent);
-        serverConfig = { ...config, ...rootConfig }; // 合并传入的config和主动读取的config
+        const trust = require('../../modules/trustRuntime');
+        const { apiUrl, apiKey } = trust.upstream();
+        serverConfig = { ...config, ...rootConfig, API_URL: apiUrl, API_Key: apiKey, Key: trust.apiKey() }; // 合并传入的config和主动读取的config
         
         // 确保File_Key也被正确加载
         if (rootConfig.File_Key) {

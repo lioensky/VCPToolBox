@@ -1097,9 +1097,10 @@ class DynamicToolRegistry {
 
     _resolveSmallModelRequestConfig(smallModel = {}) {
         if (!smallModel.enabled || !smallModel.model) return null;
-        const endpoint = normalizeOpenAIChatEndpoint(process.env.API_URL);
+        const { apiUrl, apiKey } = require('./trustRuntime').upstream();
+        const endpoint = normalizeOpenAIChatEndpoint(apiUrl);
         if (!endpoint) return null;
-        return { endpoint, apiKey: process.env.API_Key || '', model: smallModel.model };
+        return { endpoint, apiKey: apiKey || '', model: smallModel.model };
     }
 
     _normalizeClassification(result, record, classifiedBy) {

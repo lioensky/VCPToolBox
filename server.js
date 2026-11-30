@@ -1,8 +1,10 @@
 // server.js
+const trust = require('./modules/trustRuntime');
+const { acceptsCallbackToken } = require('./modules/pluginCallbackCredential');
+const { createLocalHumanTool } = require('./modules/localHumanTool');
+const { once } = require('node:events');
+trust.bootstrapTrust(__dirname);
 const express = require('express');
-require('./modules/dotenvPatch.js'); // 应用 dotenv.parse 补丁以支持特殊字符
-const dotenv = require('dotenv');
-dotenv.config({ path: 'config.env' });
 const schedule = require('node-schedule');
 const lunarCalendar = require('chinese-lunar-calendar');
 const dayjs = require('dayjs');
@@ -124,9 +126,9 @@ const basicAuth = require('basic-auth');
 const cors = require('cors'); // 引入 cors 模块
 
 const BLACKLIST_FILE = path.join(__dirname, 'ip_blacklist.json');
-const MAX_API_ERRORS = 5;
+
 let ipBlacklist = [];
-const apiErrorCounts = new Map();
+
 
 const loginAttempts = new Map();
 const tempBlocks = new Map();
@@ -138,7 +140,7 @@ const TEMP_BLOCK_DURATION = 30 * 60 * 1000; // 封禁30分钟（错误凭据触�
 const NO_CREDENTIAL_BLOCK_DURATION = 15 * 60 * 1000; // 封禁15分钟（无凭据DDoS触发）
 
 const ChatCompletionHandler = require('./modules/chatCompletionHandler.js');
-const { normalizeHumanToolRequest } = require('./modules/humanToolRequest.js');
+
 
 const activeRequests = new Map(); // 新增：用于存储活动中的请求，以便中止
 
@@ -426,8 +428,6 @@ setInterval(() => {
     }
 }, 60 * 1000); // 每分钟检查一次
 
-const ADMIN_USERNAME = process.env.AdminUsername;
-const ADMIN_PASSWORD = process.env.AdminPassword;
 
 const DEBUG_MODE = (process.env.DebugMode || "False").toLowerCase() === "true";
 const CHAT_LOG_ENABLED = (process.env.CHAT_LOG_ENABLED || "false").toLowerCase() === "true";
@@ -647,36 +647,6 @@ app.use((req, res, next) => {
     next();
 });
 
-// 新增：处理API错误并更新IP计数
-function handleApiError(req) {
-    let clientIp = req.ip;
-    if (clientIp && clientIp.substr(0, 7) === "::ffff:") {
-        clientIp = clientIp.substr(7);
-    }
-
-    // Don't blacklist the server itself.
-    if (clientIp === '127.0.0.1' || clientIp === '::1') {
-        console.log(`[Security] Ignored an API error from the local server itself (IP: ${clientIp}). This is to prevent self-blocking.`);
-        return;
-    }
-
-    if (!clientIp || ipBlacklist.includes(clientIp)) {
-        return; // 如果IP无效或已在黑名单中，则不处理
-    }
-
-    const currentErrors = (apiErrorCounts.get(clientIp) || 0) + 1;
-    apiErrorCounts.set(clientIp, currentErrors);
-    console.log(`[Security] IP ${clientIp} 出现API错误，当前计次: ${currentErrors}/${MAX_API_ERRORS}`);
-
-    if (currentErrors >= MAX_API_ERRORS) {
-        if (!ipBlacklist.includes(clientIp)) {
-            ipBlacklist.push(clientIp);
-            console.log(`[Security] IP ${clientIp} 已达到错误上限，已加入黑名单。`);
-            saveBlacklist(); // 异步保存，不阻塞当前请求
-            apiErrorCounts.delete(clientIp); // 从计数器中移除
-        }
-    }
-}
 
 // 新增：IP黑名单中间件
 app.use((req, res, next) => {
@@ -716,9 +686,8 @@ const specialModelRouter = require('./routes/specialModelRouter');
 // Mounted after general API authentication below.
 
 const port = process.env.PORT;
-const apiKey = process.env.API_Key;
-const apiUrl = process.env.API_URL;
-const serverKey = process.env.Key;
+const { apiKey, apiUrl } = trust.upstream();
+const serverKey = trust.apiKey();
 
 const cachedEmojiLists = new Map();
 
@@ -727,7 +696,7 @@ const publicPanelAssets = new Set(['/login.html', '/VCPLogo2.png', '/favicon.ico
 const dashboardPaths = ['/system-monitor', '/newapi-monitor', '/server-log', '/user-auth-code', '/weather'];
 function adminAuth(domain) {
     const isApi = domain === 'api';
-    return (req, res, next) => {
+    return async (req, res, next) => {
         if (!isApi && (req.method === 'GET' || req.method === 'HEAD') && publicPanelAssets.has(req.path)) return next();
         const pathname = req.path.toLowerCase();
         const isReadOnlyPath = isApi && dashboardPaths.some(p => pathname === p || pathname.startsWith(p + '/'));
@@ -735,21 +704,6 @@ function adminAuth(domain) {
         let clientIp = req.ip;
         if (clientIp && clientIp.substr(0, 7) === "::ffff:") {
             clientIp = clientIp.substr(7);
-        }
-
-        // 1. 检查管理员凭据是否已配置 (这是最高优先级的安全检查)
-        if (!ADMIN_USERNAME || !ADMIN_PASSWORD) {
-            console.error('[AdminAuth] AdminUsername or AdminPassword not set in config.env. Admin panel is disabled.');
-            // 对API和页面请求返回不同的错误格式
-            if (isApi || (req.headers.accept && req.headers.accept.includes('application/json'))) {
-                res.status(503).json({
-                    error: 'Service Unavailable: Admin credentials not configured.',
-                    message: 'Please set AdminUsername and AdminPassword in the config.env file to enable the admin panel.'
-                });
-            } else {
-                res.status(503).send('<h1>503 Service Unavailable</h1><p>Admin credentials (AdminUsername, AdminPassword) are not configured in config.env. Please configure them to enable the admin panel.</p>');
-            }
-            return; // 停止进一步处理
         }
 
         // 2. 检查IP是否被临时封禁（仅对非只读接口生效）
@@ -782,7 +736,9 @@ function adminAuth(domain) {
                     if (authValue.startsWith('Basic ')) {
                         const base64Credentials = authValue.substring(6);
                         const decodedCredentials = Buffer.from(base64Credentials, 'base64').toString('utf8');
-                        const [name, pass] = decodedCredentials.split(':');
+                        const separator = decodedCredentials.indexOf(':');
+                        const name = separator > 0 ? decodedCredentials.slice(0, separator) : '';
+                        const pass = separator > 0 ? decodedCredentials.slice(separator + 1) : '';
                         if (name && pass) {
                             credentials = { name, pass };
                         }
@@ -793,8 +749,12 @@ function adminAuth(domain) {
             }
         }
 
-        // 4. 验证凭据
-        if (!credentials || credentials.name !== ADMIN_USERNAME || credentials.pass !== ADMIN_PASSWORD) {
+        // 4. 验证服务繁忙不代表密码错误，不参与封禁计数。
+        const adminVerified = credentials ? await trust.checkAdmin(credentials.name, credentials.pass) : false;
+        if (adminVerified === null) {
+            return res.setHeader('Retry-After', '1').status(503).json({ error: 'Admin credential verification unavailable. Retry shortly.' });
+        }
+        if (adminVerified !== true) {
             // 认证失败，处理登录尝试计数
             // 🌟 关键修复：只有当用户主动提供了凭据（但凭据错误）时才计入失败次数
             // 当 credentials 为 null 时（如 cookie 过期、用户登出后面板后台轮询），
@@ -898,7 +858,8 @@ app.use((req, res, next) => {
         return next();
     }
 
-    // Plugin callbacks require the same Bearer credential as other API calls.
+    // Scoped callback credentials are not valid for any other API route.
+    if (acceptsCallbackToken(req)) return next();
 
     const authHeader = req.headers.authorization;
     if (!serverKey || !authHeader || authHeader !== `Bearer ${serverKey}`) {
@@ -1294,44 +1255,7 @@ app.post('/v1/chatvcp/completions', async (req, res) => {
 const protocolBridge = require('./routes/protocolBridge');
 app.use(protocolBridge);
 
-// 人类或外部 harness 直接调用工具：兼容原有文本块及 JSON 函数调用。
-app.post('/v1/human/tool', async (req, res) => {
-    try {
-        const { name: requestedToolName, args: parsedToolArgs, error } =
-            normalizeHumanToolRequest(req.body, req.is('application/json'));
-        if (error) {
-            return res.status(400).json({ error });
-        }
-
-        if (DEBUG_MODE) {
-            console.log(`[Human Tool Exec] Received tool call for: ${requestedToolName}`, parsedToolArgs);
-        }
-
-        // 直接调用插件管理器，并传递 requestIp 以支持分布式文件拉取
-        let clientIp = req.ip;
-        if (clientIp && clientIp.substr(0, 7) === "::ffff:") {
-            clientIp = clientIp.substr(7);
-        }
-        const result = await pluginManager.processToolCall(requestedToolName, parsedToolArgs, clientIp, 'human/tool');
-
-        // processToolCall 的结果已经是正确的对象格式
-        res.status(200).json(result);
-
-    } catch (error) {
-        console.error('[Human Tool Exec] Error processing direct tool call:', error.message);
-        handleApiError(req); // 新增：处理API错误计数
-
-        let errorObject;
-        try {
-            // processToolCall 抛出的错误是一个字符串化的JSON
-            errorObject = JSON.parse(error.message);
-        } catch (parseError) {
-            errorObject = { error: 'Internal Server Error', details: error.message };
-        }
-
-        res.status(500).json(errorObject);
-    }
-});
+// HumanTool is not mounted on the main HTTP application.
 
 
 // --- Admin API Router (Moved to routes/adminPanelRoutes.js) ---
@@ -1505,6 +1429,37 @@ async function initialize() {
 
 // Store the server instance globally so it can be accessed by gracefulShutdown
 let server;
+let humanServer;
+
+async function startHumanListener() {
+    const settings = trust.humanToolConfig();
+    if (!settings) {
+        console.log('[Server] HumanTool not listening: no valid credential and tool allowlist.');
+        return;
+    }
+    const humanPort = process.env.HUMAN_TOOL_PORT ? Number(process.env.HUMAN_TOOL_PORT) : Number(port) + 2;
+    if (!Number.isInteger(humanPort) || humanPort < 1 || humanPort > 65535) throw new Error('Invalid HUMAN_TOOL_PORT');
+    const keyPath = process.env.HUMAN_TOOL_TLS_KEY_PATH;
+    const certPath = process.env.HUMAN_TOOL_TLS_CERT_PATH;
+    let tls;
+    if (keyPath || certPath) {
+        if (!keyPath || !certPath || !path.isAbsolute(keyPath) || !path.isAbsolute(certPath)) throw new Error('HumanTool TLS requires absolute paths');
+        tls = { key: await fs.readFile(keyPath), cert: await fs.readFile(certPath) };
+    }
+    const listener = createLocalHumanTool({ ...settings, tls, dispatch(name, args) {
+        if (isServerDraining()) throw new Error('HumanTool action unavailable');
+        return pluginManager.processToolCall(name, args, null, 'human/tool');
+    } });
+    const protocol = tls ? 'HTTPS' : 'HTTP';
+    if (!listener) {
+        console.log(`[Server] HumanTool not listening: ${protocol} tool allowlist is empty.`);
+        return;
+    }
+    listener.server.listen({ port: humanPort });
+    await once(listener.server, 'listening');
+    humanServer = listener.server;
+    console.log(`[Server] Independent HumanTool listener ready. ${protocol} port ${humanPort} (all interfaces).`);
+}
 
 async function startServer() {
     await loadBlacklist(); // 新增：在服务器启动时加载IP黑名单
@@ -1552,9 +1507,15 @@ async function startServer() {
     await import('node-fetch');
     console.log('[Server] node-fetch 模块预热完毕，准备处理请求。');
 
+    try {
+        await startHumanListener();
+    } catch (error) {
+        const code = typeof error.code === 'string' && /^[A-Z0-9_]+$/.test(error.code) ? error.code : 'INVALID_CONFIGURATION';
+        console.warn(`[Server] HumanTool listener disabled (${code}); main service will continue.`);
+    }
     server = app.listen(port, () => {
         console.log(`中间层服务器正在监听端口 ${port}`);
-        console.log(`API 服务器地址: ${apiUrl}`);
+
 
         server.on('connection', (socket) => {
             trackedSockets.add(socket);
@@ -1579,7 +1540,7 @@ async function startServer() {
 
         // Initialize the new WebSocketServer
         if (DEBUG_MODE) console.log('[Server] Initializing WebSocketServer...');
-        const vcpKeyValue = pluginManager.getResolvedPluginConfigValue('VCPLog', 'VCP_Key') || process.env.VCP_Key;
+        const vcpKeyValue = trust.websocketKey();
         const distributedMusicPlaylistSyncEnabled = (process.env.DISTRIBUTED_MUSIC_PLAYLIST_SYNC_ENABLED || 'false').toLowerCase() === 'true';
         const webSocketHeartbeatEnabled = (process.env.WEBSOCKET_HEARTBEAT_ENABLED || 'false').toLowerCase() === 'true';
         webSocketServer.initialize(server, {
@@ -1615,6 +1576,8 @@ async function gracefulShutdown(exitCode = 0, reason = 'signal') {
     shutdownReason = reason;
     shutdownStartedAt = Date.now();
     serverLifecycleState = SERVER_LIFECYCLE.DRAINING;
+    humanServer?.close();
+    humanServer?.closeAllConnections();
 
     console.log(`[Server] Initiating graceful shutdown. reason=${reason}, exitCode=${exitCode}`);
     console.log(`[Server][ShutdownTrace] Phase 0/10 - shutdown requested. activeRequests=${activeRequests.size}`);

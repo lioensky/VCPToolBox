@@ -14,6 +14,10 @@ const ToolApprovalManager = require('./modules/toolApprovalManager');
 const { hasFoldMarkers, buildDynamicFoldObject } = require('./modules/foldProtocol');
 const { sanitizeToolResult } = require('./modules/toolResultPrivacyGuard');
 const toolCallRecordStore = require('./modules/toolCallRecordStore');
+const { referencesVault } = require('./modules/protectedToolArgs');
+const trust = require('./modules/trustRuntime');
+const { issueCallbackToken } = require('./modules/pluginCallbackCredential');
+const CORE_API_CONFIG_CONSUMERS = new Set(['AgentAssistant', 'AgentDream', 'CapturePreprocessor', 'OneRing', 'VCPBridgeServer', 'VCPTimeLine']);
 const { ToolLifecycleVcpInfo } = require('./modules/toolLifecycleVcpInfo');
 const {
     createDefaultDependencyBridgeRegistry,
@@ -167,6 +171,13 @@ class PluginManager extends EventEmitter {
     }
 
     _sanitizeToolResultForAi(result) {
+        try {
+            if (trust.containsVaultMarker(result)) {
+                return { status: 'error', plugin_execution_error: 'Tool output blocked: protected credential material.' };
+            }
+        } catch {
+            return { status: 'error', plugin_execution_error: 'Tool output blocked: protection check failed.' };
+        }
         try {
             const privacyConfig = this.toolApprovalManager?.getPrivacyProtectionConfig
                 ? this.toolApprovalManager.getPrivacyProtectionConfig()
@@ -1024,7 +1035,7 @@ class PluginManager extends EventEmitter {
                 try {
                     const initialConfig = this._getPluginConfig(manifest);
                     initialConfig.PORT = process.env.PORT;
-                    initialConfig.Key = process.env.Key;
+                    if (CORE_API_CONFIG_CONSUMERS.has(pluginName)) initialConfig.Key = trust.apiKey();
                     initialConfig.PROJECT_BASE_PATH = this.projectBasePath;
 
                     const dependencies = await this.dependencyBridgeRegistry.buildDependencies(
@@ -1328,6 +1339,7 @@ class PluginManager extends EventEmitter {
     }
 
     async processToolCall(toolName, toolArgs, requestIp = null, sourceNode = null, executionOptions = {}) {
+        if (referencesVault(toolArgs)) throw new Error('Tool arguments reference a protected resource.');
         const shouldManageToolCallRecord = !executionOptions?.toolCallRecordHandle;
         const managedToolCallRecord = shouldManageToolCallRecord
             ? toolCallRecordStore.beginRecord({ toolName, args: toolArgs || {}, requestIp, sourceNode })
@@ -1526,7 +1538,7 @@ class PluginManager extends EventEmitter {
                             : { original_plugin_output: originalShortCircuitResult }),
                         __vcpApprovalFeedback: approvalFeedback
                     })
-                    : originalShortCircuitResult;
+                    : this._sanitizeToolResultForAi(originalShortCircuitResult);
                 this.toolLifecycleVcpInfo.emit(lifecycleContext, 'success', {
                     result: shortCircuitResult
                 });
@@ -1612,6 +1624,11 @@ class PluginManager extends EventEmitter {
             return sanitizedResult;
 
         } catch (e) {
+            try {
+                if (trust.containsVaultMarker(e)) e = new Error('Tool output blocked: protected credential material.');
+            } catch {
+                e = new Error('Tool output blocked: protection check failed.');
+            }
             this.toolLifecycleVcpInfo.emit(lifecycleContext, 'error', { error: e });
             console.error(`[PluginManager processToolCall] Error during execution for plugin ${toolName}:`, e.message);
             let errorObject;
@@ -1728,15 +1745,16 @@ class PluginManager extends EventEmitter {
             console.log(`[PluginManager] 跳过向非白名单插件 ${pluginName} 注入 LOG_MONITOR_SOCK`);
         }
 
-        // Pass CALLBACK_BASE_URL and PLUGIN_NAME to asynchronous plugins
-        if (plugin.pluginType === 'asynchronous') {
+        const callbackToken = issueCallbackToken(pluginName);
+        if (plugin.pluginType === 'asynchronous' || callbackToken) {
             const callbackBaseUrl = pluginConfig.CALLBACK_BASE_URL || process.env.CALLBACK_BASE_URL; // Prefer plugin-specific, then global
             if (callbackBaseUrl) {
                 additionalEnv.CALLBACK_BASE_URL = callbackBaseUrl;
             } else {
                 if (this.debugMode) console.warn(`[PluginManager executePlugin] CALLBACK_BASE_URL not configured for asynchronous plugin ${pluginName}. Callback functionality might be impaired.`);
             }
-            additionalEnv.PLUGIN_NAME_FOR_CALLBACK = pluginName; // Pass the plugin's name
+            additionalEnv.PLUGIN_NAME_FOR_CALLBACK = pluginName;
+            if (callbackToken) additionalEnv.VCP_PLUGIN_CALLBACK_TOKEN = callbackToken;
         }
 
         // Force Python stdio encoding to UTF-8
@@ -1744,7 +1762,7 @@ class PluginManager extends EventEmitter {
         const finalEnv = { ...envForProcess, ...additionalEnv };
 
         if (this.debugMode && plugin.pluginType === 'asynchronous') {
-            console.log(`[PluginManager executePlugin] Final ENV for async plugin ${pluginName}:`, JSON.stringify(finalEnv, null, 2).substring(0, 500) + "...");
+            console.log(`[PluginManager executePlugin] Prepared environment for async plugin ${pluginName}.`);
         }
 
         return new Promise((resolve, reject) => {

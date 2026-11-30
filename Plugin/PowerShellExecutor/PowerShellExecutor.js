@@ -1,3 +1,4 @@
+const { createSanitizedUserCommandEnv } = require('../../modules/sensitiveEnv');
 const { spawn, execSync } = require('child_process');
 const path = require('path');
 const crypto = require('crypto');
@@ -175,7 +176,7 @@ function sendCallback(requestId, status, result) {
         headers: {
             'Content-Type': 'application/json',
             'Content-Length': Buffer.byteLength(payload),
-            'Authorization': `Bearer ${process.env.Key || ''}`
+            'Authorization': `Bearer ${process.env.VCP_PLUGIN_CALLBACK_TOKEN || ''}`
         }
     };
 
@@ -232,6 +233,7 @@ async function executePowerShellCommand(command, executionType = 'blocking', tim
                 '-File', tempScriptPath
             ], {
                 windowsHide: true,
+                env: createSanitizedUserCommandEnv(),
                 timeout: 0,
             });
 
@@ -279,6 +281,7 @@ async function executePowerShellCommand(command, executionType = 'blocking', tim
             // background 模式：保持原有逻辑（spawn 不分离，轮询输出文件）
             const child = spawn(resolvedShell, ['-NoProfile', '-NoLogo', '-Command', fullCommand], {
                 windowsHide: false,
+                env: createSanitizedUserCommandEnv(),
                 timeout: 0,
             });
 

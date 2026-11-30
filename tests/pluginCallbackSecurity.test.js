@@ -11,6 +11,7 @@ const express = require('express');
 const { resultPath, taskPath, writeJson, createCallbackHandler } = require('../modules/asyncResultStore');
 
 const sourcePath = path.resolve(__dirname, '../server.js');
+const { acceptsCallbackToken, issueCallbackToken } = require('../modules/pluginCallbackCredential');
 
 // Exercise the production middleware, not a hand-written mock of its policy.
 async function productionAuth(serverKey) {
@@ -20,7 +21,7 @@ async function productionAuth(serverKey) {
     assert.ok(start > 0 && end > start);
     let middleware;
     vm.runInNewContext(source.slice(start, end), {
-        app: { use(fn) { middleware = fn; } }, serverKey
+        app: { use(fn) { middleware = fn; } }, serverKey, acceptsCallbackToken
     });
     return middleware;
 }
@@ -82,6 +83,11 @@ test('real HTTP decoded traversal, auth, unknown plugin, body and atomic update'
         assert.equal(await post(port, `/plugin-callback/${id}/valid`), 400, id);
     }
     assert.equal(await post(port, '/plugin-callback/Unknown/id'), 404);
+    const scoped = issueCallbackToken('Wan2.1VideoGen');
+    assert.ok(scoped);
+    assert.equal(await post(port, '/plugin-callback/Wan2.1VideoGen/id', scoped), 404); // scope passes, fixture lacks plugin
+    assert.equal(await post(port, '/plugin-callback/Known/id', scoped), 401);
+    assert.equal(await post(port, '/v1/schedule_task', scoped), 401);
     assert.equal(await post(port, '/plugin-callback/Known/id', 'test-key', []), 400);
     assert.equal(pushes, 0);
     assert.deepEqual(await fs.readdir(temporary), []);

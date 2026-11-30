@@ -6,6 +6,7 @@ const { pathToFileURL } = require('url');
 const { cosineSimilarity } = require('../../EmbeddingUtils');
 const { findLastRealUserMessage } = require('../messageProcessor');
 const toolCallRecordStore = require('../toolCallRecordStore');
+const { referencesVault } = require('../protectedToolArgs');
 const jevRiverReranker = require('../jevRiverReranker'); // river semantic:N 的级联第二阶段
 const jevToolCallExp = require('../jevToolCallExp');
 const { NATIVE_CALL_ID } = require('../nativeToolLoop');
@@ -215,6 +216,7 @@ class ToolExecutor {
    */
   async execute(toolCall, clientIp, contextMessages = []) {
     const { name, args, river, vref, archeryNoReply } = toolCall;
+    if (referencesVault(args)) return this._createErrorResult(name, 'Tool arguments reference a protected resource.');
     if (toolCall[JEV_PLANNING_ERROR]) {
       return this._createErrorResult(name, toolCall[JEV_PLANNING_ERROR]);
     }

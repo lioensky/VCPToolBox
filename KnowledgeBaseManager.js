@@ -55,8 +55,7 @@ class KnowledgeBaseManager {
         this.config = {
             rootPath: config.rootPath || process.env.KNOWLEDGEBASE_ROOT_PATH || path.join(__dirname, 'dailynote'),
             storePath: config.storePath || process.env.KNOWLEDGEBASE_STORE_PATH || path.join(__dirname, 'VectorStore'),
-            apiKey: process.env.API_Key,
-            apiUrl: process.env.API_URL,
+            ...require('./modules/trustRuntime').upstream(),
             model: process.env.WhitelistEmbeddingModel || 'google/gemini-embedding-001',
             // 向量语义空间签名：用于缓存/派生数据失效；未配置时回退到主模型名，避免破坏旧行为。
             modelSig: process.env.EmbeddingModelSig || process.env.WhitelistEmbeddingModel || 'gemini-embedding-2-preview',

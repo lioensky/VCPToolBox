@@ -184,6 +184,26 @@ function sanitizeValue(value, config, depth, seen, keyHint = '') {
     return value;
 }
 
+function containsProtectedSalt(result, salt) {
+    if (typeof salt !== 'string' || !/^[a-f0-9]{32}$/i.test(salt)) return false;
+    const marker = new RegExp(salt, 'i');
+    const pending = [result];
+    const seen = new WeakSet();
+    while (pending.length) {
+        const value = pending.pop();
+        if (typeof value === 'string') {
+            if (marker.test(value)) return true;
+        } else if (Buffer.isBuffer(value)) {
+            if (marker.test(value.toString('utf8'))) return true;
+        } else if (value && typeof value === 'object' && !seen.has(value)) {
+            seen.add(value);
+            if (value instanceof Error) pending.push(value.message, value.stack, value.cause);
+            for (const [key, child] of Object.entries(value)) pending.push(key, child);
+        }
+    }
+    return false;
+}
+
 function sanitizeToolResult(result, rawConfig = {}) {
     const config = normalizeConfig(rawConfig);
     if (!config.enabled) {
@@ -195,6 +215,7 @@ function sanitizeToolResult(result, rawConfig = {}) {
 
 module.exports = {
     DEFAULT_CONFIG,
+    containsProtectedSalt,
     sanitizeToolResult,
     normalizeConfig,
     isSensitiveKey,

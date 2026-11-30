@@ -12,6 +12,7 @@ docker-compose.yml
 
 # Configuration files (to be mounted as volumes)
 config.env
+VCPSafe/
 Plugin/*/config.env
 Plugin/*/.env
 
