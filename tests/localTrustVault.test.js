@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { createHash, randomBytes, scryptSync } = require('node:crypto');
-const { VAULT_BASENAME, initializeLocalTrust, migrateLocalTrust, partitionConfig, readLocalTrust, verifyAdmin, verifyAdminAsync, containsVaultCredentials } = require('../modules/localTrustVault');
+const { VAULT_BASENAME, initializeLocalTrust, migrateLocalTrust, partitionConfig, readLocalTrust, verifyAdmin, verifyAdminAsync, containsVaultCredentials, assertContainerMounts } = require('../modules/localTrustVault');
 
 const fixture = 'API_URL=https://fixture.invalid\r\nexport api_key="fake-upstream#key"\r\nKEY=fake-main\r\nAdminUsername=fake-admin\r\nAdminPassword="fake-password\r\ncontinued"\r\nVCP_KEY=fake-ws\r\nOtherOption=keep\r\n';
 const posixOnly = { skip: process.platform === 'win32' ? 'requires validated POSIX permissions' : false };
@@ -30,6 +30,49 @@ test('partition strips all case variants and multiline values, retaining other o
     assert.match(result.content, /OtherOption=keep/);
     assert.equal(partitionConfig(result.content).changed, false);
     assert.match(partitionConfig('Key=\nOtherOption=keep\n').content, /OtherOption=keep/);
+});
+
+test('Docker accepts the official whole-directory mount and rejects ephemeral vault storage', () => {
+    const app = '/usr/src/app';
+    const vault = `${app}/VCPSafe`;
+    const config = `${app}/config.env`;
+    const mount = (id, target, options = 'rw', type = 'ext4') =>
+        `${id} 1 8:1 /host/source ${target} ${options} - ${type} /dev/sda rw`;
+    const root = mount(1, '/', 'rw', 'overlay');
+    const appMount = mount(2, app);
+    assert.doesNotThrow(() => assertContainerMounts(`${root}\n${appMount}`, vault, config, true));
+    assert.throws(() => assertContainerMounts(root, vault, config, true), { code: 'CONTAINER_VAULT_MOUNT_REQUIRED' });
+    assert.throws(() => assertContainerMounts(`${root}\n${appMount}\n${mount(3, vault, 'rw', 'tmpfs')}`, vault, config, true),
+        { code: 'CONTAINER_VAULT_MOUNT_REQUIRED' });
+    assert.throws(() => assertContainerMounts(`${root}\n${appMount}\n${mount(3, `${vault}/${VAULT_BASENAME}`)}`, vault, config, true),
+        { code: 'CONTAINER_VAULT_MOUNT_REQUIRED' });
+    const external = '/private/vcp trust';
+    const mounts = `${root}\n${mount(3, '/private/vcp\\040trust')}\n${mount(4, config, 'ro')}`;
+    assert.doesNotThrow(() => assertContainerMounts(mounts, external, config, false));
+    assert.throws(() => assertContainerMounts(mounts, external, config, true), { code: 'MIGRATE_TRUST_ON_HOST' });
+    assert.throws(() => assertContainerMounts(`${root}\n${mount(3, vault)}\n${mount(4, config)}`, vault, config, true),
+        { code: 'MIGRATE_TRUST_ON_HOST' });
+    assert.throws(() => assertContainerMounts(`${root}\n${mount(2, app, 'ro')}`, vault, config, true),
+        { code: 'MIGRATE_TRUST_ON_HOST' });
+});
+
+test('host migration CLI creates VCPSafe, removes legacy fields and reuses the vault', t => {
+    const { spawnSync } = require('node:child_process');
+    const { configPath } = setup(t);
+    const directory = path.dirname(configPath);
+    const script = path.resolve(__dirname, '../scripts/migrate-local-trust.js');
+    const env = { ...process.env };
+    delete env.VCP_LOCAL_TRUST_DIR;
+    for (let i = 0; i < 2; i++) {
+        const run = spawnSync(process.execPath, [script, directory], { encoding: 'utf8', timeout: 5000, env });
+        assert.ifError(run.error);
+        assert.equal(run.status, 0, run.stderr);
+        assert.doesNotMatch(run.stdout + run.stderr, /fake-main|fake-password/);
+        assert.equal(readLocalTrust({ configPath }).Key, 'fake-main');
+        const config = fs.readFileSync(configPath, 'utf8');
+        assert.equal(partitionConfig(config).changed, false);
+        assert.match(config, /OtherOption=keep/);
+    }
 });
 
 test('migrates before erasing and never uses legacy overrides again', t => {

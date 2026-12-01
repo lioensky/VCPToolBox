@@ -325,14 +325,22 @@ function initializeLocalTrust({ vaultDir, fields, password }) {
     ensureTrustReadme(target);
     return vault;
 }
-function applicationVaultTarget(vaultDir, configPath, { createDefault = false } = {}) {
-    if (typeof configPath !== 'string' || !path.isAbsolute(configPath)) throw fail('ABSOLUTE_PATHS_REQUIRED');
+function applicationVaultPaths(vaultDir, configPath) {
+    if (typeof configPath !== 'string' || !path.isAbsolute(configPath) ||
+        (vaultDir !== undefined && (typeof vaultDir !== 'string' || !path.isAbsolute(vaultDir)))) {
+        throw fail('ABSOLUTE_PATHS_REQUIRED');
+    }
     const appRoot = fs.realpathSync(path.dirname(configPath));
     const defaultDir = path.join(appRoot, DEFAULT_VAULT_DIR);
+    return { appRoot, defaultDir, directory: vaultDir === undefined ? defaultDir : path.resolve(vaultDir) };
+}
+
+function applicationVaultTarget(vaultDir, configPath, { createDefault = false } = {}) {
+    const { appRoot, defaultDir, directory } = applicationVaultPaths(vaultDir, configPath);
     if (vaultDir === undefined && createDefault) {
         fs.mkdirSync(defaultDir, { recursive: true, mode: 0o700 });
     }
-    const target = resolvePrivateVault(vaultDir ?? defaultDir);
+    const target = resolvePrivateVault(directory);
     const relative = path.relative(appRoot, path.dirname(target));
     const inside = relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
     if (inside && path.relative(defaultDir, path.dirname(target)) !== '') throw fail('VAULT_INSIDE_APPLICATION_TREE');
@@ -343,16 +351,52 @@ function readLocalTrust({ vaultDir, configPath }) {
     return readVault(applicationVaultTarget(vaultDir, configPath).target);
 }
 
+function checkContainerMigration(vaultDir, configPath, cleaning) {
+    if (process.platform !== 'linux' ||
+        (!fs.existsSync('/.dockerenv') && !fs.existsSync('/run/.containerenv'))) return;
+    const { appRoot, directory } = applicationVaultPaths(vaultDir, configPath);
+    let mountInfo;
+    try { mountInfo = fs.readFileSync('/proc/self/mountinfo', 'utf8'); } catch {
+        throw fail('CONTAINER_MOUNTS_UNVERIFIED');
+    }
+    assertContainerMounts(mountInfo, directory, path.join(appRoot, path.basename(configPath)), cleaning);
+}
+
+function assertContainerMounts(mountInfo, directory, config, cleaning) {
+    const mounts = [];
+    for (const line of mountInfo.split('\n')) {
+        const [header, filesystem] = line.split(' - ');
+        if (!filesystem) continue;
+        const [, , , , encoded, options] = header.split(' ');
+        if (!encoded || !options) continue;
+        const mount = encoded.replace(/\\([0-7]{3})/g, (_, octal) => String.fromCharCode(parseInt(octal, 8)));
+        mounts.push({ mount, readOnly: options.split(',').includes('ro'), type: filesystem.split(' ')[0] });
+    }
+    const covering = target => mounts.reduce((nearest, entry) => {
+        const prefix = entry.mount === '/' ? '/' : `${entry.mount}/`;
+        return (target === entry.mount || target.startsWith(prefix)) &&
+            (!nearest || entry.mount.length >= nearest.mount.length) ? entry : nearest;
+    }, undefined);
+    const storage = covering(directory);
+    const vaultStorage = covering(`${directory}/${VAULT_BASENAME}`);
+    if (!storage || storage !== vaultStorage || storage.mount === '/' || ['tmpfs', 'ramfs'].includes(storage.type)) {
+        throw fail('CONTAINER_VAULT_MOUNT_REQUIRED');
+    }
+    if (cleaning) {
+        const source = covering(config);
+        if (!source || source.mount === config || source.readOnly) {
+            throw fail('MIGRATE_TRUST_ON_HOST');
+        }
+    }
+}
+
 function migrateLocalTrust({ vaultDir, configPath, env = process.env }) {
+    const original = readConfig(configPath);
+    const { core, changed, content } = partitionConfig(original);
+    checkContainerMigration(vaultDir, configPath, changed);
     const { target, inside } = applicationVaultTarget(vaultDir, configPath, { createDefault: true });
     let vault;
     try { vault = readVault(target); } catch (error) { if (error.code !== 'ENOENT') throw error; }
-    const original = readConfig(configPath);
-    const { core, changed, content } = partitionConfig(original);
-    // A peer may have migrated the file between our initial vault lookup and config read.
-    if (!vault) {
-        try { vault = readVault(target); } catch (error) { if (error.code !== 'ENOENT') throw error; }
-    }
     if (!vault) {
         const missing = CORE_FIELDS.filter(key => typeof core[key] !== 'string' || !core[key].trim());
         if (missing.length) throw fail(`MISSING_CORE_FIELDS: ${missing.join(', ')}`);
@@ -391,4 +435,4 @@ function resolveLocalTrustDirectory({ vaultDir, configPath }) {
     return path.dirname(applicationVaultTarget(vaultDir, configPath).target);
 }
 
-module.exports = { CORE_FIELDS, VAULT_BASENAME, partitionConfig, readConfig, readLocalTrust, initializeLocalTrust, migrateLocalTrust, verifyAdmin, verifyAdminAsync, containsVaultCredentials, resolveLocalTrustDirectory };
+module.exports = { CORE_FIELDS, VAULT_BASENAME, partitionConfig, readConfig, readLocalTrust, initializeLocalTrust, migrateLocalTrust, verifyAdmin, verifyAdminAsync, containsVaultCredentials, resolveLocalTrustDirectory, assertContainerMounts };

@@ -88,4 +88,4 @@ function shellInputReferencesVaultDirectory(toolName, input) {
     return referencesVaultDirectory(toolName, input, vaultDirectory);
 }
 
-module.exports = { bootstrapTrust, loadTrustForMaintenance, upstream, apiKey, websocketKey, checkAdmin, humanToolConfig, containsVaultMarker, shellInputReferencesVaultDirectory };
+module.exports = { trustPaths, bootstrapTrust, loadTrustForMaintenance, upstream, apiKey, websocketKey, checkAdmin, humanToolConfig, containsVaultMarker, shellInputReferencesVaultDirectory };
