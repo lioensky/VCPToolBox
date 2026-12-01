@@ -133,11 +133,17 @@ def getWbiKeys(headers: dict) -> tuple[str, str]:
 
 # --- Cookie Management ---
 
+def _parse_env_value(raw: str) -> str:
+    val = raw.strip()
+    if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+        val = val[1:-1]
+    return val.strip()
+
 def read_config_value(key: str, default: str = '', global_fallback: bool = True) -> str:
     """从 config.env 文件读取指定键的值。支持热重载，并可选回退至全局 config.env。"""
     try:
         script_dir = os.path.dirname(os.path.abspath(__file__))
-        # 1. 优先尝试读取插件目录下的 config.env
+        # 1. 优先尝试读取插件目录下的 config.env（空值/空引号不屏蔽全局回退）
         config_path = os.path.join(script_dir, 'config.env')
         if os.path.exists(config_path):
             with open(config_path, "r", encoding="utf-8") as f:
@@ -146,7 +152,10 @@ def read_config_value(key: str, default: str = '', global_fallback: bool = True)
                     if line.startswith('#') or not line:
                         continue
                     if line.startswith(f"{key}="):
-                        return line[len(key)+1:].strip().strip('"')
+                        val = _parse_env_value(line[len(key)+1:])
+                        if val:
+                            return val
+                        break
         
         # 2. 回退尝试读取 VCP 根目录下的 config.env
         if global_fallback:
@@ -158,7 +167,10 @@ def read_config_value(key: str, default: str = '', global_fallback: bool = True)
                         if line.startswith('#') or not line:
                             continue
                         if line.startswith(f"{key}="):
-                            return line[len(key)+1:].strip().strip('"')
+                            val = _parse_env_value(line[len(key)+1:])
+                            if val:
+                                return val
+                            break
     except Exception as e:
         logging.warning(f"Failed to read {key} from config.env: {e}")
     return default

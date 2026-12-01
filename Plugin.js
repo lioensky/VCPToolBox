@@ -231,6 +231,36 @@ class PluginManager extends EventEmitter {
         if (this.debugMode) console.log(`[PluginManager] Project base path set to: ${this.projectBasePath}`);
     }
 
+    _resolvePluginEnvRawValue(key, pluginSpecificEnv, globalEnv) {
+        const hasPluginKey = Object.prototype.hasOwnProperty.call(pluginSpecificEnv, key);
+        const hasGlobalKey = Object.prototype.hasOwnProperty.call(globalEnv, key);
+
+        if (hasPluginKey) {
+            const pluginVal = pluginSpecificEnv[key];
+            if (pluginVal !== undefined && pluginVal !== null && String(pluginVal).trim() !== '') {
+                return { found: true, value: pluginVal };
+            }
+            // 插件级配置项为空白值（例如管理面板保存或示例文件残留的 KEY='' / KEY=）：
+            // 若全局环境存在非空同名共享配置（如 USE_PUBLIC_URL、HTTP_PROXY、DebugMode 等），
+            // 回退至全局配置，避免空字符串静默屏蔽全局值；
+            // 若全局环境无该键（普通插件私有键，如 SAFETY_BYPASS_TEXT=''），
+            // 保留插件显式置空值，兼容显式置空以关闭插件源码内置默认值的语义。
+            if (hasGlobalKey) {
+                const globalVal = globalEnv[key];
+                if (globalVal !== undefined && globalVal !== null && String(globalVal).trim() !== '') {
+                    return { found: true, value: globalVal };
+                }
+            }
+            return { found: true, value: pluginVal };
+        }
+
+        if (hasGlobalKey) {
+            return { found: true, value: globalEnv[key] };
+        }
+
+        return { found: false, value: undefined };
+    }
+
     _getPluginConfig(pluginManifest) {
         const config = {};
         const globalEnv = process.env;
@@ -243,15 +273,11 @@ class PluginManager extends EventEmitter {
                 const expectedType = (typeof schemaEntry === 'object' && schemaEntry !== null)
                     ? schemaEntry.type
                     : schemaEntry;
-                let rawValue;
-
-                if (pluginSpecificEnv.hasOwnProperty(key)) {
-                    rawValue = pluginSpecificEnv[key];
-                } else if (globalEnv.hasOwnProperty(key)) {
-                    rawValue = globalEnv[key];
-                } else {
+                const resolved = this._resolvePluginEnvRawValue(key, pluginSpecificEnv, globalEnv);
+                if (!resolved.found) {
                     continue;
                 }
+                const rawValue = resolved.value;
 
                 let value = rawValue;
                 if (expectedType === 'integer') {
@@ -261,17 +287,16 @@ class PluginManager extends EventEmitter {
                         value = undefined;
                     }
                 } else if (expectedType === 'boolean') {
-                    value = String(value).toLowerCase() === 'true';
+                    value = String(value).trim().toLowerCase() === 'true';
                 }
                 config[key] = value;
             }
         }
 
-        if (pluginSpecificEnv.hasOwnProperty('DebugMode')) {
-            config.DebugMode = String(pluginSpecificEnv.DebugMode).toLowerCase() === 'true';
-        } else if (globalEnv.hasOwnProperty('DebugMode')) {
-            config.DebugMode = String(globalEnv.DebugMode).toLowerCase() === 'true';
-        } else if (!config.hasOwnProperty('DebugMode')) {
+        const resolvedDebugMode = this._resolvePluginEnvRawValue('DebugMode', pluginSpecificEnv, globalEnv);
+        if (resolvedDebugMode.found) {
+            config.DebugMode = String(resolvedDebugMode.value).trim().toLowerCase() === 'true';
+        } else if (!Object.prototype.hasOwnProperty.call(config, 'DebugMode')) {
             config.DebugMode = false;
         }
         return config;

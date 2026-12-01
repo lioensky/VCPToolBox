@@ -41,8 +41,25 @@ let JINA_READER_TIMEOUT_MS, DIRECT_FETCH_TIMEOUT_MS, DIRECT_FETCH_MAX_BYTES, PDF
 let KNOWLEDGE_BASE_DIR, URLFETCH_PERSISTENT_PROFILE, URLFETCH_PROFILE_DIR, URLFETCH_PROFILE_MODE;
 let URLFETCH_BROWSER_FIRST, URLFETCH_HEADLESS, URLFETCH_BROWSER_BACKEND, URLFETCH_USE_MANAGED_CHROME;
 let URLFETCH_MANAGED_CHROME_HIGH_RISK_ONLY, URLFETCH_HIGH_RISK_DOMAINS;
+function mergeEnvWithoutEmptyGlobalShadow(baseEnv, overrideEnv) {
+    const merged = { ...baseEnv };
+    if (!overrideEnv || typeof overrideEnv !== 'object') return merged;
+    for (const [key, value] of Object.entries(overrideEnv)) {
+        const hasNonEmptyBase =
+            Object.prototype.hasOwnProperty.call(merged, key) &&
+            merged[key] !== undefined &&
+            merged[key] !== null &&
+            String(merged[key]).trim() !== '';
+        if ((value === undefined || value === null || String(value).trim() === '') && hasNonEmptyBase) {
+            continue;
+        }
+        merged[key] = value;
+    }
+    return merged;
+}
+
 function configure(config = {}) {
-    const env = { ...getCurrentUrlFetchCookieEnv(), ...config };
+    const env = mergeEnvWithoutEmptyGlobalShadow(getCurrentUrlFetchCookieEnv(), config);
     PROJECT_BASE_PATH = env.PROJECT_BASE_PATH || process.cwd();
     SERVER_PORT = env.SERVER_PORT || env.PORT;
     IMAGESERVER_IMAGE_KEY = env.IMAGESERVER_IMAGE_KEY;
@@ -342,10 +359,10 @@ function isPdfUrl(url) {
 function getCurrentUrlFetchCookieEnv() {
     try {
         const configPath = path.resolve(__dirname, 'config.env');
-        return {
-            ...process.env,
-            ...dotenv.parse(fsSync.readFileSync(configPath, 'utf8'))
-        };
+        return mergeEnvWithoutEmptyGlobalShadow(
+            process.env,
+            dotenv.parse(fsSync.readFileSync(configPath, 'utf8'))
+        );
     } catch (error) {
         if (error.code !== 'ENOENT') {
             console.error(`读取 UrlFetch config.env 失败: ${error.message}`);

@@ -352,6 +352,31 @@ export const usePluginConfigStore = defineStore('plugin-config', () => {
     }
   }
 
+  function shouldPersistUnsetSchemaEntry(entry: ConfigEntry): boolean {
+    if (!entry.key) {
+      return false
+    }
+    if (hasDefault(entry.key)) {
+      return true
+    }
+    if (entry.type === 'boolean') {
+      // 未在 config.env 定义且无 manifest.defaults 的布尔项默认渲染为 false；
+      // 仅用户显式启用（true）时落盘，避免保存其它字段时误写入 DebugMode=false / USE_PUBLIC_URL=false 覆盖全局配置。
+      return entry.value === true
+    }
+    if (entry.type === 'integer') {
+      const normalized = String(entry.value ?? '').trim()
+      if (!normalized) {
+        return false
+      }
+      const parsed = Number.parseInt(normalized, 10)
+      return !Number.isNaN(parsed) && parsed !== 0
+    }
+    // 未在 config.env 定义且无 manifest.defaults 的可选字符串项留空时不写入 KEY=''，
+    // 保持界面提示的「未设置，将继承全局或为空」语义。
+    return String(entry.value ?? '').trim() !== ''
+  }
+
   async function savePluginConfig(pluginName: string) {
     const allEntriesMap = new Map<string, ConfigEntry>()
 
@@ -387,7 +412,7 @@ export const usePluginConfigStore = defineStore('plugin-config', () => {
 
     remainingKeys.forEach((key) => {
       const entry = allEntriesMap.get(key)
-      if (!entry) {
+      if (!entry || !shouldPersistUnsetSchemaEntry(entry)) {
         return
       }
 

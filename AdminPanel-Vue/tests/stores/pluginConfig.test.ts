@@ -190,4 +190,50 @@ describe("plugin config store", () => {
     expect(saveCall[1]).toContain('CUSTOM_KEY="overridden \\"quoted\\"\\nnext"');
     expect(mockShowMessage).toHaveBeenCalledWith("插件配置已保存！", "success");
   });
+
+  it("omits unset optional schema keys without defaults when saving so global env values are inherited", async () => {
+    const store = usePluginConfigStore();
+
+    const pluginList = [
+      {
+        manifest: {
+          name: "GPTImageGen",
+          configSchema: {
+            OPENAI_API_KEY: "string",
+            USE_PUBLIC_URL: "string",
+            HTTP_PROXY: "string",
+            DebugMode: "boolean",
+          },
+        },
+        enabled: true,
+        configEnvContent: "OPENAI_API_KEY=sk-test",
+      },
+    ];
+
+    mockGetPlugins.mockResolvedValue(pluginList);
+    mockSavePluginConfig.mockResolvedValueOnce(undefined);
+
+    mockParseEnvToList.mockReturnValue([
+      {
+        key: "OPENAI_API_KEY",
+        value: "sk-test",
+        isCommentOrEmpty: false,
+        isMultilineQuoted: false,
+      },
+    ]);
+
+    await store.loadPluginConfig("GPTImageGen");
+    await store.savePluginConfig("GPTImageGen");
+
+    expect(mockSavePluginConfig).toHaveBeenCalledTimes(1);
+    const saveCall = mockSavePluginConfig.mock.calls[0] as [
+      string,
+      string,
+      { loadingKey: string }
+    ];
+    expect(saveCall[1]).toContain("OPENAI_API_KEY=sk-test");
+    expect(saveCall[1]).not.toContain("USE_PUBLIC_URL=");
+    expect(saveCall[1]).not.toContain("HTTP_PROXY=");
+    expect(saveCall[1]).not.toContain("DebugMode=");
+  });
 });
