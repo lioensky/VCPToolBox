@@ -8,11 +8,13 @@ function referencesVault(value) {
     const contains = text => text.normalize('NFKC').toLowerCase().includes(VAULT_BASENAME);
     while (pending.length) {
         const item = pending.pop();
-        if (typeof item === 'string') {
-            if (contains(item)) return true;
-            try { if (contains(decodeURIComponent(item))) return true; } catch { /* Not a URI. */ }
+        if (typeof item === 'string' || Buffer.isBuffer(item)) {
+            const text = typeof item === 'string' ? item : item.toString('utf8');
+            if (contains(text)) return true;
+            try { if (contains(decodeURIComponent(text))) return true; } catch { /* Not a URI. */ }
         } else if (item && typeof item === 'object' && !seen.has(item)) {
             seen.add(item);
+            if (item instanceof Error) pending.push(item.message, item.stack, item.cause);
             for (const [key, entry] of Object.entries(item)) pending.push(key, entry);
         }
     }

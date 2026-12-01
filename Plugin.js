@@ -172,7 +172,7 @@ class PluginManager extends EventEmitter {
 
     _sanitizeToolResultForAi(result) {
         try {
-            if (trust.containsVaultMarker(result)) {
+            if (referencesVault(result) || trust.containsVaultMarker(result)) {
                 return { status: 'error', plugin_execution_error: 'Tool output blocked: protected credential material.' };
             }
         } catch {
@@ -1627,7 +1627,9 @@ class PluginManager extends EventEmitter {
 
         } catch (e) {
             try {
-                if (trust.containsVaultMarker(e)) e = new Error('Tool output blocked: protected credential material.');
+                if (referencesVault(e) || trust.containsVaultMarker(e)) {
+                    e = new Error('Tool output blocked: protected credential material.');
+                }
             } catch {
                 e = new Error('Tool output blocked: protection check failed.');
             }
@@ -1668,6 +1670,10 @@ class PluginManager extends EventEmitter {
             throw new Error('Tool arguments reference a protected resource.');
         }
         const plugin = this.plugins.get(pluginName);
+        if (plugin && pluginName === 'ServerPowerShellExecutor' &&
+            await trust.shouldBlockPowerShellVaultRead(inputData, plugin.basePath)) {
+            throw new Error('PowerShell command blocked by protected-directory review.');
+        }
         if (!plugin) {
             // This case should ideally be caught by processToolCall before calling executePlugin
             throw new Error(`[PluginManager executePlugin] Plugin "${pluginName}" not found.`);
