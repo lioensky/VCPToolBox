@@ -233,19 +233,74 @@ function _startRagTagsWatcher(host) {
     const configPath = path.join(__dirname, 'rag_tags.json');
     if (host.ragTagsWatcher) return;
 
-    host.ragTagsWatcher = chokidar.watch(configPath, {
-        ignoreInitial: true,
-        awaitWriteFinish: { stabilityThreshold: 700, pollInterval: 100 }
-    });
-    host.ragTagsWatcher.on('change', () => {
-        console.log('[RAGDiaryPlugin] 🔄 检测到 rag_tags.json 变更，准备防抖热重载配置与向量缓存...');
+    const triggerReload = (eventType) => {
+        console.log(`[RAGDiaryPlugin] 🔄 检测到 rag_tags.json ${eventType}，准备防抖热重载配置与向量缓存...`);
         clearTimeout(host.ragTagsReloadTimer);
         host.ragTagsReloadTimer = setTimeout(() => {
             host.ragTagsReloadPromise = host.ragTagsReloadPromise
                 .catch(() => { })
                 .then(() => host._reloadRagTagsConfig(configPath));
         }, 300);
+    };
+
+    host.ragTagsWatcher = chokidar.watch(configPath, {
+        ignoreInitial: true,
+        awaitWriteFinish: { stabilityThreshold: 700, pollInterval: 100 }
     });
+    host.ragTagsWatcher.on('add', () => triggerReload('新增'));
+    host.ragTagsWatcher.on('change', () => triggerReload('变更'));
+}
+
+function _buildWeightedTagTokens(tagsConfig) {
+    if (!Array.isArray(tagsConfig) || tagsConfig.length === 0) return [];
+
+    const parsedEntries = [];
+    for (const rawItem of tagsConfig) {
+        let tagName = '';
+        let weight = 1.0;
+
+        if (typeof rawItem === 'string') {
+            const sepIndex = rawItem.lastIndexOf(':');
+            if (sepIndex > 0) {
+                const candidateWeight = parseFloat(rawItem.slice(sepIndex + 1).trim());
+                if (Number.isFinite(candidateWeight)) {
+                    tagName = rawItem.slice(0, sepIndex).trim();
+                    weight = candidateWeight;
+                } else {
+                    tagName = rawItem.trim();
+                }
+            } else {
+                tagName = rawItem.trim();
+            }
+        } else if (rawItem && typeof rawItem === 'object') {
+            tagName = String(rawItem.tag ?? rawItem.name ?? '').trim();
+            const candidateWeight = parseFloat(rawItem.weight);
+            if (Number.isFinite(candidateWeight)) {
+                weight = candidateWeight;
+            }
+        }
+
+        if (tagName && weight > 0) {
+            parsedEntries.push({ tagName, weight });
+        }
+    }
+
+    if (parsedEntries.length === 0) return [];
+
+    const hasFractionalWeight = parsedEntries.some(
+        entry => Math.abs(entry.weight - Math.round(entry.weight)) > 1e-6
+    );
+    const scaleFactor = hasFractionalWeight ? 5 : 1;
+    const weightedTags = [];
+
+    for (const { tagName, weight } of parsedEntries) {
+        const repetitions = Math.min(50, Math.max(1, Math.round(weight * scaleFactor)));
+        for (let i = 0; i < repetitions; i++) {
+            weightedTags.push(tagName);
+        }
+    }
+
+    return weightedTags;
 }
 
 async function _buildAndSaveCache(host, configHash, cachePath) {
@@ -258,24 +313,8 @@ async function _buildAndSaveCache(host, configHash, cachePath) {
 
     for (const dbName of dbNames) {
         const diaryConfig = host.ragConfig[dbName];
-        const tagsConfig = diaryConfig.tags;
-
-        if (Array.isArray(tagsConfig) && tagsConfig.length > 0) {
-            let weightedTags = [];
-            tagsConfig.forEach(tagInfo => {
-                const parts = tagInfo.split(':');
-                const tagName = parts[0].trim();
-                let weight = 1.0;
-                if (parts.length > 1) {
-                    const parsedWeight = parseFloat(parts[1]);
-                    if (!isNaN(parsedWeight)) weight = parsedWeight;
-                }
-                if (tagName) {
-                    const repetitions = Math.max(1, Math.round(weight));
-                    for (let i = 0; i < repetitions; i++) weightedTags.push(tagName);
-                }
-            });
-
+        const weightedTags = _buildWeightedTagTokens(diaryConfig?.tags);
+        if (weightedTags.length > 0) {
             enhancedTexts.push(`${dbName} 的相关主题：${weightedTags.join(', ')}`);
             validDbNames.push(dbName);
         }
@@ -454,6 +493,7 @@ module.exports = {
     loadRagParams,
     _startRagParamsWatcher,
     _startRagTagsWatcher,
+    _buildWeightedTagTokens,
     _buildAndSaveCache,
     _getFileHash,
     _sleep,
