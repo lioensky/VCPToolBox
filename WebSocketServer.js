@@ -306,7 +306,7 @@ function initialize(httpServer, config) {
                 ws.clientType = clientType;
                 ws.clientIp = clientIp || null;
                 ws.deviceName = browserNotification ? 'AdminPanel-Vue-Notifications' : deviceName;
-                ws.notificationReadOnly = browserNotification;
+                ws.browserNotification = browserNotification;
 
                 if (clientType === 'DistributedServer') {
                     const serverId = `dist-${clientId}`;
@@ -411,16 +411,27 @@ function initialize(httpServer, config) {
         }
         // 可以根据 ws.clientType 或其他标识符发送不同的欢迎消息
 
-        ws.on('message', (message) => {
-            if (ws.notificationReadOnly) {
-                ws.close(1008, 'Notification connection is read-only');
-                return;
+        ws.on('message', (message, isBinary) => {
+            let parsedMessage;
+            if (ws.browserNotification) {
+                // A browser ticket grants approval replies only, not general VCPLog writes.
+                if (!isBinary) {
+                    try { parsedMessage = JSON.parse(message); } catch { /* Rejected below. */ }
+                }
+                const data = parsedMessage?.data;
+                if (parsedMessage?.type !== 'tool_approval_response' ||
+                    typeof data?.requestId !== 'string' || !data.requestId.trim() ||
+                    typeof data.approved !== 'boolean' ||
+                    (data.reason !== undefined && typeof data.reason !== 'string')) {
+                    ws.close(1008, 'Only valid tool approval responses are allowed');
+                    return;
+                }
             }
             ws.isAlive = true;
             const messageString = message.toString();
             
             try {
-                const parsedMessage = JSON.parse(message);
+                parsedMessage ??= JSON.parse(message);
                 
                 // ChromeObserver 的消息日志降级到 debugMode
                 if (ws.clientType === 'ChromeObserver' && serverConfig.debugMode) {
