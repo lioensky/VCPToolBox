@@ -9,7 +9,7 @@ category: guide
 
 > **SQLite 权威事实层 × Chunk／Tag 双曲检索 × AGS 统一背景场 × Spike 有界传播与动态虫洞 × RiverMemo V5 双场投影与统一泛函**
 >
-> 生产检索使用全局 Chunk 双曲候选和双曲 Tag 观测，由 RiverMemo V5.2 原生读出器完成排序；观测初始化不可用时使用双曲 ANN。RAGDiary 被动记忆与 LightMemo 主动回忆共用这条 V5 数据链。旧 TDB ANN 与 V3/4 检索轨仅在 LightMemo AB 中按需启用。
+> 热记忆检索使用全局 Chunk 双曲候选和双曲 Tag 观测，由 RiverMemo V5.2 原生读出器完成排序；观测初始化不可用时使用双曲 ANN。RAGDiary 被动记忆与 LightMemo 主动回忆共用这条 V5 数据链。旧 TDB ANN 与 V3/4 检索轨仅在 LightMemo AB 中按需启用。冷知识库则按库独立训练和查询双曲 Chunk 索引，不经过 Tag 或 RiverMemo。
 
 Vexus-Lite 已不只是一个“由 JavaScript 调用的向量索引”。它是 VCPToolBox 的嵌入式原生知识与记忆数据引擎：从事实事务、向量路由、几何预计算、传播观测，到候选精排和结果回填，在同一个 Rust 原生模块中协作完成。
 
@@ -577,6 +577,16 @@ AB 使用两套独立候选池和两份 Tag 观测，展示旧 TDB ANN、RiverMe
 
 两条渠道共享数据库事实和数学内核，不意味着候选来源、触发时机和输出组织完全相同；LightMemo 也不能越出自身预筛池凭空补回全库漏召回项。**被动渠道让经验先在场，主动渠道让 Agent 有机会继续追问；两者共同构成可唤起、可追查的长期记忆。**
 
+### 8.6 冷知识库：每库一份 SQLite 与双曲索引
+
+LightMemo 的冷知识查询由 [冷库路由](../Plugin/LightMemo/nativeQuery.js) 分流到 [原生冷库管理器](../modules/nativeColdKnowledge.js)。冷热库共享 [Chunk 度量函数](src/chunk_metric.rs)，但不共享索引实例：每个冷库的均值方向、半径分位点和 2-bit 导航快照都由本库向量训练。SQLite 保存文件校验和、相对路径、片段序号、完整正文和 FP32 向量；快照可以重建，不能替代这些原件。
+
+**文件变化如何进入查询。** 原生 notify 提供文件事件；启动、事件队列溢出和周期对账用于补查漏报。[写入路径](../modules/nativeColdKnowledge.js) 先比较文件校验和，内容未变便跳过向量化；内容变化时切分、获取向量，再次确认源文件未变。[Rust 写事务](src/cold_knowledge.rs) 一次替换该文件的全部片段并递增库版本。确认文件删除后，事务删除文件记录，关联片段随之外键级联删除。
+
+**为什么不必每次写入都重训。** [查询实现](src/cold_knowledge.rs) 在同一 SQLite 读事务内比较实时成员与训练基线。存活片段不超过 128 个时直接用 FP32 计算双曲距离；更大的库用 2-bit 索引导航，排除已删除的 ID，从 SQLite 取候选原向量精排，并对尚未进入基线的新片段精确补查。新增与退役成员数之和超过预算（基线大小的八分之一，限制在 32～128 之间），或基线成员已全部退役时，才重训非空库。新快照只在对应库版本仍有效时发布。
+
+**旧库如何切换。** [迁移器](../scripts/migrate-vexus-cold.js) 不加载官方 TriviumDB SDK，而是用[只读格式解析器](../modules/coldLegacyReader.js)关联节点 ID、向量槽位和文件清单。源文件决定哪些记录仍有效，模型签名、维度和片段校验和决定哪些旧向量可复用。自动迁移不调用 embedding：可验证的库先写入暂存代，逐条比对正文与 FP32 字节，重开验证检索后才发布活动指针。源文件已删除的片段不进入新索引；缺主文件或需要补向量的库暂缓，不阻塞其他可验证库。再次启动时优先打开活动代，而不是重新读取旧库。
+
 ---
 
 ## 9. 构建、接入
@@ -584,7 +594,7 @@ AB 使用两套独立候选池和两份 Tag 观测，展示旧 TDB ANN、RiverMe
 - 安装该子项目依赖后执行发布构建；仓库根目录可使用 **npm --prefix rust-vexus-lite run build**，脚本定义见 [`package.json`](package.json:6)。
 - Rust 工具链遵循仓库 [`rust-toolchain.toml`](../rust-toolchain.toml)，发布优化配置见 [`Cargo.toml`](Cargo.toml:52)。
 - 平台加载由 [`index.js`](index.js) 处理；源码与原生二进制必须匹配。
-- 公共接口以 [`index.d.ts`](index.d.ts) 为准，主系统通过 [`KnowledgeBaseManager.js`](../KnowledgeBaseManager.js) 接入。
+- 公共接口以 [`index.d.ts`](index.d.ts) 为准。热记忆由 [`KnowledgeBaseManager.js`](../KnowledgeBaseManager.js) 接入，冷知识库由 [`nativeColdKnowledge.js`](../modules/nativeColdKnowledge.js) 接入。
 - 生产 SQL-owned 索引应通过运行时查询与代际发布管理；独立向量 API 是另一种使用契约，不应直接套用于绕过生产事务。
 
 嵌入模型和向量生成仍由上游提供。本模块不等于一个自带 embedding 模型、网络鉴权与多租户服务的独立数据库服务器。
