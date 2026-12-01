@@ -5,6 +5,8 @@ const path = require('node:path');
 const { createHash, randomBytes, scrypt, scryptSync, timingSafeEqual } = require('node:crypto');
 const { scanDotenv } = require('./dotenvPatch');
 const { isHumanToolToken } = require('./humanToolToken');
+const { containsProtectedCredentials } = require('./toolResultPrivacyGuard');
+const protectedHumanToolTokens = new WeakMap();
 
 const { VAULT_BASENAME } = require('./protectedToolArgs');
 const DEFAULT_VAULT_DIR = 'VCPSafe';
@@ -194,6 +196,8 @@ function validate(data) {
     try { url = new URL(data.API_URL); } catch { throw fail('INVALID_VAULT'); }
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw fail('INVALID_VAULT');
     if (Object.hasOwn(data, 'humanTool')) {
+        const token = data.humanTool?.token;
+        if (typeof token === 'string' && token.length) protectedHumanToolTokens.set(data, token);
         try {
             data.humanTool = normalizeHumanTool(data.humanTool, data);
         } catch (error) {
@@ -376,4 +380,11 @@ function migrateLocalTrust({ vaultDir, configPath, env = process.env }) {
     return vault;
 }
 
-module.exports = { CORE_FIELDS, VAULT_BASENAME, partitionConfig, readConfig, readLocalTrust, initializeLocalTrust, migrateLocalTrust, verifyAdmin, verifyAdminAsync };
+function containsVaultCredentials(vault, result) {
+    if (!vault) return false;
+    return containsProtectedCredentials(result, [
+        vault.API_Key, vault.AdminPassword, protectedHumanToolTokens.get(vault)
+    ]);
+}
+
+module.exports = { CORE_FIELDS, VAULT_BASENAME, partitionConfig, readConfig, readLocalTrust, initializeLocalTrust, migrateLocalTrust, verifyAdmin, verifyAdminAsync, containsVaultCredentials };

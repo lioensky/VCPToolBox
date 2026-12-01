@@ -5,8 +5,7 @@ const path = require('node:path');
 const { createHmac, randomBytes } = require('node:crypto');
 const { performance } = require('node:perf_hooks');
 const { scanDotenv } = require('./dotenvPatch');
-const { CORE_FIELDS, readConfig, readLocalTrust, migrateLocalTrust, verifyAdminAsync } = require('./localTrustVault');
-const { containsProtectedSalt, containsProtectedPassword } = require('./toolResultPrivacyGuard');
+const { CORE_FIELDS, readConfig, readLocalTrust, migrateLocalTrust, verifyAdminAsync, containsVaultCredentials } = require('./localTrustVault');
 
 const reserved = new Set(CORE_FIELDS.map(key => key.toLowerCase()));
 let vault;
@@ -80,9 +79,6 @@ async function checkAdmin(username, password) {
 }
 
 function humanToolConfig() { return vault?.humanTool; }
-function containsVaultMarker(value) {
-    return containsProtectedSalt(value, vault?.adminVerifier?.salt) ||
-        containsProtectedPassword(value, vault?.AdminPassword);
-}
+function containsVaultMarker(value) { return containsVaultCredentials(vault, value); }
 
 module.exports = { bootstrapTrust, loadTrustForMaintenance, upstream, apiKey, websocketKey, checkAdmin, humanToolConfig, containsVaultMarker };

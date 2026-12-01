@@ -184,16 +184,20 @@ function sanitizeValue(value, config, depth, seen, keyHint = '') {
     return value;
 }
 
-function containsProtectedSalt(result, salt) {
-    if (typeof salt !== 'string' || !/^[a-f0-9]{32}$/i.test(salt)) return false;
-    const marker = new RegExp(salt, 'i');
-    return containsProtectedText(result, text => marker.test(text));
-}
-
-function containsProtectedPassword(result, password) {
-    if (typeof password !== 'string' || !password.length) return false;
-    const escaped = JSON.stringify(password).slice(1, -1);
-    return containsProtectedText(result, text => text.includes(password) || text.includes(escaped));
+function containsProtectedCredentials(result, credentials) {
+    const markers = new Set();
+    for (const credential of credentials) {
+        if (typeof credential !== 'string' || !credential.length) continue;
+        markers.add(credential);
+        markers.add(JSON.stringify(credential).slice(1, -1));
+    }
+    if (!markers.size) return false;
+    return containsProtectedText(result, text => {
+        for (const marker of markers) {
+            if (text.includes(marker)) return true;
+        }
+        return false;
+    });
 }
 
 function containsProtectedText(result, matches) {
@@ -225,8 +229,7 @@ function sanitizeToolResult(result, rawConfig = {}) {
 
 module.exports = {
     DEFAULT_CONFIG,
-    containsProtectedSalt,
-    containsProtectedPassword,
+    containsProtectedCredentials,
     sanitizeToolResult,
     normalizeConfig,
     isSensitiveKey,

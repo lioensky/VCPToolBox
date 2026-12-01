@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { createHash, randomBytes, scryptSync } = require('node:crypto');
-const { VAULT_BASENAME, initializeLocalTrust, migrateLocalTrust, partitionConfig, readLocalTrust, verifyAdmin, verifyAdminAsync } = require('../modules/localTrustVault');
+const { VAULT_BASENAME, initializeLocalTrust, migrateLocalTrust, partitionConfig, readLocalTrust, verifyAdmin, verifyAdminAsync, containsVaultCredentials } = require('../modules/localTrustVault');
 
 const fixture = 'API_URL=https://fixture.invalid\r\nexport api_key="fake-upstream#key"\r\nKEY=fake-main\r\nAdminUsername=fake-admin\r\nAdminPassword="fake-password\r\ncontinued"\r\nVCP_KEY=fake-ws\r\nOtherOption=keep\r\n';
 const posixOnly = { skip: process.platform === 'win32' ? 'requires validated POSIX permissions' : false };
@@ -241,6 +241,8 @@ test('existing hashed vault stays authoritative and can be explicitly converted'
     write(legacy);
     assert.deepEqual(migrateLocalTrust(options), legacy);
     assert.equal(verifyAdmin(readLocalTrust(options), fields.AdminUsername, AdminPassword), true);
+    assert.equal(containsVaultCredentials(readLocalTrust(options), legacy.adminVerifier.salt), false);
+    assert.equal(containsVaultCredentials(readLocalTrust(options), fields.API_Key), true);
     write({ ...legacy, AdminPassword: 'fixture-new-password' });
     assert.throws(() => readLocalTrust(options), { code: 'INVALID_VAULT' });
     write({ version: 1, ...fields, AdminPassword: 'fixture-new-password' });
@@ -274,6 +276,7 @@ test('bootstrap uses the file selector before env and survives a fresh process',
             assert.equal(process.env.Key, undefined);
             assert.equal(process.env.OtherOption, 'keep');
             const password = 'fake-password\\ncontinued';
+            assert.equal(trust.containsVaultMarker(new Error('key: fake-upstream#key')), true);
             assert.equal(trust.containsVaultMarker({ password }), true);
             assert.equal(trust.containsVaultMarker(Buffer.from(JSON.stringify({ password }))), true);
             assert.equal(trust.containsVaultMarker({ text: 'ordinary output' }), false);
@@ -299,6 +302,20 @@ test('bootstrap uses the file selector before env and survives a fresh process',
     }
     assert.match(fs.readFileSync(options.configPath, 'utf8'), /VCP_LOCAL_TRUST_DIR=/);
     assert.doesNotMatch(fs.readFileSync(options.configPath, 'utf8'), /fake-main/);
+});
+
+test('tool output gate checks each vault credential without exposing the raw HumanTool token in policy', t => {
+    const options = setup(t);
+    const core = migrateLocalTrust(options);
+    const token = 'fixture-HumanTool-token';
+    fs.writeFileSync(options.target, JSON.stringify({ ...core, humanTool: { token, allow: { ArtistMatcher: ['FindArtist'] } } }));
+    for (const vault of [readLocalTrust(options), migrateLocalTrust(options)]) {
+        assert.equal(Object.hasOwn(vault.humanTool, 'token'), false);
+        assert.equal(containsVaultCredentials(vault, { nested: [core.API_Key] }), true);
+        assert.equal(containsVaultCredentials(vault, Buffer.from(JSON.stringify({ value: core.AdminPassword }))), true);
+        assert.equal(containsVaultCredentials(vault, new Error('result', { cause: token })), true);
+        assert.equal(containsVaultCredentials(vault, 'API_Key AdminPassword token'), false);
+    }
 });
 
 test('all bypasses only the selected protocol allowlist and preserves Bearer checks', async t => {
