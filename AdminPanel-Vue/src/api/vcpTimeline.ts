@@ -5,6 +5,7 @@ export interface VcpTimelineConfig {
   defaultExpandK: number
   defaultThreshold: number
   model: string
+  modelTimeoutMs: number
   maxContextTokens: number
   maxOutputTokens: number
   maxConcurrentTasks: number

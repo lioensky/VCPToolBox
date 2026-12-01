@@ -36,6 +36,20 @@
         <UiField label="时间线与摘要模型">
           <UiInput v-model="config.model" placeholder="例如 gpt-4.1-mini" />
         </UiField>
+        <UiField
+          label="模型请求超时（分钟）"
+          for-id="timeline-model-timeout"
+          description="每次模型请求的等待上限。默认 2 分钟，最多 10 分钟，支持小数。"
+        >
+          <UiInput
+            id="timeline-model-timeout"
+            v-model="modelTimeoutMinutes"
+            type="number"
+            :min="minModelTimeoutMs / msPerMinute"
+            :max="maxModelTimeoutMs / msPerMinute"
+            step="any"
+          />
+        </UiField>
         <UiField label="默认最大展开 K">
           <UiInput v-model.number="config.defaultExpandK" type="number" min="1" max="100" />
         </UiField>
@@ -288,11 +302,16 @@ import UiSelect from '@/components/ui/UiSelect.vue'
 import UiTextarea from '@/components/ui/UiTextarea.vue'
 import { showMessage } from '@/utils'
 
+const msPerMinute = 60_000
+const minModelTimeoutMs = 100
+const maxModelTimeoutMs = 600_000
+
 const defaults: VcpTimelineConfig = {
   enabled: true,
   defaultExpandK: 3,
   defaultThreshold: 0.5,
   model: '',
+  modelTimeoutMs: 2 * msPerMinute,
   maxContextTokens: 60000,
   maxOutputTokens: 4000,
   maxConcurrentTasks: 3,
@@ -306,6 +325,7 @@ const defaults: VcpTimelineConfig = {
 }
 
 const config = ref<VcpTimelineConfig>(structuredClone(defaults))
+const modelTimeoutMinutes = ref<string | number>(defaults.modelTimeoutMs / msPerMinute)
 const publicPrefixes = ref('公共')
 const ignoreFolders = ref('node_modules,.git')
 const autoSyncAgents = ref('')
@@ -381,6 +401,13 @@ function commaList(value: string) {
   return value.split(/[,，]/).map(item => item.trim()).filter(Boolean)
 }
 
+function normalizedModelTimeoutMs() {
+  const draft = String(modelTimeoutMinutes.value).trim()
+  const minutes = Number(draft)
+  if (!draft || !Number.isFinite(minutes)) return config.value.modelTimeoutMs ?? defaults.modelTimeoutMs
+  return Math.min(maxModelTimeoutMs, Math.max(minModelTimeoutMs, Math.round(minutes * msPerMinute)))
+}
+
 function normalizedConfig(): VcpTimelineConfig {
   const aliasesMap: Record<string, string[]> = { ...config.value.aliases }
   if (selectedAgent.value) {
@@ -414,6 +441,7 @@ function normalizedConfig(): VcpTimelineConfig {
     publicFolderPrefixes: commaList(publicPrefixes.value),
     ignoreFolders: commaList(ignoreFolders.value),
     model: String(config.value.model || '').trim(),
+    modelTimeoutMs: normalizedModelTimeoutMs(),
     timelinePrompt: String(config.value.timelinePrompt || '').trim(),
     summaryPrompt: String(config.value.summaryPrompt || '').trim(),
     compactPrompt: String(config.value.compactPrompt || '').trim(),
@@ -499,6 +527,7 @@ async function loadAll() {
       vcpTimelineApi.listAgents(),
     ])
     config.value = structuredClone(configResponse.config)
+    modelTimeoutMinutes.value = (config.value.modelTimeoutMs ?? defaults.modelTimeoutMs) / msPerMinute
     autoSyncAgents.value = config.value.autoSync?.agents.join(', ') ?? ''
     publicPrefixes.value = config.value.publicFolderPrefixes.join(',')
     ignoreFolders.value = config.value.ignoreFolders.join(',')
@@ -517,6 +546,7 @@ async function saveConfig() {
   try {
     const response = await vcpTimelineApi.saveConfig(normalizedConfig())
     config.value = structuredClone(response.config)
+    modelTimeoutMinutes.value = (config.value.modelTimeoutMs ?? defaults.modelTimeoutMs) / msPerMinute
     autoSyncAgents.value = config.value.autoSync?.agents.join(', ') ?? ''
       if (selectedAgent.value) {
         currentAliases.value = [...(config.value.aliases?.[selectedAgent.value] || [])]
