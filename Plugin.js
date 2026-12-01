@@ -11,6 +11,7 @@ const express = require('express'); // For plugin API routing
 const chokidar = require('chokidar');
 const { getAuthCode } = require('./modules/captchaDecoder'); // 导入统一的解码函数
 const ToolApprovalManager = require('./modules/toolApprovalManager');
+const jevToolReview = require('./modules/jevToolReview');
 const { hasFoldMarkers, buildDynamicFoldObject } = require('./modules/foldProtocol');
 const { sanitizeToolResult } = require('./modules/toolResultPrivacyGuard');
 const toolCallRecordStore = require('./modules/toolCallRecordStore');
@@ -172,7 +173,7 @@ class PluginManager extends EventEmitter {
 
     _sanitizeToolResultForAi(result) {
         try {
-            if (referencesVault(result) || trust.containsVaultMarker(result)) {
+            if (trust.containsVaultMarker(result)) {
                 return { status: 'error', plugin_execution_error: 'Tool output blocked: protected credential material.' };
             }
         } catch {
@@ -1381,10 +1382,17 @@ class PluginManager extends EventEmitter {
         }
         // --- 透明化处理结束 ---
 
+        // JEV 升级请求不经过人工规则或白名单豁免，且只发一次人工审核通知。
+        const jevReview = await jevToolReview.review(toolName, pluginSpecificArgs, {
+            origin: plugin.isDistributed ? 'distributed' : 'local',
+            ...(!plugin.isDistributed ? { platform: process.platform, workingDirectory: plugin.basePath } : {})
+        });
+
         // 审核留言属于回执元信息，不得混入插件执行参数。
         let approvalFeedback = '';
-        // --- 人工审核逻辑 (新增) ---
-        const approvalDecision = this.toolApprovalManager.getApprovalDecision(toolName, pluginSpecificArgs);
+        const approvalDecision = jevReview
+            ? { requiresApproval: true, notifyAiOnReject: true }
+            : this.toolApprovalManager.getApprovalDecision(toolName, pluginSpecificArgs);
         if (approvalDecision.requiresApproval) {
             const requestId = `approve-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
             if (this.debugMode) {
@@ -1413,14 +1421,16 @@ class PluginManager extends EventEmitter {
             // 发送审核请求到管理面板
             if (this.webSocketServer) {
                 const approvalTtlMs = this.toolApprovalManager.getTimeoutMs();
-                const changePreview = buildToolChangePreview(pluginSpecificArgs);
+                const approvalArgs = jevReview ? jevToolReview.approvalArgs(pluginSpecificArgs) : pluginSpecificArgs;
+                const changePreview = buildToolChangePreview(approvalArgs);
                 const approvalRequest = {
                     type: 'tool_approval_request',
                     data: {
                         requestId,
                         toolName,
-                        maid: maidNameFromArgs,
-                        args: pluginSpecificArgs,
+                        maid: jevReview ? approvalArgs.maid || null : maidNameFromArgs,
+                        args: approvalArgs,
+                        ...(jevReview ? { jevReview } : {}),
                         // 提供稳定的文件变更预览协议，前端无需了解各插件的新旧参数别名。
                         ...(changePreview ? { changePreview } : {}),
                         timestamp: getFormattedLocalTimestamp(),
@@ -1627,7 +1637,7 @@ class PluginManager extends EventEmitter {
 
         } catch (e) {
             try {
-                if (referencesVault(e) || trust.containsVaultMarker(e)) {
+                if (trust.containsVaultMarker(e)) {
                     e = new Error('Tool output blocked: protected credential material.');
                 }
             } catch {
@@ -1670,10 +1680,6 @@ class PluginManager extends EventEmitter {
             throw new Error('Tool arguments reference a protected resource.');
         }
         const plugin = this.plugins.get(pluginName);
-        if (plugin && pluginName === 'ServerPowerShellExecutor' &&
-            await trust.shouldBlockPowerShellVaultRead(inputData, plugin.basePath)) {
-            throw new Error('PowerShell command blocked by protected-directory review.');
-        }
         if (!plugin) {
             // This case should ideally be caught by processToolCall before calling executePlugin
             throw new Error(`[PluginManager executePlugin] Plugin "${pluginName}" not found.`);

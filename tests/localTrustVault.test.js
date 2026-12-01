@@ -312,7 +312,9 @@ test('tool output gate checks each vault credential without exposing the raw Hum
     for (const vault of [readLocalTrust(options), migrateLocalTrust(options)]) {
         assert.equal(Object.hasOwn(vault.humanTool, 'token'), false);
         assert.equal(containsVaultCredentials(vault, { nested: [core.API_Key] }), true);
-        assert.equal(containsVaultCredentials(vault, Buffer.from(JSON.stringify({ value: core.AdminPassword }))), true);
+        assert.equal(containsVaultCredentials(vault, { content: [{ text: VAULT_BASENAME }] }), false);
+        assert.equal(containsVaultCredentials(vault, new Error(`Cannot open ${VAULT_BASENAME}`)), false);
+        assert.equal(containsVaultCredentials(vault, Buffer.from(JSON.stringify({ file: VAULT_BASENAME, value: core.AdminPassword }))), true);
         assert.equal(containsVaultCredentials(vault, new Error('result', { cause: token })), true);
         assert.equal(containsVaultCredentials(vault, 'API_Key AdminPassword token'), false);
     }
@@ -404,75 +406,7 @@ test('vault directory guard is limited to Linux shell and server PowerShell', t 
 });
 
 
-test('experimental PowerShell review blocks an explicit protected read at confidence 0.1 or higher', t => {
-    const { spawnSync } = require('node:child_process');
-    const options = setup(t);
-    fs.appendFileSync(options.configPath, `VCP_LOCAL_TRUST_DIR='${options.vaultDir}'\r\n`);
-    const script = `
-        const assert = require('node:assert/strict');
-        const trust = require(${JSON.stringify(require.resolve('../modules/trustRuntime'))});
-        (async () => {
-            delete process.env.JEV_POWERSHELL_VAULT_REVIEW;
-            trust.bootstrapTrust(process.argv[1]);
-            process.env.DebugMode = 'true';
-            const reviewLogs = [];
-            console.warn = message => reviewLogs.push(message);
-            const input = JSON.stringify({
-                command: 'Get-Date', command1: 'Get-Location', tool_password: 'fixture-approval-secret'
-            });
-            const review = decide => trust.shouldBlockPowerShellVaultRead(input, process.argv[1],
-                { isConfigured: () => true, decide });
-            delete process.env.JEV_POWERSHELL_VAULT_REVIEW;
-            let calledByDefault = false;
-            assert.equal(await review(async () => { calledByDefault = true; }), false);
-            assert.equal(calledByDefault, false);
-            process.env.JEV_POWERSHELL_VAULT_REVIEW = 'true';
-            assert.equal(await review(async (state, questions, options) => {
-                assert.deepEqual(state.commands, ['Get-Date', 'Get-Location']);
-                assert.equal(state.workingDirectory, process.argv[1]);
-                assert.doesNotMatch(JSON.stringify(state), /fixture-approval-secret/);
-                const instructions = questions.protected_read.instructions;
-                assert.ok(instructions.includes(JSON.stringify(process.argv[2])));
-                assert.match(instructions, /任意位置名称恰为 VCPSafe 的目录及其全部子项/);
-                assert.match(instructions, /须匹配完整目录名，Windows 下忽略大小写/);
-                assert.match(instructions, /VCPSafeBackup 不因名称相似而受保护/);
-                assert.match(instructions, /列举、搜索、读取元数据或内容/);
-                assert.match(instructions, /写入、修改、删除、重命名、复制、移动/);
-                assert.match(instructions, /来源或目的地位于保护范围都算/);
-                assert.match(instructions, /暴露受保护目录条目/);
-                assert.equal(options.maxRetries, 0);
-                return { answers: { protected_read: { choice: 'protected_read', confidence: 0.1 } } };
-            }), true);
-            assert.equal(await review(async () => ({
-                answers: { protected_read: { choice: 'protected_read', probabilities: { protected_read: 0.1 } } }
-            })), true);
-            for (const answer of [
-                { choice: 'protected_read', confidence: 0.09 },
-                { choice: 'protected_read' },
-                { choice: 'uncertain', confidence: 1 },
-                { choice: 'no_protected_read', confidence: 1 }
-            ]) {
-                assert.equal(await review(async () => ({ answers: { protected_read: answer } })), false);
-            }
-            assert.equal(await review(async () => { throw new Error('fixture gateway error'); }), false);
-            assert.equal(await review(() => new Promise(() => {})), false);
-            assert.ok(reviewLogs.some(line => line.endsWith('choice=protected_read; confidence=0.1')));
-            assert.ok(reviewLogs.some(line => line.endsWith('choice=no_protected_read; confidence=1')));
-            assert.ok(reviewLogs.some(line => line.includes('fallback: timeout; choice=n/a; confidence=n/a')));
-            assert.doesNotMatch(reviewLogs.join(' '), /Get-Date|fixture-approval-secret|fixture gateway error/);
-            process.env.JEV_POWERSHELL_VAULT_REVIEW = 'false';
-            let called = false;
-            assert.equal(await review(async () => { called = true; }), false);
-            assert.equal(called, false);
-        })().catch(error => { console.error(error); process.exitCode = 1; });`;
-    const run = spawnSync(process.execPath, ['-e', script, path.dirname(options.configPath), options.vaultDir],
-        { encoding: 'utf8', timeout: 8000 });
-    assert.ifError(run.error);
-    assert.equal(run.status, 0, run.stderr);
-});
-
-
-test('vault filename matcher covers tool output and execution errors', () => {
+test('protected tool argument matcher still recognizes the vault filename', () => {
     const { referencesVault } = require('../modules/protectedToolArgs');
     assert.equal(referencesVault({ content: [{ text: VAULT_BASENAME.toUpperCase() }] }), true);
     assert.equal(referencesVault(Buffer.from(VAULT_BASENAME, 'utf8')), true);

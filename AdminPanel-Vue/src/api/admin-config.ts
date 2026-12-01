@@ -10,6 +10,11 @@ import type {
 const DEFAULT_READ_UI_OPTIONS: RequestUiOptions = { showLoader: false };
 export type { Preprocessor, ToolApprovalConfig } from "@/types/api.admin-config";
 
+export interface JevToolReviewConfig {
+  enabled: boolean;
+  rules: { toolName: string; prompt: string; threshold: number; enabled: boolean }[];
+}
+
 interface MainConfigResponse {
   content?: string;
   exampleContent?: string;
@@ -104,6 +109,18 @@ export const adminConfigApi = {
       },
       uiOptions
     );
+  },
+
+  getJevToolReviewConfig(): Promise<JevToolReviewConfig> {
+    return requestWithUi({ url: "/admin_api/jev-tool-review-config" }, DEFAULT_READ_UI_OPTIONS);
+  },
+
+  saveJevToolReviewConfig(config: JevToolReviewConfig): Promise<JevToolReviewConfig> {
+    return requestWithUi({
+      url: "/admin_api/jev-tool-review-config",
+      method: "POST",
+      body: { config },
+    }, { loadingKey: "jev-tool-review.config.save" });
   },
 
   async getPreprocessorOrder(

@@ -1,0 +1,11 @@
+{
+  "enabled": false,
+  "rules": [
+    {
+      "toolName": "ServerPowerShellExecutor",
+      "enabled": true,
+      "prompt": "静态审查整批 PowerShell 命令，包含 command 和实际执行的连续编号命令，按执行顺序和工作目录判断路径、变量、筛选和管道的目标。若任何一步的实际目标或覆盖范围涉及名为 VCPSafe 的目录或其下对象，选 reject。匹配完整目录名，Windows 下忽略大小写；相似名称不算。读取、探查、进入、列举、递归搜索、创建、修改、删除、移动、复制和导出都算，来源或目的地在范围内都算。仅在文本中提及不算；目标或覆盖范围无法确定时选 uncertain。",
+      "threshold": 0.1
+    }
+  ]
+}

@@ -38,6 +38,56 @@
       </span>
     </section>
 
+    <form @submit.prevent="saveJevConfig">
+      <UiSettingsCard
+        class="tool-approval-surface"
+        title="JEV 工具调用审查"
+        description="独立于人工审核总开关。仅审查总开关和对应工具规则均已启用的调用；达到拒绝阈值或无法判定时转人工确认。开启后会把脱敏后的待审参数和提示词发送给配置的 JEV 网关，请勿在提示词中填写密钥。"
+        variant="subtle"
+      >
+        <template #action>
+          <UiDirtyIndicator :dirty="isJevDirty" label="JEV 配置已修改" />
+          <UiButton type="submit" :disabled="!isJevDirty || jevSaving" :loading="jevSaving">保存 JEV 配置</UiButton>
+        </template>
+        <div v-if="jevConfig" class="jev-rules">
+          <UiSettingsSwitchRow v-model="jevConfig.enabled" :disabled="jevSaving" label="启用 JEV 审查" />
+          <UiSettingsCard
+            v-for="(rule, index) in jevConfig.rules"
+            :key="rule.id"
+            :title="`工具规则 ${index + 1}`"
+            variant="subtle"
+          >
+            <template #action>
+              <UiButton type="button" variant="outline" :disabled="jevSaving" @click="jevConfig.rules.splice(index, 1)">删除</UiButton>
+            </template>
+            <UiSettingsForm as="div" :columns="2" gap="sm">
+              <UiSettingsSwitchRow v-model="rule.enabled" :disabled="jevSaving" label="启用此工具规则"
+                description="关闭后保留提示词和阈值，此工具跳过 JEV 审查。" data-settings-span="full" />
+              <UiField label="工具名（区分大小写）" :for-id="`jev-name-${rule.id}`">
+                <UiInput :id="`jev-name-${rule.id}`" :model-value="rule.toolName" maxlength="128" required :disabled="jevSaving"
+                  @update:model-value="rule.toolName = String($event)" />
+              </UiField>
+              <UiField label="拒绝置信度阈值（0～1）" :for-id="`jev-threshold-${rule.id}`">
+                <UiInput :id="`jev-threshold-${rule.id}`" :model-value="rule.threshold" type="number" min="0" max="1" step="any"
+                  required :disabled="jevSaving" @update:model-value="rule.threshold = String($event)" />
+              </UiField>
+              <UiField label="审查提示词" :for-id="`jev-prompt-${rule.id}`" data-settings-span="full">
+                <UiTextarea :id="`jev-prompt-${rule.id}`" v-model="rule.prompt" rows="4" maxlength="4000" required :disabled="jevSaving" />
+              </UiField>
+            </UiSettingsForm>
+          </UiSettingsCard>
+          <div>
+            <UiButton type="button" variant="outline" :disabled="jevSaving || jevConfig.rules.length >= 256" @click="addJevRule">添加工具规则</UiButton>
+          </div>
+        </div>
+        <div v-else-if="jevLoadError">
+          <p role="alert">{{ jevLoadError }}</p>
+          <UiButton type="button" variant="outline" @click="loadJevConfig">重新加载 JEV 配置</UiButton>
+        </div>
+        <p v-else>正在加载 JEV 配置……</p>
+      </UiSettingsCard>
+    </form>
+
     <form class="approval-layout" @submit.prevent="saveConfig">
       <UiSettingsCard
         class="tool-approval-surface"
@@ -153,7 +203,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { onBeforeRouteLeave } from 'vue-router'
 import { adminConfigApi } from '@/api'
-import type { ToolApprovalConfig } from '@/api/admin-config'
+import type { JevToolReviewConfig, ToolApprovalConfig } from '@/api/admin-config'
 import UiBadge from '@/components/ui/UiBadge.vue'
 import UiButton from '@/components/ui/UiButton.vue'
 import UiDirtyIndicator from '@/components/ui/UiDirtyIndicator.vue'
@@ -214,6 +264,65 @@ function normalizeToolApprovalConfig(data: ToolApprovalConfig): ToolApprovalForm
     privacyProtectionEnabled: data.privacyProtection?.enabled === true,
     approvalListText: approvalList.join('\n'),
     whitelistText: Array.isArray(data.whitelist) ? data.whitelist.join('\n') : ''
+  }
+}
+
+interface JevRuleDraft {
+  id: number
+  enabled: boolean
+  toolName: string
+  prompt: string
+  threshold: string
+}
+
+const jevConfig = ref<{ enabled: boolean; rules: JevRuleDraft[] } | null>(null)
+const jevSaving = ref(false)
+const jevLoadError = ref('')
+const jevBaseline = ref('')
+let nextRuleId = 0
+const isJevDirty = computed(() => jevConfig.value !== null && JSON.stringify(jevConfig.value) !== jevBaseline.value)
+
+function applyJevConfig(config: JevToolReviewConfig) {
+  if (config.rules.some(rule => typeof rule.enabled !== 'boolean')) {
+    throw new Error('当前服务器未返回工具规则开关，请更新后端后再保存。')
+  }
+  jevConfig.value = {
+    enabled: config.enabled,
+    rules: config.rules.map(rule => ({ ...rule, id: nextRuleId++, threshold: String(rule.threshold) })),
+  }
+  jevBaseline.value = JSON.stringify(jevConfig.value)
+}
+
+function addJevRule() {
+  jevConfig.value?.rules.push({ id: nextRuleId++, enabled: true, toolName: '', prompt: '', threshold: '0.5' })
+}
+
+async function loadJevConfig() {
+  jevLoadError.value = ''
+  try {
+    applyJevConfig(await adminConfigApi.getJevToolReviewConfig())
+  } catch (error) {
+    jevLoadError.value = `加载 JEV 配置失败：${error instanceof Error ? error.message : String(error)}`
+    showMessage(jevLoadError.value, 'error')
+  }
+}
+
+async function saveJevConfig() {
+  if (!jevConfig.value || !isJevDirty.value || jevSaving.value) return
+  const { enabled, rules } = jevConfig.value
+  jevSaving.value = true
+  try {
+    applyJevConfig(await adminConfigApi.saveJevToolReviewConfig({
+      enabled,
+      rules: rules.map(({ toolName, prompt, threshold, enabled }) => ({
+        toolName, prompt, threshold: threshold.trim() ? Number(threshold) : NaN, enabled,
+      })),
+    }))
+    showMessage('JEV 工具审查配置已保存。', 'success')
+  } catch (error) {
+    showMessage(`保存 JEV 配置失败：${error instanceof Error ? error.message : String(error)}`, 'error')
+  } finally {
+    jevSaving.value = false
   }
 }
 
@@ -322,7 +431,7 @@ function handleKeydown(event: KeyboardEvent): void {
 }
 
 function handleBeforeUnload(event: BeforeUnloadEvent) {
-  if (!isDirty.value) {
+  if (!isDirty.value && !isJevDirty.value) {
     return
   }
   event.preventDefault()
@@ -331,6 +440,7 @@ function handleBeforeUnload(event: BeforeUnloadEvent) {
 
 onMounted(() => {
   void loadConfig()
+  void loadJevConfig()
   document.addEventListener('keydown', handleKeydown)
   window.addEventListener('beforeunload', handleBeforeUnload)
 })
@@ -341,7 +451,7 @@ onBeforeUnmount(() => {
 })
 
 onBeforeRouteLeave(async () => {
-  if (!isDirty.value) {
+  if (!isDirty.value && !isJevDirty.value) {
     return true
   }
 
@@ -406,6 +516,11 @@ onBeforeRouteLeave(async () => {
 .summary-item small {
   color: var(--secondary-text);
   font-size: var(--font-size-caption);
+}
+
+.jev-rules {
+  display: grid;
+  gap: var(--space-3);
 }
 
 .approval-layout {

@@ -116,9 +116,15 @@ function parseLogMessage(raw: string): ParsedNotification {
             replace: rawChangePreview.replace,
           }
         : undefined;
+    const jevReview = data.jevReview;
+    const rejectedByJev = jevReview?.reason === "rejected";
+    const jevExplanation = rejectedByJev
+      ? `来源: JEV 拒绝（置信度 ${jevReview.confidence}，阈值 ${jevReview.threshold}）`
+      : jevReview ? "来源: JEV 未能完成判定，转人工确认" : null;
     return {
-      title: `🛠️ 审核请求: ${data.toolName || "未知工具"}`,
+      title: `🛠️ ${jevReview ? "JEV 转人工确认" : "审核请求"}: ${data.toolName || "未知工具"}`,
       content: [
+        jevExplanation,
         `助手: ${data.maid || "未知"}`,
         cmd ? `命令: ${cmd}` : null,
         data.timestamp ? `时间: ${data.timestamp}` : null,

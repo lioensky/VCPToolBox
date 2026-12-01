@@ -3,6 +3,7 @@ const fs = require('fs').promises;
 const path = require('path');
 const { partitionConfig } = require('../../modules/localTrustVault');
 const { scanDotenv } = require('../../modules/dotenvPatch');
+const jevToolReview = require('../../modules/jevToolReview');
 const hostSetting = key => /^(?:HUMAN_TOOL_|VCP_LOCAL_TRUST_)/i.test(key);
 function projectHostSettings(content) {
     const { entries, text } = scanDotenv(content);
@@ -67,6 +68,27 @@ module.exports = function(options) {
         } catch (error) {
             console.error('[AdminPanelRoutes API] Error writing tool approval config:', error);
             res.status(500).json({ error: 'Failed to write tool approval config', details: error.message });
+        }
+    });
+
+    router.get('/jev-tool-review-config', async (_req, res) => {
+        try {
+            res.json(await jevToolReview.loadConfig());
+        } catch (error) {
+            console.error('[AdminPanelRoutes API] Failed to load JEV tool review config:', error.code || error.name);
+            res.status(500).json({ error: '无法读取 JEV 工具审查配置，请检查服务器上的配置文件。' });
+        }
+    });
+
+    router.post('/jev-tool-review-config', async (req, res) => {
+        try {
+            res.json(await jevToolReview.saveConfig(req.body?.config));
+        } catch (error) {
+            if (error instanceof jevToolReview.InvalidReviewConfig) {
+                return res.status(400).json({ error: error.message });
+            }
+            console.error('[AdminPanelRoutes API] Failed to save JEV tool review config:', error.code || error.name);
+            res.status(500).json({ error: '无法保存 JEV 工具审查配置。' });
         }
     });
 
