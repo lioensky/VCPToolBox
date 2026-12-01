@@ -15,7 +15,6 @@ const http = require('http');
 const https = require('https');
 const finalContextStore = require('./finalContextStore.js');
 const { withStreamUsage } = require('./streamUsageOption.js');
-const { applyTavernPhase } = require('./handlers/tavernLoopHook.js');
 
 // 多模态配置真相源（JSON 优先 + 热更新），用于在请求时动态拉取 MultiModalForceTranslateModels
 let multiModalConfigStore = null;
@@ -826,22 +825,7 @@ class ChatCompletionHandler {
       ? { vcpchatExtensions }
       : {};
     // 请求独享，PluginManager 浅拷贝配置时仍保留此对象引用。
-    const requestedModelName = originalBody.model || null;
-    const explicitSourceHeader = typeof req.headers?.['x-vcp-source'] === 'string' ? req.headers['x-vcp-source'].trim().toLowerCase() : '';
-    const initialRequestSource = explicitSourceHeader || (isAgentDelegation(req) ? 'delegation' : 'chat');
-    const explicitFlowlockSignal = Boolean(
-      vcpchatExtensions?.requestContext?.flowlock === true ||
-      req.headers?.['x-vcp-flowlock'] === '1'
-    );
-    requestPreprocessorConfig.tavernInteraction = { observedTools: [] };
-    requestPreprocessorConfig.tavernContext = {
-      phase: 'turn_start',
-      requestId: id || null,
-      model: requestedModelName,
-      requestedModel: requestedModelName,
-      source: initialRequestSource,
-      isFlowlock: explicitFlowlockSignal,
-    };
+    requestPreprocessorConfig.tavernInteraction = {};
     const isOriginalRequestStreaming = originalBody.stream === true;
     const responseCacheKey = this.responseReplayCache.buildKey(clientIp, id);
 
@@ -1031,20 +1015,6 @@ class ChatCompletionHandler {
       // 在任何变量替换之前，首先运行 VCPTavern 来注入预设内容
       let tavernProcessedMessages = originalBody.messages;
       if (pluginManager.messagePreprocessors.has('VCPTavern')) {
-        const effectiveTurnLimit = contextBudget.effectiveLimit(contextTokenLimit) || 0;
-        requestPreprocessorConfig.tavernContext = {
-          ...requestPreprocessorConfig.tavernContext,
-          phase: 'turn_start',
-          model: originalBody.model || requestPreprocessorConfig.tavernContext?.model || null,
-          budget: effectiveTurnLimit > 0 && typeof inboundBudgetEstimate === 'number'
-            ? {
-                estimated: inboundBudgetEstimate,
-                limit: effectiveTurnLimit,
-                slimmedCount: 0,
-                pruned: false,
-              }
-            : null,
-        };
         if (DEBUG_MODE) console.log(`[Server] Calling priority message preprocessor: VCPTavern`);
         try {
           tavernProcessedMessages = await pluginManager.executeMessagePreprocessor('VCPTavern', originalBody.messages, requestPreprocessorConfig);
@@ -1239,23 +1209,6 @@ class ChatCompletionHandler {
           console.error(`[Server] Error in preprocessor ${name}:`, pluginError);
         }
       }
-      if (pluginManager.messagePreprocessors.has('VCPTavern')) {
-        const beforePostPrep = processedMessages;
-        const postPrepMessages = await applyTavernPhase({
-          pluginManager,
-          phase: 'post_preprocess',
-          messages: processedMessages,
-          requestPreprocessorConfig,
-          requestId: id,
-          model: originalBody.model,
-          requestedModel: requestedModelName,
-          source: initialRequestSource,
-          loggerPrefix: '[Server PostPreprocess]',
-        });
-        if (postPrepMessages !== beforePostPrep) {
-          processedMessages = copyArrayMetadata(beforePostPrep, postPrepMessages);
-        }
-      }
       if (DEBUG_MODE) await writeDebugLog('LogAfterPreprocessors', processedMessages);
 
       // --- TransBase64+ Cleanup & Restore ---
@@ -1329,8 +1282,6 @@ class ChatCompletionHandler {
       });
       // Delegation already trimmed whole heartbeats; generic pruning could drop the original user task.
       const pruningEnabled = !agentDelegation && contextManager.isPruningEnabled();
-      let tavernSlimmedCount = 0;
-      let tavernPruned = false;
       if (budgetGuard.enforcing && Array.isArray(processedMessages)) {
         // 第一步（仅 enforce）：超预算时先把历史里较早的工具结果压成摘要（当前轮不动）。它们通常占了
         // 绝大部分体积，压掉之后多数请求就不需要删消息、也不需要拒绝了。
@@ -1343,7 +1294,6 @@ class ChatCompletionHandler {
           const slimmedCount = contextBudget.slimToFit(slimmedMessages, undefined,
             () => budgetGuard.estimate({ ...originalBody, messages: slimmedMessages }) > budgetGuard.limit);
           if (slimmedCount > 0) {
-            tavernSlimmedCount = slimmedCount;
             processedMessages = slimmedMessages;
             console.warn(`[ContextBudget] 超预算，已压缩历史中 ${slimmedCount} 条消息里的工具结果: ${beforeSlim} -> ${budgetGuard.estimate(draftBody())} / ${budgetGuard.limit}`);
           }
@@ -1358,36 +1308,8 @@ class ChatCompletionHandler {
           DEBUG_MODE
         );
         if (prunedMessages !== messagesBeforePrune) {
-          tavernPruned = true;
           processedMessages = copyArrayMetadata(messagesBeforePrune, prunedMessages);
           if (DEBUG_MODE) console.log(`[ContextControl] 上下文已修剪: ${messagesBeforePrune.length} -> ${processedMessages.length} 条消息`);
-        }
-      }
-
-      if (pluginManager.messagePreprocessors.has('VCPTavern')) {
-        const beforeUpstreamMessages = processedMessages;
-        const upstreamTavernMessages = await applyTavernPhase({
-          pluginManager,
-          phase: 'before_upstream',
-          messages: processedMessages,
-          requestPreprocessorConfig,
-          requestId: id,
-          model: originalBody.model,
-          requestedModel: requestedModelName,
-          source: initialRequestSource,
-          isFlowlock: explicitFlowlockSignal,
-          getBudget: () => ({
-            estimated: Array.isArray(processedMessages)
-              ? budgetGuard.estimate({ ...originalBody, messages: processedMessages })
-              : 0,
-            limit: budgetGuard.limit || 0,
-            slimmedCount: tavernSlimmedCount,
-            pruned: tavernPruned,
-          }),
-          loggerPrefix: '[Server BeforeUpstream]',
-        });
-        if (upstreamTavernMessages !== beforeUpstreamMessages) {
-          processedMessages = copyArrayMetadata(beforeUpstreamMessages, upstreamTavernMessages);
         }
       }
 

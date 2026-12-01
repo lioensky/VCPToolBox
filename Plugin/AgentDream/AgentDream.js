@@ -283,8 +283,7 @@ async function triggerDream(agentName) {
         const response = await axios.post(`${VCP_API_TARGET_URL}/chat/completions`, payload, {
             headers: {
                 'Authorization': `Bearer ${VCP_SERVER_ACCESS_KEY}`,
-                'Content-Type': 'application/json',
-                'X-VCP-Source': 'dream'
+                'Content-Type': 'application/json'
             },
             timeout: parseInt(process.env.PLUGIN_COMMUNICATION_TIMEOUT) || 118000
         });

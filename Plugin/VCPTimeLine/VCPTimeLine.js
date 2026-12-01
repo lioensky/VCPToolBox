@@ -736,12 +736,7 @@ class VCPTimeLine {
             const response = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
                 method: 'POST',
                 signal: controller.signal,
-                headers: {
-                    'Content-Type': 'application/json',
-                    Authorization: `Bearer ${key}`,
-                    'X-VCP-Timeline-Trace': traceId,
-                    'X-VCP-Source': 'timeline'
-                },
+                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}`, 'X-VCP-Timeline-Trace': traceId },
                 body: JSON.stringify({
                     model: this.config.model,
                     stream: false,

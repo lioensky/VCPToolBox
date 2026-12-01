@@ -1301,9 +1301,8 @@ async function forwardToChatCompletions(req, res, {
             headers: {
                 'Content-Type': 'application/json',
                 'Authorization': `Bearer ${serverKey}`,
-                // 透传原始请求的 user-agent 与可选的 VCP 来源标记
-                ...(req.headers['user-agent'] && { 'User-Agent': req.headers['user-agent'] }),
-                ...(req.headers['x-vcp-source'] && { 'X-VCP-Source': req.headers['x-vcp-source'] })
+                // 透传原始请求的 user-agent
+                ...(req.headers['user-agent'] && { 'User-Agent': req.headers['user-agent'] })
             },
             body: JSON.stringify(chatBody)
         });

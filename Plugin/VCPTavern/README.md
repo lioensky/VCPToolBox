@@ -55,40 +55,6 @@ VCPTavern 是一个强大的消息预处理插件，专为 VCP 系统设计。�
 
 ## 🛠️ 进阶用法
 
-### 万能 JSON 规则包注入引擎（v0.3.0）
-
-除传统的 `{{VCPTavern::PresetName}}` 显式占位符外，VCPTavern 现已升级为**全周期按需激活的声明式 JSON 注入底座**——只需将任意 `.json` 规则文件丢进 `Plugin/VCPTavern/presets/` 目录（支持目录热加载，无需重启服务），即可分享与传递任意注入玩法：
-
-1. **全周期惰性接口（无规则订阅时 O(1) 零开销跳过，连 token 预算估算也不执行）**：
-   - **`turn_start`（首拍入口）**：变量替换与语义模型路由之前触发；适合含 `{{VCP...}}` 占位符的注入、久别重逢（`idle_gap`）、心流接力（`flowlock_relay`）与轮次兜底（`turn_cadence`）。注意：该阶段尚未执行变量展开、语义模型路由与 `OneRing` 注入，因此 `model` 为请求原始模型名、`agentName` 仅来自 `assistant.name` 或 `System Prompt` 中的 `Name:/角色:/{{agent:...}}`。
-   - **`post_preprocess`（预处理后）**：变量展开、语义路由、`$StaticPlaceholderInjection`、RAG、`OneRing` 完成后触发；可识别路由后真实模型、展开后的 `OneRing` 元数据（`messages.__oneRingMeta.agentName`）及召回正文。如需按真实 Agent 名称或路由后模型过滤，建议将规则绑定到 `post_preprocess` / `before_upstream`。
-   - **`before_upstream`（首跳出站前）**：`Detector`、`RoleDivider` 与 `ContextBudget`（工具结果压缩 `slimToFit` / 消息裁剪 `pruneMessagesSmart`）完成后触发；可精确感知真实 token 水位与压缩事件，且不会被后续拆分或裁剪破坏。
-   - **`tool_loop`（工具循环步前）**：流式与非流式工具循环将本步结果压入消息后、下一跳发往上游前触发；可匹配任意工具调用参数/截断摘要输出、报错纠偏与循环触顶收敛。
-   - 规则可省略 `phase` / `phases`（引擎根据 `when.type` 自动路由：`context_pressure` 与 `fact(budget.*)` 默认覆盖 `before_upstream` + `tool_loop`），也可显式指定 `"phase": "before_upstream"` 或 `"phases": ["post_preprocess", "tool_loop"]`。
-
-2. **免占位符自动激活与即插即用热加载（默认零侵入）**：
-   - 在预设 JSON 顶层设置 `"autoTrigger": true`（可选 `priority` 升序优先级，默认 `100`；可选 `match: { agents, excludeAgents, models, excludeModels, sources, excludeSources }` 按来源通道过滤，内置通道头覆盖 `chat` / `delegation` / `agent_assistant` / `dream` / `onering_memo` / `timeline`），放入 `presets/` 目录即自动热加载生效（单文件语法损坏时自动保留内存中旧快照，不清空可用预设）。
-   - 单次对话临时屏蔽规则：在 System Prompt 中加入 `{{VCPTavern::auto::blacklist:规则名1,规则名2}}`。
-   - 已有旧预设（无 `autoTrigger` / 无 `when`）默认仅在 `turn_start` 生效，且内置范本默认 `autoTrigger: false`，对未启用该功能的老用户 100% 零侵入。
-
-3. **保缓存尾部注入（`type: "tail"` 或 `target: "tail"`）**：
-   - 默认优先**内联追加到末条 `user` 或 `tool` 消息末尾**（多模态数组精确落在最后一段 `text` 之后，不改变 `messages.length`，不破坏原生 Function Calling 的 `assistant(tool_calls) -> tool` 角色序列），可有效避免改写 System Prompt 导致的历史前缀缓存雪崩失效。
-   - 若上游模型对 `tool` 消息内的指令文本启用严厉 IPI（间接提示词注入）护栏，建议避免在 `content` 中使用 `[系统提示:]` 伪装前缀，或为对应规则显式设置 `"tailMode": "push"` 改为独立 `user` 消息追加。
-
-4. **纯 JSON 声明式条件原语（`rule.when`，支持 `all` / `any` / `not` 任意组合）**：
-   - **`tool_call` / `tool_error`**：支持 `tools`、`commands`、`archery`、`argsMatch`（键值精确/数组枚举/算子 `{ exists, notEmpty, eq, ne, in, notIn, gt, gte, lt, lte, mod, regex, includes }`）、`argsAnyPresent`、`argsAllPresent`、`resultPattern` / `errorPattern`——无需改代码即可精确钩住任意插件的任何命令与参数。
-   - **`fact`（通用事实树断言）**：直接对运行时 `facts` 树任意路径做声明式断言（如 `{ "type": "fact", "path": "budget.ratio", "gte": 0.75 }`、`{ "type": "fact", "path": "session.turnsSinceTool.gitoperator", "gte": 5 }`、`{ "type": "fact", "path": "message.hasMedia", "eq": true }`）。
-   - **快捷场景原语**：
-     - `idle_gap`：距离上次成功对话间隔超过 `minMinutes`（或 `minMs`）时触发（连续热聊静默，久别重逢唤醒）。
-     - `loop_depth`：工具循环步数达到 `minDepth`、`everyNSteps` 或距上限仅剩 `remainingSteps` 步时触发。
-     - `context_pressure`：上下文占用达到 `minRatio` / `minTokens`，或刚发生 `onSlimmed` / `onPruned` 压缩裁剪时触发。
-     - `todo_relay` / `flowlock_relay` / `turn_cadence` / `regex` / `always`。
-   - **防骚扰冷却与抑制**：支持 `suppressIfToolUsedInTurn`、`suppressIfToolUsedRecently: { tools, withinTurns, withinMs }` 与 `cooldown: { maxPerTurn, minTurns, minIntervalMs }`；会话计数仅持久化规则追踪工具集合，且仅在整轮成功完成（`tavernInteraction.commit`）后原子落盘 `session_state.json`，失败轮零污染。
-   - **全量动态模板变量**：`{{TavernPhase}}`、`{{RequestSource}}`、`{{AgentName}}`、`{{ModelName}}`、`{{TurnCount}}`、`{{TurnsSinceDiary}}`、`{{TurnsSinceTool:工具名}}`、`{{FlowlockRound}}`、`{{TriggeredTools}}`、`{{LoopDepth}}`、`{{RemainingLoopSteps}}`、`{{ContextTokens}}`、`{{ContextLimit}}`、`{{ContextUsagePercent}}`、`{{SlimmedToolCount}}`、`{{IdleMinutes}}` 与通用 `{{Fact:path.to.field}}`。
-   - **诊断与兼容接口**：`GET /admin_api/vcptavern/state` 查看当前活跃相位 `activePhases`、`autoTrigger` 预设与会话状态；`POST /admin_api/vcptavern/presets/:name` 自动保留旧版前端未提交的扩展字段。
-
-5. **内置范本（默认关闭，按需开启）**：`presets/diary_relay.json` 已用纯通用 JSON 写法内置「V工程Todo接力」「心流接力」（已排除 `dream` / `onering_memo` / `timeline` 通道）以及「长对话兜底」「上下文高水位与压缩后」「工具循环触顶收敛」模板。为保证升级主线零侵入，该范本默认 `"autoTrigger": false`；如需启用，将其改为 `true`（热加载立即生效）或复制改造成自己的 JSON 规则包即可。
-
 ### 变量列表
 
 你可以在注入内容中使用以下变量，它们会在发送给 AI 时被自动替换：
