@@ -71,7 +71,7 @@ VCPToolBox 现有的浪潮记忆系统（[`KnowledgeBaseManager.js`](../Knowledg
 
 ### 3.1 TDBKnowledge.js（冷知识库管理器）
 
-文件：[`TDBKnowledge.js`](../TDBKnowledge.js)
+历史实现：旧 TriviumDB 管理器已退役。现行入口为 [Vexus 冷知识库管理器](../modules/nativeColdKnowledge.js)；本节仅记录旧实现。
 
 职责：面向 `knowledge/` 下的多个一级目录，每个目录构建一个独立的 TriviumDB 知识库（`.tdb` 单文件），负责扫描、入库、更新、删除、检索。
 
@@ -254,7 +254,7 @@ Plugin.js loadPlugins() (LightMemo 初始化时)
 
 | 文件 | 改动 |
 |------|------|
-| [`TDBKnowledge.js`](../TDBKnowledge.js) | 新建：冷知识库管理器 |
+| 旧 TriviumDB 冷知识库管理器（已退役） | 历史版本曾新增该管理器 |
 | [`server.js`](../server.js) | 引入并初始化 TDB；注入 PluginManager；关闭钩子 |
 | [`Plugin.js`](../Plugin.js) | 新增 `setTdbKnowledgeManager()`；向 LightMemo 注入 |
 | [`Plugin/LightMemo/LightMemo.js`](../Plugin/LightMemo/LightMemo.js) | 新增冷知识库分流、检索、格式化 |

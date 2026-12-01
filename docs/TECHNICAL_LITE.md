@@ -132,7 +132,7 @@ VCP 的记忆系统不是传统“查相似文本”的单一路线，而是多�
 
 - [`KnowledgeBaseManager.js`](../KnowledgeBaseManager.js)
 - [`TagMemoEngine.js`](../TagMemoEngine.js)
-- [`TDBKnowledge.js`](../TDBKnowledge.js)
+- [Vexus 原生冷知识库管理器](../modules/nativeColdKnowledge.js)
 - [`docs/MEMORY_SYSTEM.md`](./MEMORY_SYSTEM.md)：源码级记忆系统架构索引
 - [`docs/VCP记忆管理系统.md`](./VCP记忆管理系统.md)：记忆系统上手、日记本管理与操作指南
 - [`docs/TagMemo_Wave_Algorithm_Deep_Dive.md`](./TagMemo_Wave_Algorithm_Deep_Dive.md)：TagMemo / 浪潮算法数学原理深潜
