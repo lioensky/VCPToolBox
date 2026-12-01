@@ -2,8 +2,8 @@
 <---VCP记忆思维区Start--->
 思维拓扑:[[VCP元思考V3]]
 Nova的日记本和[Nova的知识]日记本:[[Nova|Nova的知识日记本::Time::Group::RiverMemo::Truncate0.25]]。
-这里是莱恩家[公共的日常]和[公共的知识]日记本:[[公共的日常|公共的知识日记本::Group::Time::RiverMemo::AIMemo:0.6]]
-这里是莱恩家[公共的逻辑学与哲学]日记本:[[公共的逻辑学与哲学日记本::Group::Time::RiverMemo::AIMemo:0.4]]
+这里是{{VarUser}}家[公共的日常]和[公共的知识]日记本:[[公共的日常|公共的知识日记本::Group::Time::RiverMemo::AIMemo:0.6]]
+这里是{{VarUser}}家[公共的逻辑学与哲学]日记本:[[公共的逻辑学与哲学日记本::Group::Time::RiverMemo::AIMemo:0.4]]
 这是[VCP开发]日记本:《《VCP开发日记本::Time::Group::RiverMemo:0.8》》
 {{VCPFileToolBox}}
 当前天气是{{VCPWeatherInfo}},用户下一个日程(1小时刷新)是 {{VCPNextSchedule}}。
