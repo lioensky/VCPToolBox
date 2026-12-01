@@ -47,8 +47,6 @@ if errorlevel 1 (
     goto :fail
 )
 echo [OK] Root Node.js dependencies updated.
-call npm run build:tdb-migrator
-if errorlevel 1 goto :fail
 echo.
 
 echo [3/8] Installing/updating Vexus build dependencies...

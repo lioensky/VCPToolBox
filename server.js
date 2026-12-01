@@ -114,7 +114,8 @@ const toolboxManager = require('./modules/toolboxManager.js');
 const dynamicToolRegistry = require('./modules/dynamicToolRegistry.js');
 const messageProcessor = require('./modules/messageProcessor.js');
 const knowledgeBaseManager = require('./KnowledgeBaseManager.js'); // 新增：引入统一知识库管理器
-const tdbKnowledgeManager = require('./TDBKnowledge.js'); // 新增：引入 TriviumDB 冷知识库管理器
+// Do not load the legacy native SDK, even if an earlier install left it on disk.
+const tdbKnowledgeManager = null;
 const pluginManager = require('./Plugin.js');
 const sarPromptManager = require('./modules/sarPromptManager.js');
 const taskScheduler = require('./routes/taskScheduler.js');
@@ -1319,13 +1320,12 @@ async function initialize() {
     await knowledgeBaseManager.initialize(); // 在加载插件之前启动，确保服务就绪
     console.log('向量数据库初始化完成。');
 
-    console.log('开始初始化 TDB 冷知识库...');
-    await tdbKnowledgeManager.initialize();
-    console.log('TDB 冷知识库初始化完成。');
+    if ((process.env.TDB_KNOWLEDGE_ENABLED || '').trim().toLowerCase() === 'true') {
+        console.warn('[TDBKnowledge] 旧冷知识库已暂停，等待 Vexus 数据迁移；现有数据不会被修改。');
+    }
 
     pluginManager.setProjectBasePath(__dirname);
     pluginManager.setVectorDBManager(knowledgeBaseManager); // 注入 knowledgeBaseManager
-    pluginManager.setTdbKnowledgeManager(tdbKnowledgeManager); // 注入冷知识库管理器
     await dynamicToolRegistry.initialize({
         pluginManager,
         projectBasePath: __dirname,
@@ -1677,13 +1677,6 @@ async function gracefulShutdown(exitCode = 0, reason = 'signal') {
                 console.log(`[Server][ShutdownTrace] Phase 8/10 - toolCallRecordStore.shutdown done`);
             }
 
-            if (tdbKnowledgeManager) {
-                console.log(`[Server][ShutdownTrace] Phase 9/10 - tdbKnowledgeManager.shutdown start`);
-                await tdbKnowledgeManager.shutdown();
-                console.log(`[Server][ShutdownTrace] Phase 9/10 - tdbKnowledgeManager.shutdown done`);
-            } else {
-                console.log(`[Server][ShutdownTrace] Phase 9/10 - tdbKnowledgeManager shutdown skipped`);
-            }
 
             if (knowledgeBaseManager) {
                 console.log(`[Server][ShutdownTrace] Phase 9/10 - knowledgeBaseManager.shutdown start`);

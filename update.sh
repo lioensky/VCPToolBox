@@ -65,8 +65,6 @@ CURRENT_STEP="installing root Node.js dependencies"
 printf '\n[2/7] Installing/updating root Node.js dependencies...\n'
 npm install --no-audit --no-fund
 printf '[OK] Root Node.js dependencies updated.\n'
-CURRENT_STEP="building TDB format migrator"
-npm run build:tdb-migrator
 
 CURRENT_STEP="installing Vexus build dependencies"
 printf '\n[3/7] Installing/updating Vexus build dependencies...\n'

@@ -70,7 +70,6 @@ RUN echo ">>> Building rust-vexus-lite native addon..." && \
 
 # 复制所有源代码
 COPY . .
-RUN npm run build:tdb-migrator
 
 # COPY . . 会把仓库中可能滞后的预编译 .node 合并进 rust-vexus-lite。
 # 将上一步容器内现编产物覆盖回去，确保镜像运行时加载的是当前源码对应的 native addon。
@@ -145,7 +144,6 @@ COPY --from=build /usr/src/app/Plugin ./Plugin
 COPY --from=build /usr/src/app/Agent ./Agent
 COPY --from=build /usr/src/app/routes ./routes
 COPY --from=build /usr/src/app/modules ./modules
-COPY --from=build /usr/src/app/scripts/migrate-tdb-formats.js ./scripts/migrate-tdb-formats.js
 COPY --from=build /usr/src/app/requirements.txt ./
 # 复制容器内编译的 Rust N-API 向量引擎（含新生成的 musl .node 产物）
 # 必须显式 COPY：否则未使用 bind mount 的用户运行时 require('./rust-vexus-lite')
