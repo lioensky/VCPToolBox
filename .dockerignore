@@ -21,6 +21,7 @@ Plugin/WeatherReporter/city_cache.txt
 Plugin/VCPLog/log/
 Plugin/ImageProcessor/cache/ # 假设插件的缓存目录是这个，如果不是，需要确认
 dailynote/
+VectorStoreTDB/
 image/fluxgen/
 image/小克表情包/
 image/通用表情包/

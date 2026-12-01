@@ -252,7 +252,9 @@ class RAGDiaryPlugin {
         // 🧊 注入冷知识库管理器（用于 [[xx知识库]] / 《《xx知识库》》 占位符）
         if (dependencies.tdbKnowledgeManager) {
             this.tdbProcessor.setTdbKnowledgeManager(dependencies.tdbKnowledgeManager);
-            console.log('[RAGDiaryPlugin] 🧊 TDBKnowledgeManager 依赖已注入，冷知识库占位符已启用。');
+            console.log(dependencies.tdbKnowledgeManager.initialized
+                ? '[RAGDiaryPlugin] 🧊 冷知识库已就绪，占位符可用。'
+                : '[RAGDiaryPlugin] 🧊 已接入冷知识库管理器；冷库初始化完成后占位符才可用。');
         } else {
             console.log('[RAGDiaryPlugin] 未注入 TDBKnowledgeManager，[[xx知识库]] 占位符将不可用。');
         }

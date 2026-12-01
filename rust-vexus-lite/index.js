@@ -315,3 +315,5 @@ const { NativeKnowledgeRuntime, VexusIndex, VexusWatcher } = nativeBinding
 module.exports.NativeKnowledgeRuntime = NativeKnowledgeRuntime
 module.exports.VexusIndex = VexusIndex
 module.exports.VexusWatcher = VexusWatcher
+
+module.exports.VexusColdKnowledge = nativeBinding.VexusColdKnowledge

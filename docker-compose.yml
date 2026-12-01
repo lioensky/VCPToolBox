@@ -38,6 +38,10 @@ services:
       - .:/usr/src/app
       # SQLite/WAL 不建议放在 Docker Desktop 的跨系统 bind mount 上；使用命名卷避免宿主机文件同步层导致数据库损坏。
       - vcp_vectorstore:/usr/src/app/VectorStore
+      # 迁移或复制现有冷库后才启用此卷，避免空卷盖住旧库而触发重建。
+      # - vcp_coldstore:/usr/src/app/VectorStoreTDB
+      # 保留镜像内编译的 musl N-API；升级镜像时更新匿名卷。
+      - /usr/src/app/rust-vexus-lite
       # 保持 node_modules 独立于容器，避免本地开发环境的 node_modules 覆盖容器内的。添加pydeps兼容科学计算器依赖。
       - /usr/src/app/pydeps
       - /usr/src/app/node_modules
@@ -47,3 +51,4 @@ services:
 
 volumes:
   vcp_vectorstore:
+  # vcp_coldstore:

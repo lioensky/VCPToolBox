@@ -44,7 +44,9 @@ class LightMemoPlugin {
         }
         if (dependencies.tdbKnowledgeManager) {
             this.tdbKnowledgeManager = dependencies.tdbKnowledgeManager;
-            console.log('[LightMemo] TDBKnowledgeManager injected. Cold knowledge base search enabled.');
+            console.log(this.tdbKnowledgeManager.initialized
+                ? '[LightMemo] Cold knowledge base search is ready.'
+                : '[LightMemo] Cold knowledge manager injected; search awaits initialization.');
         }
         if (dependencies.aiMemoBridge) {
             this.aiMemoBridge = dependencies.aiMemoBridge;
@@ -312,6 +314,9 @@ class LightMemoPlugin {
     async _handleColdKnowledgeSearch({ query, libraries, k, rerank, jev = false }) {
         if (!this.tdbKnowledgeManager) {
             return '冷知识库（TDBKnowledge）未启用或未注入，无法检索。';
+        }
+        if (this.tdbKnowledgeManager.initialized === false) {
+            return '冷知识库尚未就绪，请查看服务启动日志中的迁移状态。';
         }
         if (!query || !query.trim()) {
             throw new Error("冷知识库检索的 'query' 不能为空。");

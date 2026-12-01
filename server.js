@@ -114,8 +114,7 @@ const toolboxManager = require('./modules/toolboxManager.js');
 const dynamicToolRegistry = require('./modules/dynamicToolRegistry.js');
 const messageProcessor = require('./modules/messageProcessor.js');
 const knowledgeBaseManager = require('./KnowledgeBaseManager.js'); // 新增：引入统一知识库管理器
-// Do not load the legacy native SDK, even if an earlier install left it on disk.
-const tdbKnowledgeManager = null;
+const tdbKnowledgeManager = require('./modules/nativeColdKnowledge');
 const pluginManager = require('./Plugin.js');
 const sarPromptManager = require('./modules/sarPromptManager.js');
 const taskScheduler = require('./routes/taskScheduler.js');
@@ -1320,12 +1319,17 @@ async function initialize() {
     await knowledgeBaseManager.initialize(); // 在加载插件之前启动，确保服务就绪
     console.log('向量数据库初始化完成。');
 
-    if ((process.env.TDB_KNOWLEDGE_ENABLED || '').trim().toLowerCase() === 'true') {
-        console.warn('[TDBKnowledge] 旧冷知识库已暂停，等待 Vexus 数据迁移；现有数据不会被修改。');
+    try {
+        await tdbKnowledgeManager.initialize();
+    } catch (error) {
+        console.warn('[VexusCold] Cold knowledge unavailable:', error.message);
     }
 
     pluginManager.setProjectBasePath(__dirname);
     pluginManager.setVectorDBManager(knowledgeBaseManager); // 注入 knowledgeBaseManager
+    if (tdbKnowledgeManager.initialized || tdbKnowledgeManager.migrationTask) {
+        pluginManager.setTdbKnowledgeManager(tdbKnowledgeManager);
+    }
     await dynamicToolRegistry.initialize({
         pluginManager,
         projectBasePath: __dirname,
@@ -1678,6 +1682,7 @@ async function gracefulShutdown(exitCode = 0, reason = 'signal') {
             }
 
 
+            await tdbKnowledgeManager.shutdown();
             if (knowledgeBaseManager) {
                 console.log(`[Server][ShutdownTrace] Phase 9/10 - knowledgeBaseManager.shutdown start`);
                 await knowledgeBaseManager.shutdown();

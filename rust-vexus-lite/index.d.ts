@@ -505,3 +505,24 @@ export declare class VexusWatcher {
   stopWatch(): void
   drainEvents(maxEvents: number): Array<WatchEvent>
 }
+
+
+export interface ColdChunkInput {
+  text: string
+  vector: Buffer
+}
+export interface ColdChunkHit {
+  id: number
+  path: string
+  chunkIndex: number
+  text: string
+  distance: number
+}
+export declare class VexusColdKnowledge {
+  constructor(database: string, dimension: number, model: string)
+  fileChecksum(path: string): Promise<string | null>
+  listPaths(): Promise<Array<string>>
+  replaceFile(path: string, checksum: string, chunks: Array<ColdChunkInput>): Promise<boolean>
+  removeFile(path: string): Promise<boolean>
+  search(vector: Buffer, topK: number): Promise<Array<ColdChunkHit>>
+}

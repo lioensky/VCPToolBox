@@ -144,6 +144,7 @@ COPY --from=build /usr/src/app/Plugin ./Plugin
 COPY --from=build /usr/src/app/Agent ./Agent
 COPY --from=build /usr/src/app/routes ./routes
 COPY --from=build /usr/src/app/modules ./modules
+COPY --from=build /usr/src/app/scripts/migrate-vexus-cold.js ./scripts/migrate-vexus-cold.js
 COPY --from=build /usr/src/app/requirements.txt ./
 # 复制容器内编译的 Rust N-API 向量引擎（含新生成的 musl .node 产物）
 # 必须显式 COPY：否则未使用 bind mount 的用户运行时 require('./rust-vexus-lite')

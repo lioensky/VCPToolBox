@@ -1,6 +1,8 @@
 #![deny(clippy::all)]
 
 mod native_rerank;
+mod chunk_metric;
+mod cold_knowledge;
 mod text;
 mod global_chunks;
 mod light_memo;

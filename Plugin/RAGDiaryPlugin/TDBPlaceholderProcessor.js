@@ -305,6 +305,7 @@ class TDBPlaceholderProcessor {
         opts.useBM25Optimizer = !!sparseQuery.optimized;
 
         let hits = await this.tdbKnowledgeManager.searchWithVector(queryVector, sparseQuery.queryText, {
+            originalQuery: queryText,
             libraries: libraryNames,
             topK: fetchK,
             expandDepth: 1,
