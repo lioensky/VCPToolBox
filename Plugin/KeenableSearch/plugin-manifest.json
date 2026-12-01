@@ -32,5 +32,70 @@
         "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」KeenableSearch「末」,\nquery:「始」最近一周的 AI 智能体新闻「末」,\nmax_results:「始」5「末」\n<<<[END_TOOL_REQUEST]>>>"
       }
     ]
+  },
+  "jev": {
+    "schemaVersion": 1,
+    "enabled": true,
+    "category": "信息获取",
+    "jevDescPrompt": "极速通用网页搜索，返回标题、链接与长摘要组成的 Markdown 列表，适用于日常事实核查、资讯检索与单域名定向排查，响应轻快，可作为普通搜索引擎的日常上位替代。",
+    "jevPrompt": "将【主要内容】中的检索意图原样作为 query，不扩写不改写。约束裁决：出现“条数、数量、返回N条”类表述时，提取 1-20 的数字映射 max_results；出现“限定站点、仅某域名、站内检索”时提取裸域名映射 site（如 github.com）；出现“某日期之后发布、起始发布日期”时转换为 YYYY-MM-DD 映射 published_after。用户未明示的约束全部省略，留给插件默认值。",
+    "agentPrompt": "日常网页检索优先使用 {信息获取} 中的 `KeenableSearch`，关键词放入【主要内容】，域名、条数、日期等约束放入 []：\nJEV:「始」请使用 {信息获取} 中的 `KeenableSearch`，检索【Rust MoonAST 符号引擎】并[限定 github.com][返回5条]。「末」",
+    "defaultCommand": "KeenableSearch",
+    "commands": [
+      {
+        "commandIdentifier": "KeenableSearch",
+        "description": "Keenable 极速网页搜索，返回标题、链接与长摘要列表",
+        "aliases": [
+          "网页搜索",
+          "通用搜索",
+          "极速搜索",
+          "Keenable搜索"
+        ],
+        "parameters": {
+          "query": {
+            "type": "text",
+            "required": true,
+            "source": "primary",
+            "maxLength": 500,
+            "description": "网页搜索关键词或自然语言检索意图"
+          },
+          "max_results": {
+            "type": "text",
+            "source": "constraints",
+            "prefixes": [
+              "条数",
+              "数量",
+              "返回",
+              "条"
+            ],
+            "maxLength": 3,
+            "description": "返回结果数量，取值1-20"
+          },
+          "site": {
+            "type": "text",
+            "source": "constraints",
+            "prefixes": [
+              "站点",
+              "域名",
+              "限定网站",
+              "站内"
+            ],
+            "maxLength": 200,
+            "description": "限定单一域名，例如 github.com"
+          },
+          "published_after": {
+            "type": "text",
+            "source": "constraints",
+            "prefixes": [
+              "发布日期之后",
+              "起始日期",
+              "之后发布"
+            ],
+            "maxLength": 10,
+            "description": "起始发布日期，格式 YYYY-MM-DD"
+          }
+        }
+      }
+    ]
   }
 }

@@ -60,3 +60,12 @@ test('http errors become readable messages', async () => {
     const empty = await main({ query: 'q' }, { env: {}, fetchImpl: mockFetch(200, { results: [] }).fetchImpl });
     assert.match(empty.result.content[0].text, /未找到相关结果/);
 });
+
+test('plugin-manifest jev declaration passes third-party registry validation', () => {
+    const manifest = require('./plugin-manifest.json');
+    const registry = require('../../modules/jevThirdPartyRegistry');
+    const result = registry.validateDeclaration(manifest);
+    assert.equal(result.validation.status, 'valid');
+    assert.deepEqual(result.validation.errors, []);
+    assert.equal(result.callTemplate, '{信息获取} `KeenableSearch` 【主要内容】[约束]');
+});
