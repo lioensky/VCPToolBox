@@ -61,8 +61,10 @@ async function loadConfiguration() {
     config.IMAGESERVER_IMAGE_KEY = process.env.IMAGESERVER_IMAGE_KEY;
     config.VAR_HTTP_URL = process.env.VarHttpUrl;
     config.VAR_HTTPS_URL = process.env.VarHttpsUrl || '';
+    const rawUsePublicUrl = [process.env.USE_PUBLIC_URL, config.userSettings?.usePublicUrl]
+        .find(value => value !== undefined && value !== null && String(value).trim() !== '');
     config.USE_PUBLIC_URL = ['true', '1'].includes(
-        String(process.env.USE_PUBLIC_URL ?? config.userSettings?.usePublicUrl ?? 'false').trim().toLowerCase()
+        String(rawUsePublicUrl ?? 'false').trim().toLowerCase()
     );
     
     return config;

@@ -351,8 +351,10 @@ async function formatMeetingResult(meeting, summary_only = false) {
             result += `${meeting.summary}\n\n`;
         }
     }
+    const rawUsePublicUrl = [pluginConfig.USE_PUBLIC_URL, serverConfig.USE_PUBLIC_URL, process.env.USE_PUBLIC_URL]
+        .find(value => value !== undefined && value !== null && String(value).trim() !== '');
     const usePublicUrl = ['true', '1'].includes(
-        String(pluginConfig.USE_PUBLIC_URL ?? serverConfig.USE_PUBLIC_URL ?? process.env.USE_PUBLIC_URL ?? 'false').trim().toLowerCase()
+        String(rawUsePublicUrl ?? 'false').trim().toLowerCase()
     );
     const httpsBase = String(pluginConfig.VarHttpsUrl || serverConfig.VarHttpsUrl || process.env.VarHttpsUrl || '').trim().replace(/\/+$/, '');
     const httpBase = String(pluginConfig.VarHttpUrl || serverConfig.VarHttpUrl || process.env.VarHttpUrl || '').trim().replace(/\/+$/, '');

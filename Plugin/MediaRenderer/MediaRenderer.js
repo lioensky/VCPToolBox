@@ -183,7 +183,9 @@ const activeAudioChildren = new Set();
 function initialize(config = {}, dependencies = {}) {
     pluginConfig = config;
     hostPluginManager = dependencies.pluginManager || null;
-    debugMode = parseBoolean(config.DebugMode ?? process.env.DebugMode, false);
+    const rawDebugMode = [config.DebugMode, process.env.DebugMode]
+        .find(value => value !== undefined && value !== null && String(value).trim() !== '');
+    debugMode = parseBoolean(rawDebugMode, false);
     builtinLibrarySourceCache = new Map();
     ffmpegAvailabilityPromise = null;
 }
@@ -1381,7 +1383,9 @@ function getOutputEnvironment() {
         hostPluginManager?.getResolvedPluginConfigValue?.('ImageServer', 'File_Key');
     const httpBase = String(pluginConfig.VarHttpUrl || process.env.VarHttpUrl || 'http://localhost').trim().replace(/\/+$/, '');
     const httpsBase = String(pluginConfig.VarHttpsUrl || process.env.VarHttpsUrl || '').trim().replace(/\/+$/, '');
-    const usePublicUrl = ['true', '1'].includes(String(pluginConfig.USE_PUBLIC_URL ?? process.env.USE_PUBLIC_URL ?? 'false').trim().toLowerCase());
+    const rawUsePublicUrl = [pluginConfig.USE_PUBLIC_URL, process.env.USE_PUBLIC_URL]
+        .find(value => value !== undefined && value !== null && String(value).trim() !== '');
+    const usePublicUrl = ['true', '1'].includes(String(rawUsePublicUrl ?? 'false').trim().toLowerCase());
 
     if (!usePublicUrl && !serverPort) throw new Error('缺少 SERVER_PORT/PORT，无法构造媒体 URL。');
 
