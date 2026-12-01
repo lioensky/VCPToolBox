@@ -362,3 +362,43 @@ test('all bypasses only the selected protocol allowlist and preserves Bearer che
         ['UnreviewedTool', VAULT_BASENAME]
     ]);
 });
+
+
+test('vault directory guard is limited to Linux shell and server PowerShell', t => {
+    const { referencesVaultDirectory } = require('../modules/protectedToolArgs');
+    const { spawnSync } = require('node:child_process');
+    const linuxDir = '/srv/vcp-private';
+    const windowsDir = 'C:\\VCP\\Private Vault';
+
+    assert.equal(referencesVaultDirectory('LinuxShellExecutor',
+        { command: `printf '%s' '${linuxDir}/fixture.txt'` }, linuxDir, 'linux'), true);
+    assert.equal(referencesVaultDirectory('LinuxShellExecutor',
+        { action: 'pasteText', text: linuxDir }, linuxDir, 'linux'), true);
+    assert.equal(referencesVaultDirectory('LinuxShellExecutor',
+        { command: 'uname -s' }, linuxDir, 'linux'), false);
+    assert.equal(referencesVaultDirectory('ServerPowerShellExecutor',
+        JSON.stringify({ command: "Write-Output 'c:/vcp/private vault/fixture.txt'", executionType: 'background' }),
+        windowsDir, 'win32'), true);
+    assert.equal(referencesVaultDirectory('ServerPowerShellExecutor',
+        Buffer.from(JSON.stringify({ command: `Write-Output '${windowsDir}'`, executionType: 'blocking' })),
+        windowsDir, 'win32'), true);
+    assert.equal(referencesVaultDirectory('OtherTool',
+        { command: linuxDir }, linuxDir, 'linux'), false);
+
+    const options = setup(t);
+    fs.appendFileSync(options.configPath, `VCP_LOCAL_TRUST_DIR='${options.vaultDir}'\r\n`);
+    const script = `
+        const assert = require('node:assert/strict');
+        const trust = require(${JSON.stringify(require.resolve('../modules/trustRuntime'))});
+        trust.bootstrapTrust(process.argv[1]);
+        const input = { command: process.argv[2] };
+        for (const tool of ['LinuxShellExecutor', 'ServerPowerShellExecutor']) {
+            assert.equal(trust.shellInputReferencesVaultDirectory(tool, input), true);
+        }
+        assert.equal(trust.shellInputReferencesVaultDirectory('OtherTool', input), false);
+    `;
+    const run = spawnSync(process.execPath, ['-e', script, path.dirname(options.configPath), options.vaultDir],
+        { encoding: 'utf8', timeout: 5000 });
+    assert.ifError(run.error);
+    assert.equal(run.status, 0, run.stderr);
+});

@@ -19,4 +19,33 @@ function referencesVault(value) {
     return false;
 }
 
-module.exports = { VAULT_BASENAME, referencesVault };
+const SHELL_TOOLS = new Set(['LinuxShellExecutor', 'ServerPowerShellExecutor']);
+
+function referencesVaultDirectory(toolName, input, directory, platform = process.platform) {
+    if (!SHELL_TOOLS.has(toolName) || !directory) return false;
+    const normalize = platform === 'win32'
+        ? text => text.replace(/\\/g, '/').toLowerCase()
+        : text => text;
+    const target = normalize(directory).replace(/\/+$/, '');
+    if (!target) return false;
+
+    // The stdio bridge passes JSON text; inspect decoded arguments.
+    if (typeof input === 'string' || Buffer.isBuffer(input)) {
+        const text = input.toString();
+        try { input = JSON.parse(text); } catch { input = text; }
+    }
+    const pending = [input];
+    const seen = new WeakSet();
+    while (pending.length) {
+        const value = pending.pop();
+        if (typeof value === 'string') {
+            if (normalize(value).includes(target)) return true;
+        } else if (value && typeof value === 'object' && !seen.has(value)) {
+            seen.add(value);
+            for (const child of Object.values(value)) pending.push(child);
+        }
+    }
+    return false;
+}
+
+module.exports = { VAULT_BASENAME, referencesVault, referencesVaultDirectory };

@@ -387,4 +387,8 @@ function containsVaultCredentials(vault, result) {
     ]);
 }
 
-module.exports = { CORE_FIELDS, VAULT_BASENAME, partitionConfig, readConfig, readLocalTrust, initializeLocalTrust, migrateLocalTrust, verifyAdmin, verifyAdminAsync, containsVaultCredentials };
+function resolveLocalTrustDirectory({ vaultDir, configPath }) {
+    return path.dirname(applicationVaultTarget(vaultDir, configPath).target);
+}
+
+module.exports = { CORE_FIELDS, VAULT_BASENAME, partitionConfig, readConfig, readLocalTrust, initializeLocalTrust, migrateLocalTrust, verifyAdmin, verifyAdminAsync, containsVaultCredentials, resolveLocalTrustDirectory };

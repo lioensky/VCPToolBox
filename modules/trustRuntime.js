@@ -5,10 +5,12 @@ const path = require('node:path');
 const { createHmac, randomBytes } = require('node:crypto');
 const { performance } = require('node:perf_hooks');
 const { scanDotenv } = require('./dotenvPatch');
-const { CORE_FIELDS, readConfig, readLocalTrust, migrateLocalTrust, verifyAdminAsync, containsVaultCredentials } = require('./localTrustVault');
+const { CORE_FIELDS, readConfig, readLocalTrust, migrateLocalTrust, verifyAdminAsync, containsVaultCredentials, resolveLocalTrustDirectory } = require('./localTrustVault');
+const { referencesVaultDirectory } = require('./protectedToolArgs');
 
 const reserved = new Set(CORE_FIELDS.map(key => key.toLowerCase()));
 let vault;
+let vaultDirectory;
 
 function trustPaths(root) {
     const configPath = path.join(root, 'config.env');
@@ -23,6 +25,7 @@ function bootstrapTrust(root) {
     const paths = trustPaths(root);
     const trusted = migrateLocalTrust(paths);
     loadOrdinaryEnv(paths.configPath);
+    vaultDirectory = resolveLocalTrustDirectory(paths);
     vault = trusted;
 }
 
@@ -31,6 +34,7 @@ function loadTrustForMaintenance(root) {
     const paths = trustPaths(root);
     const trusted = readLocalTrust(paths);
     loadOrdinaryEnv(paths.configPath);
+    vaultDirectory = resolveLocalTrustDirectory(paths);
     vault = trusted;
 }
 
@@ -80,5 +84,8 @@ async function checkAdmin(username, password) {
 
 function humanToolConfig() { return vault?.humanTool; }
 function containsVaultMarker(value) { return containsVaultCredentials(vault, value); }
+function shellInputReferencesVaultDirectory(toolName, input) {
+    return referencesVaultDirectory(toolName, input, vaultDirectory);
+}
 
-module.exports = { bootstrapTrust, loadTrustForMaintenance, upstream, apiKey, websocketKey, checkAdmin, humanToolConfig, containsVaultMarker };
+module.exports = { bootstrapTrust, loadTrustForMaintenance, upstream, apiKey, websocketKey, checkAdmin, humanToolConfig, containsVaultMarker, shellInputReferencesVaultDirectory };
