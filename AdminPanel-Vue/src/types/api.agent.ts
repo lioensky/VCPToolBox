@@ -14,6 +14,8 @@ export interface AgentAssistantConfigAgent {
 
 export interface AgentAssistantConfigResponse {
   globalSystemPrompt?: string;
+  nativeFcEnabled?: boolean;
+  nativeFcDescription?: string;
   maxHistoryRounds?: number | string;
   contextTtlHours?: number | string;
   delegationMaxRounds?: number | string;
@@ -27,6 +29,8 @@ export interface SaveAgentAssistantConfigPayload {
   maxHistoryRounds: number;
   contextTtlHours: number;
   globalSystemPrompt: string;
+  nativeFcEnabled: boolean;
+  nativeFcDescription: string;
   delegationMaxRounds: number;
   delegationTimeout: number;
   delegationSystemPrompt: string;

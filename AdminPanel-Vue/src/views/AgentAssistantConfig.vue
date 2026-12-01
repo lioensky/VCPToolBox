@@ -72,6 +72,28 @@
             placeholder="例如：统一要求所有助手说话更温柔、避免输出敏感内容、统一使用某种语言等。"
           />
           </UiField>
+          <UiField
+            label="为 AA 启用原生工具调用"
+            description="开启后，所有 AA 通讯和委托心跳都会请求 VCP 托管工具调用，无需开启全局开关。关闭时沿用服务端策略。"
+            for-id="aa-native-fc-enabled"
+            data-settings-span="full"
+          >
+            <input id="aa-native-fc-enabled" type="checkbox" v-model="globalConfig.nativeFcEnabled" />
+          </UiField>
+          <UiField
+            label="vcptools 函数说明（可选）"
+            description="这是模型看到的函数说明，不是系统提示词。关闭 AA 开关不会清除已填写的说明。"
+            for-id="aa-native-fc-description"
+            data-settings-span="full"
+          >
+            <UiTextarea
+              id="aa-native-fc-description"
+              v-model="globalConfig.nativeFcDescription"
+              :disabled="!globalConfig.nativeFcEnabled"
+              rows="3"
+              placeholder="留空时使用 VCP 默认函数说明。"
+            />
+          </UiField>
         </UiSettingsForm>
       </UiSettingsCard>
 
