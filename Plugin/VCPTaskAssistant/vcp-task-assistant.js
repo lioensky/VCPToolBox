@@ -299,7 +299,7 @@ function renderPromptTemplate(template, replacements) {
     return result;
 }
 
-const WAKEUP_TIMEOUT_MS = 180000; // 3分钟超时，防止无限挂起
+const WAKEUP_TIMEOUT_MS = 10 * 60 * 1000; // 单次 Agent 唤醒最多等待 10 分钟
 
 async function wakeUpAgent(agentName, prompt, dispatchConfig = {}) {
     // inject_tools 功能已禁用：Agent 自身已拥有完整工具集，无需通过任务中心额外注入
