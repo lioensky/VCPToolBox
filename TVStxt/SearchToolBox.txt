@@ -217,3 +217,14 @@ sub_domain:「始」code.doc「末」,
 params:「始」library=golang「末」
 <<<[END_TOOL_REQUEST]>>>
 [===vcp_fold:0.5===]
+
+## 6. 极速通用搜索 (KeenableSearch)
+无需 `command`：
+```text
+query, max_results?(1-20), site?, published_after?(YYYY-MM-DD)
+```
+- 极速通用网页搜索，日常检索首选，全面上位替代 Google 普通搜索。
+- `site` 限定单域名（如 `github.com`）；`published_after` 过滤起始发布日期。
+- 封装 keenable.ai；已配 `KeenableKey` 时走带 Key 接口（每月 10 万次免费），未配 Key 自动回落公共免 Key 接口（按 IP 限频：1000 次/时、10 次/秒）。
+- query 支持语义索引与搜索操作符：`"精确短语"`、`site:`、`OR`/`NOT`（须大写）、`-` 排除；超时 25 秒，返回标题 + URL + 长摘要的 Markdown 列表。
+- 调用双通道：原生 `tool_name: KeenableSearch` 直调最稳，query/max_results/site/published_after 四参数全部可靠；亦可经 JEV 第三方注册表以 `{信息获取}` 中的 `KeenableSearch` 自然语言路由（实验开关 JEV_THIRD_PARTY_EXP 已开启并白名单放行）——主检索词提取稳定，但条数/站点/日期等约束参数裁决不稳定，需精确控制时仍走原生直调。
