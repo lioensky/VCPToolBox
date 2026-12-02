@@ -7,8 +7,8 @@ const { isInternalToolCall } = require('./toolCallRecordInternalFilter');
 
 const PROJECT_ROOT = path.join(__dirname, '..');
 const CONFIG_DIR = path.join(PROJECT_ROOT, 'config');
-const CONFIG_PATH = path.join(CONFIG_DIR, 'tool-call-records.config.json');
-const DB_PATH = path.join(CONFIG_DIR, 'tool-call-records.sqlite3');
+const CONFIG_PATH = process.env.VCP_TOOL_CALL_RECORDS_CONFIG_PATH || path.join(CONFIG_DIR, 'tool-call-records.config.json');
+const DB_PATH = process.env.VCP_TOOL_CALL_RECORDS_DB_PATH || path.join(CONFIG_DIR, 'tool-call-records.sqlite3');
 
 const DEFAULT_CONFIG = Object.freeze({
   enabled: false,
@@ -49,6 +49,7 @@ function ensureConfigDir() {
 function writeDefaultConfigIfMissing() {
   ensureConfigDir();
   if (!fs.existsSync(CONFIG_PATH)) {
+    fs.mkdirSync(path.dirname(CONFIG_PATH), { recursive: true });
     fs.writeFileSync(CONFIG_PATH, `${JSON.stringify(DEFAULT_CONFIG, null, 2)}\n`, 'utf8');
   }
 }
@@ -127,7 +128,7 @@ function getStatus() {
 }
 
 function initDb() {
-  ensureConfigDir();
+  fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
   if (db) return db;
 
   db = new Database(DB_PATH);
@@ -420,6 +421,47 @@ function preview(value, maxChars) {
   };
 }
 
+function normalizeIdList(rawId) {
+  const result = [];
+  const seen = new Set();
+
+  const pushId = (value) => {
+    const trimmed = String(value ?? '').trim();
+    if (!trimmed || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    result.push(trimmed);
+  };
+
+  const visit = (input) => {
+    if (input === undefined || input === null) return;
+    if (Array.isArray(input)) {
+      input.forEach(visit);
+      return;
+    }
+    if (typeof input === 'string') {
+      const trimmed = input.trim();
+      if (!trimmed) return;
+      if (trimmed.startsWith('[')) {
+        try {
+          const parsed = JSON.parse(trimmed);
+          if (Array.isArray(parsed)) {
+            parsed.forEach(visit);
+            return;
+          }
+        } catch (_) {
+          // 非标准 JSON 数组时回退到分隔符拆分
+        }
+      }
+      trimmed.split(/[\r\n,，;；|\s]+/).forEach(pushId);
+      return;
+    }
+    pushId(input);
+  };
+
+  visit(rawId);
+  return result;
+}
+
 function normalizeQueryOptions(options = {}) {
   const limit = Math.min(
     normalizeInteger(options.limit, config.defaultQueryLimit, 1),
@@ -433,9 +475,19 @@ function buildWhere(options = {}) {
   const clauses = [];
   const params = {};
 
-  if (options.id) {
-    clauses.push('id = @id');
-    params.id = String(options.id);
+  if (options.id !== undefined && options.id !== null && options.id !== '') {
+    const ids = normalizeIdList(options.id);
+    if (ids.length === 1) {
+      clauses.push('id = @id');
+      params.id = ids[0];
+    } else if (ids.length > 1) {
+      const placeholders = ids.map((id, index) => {
+        const key = `id_${index}`;
+        params[key] = id;
+        return `@${key}`;
+      });
+      clauses.push(`id IN (${placeholders.join(', ')})`);
+    }
   }
   if (options.toolName) {
     clauses.push('tool_name LIKE @toolName');
@@ -544,6 +596,32 @@ function getRecordById(id) {
   return rowToRecord(row, { detail: true });
 }
 
+function getRecordsByIds(rawIds) {
+  initialize();
+  const ids = normalizeIdList(rawIds);
+  if (ids.length === 0) return [];
+  if (ids.length === 1) {
+    const single = getRecordById(ids[0]);
+    return single ? [single] : [];
+  }
+
+  const database = initDb();
+  const byId = new Map();
+  const CHUNK_SIZE = 200;
+  for (let i = 0; i < ids.length; i += CHUNK_SIZE) {
+    const chunk = ids.slice(i, i + CHUNK_SIZE);
+    const placeholders = chunk.map(() => '?').join(', ');
+    const rows = database
+      .prepare(`SELECT * FROM tool_call_records WHERE id IN (${placeholders})`)
+      .all(...chunk);
+    for (const row of rows) {
+      byId.set(row.id, rowToRecord(row, { detail: true }));
+    }
+  }
+
+  return ids.map(id => byId.get(id)).filter(Boolean);
+}
+
 async function cleanupExpired() {
   initialize();
   const retentionDays = Number(config.retentionDays);
@@ -577,6 +655,8 @@ module.exports = {
   finishRecord,
   queryRecords,
   getRecordById,
+  getRecordsByIds,
+  normalizeIdList,
   cleanupExpired,
   clearAll,
   CONFIG_PATH,

@@ -288,13 +288,11 @@ function formatRecordBrief(record, index, options) {
   return lines.join('\n');
 }
 
-function formatRecordDetail(record, options) {
+function formatRecordDetailBody(record, options, { headingPrefix = '##', includeAssetsWhenEmpty = true, includeGuidance = true } = {}) {
   const summary = summarizeRecord(record, options);
   const assets = record.__migratedAssets || [];
   const lines = [
-    '# 工具调用记录详情',
-    '',
-    '## 基本信息',
+    `${headingPrefix} 基本信息`,
     `- 记录ID: ${record.id}`,
     `- 工具: ${record.toolName || 'UnknownTool'}`,
     `- 状态: ${record.status || 'unknown'}`,
@@ -307,33 +305,51 @@ function formatRecordDetail(record, options) {
     `- 耗时: ${record.durationMs ?? '未知'}ms`,
     `- 多模态: ${record.hasMultimodal || assets.length > 0 ? '是' : '否'}`,
     '',
-    '## 返回摘要',
-    truncateText(summary, options.maxTextChars),
+    `${headingPrefix} 返回摘要`,
+    truncateText(summary, options.maxTextChars)
+  ];
+
+  if (includeAssetsWhenEmpty || assets.length > 0) {
+    lines.push('', `${headingPrefix} 多模态资源`, formatAssetSection(assets));
+  }
+
+  lines.push(
     '',
-    '## 多模态资源',
-    formatAssetSection(assets),
-    '',
-    '## 调用参数摘要',
+    `${headingPrefix} 调用参数摘要`,
     '```json',
     safeJsonStringify(record.callContent, options.maxJsonChars),
     '```',
     '',
-    '## 返回结构摘要',
+    `${headingPrefix} 返回结构摘要`,
     '```json',
     safeJsonStringify(record.returnContent, options.maxJsonChars),
     '```'
-  ];
+  );
 
   if (record.errorText) {
-    lines.push('', '## 错误信息', truncateText(record.errorText, options.maxTextChars));
+    lines.push('', `${headingPrefix} 错误信息`, truncateText(record.errorText, options.maxTextChars));
   }
 
   if (options.includeRaw) {
-    lines.push('', '## 原始记录', '```json', safeJsonStringify(record, options.maxJsonChars), '```');
+    lines.push('', `${headingPrefix} 原始记录`, '```json', safeJsonStringify(record, options.maxJsonChars), '```');
   }
 
-  lines.push('', '请优先使用上方“返回摘要”和“多模态资源”回答用户；不要复述被截断的原始 JSON。');
+  if (includeGuidance) {
+    lines.push('', '请优先使用上方“返回摘要”和“多模态资源”回答用户；不要复述被截断的原始 JSON。');
+  }
   return lines.join('\n');
+}
+
+function formatRecordDetail(record, options) {
+  return [
+    '# 工具调用记录详情',
+    '',
+    formatRecordDetailBody(record, options, {
+      headingPrefix: '##',
+      includeAssetsWhenEmpty: true,
+      includeGuidance: true
+    })
+  ].join('\n');
 }
 
 function formatQueryReport(result, query = {}, rawOptions = {}) {
@@ -397,8 +413,54 @@ function formatDetailReport(record, rawOptions = {}) {
   };
 }
 
+function formatBatchDetailReport(records = [], meta = {}, rawOptions = {}) {
+  const options = normalizeOptions(rawOptions);
+  const requestedIds = Array.isArray(meta.requestedIds) ? meta.requestedIds : [];
+  const missingIds = Array.isArray(meta.missingIds) ? meta.missingIds : [];
+  const preparedRecords = (Array.isArray(records) ? records : []).map(record => prepareRecord(record, options));
+  const allAssets = preparedRecords.flatMap(record => record.__migratedAssets || []);
+
+  const lines = [
+    '# 工具调用记录批量详情',
+    '',
+    `- 请求记录数: ${requestedIds.length || (preparedRecords.length + missingIds.length)}`,
+    `- 命中记录: ${preparedRecords.length}`,
+    `- 已迁移多模态资源: ${allAssets.length}`
+  ];
+
+  if (missingIds.length > 0) {
+    lines.push(`- 未找到记录ID (${missingIds.length}): ${missingIds.join(', ')}`);
+  }
+
+  if (preparedRecords.length === 0) {
+    lines.push('', '未找到任何匹配的工具调用记录。');
+  } else {
+    preparedRecords.forEach((record, index) => {
+      lines.push(
+        '',
+        `## 记录 ${index + 1}/${preparedRecords.length}: ${record.toolName || 'UnknownTool'} (${record.id})`,
+        '',
+        formatRecordDetailBody(record, options, {
+          headingPrefix: '###',
+          includeAssetsWhenEmpty: false,
+          includeGuidance: false
+        })
+      );
+    });
+    lines.push('', '请优先使用上方各条目的“返回摘要”和“多模态资源”回答用户；不要复述被截断的原始 JSON。');
+  }
+
+  return {
+    markdown: lines.join('\n').trim(),
+    records: preparedRecords,
+    missingIds,
+    assets: allAssets
+  };
+}
+
 module.exports = {
   formatQueryReport,
   formatDetailReport,
+  formatBatchDetailReport,
   normalizeOptions
 };
