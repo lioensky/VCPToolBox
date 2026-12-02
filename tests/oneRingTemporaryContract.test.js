@@ -114,3 +114,11 @@ test('final metadata recovery honors temporary contract over attached metadata a
     assert.match(messages[2].content, /发送于VCPChat/);
     assert.equal(ring.extractMetaFromMessages(JSON.parse(JSON.stringify(messages))).frontendSource, 'VCPMobile');
 });
+
+test('resolveDefaultUserName prefers ONERING_USER_NAME, then VarUser, then Ryan fallback', () => {
+    const ring = loadRing();
+    assert.equal(ring.resolveDefaultUserName({ ONERING_USER_NAME: 'Alice', VarUser: 'Bob' }, { VarUser: 'Charlie' }), 'Alice');
+    assert.equal(ring.resolveDefaultUserName({ ONERING_USER_NAME: '   ' }, { VarUser: 'Bob' }), 'Bob');
+    assert.equal(ring.resolveDefaultUserName({ VarUser: 'Carol' }, {}), 'Carol');
+    assert.equal(ring.resolveDefaultUserName({}, {}), 'Ryan');
+});

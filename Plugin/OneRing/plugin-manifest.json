@@ -16,8 +16,8 @@
   "configSchema": {
     "ONERING_USER_NAME": {
       "type": "string",
-      "description": "用于记录真正用户发言的标记名",
-      "default": "Ryan"
+      "description": "用于记录真正用户发言的标记名（留空时默认继承主配置 VarUser）",
+      "default": ""
     },
     "ONERING_ALLOW_CONTEXT_PATCH": {
       "type": "boolean",
