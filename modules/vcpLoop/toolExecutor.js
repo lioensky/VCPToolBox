@@ -9,6 +9,7 @@ const toolCallRecordStore = require('../toolCallRecordStore');
 const { referencesVault } = require('../protectedToolArgs');
 const jevRiverReranker = require('../jevRiverReranker'); // river semantic:N 的级联第二阶段
 const jevToolCallExp = require('../jevToolCallExp');
+const protocolCorrection = require('./protocolCorrection');
 const { NATIVE_CALL_ID } = require('../nativeToolLoop');
 
 const VCP_TIMED_CONTACTS_DIR = path.join(__dirname, '..', '..', 'VCPTimedContacts');
@@ -409,7 +410,10 @@ class ToolExecutor {
 
     // 检查插件是否存在
     if (!this.pluginManager.getPlugin(name)) {
-      const message = `未找到名为 "${name}" 的插件`;
+      const mismatch = protocolCorrection.buildRoleToolMismatchHint(name, args, { pluginManager: this.pluginManager });
+      const message = mismatch.isMismatch
+        ? `未找到名为 "${name}" 的插件。${mismatch.hint}`
+        : `未找到名为 "${name}" 的插件`;
       const errorResult = this._createErrorResult(name, message);
       toolCallRecordStore.finishRecord(recordHandle, {
         success: false,
