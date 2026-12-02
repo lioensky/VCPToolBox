@@ -103,3 +103,45 @@ test('resolved aggregate K does not share a cache key with unscaled base K', () 
         rag._generateCacheKey(params)
     );
 });
+
+test('AIMemo modifier and K multiplier do not collide in either order or preset form', async () => {
+    const rag = createFixture();
+
+    assert.deepEqual(rag._parseAIMemoModifier('::Group::Time::RiverMemo::AIMemo:0.6'), {
+        matched: true,
+        isPlus: false,
+        presetName: null
+    });
+    assert.equal(rag._extractKMultiplier('::Group::Time::RiverMemo::AIMemo:0.6'), 0.6);
+    assert.equal(
+        rag._stripAIMemoModifier('::Group::Time::RiverMemo::AIMemo:0.6'),
+        '::Group::Time::RiverMemo:0.6'
+    );
+
+    assert.deepEqual(rag._parseAIMemoModifier('::AIMemo+:deep-summary:0.5'), {
+        matched: true,
+        isPlus: true,
+        presetName: 'deep-summary'
+    });
+    assert.equal(rag._extractKMultiplier('::AIMemo+:deep-summary:0.5'), 0.5);
+    assert.equal(rag._stripAIMemoModifier('::AIMemo+:deep-summary:0.5'), ':0.5');
+
+    assert.deepEqual(rag._parseAIMemoModifier('::AIMemo:2'), {
+        matched: true,
+        isPlus: false,
+        presetName: '2'
+    });
+    assert.equal(rag._extractKMultiplier('::AIMemo:2'), 1.0);
+
+    assert.deepEqual(rag._parseAIMemoModifier('::AIMemo:2:0.5'), {
+        matched: true,
+        isPlus: false,
+        presetName: '2'
+    });
+    assert.equal(rag._extractKMultiplier('::AIMemo:2:0.5'), 0.5);
+
+    for (const modifiers of ['::Group::Time::RiverMemo::AIMemo:0.6', ':0.6::Group::Time::RiverMemo::AIMemo']) {
+        const metadata = await aggregate(rag, modifiers);
+        assert.equal(metadata.k, 6, modifiers);
+    }
+});

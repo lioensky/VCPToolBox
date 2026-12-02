@@ -1327,7 +1327,7 @@ class RAGDiaryPlugin {
                     const mods = m[2] ?? m[4] ?? '';
                     if (typeof this._evaluateRoleValve === 'function' && !this._evaluateRoleValve(mods, messages)) continue;
                     hasVectorDiaryPlaceholder = true;
-                    if (isAIMemoLicensed && /::AIMemo(\+)?(?::[\w-]+)?/i.test(mods)) continue;
+                    if (isAIMemoLicensed && this._parseAIMemoModifier(mods).matched) continue;
                     const isGrp = /::Group(?=\s*(?:$|::|:))/i.test(mods);
                     riverDiaryUseGroupFlags.add(isGrp);
                 }
@@ -1860,10 +1860,10 @@ class RAGDiaryPlugin {
             if (aggregateInfo.isAggregate) {
                 // --- 聚合模式 ---
                 // 核心逻辑：只有在许可证存在的情况下，::AIMemo / ::AIMemo+ 才生效
-                const aiMemoMatch = modifiers.match(/::AIMemo(\+)?(?::([\w-]+))?/);
-                const shouldUseAIMemo = isAIMemoLicensed && !!aiMemoMatch;
-                const isAIMemoPlus = shouldUseAIMemo && !!(aiMemoMatch && aiMemoMatch[1]);
-                const presetName = aiMemoMatch ? aiMemoMatch[2] : null;
+                const aiMemoInfo = this._parseAIMemoModifier(modifiers);
+                const shouldUseAIMemo = isAIMemoLicensed && aiMemoInfo.matched;
+                const isAIMemoPlus = shouldUseAIMemo && aiMemoInfo.isPlus;
+                const presetName = aiMemoInfo.presetName;
 
                 // 🌟 V4.2: RoleValve 检查
                 if (!this._evaluateRoleValve(modifiers, messages)) {
@@ -1921,10 +1921,10 @@ class RAGDiaryPlugin {
             processedDiaries.add(dbName);
 
             // 核心逻辑：只有在许可证存在的情况下，::AIMemo / ::AIMemo+ 才生效
-            const aiMemoMatch = modifiers.match(/::AIMemo(\+)?(?::([\w-]+))?/);
-            const shouldUseAIMemo = isAIMemoLicensed && !!aiMemoMatch;
-            const isAIMemoPlus = shouldUseAIMemo && !!(aiMemoMatch && aiMemoMatch[1]);
-            const presetName = aiMemoMatch ? aiMemoMatch[2] : null;
+            const aiMemoInfo = this._parseAIMemoModifier(modifiers);
+            const shouldUseAIMemo = isAIMemoLicensed && aiMemoInfo.matched;
+            const isAIMemoPlus = shouldUseAIMemo && aiMemoInfo.isPlus;
+            const presetName = aiMemoInfo.presetName;
 
             // 🌟 V4.2: RoleValve 检查
             if (!this._evaluateRoleValve(modifiers, messages)) {
@@ -2090,10 +2090,10 @@ class RAGDiaryPlugin {
                         console.log(`[RAGDiaryPlugin] 🌟 《《》》聚合模式: 通过阈值 (${maxSimilarity.toFixed(4)} >= ${Math.max(avgThreshold, truncateThreshold).toFixed(4)})，开始检索...`);
 
                         // AIMemo 检查
-                        const aiMemoMatch = modifiers.match(/::AIMemo(\+)?(?::([\w-]+))?/);
-                        const shouldUseAIMemo = isAIMemoLicensed && !!aiMemoMatch;
-                        const isAIMemoPlus = shouldUseAIMemo && !!(aiMemoMatch && aiMemoMatch[1]);
-                        const presetName = aiMemoMatch ? aiMemoMatch[2] : null;
+                        const aiMemoInfo = this._parseAIMemoModifier(modifiers);
+                        const shouldUseAIMemo = isAIMemoLicensed && aiMemoInfo.matched;
+                        const isAIMemoPlus = shouldUseAIMemo && aiMemoInfo.isPlus;
+                        const presetName = aiMemoInfo.presetName;
 
                         if (shouldUseAIMemo) {
                             console.log(`[RAGDiaryPlugin] 🌟 《《》》聚合AIMemo${isAIMemoPlus ? '+' : ''}模式: ${aggregateInfo.diaryNames.join(', ')}${presetName ? ` (预设: ${presetName})` : ''}`);
@@ -2180,10 +2180,10 @@ class RAGDiaryPlugin {
 
                     if (finalSimilarity >= localThreshold && finalSimilarity >= truncateThreshold) {
                         // 核心逻辑：只有在许可证存在的情况下，::AIMemo / ::AIMemo+ 才生效
-                        const aiMemoMatch = modifiers.match(/::AIMemo(\+)?(?::([\w-]+))?/);
-                        const shouldUseAIMemo = isAIMemoLicensed && !!aiMemoMatch;
-                        const isAIMemoPlus = shouldUseAIMemo && !!(aiMemoMatch && aiMemoMatch[1]);
-                        const presetName = aiMemoMatch ? aiMemoMatch[2] : null;
+                        const aiMemoInfo = this._parseAIMemoModifier(modifiers);
+                        const shouldUseAIMemo = isAIMemoLicensed && aiMemoInfo.matched;
+                        const isAIMemoPlus = shouldUseAIMemo && aiMemoInfo.isPlus;
+                        const presetName = aiMemoInfo.presetName;
 
                         // 🌟 V4.2: RoleValve 检查
                         if (!this._evaluateRoleValve(modifiers, messages)) {
@@ -2497,8 +2497,35 @@ class RAGDiaryPlugin {
         };
     }
 
+    _parseAIMemoModifier(modifiers = '') {
+        if (!modifiers || typeof modifiers !== 'string') {
+            return { matched: false, isPlus: false, presetName: null };
+        }
+        const match = modifiers.match(
+            /::AIMemo(\+)?(?::([A-Za-z_][\w-]*|[1-9]\d*(?=$|::|:\d)))?/i
+        );
+        if (!match) {
+            return { matched: false, isPlus: false, presetName: null };
+        }
+        return {
+            matched: true,
+            isPlus: Boolean(match[1]),
+            presetName: match[2] || null
+        };
+    }
+
+    _stripAIMemoModifier(modifiers = '') {
+        if (!modifiers || typeof modifiers !== 'string') return '';
+        return modifiers.replace(
+            /::AIMemo\+?(?::(?:[A-Za-z_][\w-]*|[1-9]\d*(?=$|::|:\d)))?/gi,
+            ''
+        );
+    }
+
     _extractKMultiplier(modifiers) {
-        const kMultiplierMatch = modifiers.match(/:(\d+\.?\d*)/);
+        if (!modifiers || typeof modifiers !== 'string') return 1.0;
+        const stripped = this._stripAIMemoModifier(modifiers);
+        const kMultiplierMatch = stripped.match(/(?:^|[^:]):(\d+\.?\d*)(?=$|::)/);
         return kMultiplierMatch ? parseFloat(kMultiplierMatch[1]) : 1.0;
     }
 
@@ -2583,7 +2610,7 @@ class RAGDiaryPlugin {
             if (seenRequestKeys.has(requestKey)) continue;
             seenRequestKeys.add(requestKey);
 
-            const cleanedModifiers = (req.modifiers || '').replace(/::AIMemo\+?(?::[\w-]+)?/g, '');
+            const cleanedModifiers = this._stripAIMemoModifier(req.modifiers || '');
 
             try {
                 const rawResults = await this._processRAGPlaceholder({
