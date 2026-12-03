@@ -285,3 +285,81 @@ test('startup publishes for different model names with the same effective signat
             assert(fs.existsSync(path.join(broken, 'kept.txt')));
         } finally { await runtime.shutdown(); }
     });
+
+test('CLI main loads upstream credentials from local trust vault for --allow-embed',
+    { skip: !binding?.VexusColdKnowledge }, async t => {
+        const http = require('node:http');
+        const { once } = require('node:events');
+        const { execFile } = require('node:child_process');
+        const { promisify } = require('node:util');
+        const { migrateLocalTrust } = require('../modules/localTrustVault');
+
+        const base = temporary(t);
+        const config = legacyFixture(base);
+        fs.writeFileSync(path.join(config.root, 'Lib', 'new.txt'), 'updated chunk requiring fresh embedding');
+        const aliasesFile = path.join(base, 'aliases.json');
+        fs.writeFileSync(aliasesFile, JSON.stringify({ 'Lib\\old.txt': 'Lib/new.txt' }));
+
+        const requests = [];
+        const embedServer = http.createServer(async (req, res) => {
+            let body = '';
+            for await (const chunk of req) body += chunk;
+            requests.push({ url: req.url, auth: req.headers.authorization, body: JSON.parse(body) });
+            const data = requests.at(-1).body.input.map((_, index) => ({
+                index,
+                embedding: [0, 0, 1, 0, 0, 0, 0, 0],
+            }));
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ data }));
+        });
+        embedServer.listen(0, '127.0.0.1');
+        await once(embedServer, 'listening');
+        t.after(() => new Promise(resolve => embedServer.close(resolve)));
+
+        const appRoot = path.join(base, 'app');
+        const vaultDir = path.join(base, 'vault');
+        fs.mkdirSync(appRoot, { mode: 0o700 });
+        fs.mkdirSync(vaultDir, { mode: 0o700 });
+        const configPath = path.join(appRoot, 'config.env');
+        const apiUrl = `http://127.0.0.1:${embedServer.address().port}`;
+        fs.writeFileSync(configPath, [
+            `VCP_LOCAL_TRUST_DIR=${vaultDir}`,
+            `API_URL=${apiUrl}`,
+            'API_Key=vault-embed-secret',
+            'Key=vault-main-key',
+            'AdminUsername=admin',
+            'AdminPassword=vault-admin-pass',
+            'VCP_Key=vault-ws-key',
+            `TDB_KNOWLEDGE_ROOT_PATH=${config.root}`,
+            `TDB_KNOWLEDGE_STORE_PATH=${config.store}`,
+            'TDB_KNOWLEDGE_DIMENSION=8',
+            'VECTORDB_DIMENSION=8',
+            'WhitelistEmbeddingModel=fixture',
+            'EmbeddingModelSig=fixture',
+        ].join('\n'), { mode: 0o600 });
+        migrateLocalTrust({ vaultDir, configPath, env: {} });
+        assert.doesNotMatch(fs.readFileSync(configPath, 'utf8'), /vault-embed-secret|127\.0\.0\.1/);
+
+        const scriptPath = path.resolve(__dirname, '../scripts/migrate-vexus-cold.js');
+        const runner = `require(${JSON.stringify(scriptPath)}).main(process.argv.slice(1), process.env.TEST_VCP_ROOT).catch(e => { console.error(e.message); process.exitCode = 1; });`;
+        const cleanEnv = { ...process.env, TEST_VCP_ROOT: appRoot };
+        for (const k of ['API_URL', 'API_Key', 'VCP_LOCAL_TRUST_DIR', 'TDB_KNOWLEDGE_ROOT_PATH', 'TDB_KNOWLEDGE_STORE_PATH', 'TDB_KNOWLEDGE_DIMENSION', 'VECTORDB_DIMENSION', 'WhitelistEmbeddingModel', 'EmbeddingModelSig']) {
+            delete cleanEnv[k];
+        }
+
+        const { stdout, stderr } = await promisify(execFile)(process.execPath, [
+            '-e', runner,
+            '--',
+            '--apply', '--confirm-missing', '--allow-embed',
+            '--legacy-model-sig', 'fixture',
+            '--aliases', aliasesFile,
+        ], { env: cleanEnv, timeout: 15000 });
+
+        assert.equal(stderr, '');
+        assert.match(stdout, /"generation":\s*"native-/);
+        assert.match(store.active(config)?.generation ?? '', /^native-/);
+        assert.equal(requests.length, 1);
+        assert.equal(requests[0].url, '/v1/embeddings');
+        assert.equal(requests[0].auth, 'Bearer vault-embed-secret');
+        assert.deepEqual(requests[0].body.input, ['updated chunk requiring fresh embedding']);
+    });

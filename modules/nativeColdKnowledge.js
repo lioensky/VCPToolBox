@@ -55,7 +55,7 @@ class NativeColdKnowledge {
             aliasesJson: process.env.TDB_KNOWLEDGE_MIGRATION_ALIASES,
         };
         const child = fork(path.join(__dirname, '../scripts/migrate-vexus-cold.js'), ['--startup-worker'], {
-            serialization: 'advanced', execArgv: [], stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+            serialization: 'advanced', execArgv: [], stdio: ['ignore', 'ignore', 'inherit', 'ipc'], windowsHide: true,
         });
         this.migrationProcess = child;
         this.migrationStatus = { status: 'checking' };

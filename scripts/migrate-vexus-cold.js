@@ -309,14 +309,31 @@ async function startupMigration(config, options = {}, dependencies = {}) {
     }
 }
 
-async function main() {
-    require('dotenv').config({ path: path.join(__dirname, '../config.env') });
-    const { values } = parseArgs({ options: {
+function loadCliConfig(root, allowEmbed) {
+    const configPath = path.join(root, 'config.env');
+    try {
+        require('../modules/trustRuntime').loadTrustForMaintenance(root);
+    } catch (error) {
+        if (error.code !== 'ENOENT' || allowEmbed) throw error;
+        if (!fs.existsSync(configPath)) return;
+        const { partitionConfig, readConfig } = require('../modules/localTrustVault');
+        const { scanDotenv } = require('../modules/dotenvPatch');
+        for (const { key, value } of scanDotenv(partitionConfig(readConfig(configPath)).content).entries) {
+            if (/^(?:HUMAN_TOOL_|VCP_LOCAL_TRUST_)/i.test(key)) continue;
+            if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+            if (!Object.hasOwn(process.env, key)) process.env[key] = value;
+        }
+    }
+}
+
+async function main(argv = process.argv.slice(2), root = path.resolve(__dirname, '..')) {
+    const { values } = parseArgs({ args: argv, options: {
         apply: { type: 'boolean' }, details: { type: 'boolean' },
         'confirm-missing': { type: 'boolean' }, 'allow-embed': { type: 'boolean' },
         'legacy-model-sig': { type: 'string' }, aliases: { type: 'string' }, defer: { type: 'string', multiple: true },
         'archive-legacy': { type: 'boolean' }, 'confirm-server-stopped': { type: 'boolean' },
     } });
+    loadCliConfig(root, values['allow-embed']);
     const options = {
         apply: values.apply, confirmMissing: values['confirm-missing'], allowEmbed: values['allow-embed'],
         legacyModelSig: values['legacy-model-sig'], defer: values.defer,
@@ -347,4 +364,4 @@ if (require.main === module) {
     }
 }
 
-module.exports = { preflight, migrate, startupMigration };
+module.exports = { preflight, migrate, startupMigration, main };

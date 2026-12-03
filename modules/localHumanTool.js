@@ -71,8 +71,8 @@ function createLocalHumanTool({ tokenHash, tls, allow = {}, http: httpPolicy, ht
         return res.status(error.status === 413 ? 413 : 400).json({ error: 'Invalid request body' });
     });
     const server = tls ? https.createServer({ ...tls, minVersion: 'TLSv1.2' }, app) : http.createServer(app);
-    server.requestTimeout = 15_000;
-    server.headersTimeout = 10_000;
+    server.requestTimeout = 120_000;
+    server.headersTimeout = 15_000;
     return { server };
 }
 
