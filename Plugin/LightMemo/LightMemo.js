@@ -103,6 +103,11 @@ class LightMemoPlugin {
             if (/^(tagmemo[-_](ab|compare)|v91_compare)$/i.test(String(args.command || args.action || ''))) {
                 throw new RangeError('TagMemo A/B 已退休，请使用 memory_ab');
             }
+                        if (['investigate', '调查'].includes(String(args.command || args.mode || '').toLowerCase())) {
+                const result = await require('../../modules/lightMemoInvestigation').investigate(args,
+                    () => this.vectorDBManager.listDistinctDiaries(), this.excludedFolders);
+                return this._normalizeToolResult(JSON.stringify(result));
+            }
             const result = this._isMemoryABRequest(args)
                 ? await this.handleMemoryAB(args)
                 : await this.handleSearch(args);

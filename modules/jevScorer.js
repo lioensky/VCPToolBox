@@ -123,9 +123,10 @@ async function askNouls(p = {}) {
         abortErr.name = 'AbortError';
         throw abortErr;
     }
-    const options = { timeoutMs, maxRetries: 0 };
+    const maxRetries = Number.isInteger(p.maxRetries) ? Math.min(2, Math.max(0,p.maxRetries)) : 0;
+    const options = { timeoutMs, maxRetries };
     const timeoutSignal = (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function')
-        ? AbortSignal.timeout(timeoutMs + 500)
+        ? AbortSignal.timeout((timeoutMs + 500) * (maxRetries + 1))
         : null;
     const drainInFlight = p.drainOnAbort === true;
     if (!drainInFlight && p.signal && timeoutSignal && typeof AbortSignal.any === 'function') {

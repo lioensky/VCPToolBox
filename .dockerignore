@@ -44,3 +44,6 @@ logs/
 example.test.js
 VCPChrome/
 Plugin/JapaneseHelper/
+
+# MemoryThread persisted requests and raw chunks
+MemoryThreadArchive/

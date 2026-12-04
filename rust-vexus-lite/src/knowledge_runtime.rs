@@ -1803,7 +1803,7 @@ impl Task for ChunkHydrateTask {
                 .join(",");
             let sql = format!(
                 "SELECT c.id, c.content AS text, c.vector, \
-                        f.path AS sourceFile, f.diary_name AS diaryName, f.id AS fileId \
+                        f.path AS sourceFile, f.diary_name AS diaryName, f.id AS fileId, c.chunk_index, f.checksum \
                  FROM chunks c JOIN files f ON f.id = c.file_id \
                  WHERE c.id IN ({})",
                 placeholders
@@ -1822,7 +1822,9 @@ impl Task for ChunkHydrateTask {
                         ),
                         "sourceFile": row.get::<_, String>(3)?,
                         "diaryName": row.get::<_, String>(4)?,
-                        "fileId": row.get::<_, i64>(5)?
+                        "fileId": row.get::<_, i64>(5)?,
+                        "chunkOrdinal": row.get::<_, i64>(6)?,
+                        "revision": row.get::<_, Option<String>>(7)?
                     }))
                 })
                 .map_err(|error| {

@@ -68,6 +68,11 @@
   "capabilities": {
     "invocationCommands": [
       {
+                "commandIdentifier": "Investigate",
+        "description": "command=investigate 调查模式。query 为主查询；subqueries 可选 JSON 数组，元素为字符串或 {text,weight}，最多8条，0<weight<=1。folder 以 | 分隔索引，或 search_all_knowledge_bases=true，全库与手选互斥。按时间返回原块，tokenBudget 默认12000，不以 k 截断。",
+        "example": "command=investigate, query=盛欣经营变化, subqueries=[{\"text\":\"迁址与菜单\",\"weight\":0.7}], folder=公共的日常|公共的知识"
+      },
+      {
         "commandIdentifier": "SearchRAG",
         "description": "Search diary memory with enginemode=rivermemo (default: native warped RiverMemo V5 with warped ANN fallback) or knn (pure warped Chunk ANN). Retired TagMemo modes are rejected. query required; maid/folder or search_all_knowledge_bases defines scope. k defaults to 5. Date constraints are preserved. BM25 applies only to RiverMemo; KNN uses global warped geometry without Tag sensing; scores are negative exact warped distances, not probabilities. Legacy TDB ANN and RiverMemo V3/4 are AB-only. Numeric tag_boost and core_tags/core_boost_factor configure shared RiverMemo sensing; + suffix is retired. Optional rerank/jev consume at most 2*K; jev wins if both enabled. aimemo/aimemo_preset summarize final candidates. TDB knowledge_base routing remains independent.",
         "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」LightMemo「末」,\nenginemode:「始」rivermemo「末」,\nfolder:「始」VCP开发「末」,\nquery:「始」RiverMemo如何恢复连续记忆中的逻辑链「末」,\nk:「始」5「末」,\ntag_boost:「始」0.6「末」\n<<<[END_TOOL_REQUEST]>>>"

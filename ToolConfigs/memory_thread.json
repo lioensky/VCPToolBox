@@ -1,0 +1,8 @@
+{
+    "concurrency": 6,
+    "archiveDir": "MemoryThreadArchive",
+    "localPolicy": {
+        "query:river": { "weak": 0.34, "strong": 0.48 },
+        "chunk:river": { "weak": 0.38, "strong": 0.52 }
+    }
+}

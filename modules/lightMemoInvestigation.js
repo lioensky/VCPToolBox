@@ -1,0 +1,23 @@
+'use strict';
+let tool;
+function bindInvestigation(service) {
+    const { createMemoryThreadTool } = require('./memoryThreadBackend');
+    tool = createMemoryThreadTool({ service, countTokens: require('../TextChunker').getTokenCount });
+}
+async function investigate(args, catalog, excluded, run = tool) {
+    if (!run) throw new Error('MemoryThread 服务未初始化');
+    const all = args.search_all_knowledge_bases ?? false;
+    if (![true,false,'true','false'].includes(all)) throw new Error('search_all_knowledge_bases 必须为 true 或 false');
+    const full = all === true || all === 'true';
+    const selected = typeof args.folder === 'string' ? args.folder.split('|').map(s=>s.trim()).filter(Boolean) : [];
+    if (full === Boolean(selected.length)) throw new Error('请选择 folder 或全库，二者只能选一');
+    let subs = args.subqueries ?? [];
+    if (typeof subs === 'string') { try { subs = JSON.parse(subs); } catch { throw new Error('subqueries 必须为 JSON 数组'); } }
+    if (!Array.isArray(subs)) throw new Error('subqueries 必须为数组');
+    const subqueries = subs.map(s=>typeof s === 'string' ? {text:s,weight:0.7} : s);
+    const scope = new Set((await catalog()).filter(name=>!excluded.includes(name)));
+    const diaries = full ? [...scope] : [...new Set(selected)];
+    if (!diaries.length || diaries.some(name=>!scope.has(name))) throw new Error('指定的调查范围不存在或已排除');
+    return run({query:args.query, diaries, subqueries, tokenBudget:Number(args.tokenBudget ?? 12000)}, {scope,signal:AbortSignal.timeout(60000)});
+}
+module.exports = { bindInvestigation, investigate };
