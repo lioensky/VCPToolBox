@@ -14,7 +14,7 @@ test('admin can query all or selected indices, with per-account job replay', asy
     const expected = Array.from({ length: 70 }, (_, i) => `notes-${String(i).padStart(2, '0')}`);
     mountMemoryThreads(app, {
         base: '/admin_api/memory/threads',
-        listDiaries: async () => [...expected].reverse(),
+        listDiaries: async () => ['希夷星池簇', '工程_Timeline', ...expected].reverse(),
         authorize(req) {
             const owner = req.get('authorization');
             return ['one', 'two'].includes(owner) ? { owner } : null;
@@ -39,7 +39,9 @@ test('admin can query all or selected indices, with per-account job replay', asy
     const invalid = await post({ scope: 'all', diaries: [expected[0]] });
     assert.equal(invalid.status, 400);
     assert.equal((await invalid.json()).code, 'INVALID_THREAD_INPUT');
-    assert.equal((await post({ scope: 'selected', diaries: [expected[2], expected[0]] })).status, 202);
+    assert.equal((await post({ diaries: ['希夷星池簇', '工程_Timeline'] })).status, 409);
+    assert.deepEqual(seen, []);
+    assert.equal((await post({ scope: 'selected', diaries: [expected[2], '希夷星池簇', expected[0], '工程_Timeline'] })).status, 202);
     const response = await post({ scope: 'all' });
     assert.equal(response.status, 202);
     const { jobId } = await response.json();

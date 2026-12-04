@@ -1,6 +1,6 @@
 'use strict';
 
-const { createMemoryThread, createJevThreadReviewer, makeLocalGate } = require('./memoryThread');
+const { createMemoryThread, createJevThreadReviewer, makeLocalGate, isThreadIndex } = require('./memoryThread');
 
 function sourceDate(path) {
     const match = /^(\d{4})-(\d{1,2})-(\d{1,2})(?=[-_.]|$)/.exec(String(path).split(/[\\/]/).pop());
@@ -77,6 +77,8 @@ function createMemoryThreadTool({ service, countTokens }) {
         if (!input || !Number.isSafeInteger(tokenBudget) || tokenBudget < 1 || tokenBudget > 100_000) {
             throw new TypeError('Invalid MemoryThread tool arguments');
         }
+        input.diaries = input.diaries.filter(isThreadIndex);
+        if (!input.diaries.length) throw new Error('没有可检索的索引');
         if (!(scope instanceof Set) || input.diaries.some(d => !scope.has(d))) {
             throw new Error('MemoryThread tool scope denied');
         }

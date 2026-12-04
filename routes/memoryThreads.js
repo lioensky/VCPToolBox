@@ -2,6 +2,7 @@
 
 const { randomUUID } = require('node:crypto');
 const { threadCacheKey } = require('../modules/memoryThreadArchive');
+const { isThreadIndex } = require('../modules/memoryThread');
 
 const BASE = '/v1/memory/threads';
 const KEYS = new Set(['query', 'subqueries', 'diaries']);
@@ -31,7 +32,7 @@ function mountMemoryThreads(app, { service, authorize, archive, listDiaries, bas
         return principal;
     };
     const visible = (job, principal) => job?.owner === principal.owner;
-    const catalog = async () => [...new Set(await listDiaries())].filter(name => text(name, 200) && name === name.trim()).sort();
+    const catalog = async () => [...new Set(await listDiaries())].filter(name => text(name, 200) && name === name.trim() && isThreadIndex(name)).sort();
     const handle = fn => (req, res) => Promise.resolve().then(() => fn(req, res)).catch(error => {
         console.error('[MemoryThread] Request failed:', error.code || error.name);
         if (!res.headersSent) res.sendStatus(503);
@@ -76,9 +77,10 @@ function mountMemoryThreads(app, { service, authorize, archive, listDiaries, bas
         const input = validateThreadInput(scope === 'all' ? { ...body, diaries: ['all'] } : body);
         if (!input) return badInput('请检查主查询、索引名称和副查询权重（大于 0 且不超过 1）');
         const indices = await catalog();
-        if (!indices.length) return res.status(409).json({ error: '没有可检索的索引' });
         if (scope === 'all') input.diaries = indices;
-        else {
+        else input.diaries = input.diaries.filter(isThreadIndex);
+        if (!indices.length || !input.diaries.length) return res.status(409).json({ error: '没有可检索的索引' });
+        if (scope === 'selected') {
             const names = new Set(indices);
             const missing = input.diaries.filter(name => !names.has(name));
             if (missing.length) return res.status(400).json({ code: 'INDICES_NOT_INDEXED', error: '所选日记本未出现在当前知识库索引目录', indices: missing });

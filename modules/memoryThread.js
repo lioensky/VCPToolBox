@@ -3,6 +3,8 @@
 const { askNouls, probabilityOf } = require('./jevScorer');
 const { screenProbe, redundantCenter, cluster } = require('./memoryThreadFrontier');
 
+const isThreadIndex = name => typeof name === 'string' && !name.endsWith('簇') && !name.toLowerCase().endsWith('timeline');
+
 // A slot remains occupied until the actual decision settles, including abort.
 function createReviewPool(limit) {
     const queues = new Map();
@@ -72,7 +74,7 @@ function createMemoryThread({ embed, search, hydrate, review, gate, concurrency 
     return { run };
 
     async function run({ query, subqueries = [], diaries, signal, onProgress = () => {} }) {
-        const scope = new Set(diaries);
+        const scope = new Set([...(diaries ?? [])].filter(isThreadIndex));
         if (!scope.size || typeof query !== 'string' || !query.trim()) throw new TypeError('MemoryThread requires query and explicit scope');
         const owner = Symbol('thread');
         const nodes = new Map();
@@ -286,4 +288,4 @@ function createMemoryThread({ embed, search, hydrate, review, gate, concurrency 
 
 const validProbability = value => Number.isFinite(value) && value >= 0 && value <= 1;
 
-module.exports = { createMemoryThread, createJevThreadReviewer, makeLocalGate };
+module.exports = { createMemoryThread, createJevThreadReviewer, makeLocalGate, isThreadIndex };

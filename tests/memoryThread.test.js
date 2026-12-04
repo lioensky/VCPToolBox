@@ -26,7 +26,7 @@ test('keeps discovery edges but reviews unique chunks, recovers a correction by 
             return { include: 0.95, expand: target.id === 1 ? 0.99 : 0.1 };
         }
     });
-    const result = await engine.run({ query: '完成切换', subqueries: [{ text: '测试迁移', weight: 0.4 }], diaries: ['allowed'] });
+    const result = await engine.run({ query: '完成切换', subqueries: [{ text: '测试迁移', weight: 0.4 }], diaries: ['allowed', '希夷星池簇', '工程_TIMELINE'] });
     assert.deepEqual(calls, [1, 2]);
     assert.deepEqual(result.chunks.map(c => c.text), rows.slice(0, 2).map(r => r.text));
     assert.equal(result.diagnostics.nodes.find(n => n.id === 1).edges.length, 2);
@@ -131,4 +131,20 @@ test('unknown representative offers one distinct follower, without retrying orig
     assert.deepEqual(calls,[1,2]);
     assert.deepEqual(result.chunks.map(c=>c.id),[2]);
     assert.equal(result.diagnostics.counts.unknown,1);
+});
+
+test('LightMemo investigation skips hard-excluded suffixes in all and selected scopes', async () => {
+    const { investigate } = require('../modules/lightMemoInvestigation');
+    const catalog = async () => ['日记', '希夷星池簇', '工程_Timeline', 'timeline草稿', '插件排除'];
+    const seen = [];
+    const run = async ({ diaries }, { scope }) => {
+        assert.deepEqual([...scope], ['日记', 'timeline草稿']);
+        seen.push(diaries);
+    };
+    const invoke = args => investigate({ query: 'q', ...args }, catalog, ['插件排除'], run);
+    await invoke({ search_all_knowledge_bases: true });
+    await invoke({ folder: '日记|希夷星池簇|工程_Timeline' });
+    await assert.rejects(invoke({ folder: '希夷星池簇|工程_Timeline' }), /没有可检索的索引/);
+    await assert.rejects(invoke({ folder: '日记|插件排除' }), /不存在或已排除/);
+    assert.deepEqual(seen, [['日记', 'timeline草稿'], ['日记']]);
 });
