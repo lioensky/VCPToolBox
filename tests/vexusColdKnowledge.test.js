@@ -342,9 +342,10 @@ test('CLI main loads upstream credentials from local trust vault for --allow-emb
 
         const scriptPath = path.resolve(__dirname, '../scripts/migrate-vexus-cold.js');
         const runner = `require(${JSON.stringify(scriptPath)}).main(process.argv.slice(1), process.env.TEST_VCP_ROOT).catch(e => { console.error(e.message); process.exitCode = 1; });`;
-        const cleanEnv = { ...process.env, TEST_VCP_ROOT: appRoot };
-        for (const k of ['API_URL', 'API_Key', 'VCP_LOCAL_TRUST_DIR', 'TDB_KNOWLEDGE_ROOT_PATH', 'TDB_KNOWLEDGE_STORE_PATH', 'TDB_KNOWLEDGE_DIMENSION', 'VECTORDB_DIMENSION', 'WhitelistEmbeddingModel', 'EmbeddingModelSig']) {
-            delete cleanEnv[k];
+        // CLI configuration must come from the fixture, not the parent process.
+        const cleanEnv = { TEST_VCP_ROOT: appRoot };
+        for (const key of ['SystemRoot', 'TEMP', 'TMP', 'TMPDIR']) {
+            if (process.env[key] !== undefined) cleanEnv[key] = process.env[key];
         }
 
         const { stdout, stderr } = await promisify(execFile)(process.execPath, [
@@ -353,7 +354,7 @@ test('CLI main loads upstream credentials from local trust vault for --allow-emb
             '--apply', '--confirm-missing', '--allow-embed',
             '--legacy-model-sig', 'fixture',
             '--aliases', aliasesFile,
-        ], { env: cleanEnv, timeout: 15000 });
+        ], { cwd: appRoot, env: cleanEnv, timeout: 15000 });
 
         assert.equal(stderr, '');
         assert.match(stdout, /"generation":\s*"native-/);
