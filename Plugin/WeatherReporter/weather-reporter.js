@@ -2,7 +2,8 @@
 const fs = require('fs').promises;
 const path = require('path');
 const dotenv = require('dotenv');
-const { getFreshWeather } = require('./weather-data');
+const { setTimeout: delay } = require('node:timers/promises');
+const { getFreshWeather, mergeWeatherCache, isRecent, parseWeatherTime } = require('./weather-data');
 const { fetchUapiWeather } = require('./uapi-weather');
 
 // Load main config.env from project root
@@ -23,13 +24,40 @@ function safeErrorMessage(error) {
   return message.replace(/([?&]key=)[^&\s]+/gi, '$1[redacted]').slice(0, 240);
 }
 
-// node-fetch v3 uses AbortSignal; its signal also covers response body consumption.
-async function requestWeather(url, timeoutMs = 10000) {
-  const { default: fetch } = await import('node-fetch');
-  try {
-    return await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
-  } catch (error) {
-    throw new Error(`天气请求失败：${error.name === 'AbortError' ? '请求超过 10 秒' : safeErrorMessage(error)}`);
+async function requestWeather(url, timeoutMs = 10_000) {
+  const { default: fetch, Response } = await import('node-fetch');
+  const deadline = performance.now() + timeoutMs;
+  for (let attempt = 0; ; attempt++) {
+    const remaining = Math.max(1, Math.ceil(deadline - performance.now()));
+    const budget = attempt === 0 ? Math.max(1, Math.floor(remaining / 2)) : remaining;
+    let wait = Math.min(250, Math.floor(timeoutMs / 20));
+    let canRetryBody = true;
+    try {
+      const response = await fetch(url, { signal: AbortSignal.timeout(budget), size: 2 * 1024 * 1024 });
+      const { status, statusText, headers } = response;
+      const retryable = status === 429 || status >= 500;
+      canRetryBody = response.ok;
+      const retryAfter = headers.get('retry-after');
+      if (retryAfter && retryable) {
+        const ms = /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000 : Date.parse(retryAfter) - Date.now();
+        if (Number.isFinite(ms)) wait = Math.max(wait, ms);
+      }
+      if (attempt === 0 && retryable && performance.now() + wait + 1 < deadline) {
+        response.body?.destroy();
+      } else {
+        // Buffer here so body stalls are inside the retry/timeout boundary too.
+        const body = await response.text();
+        return new Response(body, { status, statusText, headers });
+      }
+    } catch (error) {
+      const transient = error.name === 'AbortError' || error.code === 'ERR_STREAM_PREMATURE_CLOSE' ||
+        ['EAI_AGAIN', 'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'EPIPE', 'ENETUNREACH'].includes(error.code);
+      if (!canRetryBody || !transient || attempt > 0 || performance.now() + wait + 1 >= deadline) {
+        const message = error.name === 'AbortError' ? '请求超时' : safeErrorMessage(error);
+        throw new Error(`天气请求失败：${message}`);
+      }
+    }
+    await delay(wait);
   }
 }
 
@@ -398,7 +426,7 @@ function formatWeatherInfo(data, { cached = false, error = '' } = {}) {
   let current = `【天气信息】${data.city || process.env.VarCity || ''}\n`;
   current += `来源: ${data.provider === 'uapi' ? 'UAPI' : '和风天气'}\n`;
   current += `获取时间: ${time(data.lastUpdate)}\n`;
-  current += `观测时间: ${time(data.sourceUpdatedAt || data.lastUpdate)}\n`;
+  current += data.now ? `观测时间: ${time(data.now.obsTime)}\n` : `数据更新时间: ${time(data.sourceUpdatedAt)}\n`;
   if (cached) current += `状态: 刷新失败，以下为 3 小时有效期内的缓存。${error}\n`;
   if (data.now) {
     current += `【当前天气】${data.now.text}，温度 ${value(data.now.temp)}℃，${wind(data.now.windDir, data.now.windScale)}\n`;
@@ -536,10 +564,18 @@ async function fetchQWeather() {
   if (!nowResult.data && !hourlyForecast?.length && !forecast?.length && !weatherWarning?.length) {
     throw lastError || new Error('和风天气未返回有效天气数据。');
   }
+  const fetchedAt = Date.now();
+  const lastUpdate = new Date(fetchedAt).toISOString();
+  const forecastUpdatedAt = {
+    hourly: hourlyForecast?.length ? hourlyResult.updatedAt || lastUpdate : null,
+    daily: forecast?.length ? forecastResult.updatedAt || lastUpdate : null,
+  };
+  const sourceUpdatedAt = [nowResult.data?.obsTime, ...Object.values(forecastUpdatedAt)]
+    .filter(time => isRecent(time, fetchedAt))
+    .sort((a, b) => parseWeatherTime(b) - parseWeatherTime(a))[0];
   return {
     provider: 'qweather', requestedCity: varCity, city: cityInfo.name,
-    lastUpdate: new Date().toISOString(),
-    sourceUpdatedAt: nowResult.data?.obsTime || hourlyResult.updatedAt || forecastResult.updatedAt,
+    lastUpdate, sourceUpdatedAt, forecastUpdatedAt,
     now: nowResult.data, hourly: hourlyForecast, warning: weatherWarning, daily: forecast,
     moon: moonPhase, airQuality, solarAngle,
   };
@@ -572,7 +608,12 @@ async function fetchAndCacheWeather() {
     const city = cityCache.get(requestedCity)?.name || requestedCity;
     raw = await fetchUapiWeather(city, requestWeather, requestedCity);
   }
-  const data = getFreshWeather(raw);
+  const fresh = getFreshWeather(raw);
+  if (!fresh.forecastUpdatedAt) {
+    fresh.forecastUpdatedAt = { hourly: fresh.sourceUpdatedAt, daily: fresh.sourceUpdatedAt };
+  }
+  const needsCache = !fresh.now || !fresh.hourly.some(row => !row.obsTime) || !fresh.daily.length;
+  const data = needsCache ? mergeWeatherCache(fresh, await getCachedWeather()) : fresh;
   const formatted = formatWeatherInfo(data);
   // A cache write failure should not discard a valid live result.
   try {

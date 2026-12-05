@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
 const fs = require('node:fs').promises;
-const { getFreshWeather, filterActiveWarnings, MAX_CACHE_AGE_MS } = require('./weather-data');
+const { getFreshWeather, filterActiveWarnings, MAX_CACHE_AGE_MS, mergeWeatherCache } = require('./weather-data');
 const { normalizeUapiWeather, fetchUapiWeather } = require('./uapi-weather');
 const { requestWeather, getCachedWeather } = require('./weather-reporter');
 
@@ -116,8 +116,52 @@ test('the request timeout aborts a stalled response body as well as connection s
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => { server.closeAllConnections(); server.close(); });
-  const response = await requestWeather(`http://127.0.0.1:${server.address().port}`, 100);
-  await assert.rejects(response.json(), { name: 'AbortError' });
+  await assert.rejects(requestWeather(`http://127.0.0.1:${server.address().port}`, 200), /请求超时/);
+});
+
+test('only transient HTTP statuses retry within budget; a stalled successful body also retries', async t => {
+  const calls = {};
+  const server = http.createServer((req, res) => {
+    const route = req.url;
+    calls[route] = (calls[route] || 0) + 1;
+    if (route === '/auth') { res.writeHead(401).end(); return; }
+    if (route === '/limit') { res.writeHead(429, { 'Retry-After': '60' }).end(); return; }
+    if (route === '/limit-short' && calls[route] === 1) { res.writeHead(429, { 'Retry-After': '0' }).end(); return; }
+    if (route === '/transient' && calls[route] === 1) { res.writeHead(503).end(); return; }
+    if (route === '/stalled' && calls[route] === 1) { res.writeHead(200); res.write('{'); return; }
+    res.writeHead(200).end('{"ok":true}');
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const request = route => requestWeather(`http://127.0.0.1:${server.address().port}${route}`, 600);
+  for (const route of ['/transient', '/stalled', '/limit-short']) {
+    assert.deepEqual(await (await request(route)).json(), { ok: true });
+    assert.equal(calls[route], 2);
+  }
+  assert.equal((await request('/auth')).status, 401);
+  assert.equal((await request('/limit')).status, 429);
+  assert.equal(calls['/auth'], 1);
+  assert.equal(calls['/limit'], 1);
+});
+
+test('partial refresh carries valid same-source sections without renewing their timestamps', () => {
+  const previous = getFreshWeather(weather(), NOW);
+  const later = NOW + 60 * 60_000;
+  const timestamp = new Date(later).toISOString();
+  const partial = { ...previous, lastUpdate: timestamp, sourceUpdatedAt: timestamp,
+    forecastUpdatedAt: { hourly: timestamp, daily: null }, now: null, daily: [],
+    hourly: [{ fxTime: new Date(later + 3600_000).toISOString(), temp: '25' }] };
+  const merged = mergeWeatherCache(partial, previous, later);
+  assert.deepEqual(merged.daily, previous.daily);
+  assert.equal(merged.now.obsTime, previous.now.obsTime);
+  assert.equal(merged.forecastUpdatedAt.daily, previous.sourceUpdatedAt);
+  assert.equal(merged.hourly.at(-1).temp, '25');
+  assert.equal(mergeWeatherCache(partial, { ...previous, provider: 'qweather' }, later).daily.length, 0);
+  assert.equal(mergeWeatherCache(partial, { ...previous, requestedCity: 'Other' }, later).daily.length, 0);
+  const expiry = Date.parse(previous.sourceUpdatedAt) + MAX_CACHE_AGE_MS + 1;
+  const expired = getFreshWeather({ ...merged, hourly: [{ fxTime: new Date(expiry).toISOString() }] }, expiry);
+  assert.equal(expired.daily.length, 0);
+  assert.equal(expired.now, null);
 });
 
 test('a failed refresh replaces the previous prompt value with an explicit unavailable result', async t => {

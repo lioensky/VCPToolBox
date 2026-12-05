@@ -38,11 +38,12 @@ function getFreshWeather(data, now = Date.now()) {
     throw new Error('天气数据已过期或缺少有效更新时间，请等待天气插件刷新。');
   }
   const today = new Date(now).toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' });
-  const hourly = Array.isArray(data.hourly) ? data.hourly.filter(h => {
+  const forecastFresh = key => !data.forecastUpdatedAt || isRecent(data.forecastUpdatedAt[key], now);
+  const hourly = forecastFresh('hourly') && Array.isArray(data.hourly) ? data.hourly.filter(h => {
     const time = parseWeatherTime(h?.fxTime);
     return Number.isFinite(time) && time >= now - 60 * 60 * 1000;
   }) : [];
-  const daily = Array.isArray(data.daily) ? data.daily.filter(d =>
+  const daily = forecastFresh('daily') && Array.isArray(data.daily) ? data.daily.filter(d =>
     /^\d{4}-\d{2}-\d{2}$/.test(d?.fxDate || '') && d.fxDate >= today) : [];
   const current = data.now && isRecent(data.now.obsTime, now) ? data.now : null;
   if (current && !hourly.some(h => h.fxTime === current.obsTime)) {
@@ -55,4 +56,22 @@ function getFreshWeather(data, now = Date.now()) {
   return { ...data, now: current, hourly, daily, warning };
 }
 
-module.exports = { MAX_CACHE_AGE_MS, parseWeatherTime, isRecent, filterActiveWarnings, getFreshWeather };
+function mergeWeatherCache(data, previous, now = Date.now()) {
+  if (!previous || !data.provider || data.provider !== previous.provider || !data.requestedCity ||
+      data.requestedCity !== previous.requestedCity || !data.city || data.city !== previous.city) return data;
+  const merged = { ...data, forecastUpdatedAt: { ...data.forecastUpdatedAt } };
+  if (!data.now && isRecent(previous.now?.obsTime, now)) merged.now = previous.now;
+  for (const key of ['hourly', 'daily']) {
+    const rows = snapshot => (snapshot[key] || []).filter(row => key !== 'hourly' || !row.obsTime);
+    if (rows(data).length) continue;
+    const updatedAt = previous.forecastUpdatedAt ? previous.forecastUpdatedAt[key] : previous.sourceUpdatedAt;
+    const cached = rows(previous);
+    if (cached.length && isRecent(updatedAt, now)) {
+      merged[key] = cached;
+      merged.forecastUpdatedAt[key] = updatedAt;
+    }
+  }
+  return getFreshWeather(merged, now);
+}
+
+module.exports = { MAX_CACHE_AGE_MS, parseWeatherTime, isRecent, filterActiveWarnings, getFreshWeather, mergeWeatherCache };
