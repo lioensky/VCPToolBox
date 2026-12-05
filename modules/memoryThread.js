@@ -3,7 +3,7 @@
 const { askNouls, probabilityOf } = require('./jevScorer');
 const { screenProbe, redundantCenter, cluster } = require('./memoryThreadFrontier');
 
-const isThreadIndex = name => typeof name === 'string' && !name.endsWith('簇') && !name.toLowerCase().endsWith('timeline');
+const isThreadIndex = name => typeof name === 'string' && name !== 'Root' && !name.endsWith('簇') && !name.toLowerCase().endsWith('timeline');
 
 // A slot remains occupied until the actual decision settles, including abort.
 function createReviewPool(limit) {

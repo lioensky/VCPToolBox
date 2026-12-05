@@ -133,9 +133,9 @@ test('unknown representative offers one distinct follower, without retrying orig
     assert.equal(result.diagnostics.counts.unknown,1);
 });
 
-test('LightMemo investigation skips hard-excluded suffixes in all and selected scopes', async () => {
+test('LightMemo investigation skips hard-excluded suffixes and Root in all and selected scopes', async () => {
     const { investigate } = require('../modules/lightMemoInvestigation');
-    const catalog = async () => ['日记', '希夷星池簇', '工程_Timeline', 'timeline草稿', '插件排除'];
+    const catalog = async () => ['日记', 'Root', '希夷星池簇', '工程_Timeline', 'timeline草稿', '插件排除'];
     const seen = [];
     const run = async ({ diaries }, { scope }) => {
         assert.deepEqual([...scope], ['日记', 'timeline草稿']);
@@ -143,8 +143,8 @@ test('LightMemo investigation skips hard-excluded suffixes in all and selected s
     };
     const invoke = args => investigate({ query: 'q', ...args }, catalog, ['插件排除'], run);
     await invoke({ search_all_knowledge_bases: true });
-    await invoke({ folder: '日记|希夷星池簇|工程_Timeline' });
-    await assert.rejects(invoke({ folder: '希夷星池簇|工程_Timeline' }), /没有可检索的索引/);
+    await invoke({ folder: '日记|Root|希夷星池簇|工程_Timeline' });
+    await assert.rejects(invoke({ folder: 'Root|希夷星池簇|工程_Timeline' }), /没有可检索的索引/);
     await assert.rejects(invoke({ folder: '日记|插件排除' }), /不存在或已排除/);
     assert.deepEqual(seen, [['日记', 'timeline草稿'], ['日记']]);
 });
@@ -180,4 +180,25 @@ test('seed probe without parent computes finite quality and prioritizes high-qua
     const result = await engine.run({ query: 'ProjectForge 双账本解耦', diaries: ['allowed'] });
     assert.equal(calls[0], 16);
     assert.deepEqual(result.chunks.map(c => c.id), [16]);
+});
+
+test('getBM25DiaryCandidates tolerates missing diary directories while propagating non-ENOENT errors', async () => {
+    const DirectDiaryTextProcessor = require('../Plugin/RAGDiaryPlugin/DirectDiaryTextProcessor');
+    const processor = new DirectDiaryTextProcessor({ dailyNoteRootPath: __dirname, logger: { log() {}, warn() {}, error() {} } });
+    processor.tryDailyNoteSearcherKeywordPrefilterViaHttp = async () => null;
+
+    const missing = await processor.getBM25DiaryCandidates('__missing_virtual_root__', '测试脉络查询', 4, 'body');
+    assert.equal(missing.matched, false);
+    assert.deepEqual(missing.entries, []);
+    assert.equal(missing.reason, 'empty');
+
+    processor.getRecentDiaryFileMetas = async () => {
+        const err = new Error('permission denied');
+        err.code = 'EACCES';
+        throw err;
+    };
+    await assert.rejects(
+        processor.getBM25DiaryCandidates('__denied_dir__', '测试脉络查询', 4, 'body'),
+        { code: 'EACCES' }
+    );
 });
