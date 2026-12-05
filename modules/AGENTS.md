@@ -32,7 +32,7 @@
 | 子目录 | 职责 |
 |--------|------|
 | `handlers/` | 流式/非流式响应处理器（streamHandler / nonStreamHandler） |
-| `vcpLoop/` | VCP 工具调用循环（toolCallParser 解析 + toolExecutor 执行） |
+| `vcpLoop/` | VCP 工具调用循环（toolCallParser 解析 + toolExecutor 执行；breakpointCompaction 断点压缩，默认关闭） |
 | `SSHManager/` | SSH 连接池服务，通过 UDS 提供 RPC |
 | `LogMonitor/` | 日志监控核心模块（AnomalyDetector / MonitorManager） |
 
