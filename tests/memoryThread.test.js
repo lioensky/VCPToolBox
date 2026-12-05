@@ -148,3 +148,36 @@ test('LightMemo investigation skips hard-excluded suffixes in all and selected s
     await assert.rejects(invoke({ folder: '日记|插件排除' }), /不存在或已排除/);
     assert.deepEqual(seen, [['日记', 'timeline草稿'], ['日记']]);
 });
+
+test('seed probe without parent computes finite quality and prioritizes high-quality newer chunk IDs before reject early-stop', async () => {
+    const { screenProbe } = require('../modules/memoryThreadFrontier');
+    const sample = [
+        { row: row(10, '泛谈日志记录', 0), edge: { mode: 'query:river', band: 'strong', score: 0.85, rank: 2 } },
+        { row: row(999, 'ProjectForge 读写双账本解耦与流式搜索实现', 0), edge: { mode: 'query:river', band: 'strong', score: 0.86, rank: 1, tags: ['双账本'] } }
+    ];
+    screenProbe(sample, 'ProjectForge 双账本解耦');
+    assert.ok(Number.isFinite(sample[0].edge.quality));
+    assert.ok(Number.isFinite(sample[1].edge.quality));
+    assert.ok(sample[1].edge.quality > sample[0].edge.quality);
+
+    const rows = Array.from({ length: 16 }, (_, i) => ({
+        ...row(i + 1, i === 15 ? 'ProjectForge 读写双账本解耦核心记录' : `无关旧日记 ${i}`, 0),
+        documentId: i + 1,
+        vector: Array.from({ length: 16 }, (_, j) => Number(j === i))
+    }));
+    const calls = [];
+    const engine = createMemoryThread({
+        gate,
+        concurrency: 3,
+        embed: async () => [[1]],
+        search: async () => rows.map((r, i) => ({ id: r.id, score: i === 15 ? 0.91 : 0.81, rank: i === 15 ? 1 : i + 2, engine: 'river' })),
+        hydrate: async ids => rows.filter(r => ids.includes(r.id)),
+        review: async ({ target }) => {
+            calls.push(target.id);
+            return { include: target.id === 16 ? 0.95 : 0.1, expand: 0 };
+        }
+    });
+    const result = await engine.run({ query: 'ProjectForge 双账本解耦', diaries: ['allowed'] });
+    assert.equal(calls[0], 16);
+    assert.deepEqual(result.chunks.map(c => c.id), [16]);
+});
