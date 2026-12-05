@@ -40,15 +40,15 @@ function screenProbe(entries, query, seedText, parent) {
             const rare = bodyTerms.filter(t => bodyDf.get(t) <= rareLimit && !/[的了]/u.test(t));
             const bodyAnchor = rare[0];
             const tag = tags.find(t => tagDf.get(t) <= rareLimit);
-            const adjacent = parent && parent.documentId === row.documentId && parent.index === row.index && parent.revision === row.revision && Number.isInteger(parent.ordinal) && Number.isInteger(row.ordinal) && Math.abs(parent.ordinal-row.ordinal) === 1;
+            const adjacent = Boolean(parent && parent.documentId === row.documentId && parent.index === row.index && parent.revision === row.revision && Number.isInteger(parent.ordinal) && Number.isInteger(row.ordinal) && Math.abs(parent.ordinal-row.ordinal) === 1);
             const semantic = (edge.baseScore ?? edge.score) > mid + 2 * mad && scores.length >= 12;
             const fileHit = edge.fileSource === 'bm25_body';
             const raw = edge.baseScore ?? edge.score;
             const z = Math.min(4, Math.max(0, (raw-mid) / Math.max(.03, 1.4826*mad)));
             const coverage = rare.length / Math.max(1, anchors.size);
-            const continuity = adjacent && edge.band === 'strong' && raw >= mid;
+            const continuity = Boolean(adjacent && edge.band === 'strong' && raw >= mid);
             edge.quality = raw + 1 / (1 + Math.max(1, edge.rank || 1)) + z + 2*coverage + Math.min(3, rare.length)*.6 + Number(Boolean(tag)) + Number(continuity);
-            edge.evidence = { bodyAnchor, rareCount: rare.length, coverage, tag, fileHit, adjacent: !!adjacent, semantic, quality: edge.quality };
+            edge.evidence = { bodyAnchor, rareCount: rare.length, coverage, tag, fileHit, adjacent, semantic, quality: edge.quality };
             if ((rare.length >= 2 && coverage >= .18) || (bodyAnchor && (tag || semantic)) || continuity || (tag && semantic)) edge.band = 'strong';
             else if (parent || entries.length >= 12) {
                 if (semantic) { edge.band = 'strong'; return; }

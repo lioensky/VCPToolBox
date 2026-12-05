@@ -765,7 +765,12 @@ class DirectDiaryTextProcessor {
         let recentFiles = null;
         const loadRecentFiles = async () => {
             if (!recentFiles) {
-                recentFiles = await this.getRecentDiaryFileMetas(characterName, safeLimit);
+                try {
+                    recentFiles = await this.getRecentDiaryFileMetas(characterName, safeLimit);
+                } catch (charDirError) {
+                    if (charDirError?.code !== 'ENOENT') throw charDirError;
+                    recentFiles = [];
+                }
             }
             return recentFiles;
         };
