@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { createLoopCompaction, parseConfig, decideBreakpoint, fingerprint, localDate } =
+const { createLoopCompaction, consumeLoopCompactionPrompt, parseConfig, decideBreakpoint, fingerprint, localDate } =
     require('../modules/vcpLoop/breakpointCompaction');
 
 function observe({ env = {}, requestId = 'r1', write, now } = {}) {
@@ -59,6 +59,83 @@ test('Chat 设置随请求带来的开关和压缩线优先于 config.env，不�
     assert.equal(rows[0].mode, 'on');
     assert.equal(rows[0].H, 50000);
     assert.deepEqual(rows[0].fromChat, { mode: 'on', H: 50000 });
+});
+
+test('顶层系统指令在展开前被清理，并可覆盖 Chat 关闭；observe 不请求上游', () => {
+    const messages = [
+        { role: 'system', content: '开头\r\n \t{{VCP_LOOP_COMPACTION:observe:HL150000:WL500000}}\t\r\n末尾' },
+        { role: 'system', content: '{{VCP_LOOP_COMPACTION:on}}' },
+        { role: 'user', content: '{{VCP_LOOP_COMPACTION:request}}' },
+    ];
+    const untouched = messages.slice(1);
+    const prompt = consumeLoopCompactionPrompt(messages);
+    assert.deepEqual(prompt, { mode: 'observe', hardLine: 150000, waitLine: 500000 });
+    assert.equal(messages[0].content, '开头\r\n末尾');
+    assert.deepEqual(messages.slice(1), untouched);
+
+    const rows = [];
+    const loop = createLoopCompaction({
+        env: { LoopCompaction: 'off', LoopCompactionHardLine: '180000' },
+        chat: { mode: 'off', hardLine: 200000, waitLine: 300000 },
+        prompt, write: row => rows.push(row), fetch: () => assert.fail('observe 不应请求存档'),
+    });
+    loop.noteRequestIn(messages);
+    loop.bindUpstream({ apiUrl: 'https://example.invalid' });
+    loop.noteSent({ round: 1, sentCount: messages.length, loopCount: messages.length, body: { messages } });
+    loop.noteUsage({ prompt_tokens: 150000 });
+    assert.equal(loop.atBreakpoint({ kind: 'tool', messages }).decision, 'would_start');
+    assert.equal(rows[0].mode, 'observe');
+    assert.deepEqual(rows[0].fromPrompt, { mode: 'observe', H: 150000, W: 500000 });
+    assert.equal(rows.at(-1).W, 500000);
+});
+
+test('系统指令支持多段文本、任意阈值顺序，并按字段回退', () => {
+    const image = { type: 'image_url', image_url: { url: 'unchanged' } };
+    const messages = [{ role: 'system', content: [
+        { type: 'text', text: '说明 {{VCP_LOOP_COMPACTION:observe}}' },
+        image,
+        { type: 'text', text: '{{VCP_LOOP_COMPACTION:request:WL10000:HL600000}}\n正文' },
+    ] }];
+    let prompt = consumeLoopCompactionPrompt(messages);
+    assert.deepEqual(prompt, { mode: 'request', waitLine: 10000, hardLine: 600000 });
+    assert.equal(messages[0].content[0].text, '说明 {{VCP_LOOP_COMPACTION:observe}}');
+    assert.strictEqual(messages[0].content[1], image);
+    assert.equal(messages[0].content[2].text, '正文');
+    assert.equal(parseConfig({}, null, prompt).W, 600000);
+
+    messages[0].content = '{{VCP_LOOP_COMPACTION:on:HL320000}}';
+    prompt = consumeLoopCompactionPrompt(messages);
+    assert.equal(messages[0].content, '');
+    assert.deepEqual(prompt, { mode: 'on', hardLine: 320000 });
+    assert.equal(parseConfig({}, null, prompt).W, 480000);
+    assert.equal(parseConfig({}, { waitLine: 510000 }, prompt).W, 510000);
+    assert.equal(parseConfig({ LoopCompactionWaitLine: '530000' }, null, prompt).W, 530000);
+    messages[0].content = '{{VCP_LOOP_COMPACTION:on:WL600000}}';
+    prompt = consumeLoopCompactionPrompt(messages);
+    assert.equal(parseConfig({ LoopCompactionHardLine: '20000' }, { hardLine: 30000 }, prompt).H, 30000);
+    assert.equal(parseConfig({ LoopCompactionHardLine: '20000' }, null, prompt).H, 20000);
+    messages[0].content = '{{VCP_LOOP_COMPACTION:on}}';
+    assert.deepEqual(consumeLoopCompactionPrompt(messages), { mode: 'on' });
+});
+
+test('无效或多个独立控制行整组回退，其他角色与行内文本不参与解析', () => {
+    const invalid = ['off', '', 'on:HL9999', 'on:WL9007199254740992', 'on:HL1e5',
+        'on:HL150000:HL150000', 'on:WL500000:other', 'ON'];
+    for (const fields of invalid) {
+        const messages = [{ role: 'system', content: `{{VCP_LOOP_COMPACTION:${fields}}}\n正文` }];
+        assert.equal(consumeLoopCompactionPrompt(messages), null, fields);
+        assert.equal(messages[0].content, '正文', fields);
+    }
+    const repeated = [{ role: 'system', content: [
+        { type: 'text', text: '{{VCP_LOOP_COMPACTION:on}}' },
+        { type: 'text', text: '{{VCP_LOOP_COMPACTION:request}}' },
+    ] }];
+    assert.equal(consumeLoopCompactionPrompt(repeated), null);
+    assert.deepEqual(repeated[0].content.map(part => part.text), ['', '']);
+    const nested = [{ role: 'user', content: '{{VCP_LOOP_COMPACTION:on}}' },
+        { role: 'system', content: '{{VCP_LOOP_COMPACTION:on}}' }];
+    assert.equal(consumeLoopCompactionPrompt(nested), null);
+    assert.ok(nested.every(message => message.content === '{{VCP_LOOP_COMPACTION:on}}'));
 });
 
 test('决定表按闸门、上限、等待、压缩线的顺序判断，过两轮才算回来', () => {

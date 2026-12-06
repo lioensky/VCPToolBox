@@ -9,7 +9,7 @@ const { projectToolBatchForUpstream } = require('./toolResultBatch.js');
 const { resolveNativeVcpTools } = require('./nativeToolDebug.js');
 
 const { createHandoffGate } = require('./vcpLoop/handoffGate.js');
-const { createLoopCompaction, gateBusyAt } = require('./vcpLoop/breakpointCompaction.js');
+const { createLoopCompaction, consumeLoopCompactionPrompt, gateBusyAt } = require('./vcpLoop/breakpointCompaction.js');
 const fs = require('fs').promises;
 const path = require('path');
 const http = require('http');
@@ -847,9 +847,11 @@ class ChatCompletionHandler {
       return;
     }
 
-    // 工具循环断点压缩，默认关闭（config.env 的 LoopCompaction）；VCPChat 可随请求带开关和压缩线（vcpchatExtensions.loopCompaction）。
-    // 在处理器展开之前记下 Chat 发来的原始历史，用来按内容找上一句的接续记录。
-    const loopCompaction = createLoopCompaction({ model: originalBody.model, requestId: id, chat: vcpchatExtensions?.loopCompaction });
+    // 先消费原始顶层系统提示词的压缩指令，再记录客户端历史；展开出的内容不能改变压缩配置。
+    const loopCompactionPrompt = consumeLoopCompactionPrompt(originalBody.messages);
+    const loopCompaction = createLoopCompaction({
+      model: originalBody.model, requestId: id, chat: vcpchatExtensions?.loopCompaction, prompt: loopCompactionPrompt,
+    });
     loopCompaction?.noteRequestIn(originalBody.messages);
 
     const abortController = new AbortController();

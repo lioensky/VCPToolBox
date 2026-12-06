@@ -323,28 +323,31 @@ function findContainingRange(ranges, idx) {
   return null;
 }
 
+function findWrapperMarker(content, fromIndex, fuzzy, label) {
+  // 扫描范围比可执行范围宽：即使括号缺失，也要识别并送入协议纠错。
+  // 匹配完整的尖括号序列，避免把畸变外框的一部分误认成标准标记。
+  const re = new RegExp(`(?<!<)(<+)(\\[?)${label}(\\]?)(>+)`, 'gi');
+  re.lastIndex = fromIndex;
+  const m = re.exec(content);
+  if (!m) return null;
+
+  const isCanonical = m[0] === `<<<[${label}]>>>`;
+  const isFuzzyAccepted = fuzzy && m[2] && m[3] &&
+    m[1].length >= 2 && m[1].length <= 4 &&
+    m[4].length >= 2 && m[4].length <= 4;
+  return { index: m.index, marker: m[0], malformedWrapper: !(isCanonical || isFuzzyAccepted) };
+}
+
 function findBlockEndSkippingEscape(content, fromIndex, fuzzy) {
   let cursor = fromIndex;
   const escapeStartRegex = toolMarkerFuzzyMatcher.getEscapeStartRegex(false);
   const escapeEndRegex = toolMarkerFuzzyMatcher.getEscapeEndRegex(false);
 
-  const findEndMarker = (text, start) => {
-    if (fuzzy) {
-      const re = /<{2,4}\[?END_TOOL_REQUEST\]?>{2,4}/gi;
-      re.lastIndex = start;
-      const m = re.exec(text);
-      return m ? { index: m.index, marker: m[0] } : null;
-    }
-    const marker = '<<<[END_TOOL_REQUEST]>>>';
-    const index = text.indexOf(marker, start);
-    return index === -1 ? null : { index, marker };
-  };
-
   while (cursor < content.length) {
     const remaining = content.slice(cursor);
     const escOpen = escapeStartRegex.exec(remaining);
     const nextEscapeStart = escOpen ? cursor + escOpen.index : -1;
-    const endMatch = findEndMarker(content, cursor);
+    const endMatch = findWrapperMarker(content, cursor, fuzzy, 'END_TOOL_REQUEST');
     if (!endMatch) return null;
     if (nextEscapeStart === -1 || endMatch.index < nextEscapeStart) {
       return endMatch;
@@ -357,25 +360,6 @@ function findBlockEndSkippingEscape(content, fromIndex, fuzzy) {
     cursor = afterOpen + escClose.index + escClose[0].length;
   }
   return null;
-}
-
-function findNextStartMarker(content, fromIndex, fuzzy) {
-  const strictMarker = '<<<[TOOL_REQUEST]>>>';
-  const strictIdx = content.indexOf(strictMarker, fromIndex);
-  const strictHit = strictIdx === -1 ? null : { index: strictIdx, marker: strictMarker, malformedWrapper: false };
-
-  const bracketRe = fuzzy
-    ? /<{2,4}\[TOOL_REQUEST\]>{2,4}/gi
-    : /<{2,4}\[?TOOL_REQUEST\]?>{2,4}/gi;
-  bracketRe.lastIndex = fromIndex;
-  const m = bracketRe.exec(content);
-  if (!m) return strictHit;
-  if (strictHit && strictHit.index <= m.index) return strictHit;
-  return {
-    index: m.index,
-    marker: m[0],
-    malformedWrapper: !fuzzy && m[0] !== strictMarker
-  };
 }
 
 /**
@@ -619,7 +603,7 @@ function inspectTextToolCalls(content, options = {}) {
   let blockIndex = 0;
 
   while (offset < stripped.length) {
-    const startMatch = findNextStartMarker(stripped, offset, fuzzyToolMatching);
+    const startMatch = findWrapperMarker(stripped, offset, fuzzyToolMatching, 'TOOL_REQUEST');
     if (!startMatch) break;
 
     const containing = findContainingRange(protectedRanges, startMatch.index);
@@ -628,21 +612,25 @@ function inspectTextToolCalls(content, options = {}) {
       continue;
     }
 
-    if (startMatch.malformedWrapper) {
-      const endCheck = findBlockEndSkippingEscape(stripped, startMatch.index + startMatch.marker.length, true);
+    const bodyStart = startMatch.index + startMatch.marker.length;
+    const endMatch = findBlockEndSkippingEscape(stripped, bodyStart, fuzzyToolMatching);
+    const malformedWrapper = startMatch.malformedWrapper ? startMatch : (endMatch?.malformedWrapper ? endMatch : null);
+    if (malformedWrapper) {
       blockIndex += 1;
       protocolErrors.push({
         blockIndex,
         errorCode: 'SYNTAX_DISTORTION',
-        message: `第 ${blockIndex} 个工具块外框标记写成了 "${startMatch.marker}"，必须严格使用 <<<[TOOL_REQUEST]>>> 与 <<<[END_TOOL_REQUEST]>>>。`
+        message: `第 ${blockIndex} 个工具块外框标记写成了 "${malformedWrapper.marker}"，请使用 <<<[TOOL_REQUEST]>>> 与 <<<[END_TOOL_REQUEST]>>>。`
       });
-      offset = endCheck ? endCheck.index + endCheck.marker.length : stripped.length;
-      if (!endCheck) hasUnclosedBlock = true;
+      const close = endMatch?.fallbackEndMatch ?? endMatch;
+      if (!close) {
+        hasUnclosedBlock = true;
+        break;
+      }
+      offset = close.index + close.marker.length;
       continue;
     }
 
-    const bodyStart = startMatch.index + startMatch.marker.length;
-    const endMatch = findBlockEndSkippingEscape(stripped, bodyStart, fuzzyToolMatching);
     if (!endMatch) {
       blockIndex += 1;
       hasUnclosedBlock = true;

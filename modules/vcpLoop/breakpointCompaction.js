@@ -110,37 +110,83 @@ function integer(env, key, fallback, min, max, allowEmpty = false) {
     return fallback;
 }
 
+function overrideTokens(value) {
+    return Number.isSafeInteger(value) && value >= 10000 ? value : null;
+}
+
 // Chat 设置面板随请求带来的选择（vcpchatExtensions.loopCompaction）：
-// { mode: 'on' | 'off', hardLine?: 整数, waitLine?: 整数 }。不认的值整体忽略，照 config.env 走。
+// { mode: 'on' | 'off', hardLine?: 整数, waitLine?: 整数 }。无效字段回退到 config.env。
 function chatOverride(source) {
     if (!source || typeof source !== 'object') return null;
     const mode = source.mode === 'on' || source.mode === 'off' ? source.mode : null;
-    const tokens = value => (Number.isSafeInteger(value) && value >= 10000 ? value : null);
-    const hardLine = tokens(source.hardLine);
-    const waitLine = tokens(source.waitLine);
+    const hardLine = overrideTokens(source.hardLine);
+    const waitLine = overrideTokens(source.waitLine);
     return mode || hardLine || waitLine ? { mode, hardLine, waitLine } : null;
 }
 
-function parseConfig(env = process.env, override = null) {
+function parsePromptFields(fields) {
+    if (fields === undefined) return null;
+    const [mode, ...lines] = fields.split(':');
+    if (!['observe', 'request', 'on'].includes(mode)) return null;
+    const override = { mode };
+    for (const line of lines) {
+        const match = /^(HL|WL)([0-9]+)$/.exec(line);
+        if (!match) return null;
+        const key = match[1] === 'HL' ? 'hardLine' : 'waitLine';
+        const value = overrideTokens(Number(match[2]));
+        if (value === null || override[key] !== undefined) return null;
+        override[key] = value;
+    }
+    return override;
+}
+
+// 仅从原始请求第一条 system 消息消费独占一行的控制标记。即使无效或重复，也不把控制行发给模型。
+function consumeLoopCompactionPrompt(messages) {
+    const top = Array.isArray(messages) ? messages[0] : null;
+    if (top?.role !== 'system') return null;
+    let count = 0;
+    let override = null;
+    const strip = text => text.replace(
+        /^[ \t]*\{\{VCP_LOOP_COMPACTION(?::([^{}\r\n\u2028\u2029]*))?\}\}[ \t]*(?:\r\n|[\r\n\u2028\u2029]|$)/gm,
+        (_, fields) => {
+            if (++count === 1) override = parsePromptFields(fields);
+            return '';
+        },
+    );
+    const { content } = top;
+    const cleaned = typeof content === 'string' ? strip(content) : Array.isArray(content)
+        ? content.map(part => {
+            if (part?.type !== 'text' || typeof part.text !== 'string') return part;
+            const text = strip(part.text);
+            return text === part.text ? part : { ...part, text };
+        }) : content;
+    if (count) messages[0] = { ...top, content: cleaned };
+    return count === 1 ? override : null;
+}
+
+function parseConfig(env = process.env, override = null, prompt = null) {
     let mode = String(env.LoopCompaction ?? '').trim() || 'off';
     if (!['off', 'observe', 'request', 'on'].includes(mode)) {
         mode = 'off';
         warnConfig('LoopCompaction', mode);
     }
     const chat = chatOverride(override);
-    if (chat?.mode) mode = chat.mode;
+    mode = prompt?.mode ?? chat?.mode ?? mode;
     // 两条线：压缩线，过了就在旁边发存档、回来后在下一个断点拼接；等待线，过了而存档还没回来才等。
-    const H = chat?.hardLine ?? integer(env, 'LoopCompactionHardLine', 150000, 5000, Number.MAX_SAFE_INTEGER);
-    // 存档没准备好就不插入，过了压缩线照常发；只有超过等待线才等存档回来。默认取 40 万和压缩线 1.5 倍里较大的：
-    // 实测一次读文件能涨 30k，存档要 20–25 秒，留出余量。请求里带了等待线时用请求的，且不低于压缩线。
-    const envW = integer(env, 'LoopCompactionWaitLine', Math.max(400000, Math.floor(H * 1.5)), 10000, Number.MAX_SAFE_INTEGER);
-    const W = Math.max(H, chat?.waitLine ?? envW);
+    const H = prompt?.hardLine ?? chat?.hardLine ?? integer(env, 'LoopCompactionHardLine', 150000, 5000, Number.MAX_SAFE_INTEGER);
+    // 实测一次读文件能涨 30k，存档要 20–25 秒，留出余量。等待线默认取 40 万和压缩线 1.5 倍里较大的，
+    // 按最终压缩线计算，限制在安全整数范围内。实际等待线不低于压缩线。
+    const defaultW = Math.min(Number.MAX_SAFE_INTEGER, Math.max(400000, Math.floor(H * 1.5)));
+    const envW = integer(env, 'LoopCompactionWaitLine', defaultW, 10000, Number.MAX_SAFE_INTEGER);
+    const W = Math.max(H, prompt?.waitLine ?? chat?.waitLine ?? envW);
     const maxPerReply = integer(env, 'LoopCompactionMaxPerReply', 3, 1, 20);
     const maxOutputTokens = integer(env, 'LoopCompactionMaxOutputTokens', 16000, 1, Number.MAX_SAFE_INTEGER);
     const timeoutMs = integer(env, 'LoopCompactionTimeoutMs', 300000, 1, 2_147_483_647);
     const config = { mode, H, W, maxPerReply, maxOutputTokens, timeoutMs };
     if (chat) config.fromChat = { ...(chat.mode ? { mode: chat.mode } : {}), ...(chat.hardLine ? { H: chat.hardLine } : {}),
         ...(chat.waitLine ? { W: chat.waitLine } : {}) };
+    if (prompt) config.fromPrompt = { mode: prompt.mode, ...(prompt.hardLine ? { H: prompt.hardLine } : {}),
+        ...(prompt.waitLine ? { W: prompt.waitLine } : {}) };
     return config;
 }
 
@@ -429,9 +475,9 @@ function cutAtAnchor(messages, anchor) {
     return textAfter ? { reason: 'anchor_inline' } : { work, B: at + 1 };
 }
 
-function createLoopCompaction({ env = process.env, model = null, requestId, chat = null,
+function createLoopCompaction({ env = process.env, model = null, requestId, chat = null, prompt = null,
     write = line => writeLine(line, env), now = Date.now, fetch: fetchCheckpoint = globalThis.fetch } = {}) {
-    const config = parseConfig(env, chat);
+    const config = parseConfig(env, chat, prompt);
     if (config.mode === 'off') return null;
 
     const id = requestId ?? randomUUID();
@@ -800,8 +846,9 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
                 const content = collapseWhitespace(normalizedContent(lastUser?.content));
                 userQuote = Array.from(content).slice(0, 200).join('');
             }
-            emit('request_in', { ...summarize(input), chatCheckpointAt,
-                mode: config.mode, H: config.H, ...(config.fromChat ? { fromChat: config.fromChat } : {}) });
+            emit('request_in', { ...summarize(input), chatCheckpointAt, mode: config.mode, H: config.H,
+                ...(config.fromChat ? { fromChat: config.fromChat } : {}),
+                ...(config.fromPrompt ? { fromPrompt: config.fromPrompt } : {}) });
             if (!splices) return;
             const others = input.filter(message => message?.role !== 'system');
             incoming = others.map(fingerprint);
@@ -856,5 +903,5 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
     };
 }
 
-module.exports = { createLoopCompaction, parseConfig, decideBreakpoint, fingerprint, gateBusyAt, logDir, localDate,
-    buildSplice, pairsIntact, carryKey };
+module.exports = { createLoopCompaction, consumeLoopCompactionPrompt, parseConfig, decideBreakpoint, fingerprint,
+    gateBusyAt, logDir, localDate, buildSplice, pairsIntact, carryKey };
