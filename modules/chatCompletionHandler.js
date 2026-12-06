@@ -9,6 +9,7 @@ const { projectToolBatchForUpstream } = require('./toolResultBatch.js');
 const { resolveNativeVcpTools } = require('./nativeToolDebug.js');
 
 const { createHandoffGate } = require('./vcpLoop/handoffGate.js');
+const { createLoopCompaction, gateBusyAt } = require('./vcpLoop/breakpointCompaction.js');
 const fs = require('fs').promises;
 const path = require('path');
 const http = require('http');
@@ -444,7 +445,8 @@ function createTimelineTrace(req, res) {
 async function fetchWithRetry(
   url,
   options,
-  { retries = 3, delay = 1000, debugMode = false, onRetry = null, connectionTimeout = 900000, modelFallbackCandidates = null, timelineTrace } = {},
+  { retries = 3, delay = 1000, debugMode = false, onRetry = null, connectionTimeout = 900000, modelFallbackCandidates = null, timelineTrace,
+    noteLoopDispatch = null } = {},
 ) {
   const { default: fetch } = await import('node-fetch');
   const maxAttempts = Math.max(
@@ -483,6 +485,8 @@ async function fetchWithRetry(
       const attemptOptions = applyModelFallbackForAttempt(options, modelFallbackCandidates, i, debugMode);
       attempt = timelineTrace?.nextAttempt();
       timelineTrace?.emit('upstream_fetch_started', { attempt });
+      // 断点压缩：存档要复用实际发出的模型和请求体（见 vcpLoop/breakpointCompaction.js）。
+      noteLoopDispatch?.(modelFallbackCandidates?.[Math.min(i, modelFallbackCandidates.length - 1)], attemptOptions.body);
       const response = await fetch(url, {
         ...attemptOptions,
         agent: getFetchAgent, // 注入防御性长连接池
@@ -599,7 +603,17 @@ function stripMarkdownCodeFencesForRagRefresh(text) {
 }
 
 // 上游请求的统一出口：流式请求默认请求真实用量，渠道不支持时自动去掉重发。
-const fetchUpstreamWithUsage = withStreamUsage(fetchWithRetry);
+const sendWithStreamUsage = withStreamUsage(fetchWithRetry);
+// 发送层改写了请求体（如加上 stream_options）时才把序列化结果交给断点压缩，没改就用它手里的对象。
+function fetchUpstreamWithUsage(url, options, retryOptions) {
+  const noteLoopDispatch = retryOptions?.noteLoopDispatch;
+  if (!noteLoopDispatch) return sendWithStreamUsage(url, options, retryOptions);
+  return sendWithStreamUsage(url, options, {
+    ...retryOptions,
+    noteLoopDispatch: (attemptModel, sentBody) =>
+      noteLoopDispatch(attemptModel, sentBody === options.body ? undefined : sentBody),
+  });
+}
 
 // 安全解析 RAG metadata：必须是合法 JSON 对象，否则跳过（不抛错污染用户请求）
 function safeParseRagBlockMetadata(rawMetadata, debugMode = false) {
@@ -832,6 +846,11 @@ class ChatCompletionHandler {
     if (responseCacheKey && this.responseReplayCache.replay(responseCacheKey, req, res)) {
       return;
     }
+
+    // 工具循环断点压缩，默认关闭（config.env 的 LoopCompaction）；VCPChat 可随请求带开关和压缩线（vcpchatExtensions.loopCompaction）。
+    // 在处理器展开之前记下 Chat 发来的原始历史，用来按内容找上一句的接续记录。
+    const loopCompaction = createLoopCompaction({ model: originalBody.model, requestId: id, chat: vcpchatExtensions?.loopCompaction });
+    loopCompaction?.noteRequestIn(originalBody.messages);
 
     const abortController = new AbortController();
     const handoffGate = createHandoffGate(abortController.signal);
@@ -1315,6 +1334,8 @@ class ChatCompletionHandler {
 
       // ToolLoop 从这份上下文起步；显示名仅在模型出站投影中剥离。
       originalBody.messages = processedMessages;
+      // 断点压缩：上一句压缩过、历史对得上时，换成上次实际发出的那份（含存档），再接上这一句。
+      loopCompaction?.carryInto(originalBody.messages);
 
       let oneRingResponseMeta = null;
       try {
@@ -1341,7 +1362,15 @@ class ChatCompletionHandler {
       const willStreamResponse = isOriginalRequestStreaming;
       const nativeTools = resolveNativeVcpTools(originalBody, vcpchatExtensions, vcpToolUseForbidden);
       originalBody = nativeTools.body;
-      const finalUpstreamBody = projectToolBatchForUpstream({ ...originalBody, stream: willStreamResponse });
+      let finalUpstreamBody = projectToolBatchForUpstream({ ...originalBody, stream: willStreamResponse });
+      // 断点压缩：新的一句也是断点。过压缩线就和首轮一起发存档；过等待线先等存档拼好再发，消息改了就重建首轮请求。
+      if (await loopCompaction?.atRequestStart({
+        body: finalUpstreamBody, messages: originalBody.messages,
+        upstream: { apiUrl, apiKey, signal: abortController.signal },
+      })) {
+        throwIfRequestAborted();
+        finalUpstreamBody = projectToolBatchForUpstream({ ...originalBody, stream: willStreamResponse });
+      }
 
       // --- 出站前预算：检查 ---
       const budgetCheck = budgetGuard.check(finalUpstreamBody, 'outbound');
@@ -1382,6 +1411,10 @@ class ChatCompletionHandler {
           signal: abortController.signal,
         },
         {
+          noteLoopDispatch: loopCompaction?.noteSent({
+            round: 1, sentCount: finalUpstreamBody.messages?.length ?? 0, loopCount: originalBody.messages?.length ?? 0,
+            body: finalUpstreamBody,
+          }),
           retries: apiRetries,
           delay: apiRetryDelay,
           debugMode: DEBUG_MODE,
@@ -1499,9 +1532,12 @@ class ChatCompletionHandler {
         if (reqEntry) reqEntry.lastActivityAt = now;
       };
 
+      // 存档复用主循环的上游地址、凭据和停止信号。
+      loopCompaction?.bindUpstream({ apiUrl, apiKey, signal: abortController.signal });
       const context = {
         ...this.config,
         handoffGate,
+        loopCompaction,
         touchRequestActivity,
         toolExecutor: this.toolExecutor,
         ownsNativeVcpTools: nativeTools.owned,
@@ -1664,6 +1700,9 @@ class ChatCompletionHandler {
         }
       }
     } finally {
+      // 断点压缩：回复结束（正常、失败、中止都到这里），记日志；交接闸门忙时这一句不算它的。
+      loopCompaction?.atBreakpoint({ kind: 'reply_end', gateBusy: gateBusyAt({ handoffGate }) });
+      loopCompaction?.noteReplyEnd();
       if (!interactionOutcomeAccepted) interactionCompletion?.fail();
       cleanupClientDisconnectListeners();
       handoffGate.dispose();

@@ -7,6 +7,7 @@ const roleDivider = require('../roleDivider.js');
 const { formatToolResultBatch, projectToolBatchForUpstream, buildToolPayloadMessage } = require('../toolResultBatch.js');
 const { NATIVE_CALL_ID, collectStreamToolCalls, admitNativeCalls, rejectionNotice, buildNativeToolMessages } = require('../nativeToolLoop');
 const protocolCorrection = require('../vcpLoop/protocolCorrection');
+const { gateBusyAt } = require('../vcpLoop/breakpointCompaction');
 
 const {
   extractReasoningText,
@@ -255,6 +256,8 @@ class StreamHandler {
           if (isInitialCall && parsedData?.usage) finalContextStore.recordUpstreamUsage(id, parsedData.usage);
           // 每一轮的真实用量都用来校准下一轮的预算估算。
           if (parsedData?.usage) budgetGuard?.noteUsage(parsedData.usage, aiResponse?.vcpAttemptModel);
+          // 断点压缩按每轮的实际用量判断有没有过线。
+          this.context.loopCompaction?.noteUsage(parsedData?.usage);
           if (parsedData?.error) {
             invalidPayload = true;
             hasPayloadError = true;
@@ -721,6 +724,20 @@ class StreamHandler {
      * 已向客户端说明并结束响应，调用方应退出循环。
      * 超预算时先把本轮之前的工具结果压缩成摘要（当前轮不动），仍然超才停止。
      */
+    // 断点压缩（modules/vcpLoop/breakpointCompaction.js）：工具结果之后、派发下一轮之前是一个断点。
+    // 过了压缩线就在旁边发存档；存档回来了，把切点之前的消息换成存档（原地改），本轮保护起点随之前移。
+    const loopBreakpoint = async (roundStartIndex) => {
+      const loopCompaction = this.context.loopCompaction;
+      if (!loopCompaction) return roundStartIndex;
+      loopCompaction.atBreakpoint({ kind: 'tool', gateBusy: gateBusyAt(this.context), messages: currentMessagesForLoop });
+      const spliced = await loopCompaction.spliceAt(currentMessagesForLoop);
+      return spliced ? roundStartIndex - (spliced.replaced - (currentMessagesForLoop.length - spliced.kept)) : roundStartIndex;
+    };
+    // 记下每一轮实际发出的请求：存档用同一份请求体加一句指令发出，命中缓存。
+    const noteLoopSend = (body, round) => this.context.loopCompaction?.noteSent({
+      round, sentCount: body.messages?.length ?? 0, loopCount: currentMessagesForLoop.length, body,
+    });
+
     const prepareLoopRequest = (roundStartIndex) => {
       const build = () => projectToolBatchForUpstream({ ...originalBody, messages: currentMessagesForLoop, stream: true });
       let body = build();
@@ -1139,6 +1156,8 @@ class StreamHandler {
         if (res.writableEnded || res.destroyed || abortController?.signal.aborted) return;
         const content = formatToolResultBatch(visibleToolResults, enableRoleDivider);
         if (!content) return;
+        // 断点压缩：这一批的时间戳是这一轮存档的契约点（Chat 原样存进历史，下一句按它接续）。
+        this.context.loopCompaction?.noteBatch(content);
         res.write(`data: ${JSON.stringify({
           id: `chatcmpl-vcp-batch-${Date.now()}`,
           object: 'chat.completion.chunk',
@@ -1206,7 +1225,9 @@ class StreamHandler {
 
         if (this.context.handoffGate?.isReady()) await waitForHandoff();
         if (abortController.signal.aborted || res.writableEnded || res.destroyed) break;
-        const archeryLoopBody = prepareLoopRequest(roundStartIndex);
+        const archeryRoundStart = await loopBreakpoint(roundStartIndex);
+        if (abortController.signal.aborted || res.writableEnded || res.destroyed) break;
+        const archeryLoopBody = prepareLoopRequest(archeryRoundStart);
         if (!archeryLoopBody) { completed = false; break; }
         const nextAiAPIResponse = await fetchWithRetry(
           `${apiUrl}/v1/chat/completions`,
@@ -1220,7 +1241,8 @@ class StreamHandler {
             body: JSON.stringify(archeryLoopBody),
             signal: abortController.signal,
           },
-          { retries: apiRetries, delay: apiRetryDelay, debugMode: DEBUG_MODE, connectionTimeout: apiConnectionTimeoutMs, modelFallbackCandidates: semanticModelFallbackCandidates }
+          { retries: apiRetries, delay: apiRetryDelay, debugMode: DEBUG_MODE, connectionTimeout: apiConnectionTimeoutMs, modelFallbackCandidates: semanticModelFallbackCandidates,
+            noteLoopDispatch: noteLoopSend(archeryLoopBody, recursionDepth + 2) }
         );
 
         if (nextAiAPIResponse.ok) {
@@ -1374,7 +1396,9 @@ class StreamHandler {
       try {
         if (this.context.handoffGate?.isReady()) await waitForHandoff();
         if (abortController.signal.aborted || res.writableEnded || res.destroyed) break;
-        const loopBody = prepareLoopRequest(roundStartIndex);
+        const loopRoundStart = await loopBreakpoint(roundStartIndex);
+        if (abortController.signal.aborted || res.writableEnded || res.destroyed) break;
+        const loopBody = prepareLoopRequest(loopRoundStart);
         if (!loopBody) { completed = false; break; }
         nextAiAPIResponse = await fetchWithRetry(
           `${apiUrl}/v1/chat/completions`,
@@ -1388,7 +1412,8 @@ class StreamHandler {
             body: JSON.stringify(loopBody),
             signal: abortController.signal,
           },
-          { retries: apiRetries, delay: apiRetryDelay, debugMode: DEBUG_MODE, connectionTimeout: apiConnectionTimeoutMs, modelFallbackCandidates: semanticModelFallbackCandidates }
+          { retries: apiRetries, delay: apiRetryDelay, debugMode: DEBUG_MODE, connectionTimeout: apiConnectionTimeoutMs, modelFallbackCandidates: semanticModelFallbackCandidates,
+            noteLoopDispatch: noteLoopSend(loopBody, recursionDepth + 2) }
         );
       } finally {
         clearInterval(loopKeepAliveTimer);

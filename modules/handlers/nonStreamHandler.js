@@ -6,6 +6,7 @@ const roleDivider = require('../roleDivider.js');
 const { formatToolResultBatch, projectToolBatchForUpstream, buildToolPayloadMessage } = require('../toolResultBatch.js');
 const { NATIVE_CALL_ID, entriesOf, admitNativeCalls, rejectionNotice, buildNativeToolMessages } = require('../nativeToolLoop');
 const protocolCorrection = require('../vcpLoop/protocolCorrection');
+const { gateBusyAt } = require('../vcpLoop/breakpointCompaction');
 
 const {
   buildClientVisibleContent,
@@ -265,16 +266,24 @@ class NonStreamHandler {
       return translatedContent;
     };
 
-    const fetchNonStreamCompletion = (body, label) => fetchWithRetry(
-      `${apiUrl}/v1/chat/completions`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
-        body: JSON.stringify(projectToolBatchForUpstream(body)),
-        signal: abortController.signal,
-      },
-      { retries: apiRetries, delay: apiRetryDelay, debugMode: DEBUG_MODE, connectionTimeout: apiConnectionTimeoutMs, modelFallbackCandidates: semanticModelFallbackCandidates, timelineTrace }
-    );
+    // round：工具循环的轮次，给断点压缩记下这一轮实际发出的请求（存档用同一份请求体，命中缓存）。
+    const fetchNonStreamCompletion = (body, label, round = null) => {
+      const projected = projectToolBatchForUpstream(body);
+      const noteLoopDispatch = round ? this.context.loopCompaction?.noteSent({
+        round, sentCount: projected.messages?.length ?? 0, loopCount: body.messages?.length ?? 0, body: projected,
+      }) : null;
+      return fetchWithRetry(
+        `${apiUrl}/v1/chat/completions`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+          body: JSON.stringify(projected),
+          signal: abortController.signal,
+        },
+        { retries: apiRetries, delay: apiRetryDelay, debugMode: DEBUG_MODE, connectionTimeout: apiConnectionTimeoutMs, modelFallbackCandidates: semanticModelFallbackCandidates, timelineTrace,
+          noteLoopDispatch }
+      );
+    };
 
     const firstReadResult = await readNonStreamResponseWithSemanticRetry({
       initialResponse: firstAiAPIResponse,
@@ -292,6 +301,7 @@ class NonStreamHandler {
         const usage = JSON.parse(responseText)?.usage;
         if (isInitial) finalContextStore.recordUpstreamUsage(originalBody.requestId || originalBody.messageId, usage);
         budgetGuard?.noteUsage(usage, isInitial ? firstAiAPIResponse?.vcpAttemptModel : undefined);
+        this.context.loopCompaction?.noteUsage(usage); // 断点压缩按每轮的实际用量判断有没有过线
       } catch (_) { /* 非 JSON 响应没有 usage，面板保留本地估算 */ }
     };
     noteUpstreamUsage(aiResponseText, true);
@@ -375,6 +385,19 @@ class NonStreamHandler {
     let currentParsedResponse = initParsedResponse;
     let nativeTerminalResponse = null;
     let currentMessagesForNonStreamLoop = originalBody.messages ? JSON.parse(JSON.stringify(originalBody.messages)) : [];
+    // 断点压缩（modules/vcpLoop/breakpointCompaction.js）：工具结果之后、派发下一轮之前是一个断点。
+    // 过了压缩线就在旁边发存档；存档回来了，把切点之前的消息换成存档（原地改）。
+    const loopBreakpoint = async () => {
+      const loopCompaction = this.context.loopCompaction;
+      if (!loopCompaction) return;
+      loopCompaction.atBreakpoint({ kind: 'tool', gateBusy: gateBusyAt(this.context), messages: currentMessagesForNonStreamLoop });
+      await loopCompaction.spliceAt(currentMessagesForNonStreamLoop);
+    };
+    // 这一批的时间戳是这一轮存档的契约点（Chat 原样存进历史，下一句按它接续）。
+    const noteToolBatch = content => {
+      if (content) this.context.loopCompaction?.noteBatch(content);
+      return content;
+    };
 
     do {
       // 检查中止信号并刷新非流式多轮工具循环活性时间戳
@@ -634,8 +657,10 @@ class NonStreamHandler {
           if (archeryStatusSummaryItems.length > 0) {
             visibleToolResults.push(`\n[本轮工具调用摘要:]\n${archeryStatusSummaryItems.join('；')}。\n[本轮工具调用摘要结束]\n`);
           }
-          conversationHistoryForClient.push(formatToolResultBatch(visibleToolResults, enableRoleDivider));
+          conversationHistoryForClient.push(noteToolBatch(formatToolResultBatch(visibleToolResults, enableRoleDivider)));
 
+          await loopBreakpoint();
+          if (abortController?.signal.aborted || res.destroyed || res.writableEnded) break;
           const archeryBudgetNotice = checkLoopBudget(currentMessagesForNonStreamLoop);
           if (archeryBudgetNotice) {
             conversationHistoryForClient.push(archeryBudgetNotice);
@@ -643,7 +668,7 @@ class NonStreamHandler {
           }
           const recursionBody = { ...originalBody, messages: currentMessagesForNonStreamLoop, stream: false };
           const recursionReadResult = await readNonStreamResponseWithSemanticRetry({
-            fetchResponse: () => fetchNonStreamCompletion(recursionBody, `archery_error_depth_${recursionDepth}`),
+            fetchResponse: () => fetchNonStreamCompletion(recursionBody, `archery_error_depth_${recursionDepth}`, recursionDepth + 2),
             retries: apiRetries,
             delay: apiRetryDelay,
             debugMode: DEBUG_MODE,
@@ -683,7 +708,7 @@ class NonStreamHandler {
         }
 
         if (normalCalls.length === 0) {
-          conversationHistoryForClient.push(formatToolResultBatch(visibleToolResults, enableRoleDivider));
+          conversationHistoryForClient.push(noteToolBatch(formatToolResultBatch(visibleToolResults, enableRoleDivider)));
           completed = validUpstreamTurns && archeryErrorContents.length === 0;
           break;
         }
@@ -755,7 +780,7 @@ class NonStreamHandler {
         if (toolStatusSummaryItems.length > 0) {
           visibleToolResults.push(`\n[本轮工具调用摘要:]\n${toolStatusSummaryItems.join('；')}。\n[本轮工具调用摘要结束]\n`);
         }
-        conversationHistoryForClient.push(formatToolResultBatch(visibleToolResults, enableRoleDivider));
+        conversationHistoryForClient.push(noteToolBatch(formatToolResultBatch(visibleToolResults, enableRoleDivider)));
 
         // RAG 保留原表示，与发给模型的内容块分开。
         if (RAGMemoRefresh) {
@@ -782,6 +807,8 @@ class NonStreamHandler {
         if (ownedCalls) currentMessagesForNonStreamLoop.push(...buildNativeToolMessages(nativeCalls, modelResultGroups));
         else currentMessagesForNonStreamLoop.push(await buildToolPayloadMessage(modelResultGroups, maybeTranslateToolPayloadMedia));
 
+        await loopBreakpoint();
+        if (abortController?.signal.aborted || res.destroyed || res.writableEnded) break;
         const loopBudgetNotice = checkLoopBudget(currentMessagesForNonStreamLoop);
         if (loopBudgetNotice) {
           conversationHistoryForClient.push(loopBudgetNotice);
@@ -789,7 +816,7 @@ class NonStreamHandler {
         }
         const recursionBody = { ...originalBody, messages: currentMessagesForNonStreamLoop, stream: false };
         const recursionReadResult = await readNonStreamResponseWithSemanticRetry({
-          fetchResponse: () => fetchNonStreamCompletion(recursionBody, `tool_loop_depth_${recursionDepth}`),
+          fetchResponse: () => fetchNonStreamCompletion(recursionBody, `tool_loop_depth_${recursionDepth}`, recursionDepth + 2),
           retries: apiRetries,
           delay: apiRetryDelay,
           debugMode: DEBUG_MODE,

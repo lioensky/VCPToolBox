@@ -1,0 +1,194 @@
+'use strict';
+// 断点压缩 request 模式：真发存档请求、只记录不拼接。
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const test = require('node:test');
+const { createLoopCompaction } = require('../modules/vcpLoop/breakpointCompaction');
+const { CHECKPOINT_PROMPT } = require('../modules/vcpLoop/breakpointCompactionPrompt');
+
+const CHECKPOINT = '<context_checkpoint>\n### 1. 目标\n- 继续\n</context_checkpoint>';
+
+function sse(chunks) {
+    const text = chunks.map(chunk => 'data: ' + JSON.stringify(chunk) + '\n\n').join('') + 'data: [DONE]\n\n';
+    return new Response(text, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+}
+
+function okStream(content = CHECKPOINT, usage = { prompt_tokens: 1000, completion_tokens: 50, prompt_cache_hit_tokens: 980 }) {
+    return sse([
+        { choices: [{ index: 0, delta: { content }, finish_reason: null }] },
+        { choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage },
+    ]);
+}
+
+function setup({ fetch, env = {} } = {}) {
+    const rows = [];
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vcp-loopcompact-'));
+    const controller = new AbortController();
+    const loop = createLoopCompaction({
+        env: { LoopCompaction: 'request', LoopCompactionHardLine: '15000', LoopCompactionDir: path.join(root, 'loop-compaction'), ...env },
+        model: 'm', requestId: 'req1', write: row => rows.push(row), fetch,
+    });
+    loop.bindUpstream({ apiUrl: 'http://gw', apiKey: 'k-6', signal: controller.signal });
+    return { loop, rows, root, controller };
+}
+
+// 一轮 prompt 达到压缩线 15000 后，在工具断点触发存档。
+function sentBody() {
+    return {
+        model: 'gpt-x', stream: true, stream_options: { include_usage: true }, temperature: 0.3,
+        tools: [{ type: 'function', function: { name: 'vcp_tool', parameters: { type: 'object' } } }],
+        messages: [{ role: 'system', content: 's' }, { role: 'user', content: '请读这些文件' }],
+    };
+}
+
+function runRound(loop, { serialized = false } = {}) {
+    const body = sentBody();
+    loop.noteRequestIn(body.messages);
+    const dispatched = loop.noteSent({ round: 1, sentCount: 2, loopCount: 2, body });
+    dispatched('gpt-x', serialized ? JSON.stringify(body) : undefined);
+    loop.noteUsage({ prompt_tokens: 16000, completion_tokens: 100 });
+    return { body, decision: loop.atBreakpoint({ kind: 'tool', gateBusy: false }) };
+}
+
+async function settle(rows, type = 'checkpoint') {
+    for (let i = 0; i < 200 && !rows.some(row => row.type === type); i++) await new Promise(r => setTimeout(r, 5));
+}
+
+test('存档请求体只比实际发出的请求体多三处：末尾指令、stream:true、max_tokens', async () => {
+    for (const serialized of [false, true]) {
+        const calls = [];
+        const { loop, rows } = setup({ fetch: async (url, init) => { calls.push({ url, init }); return okStream(); } });
+        const { body, decision } = runRound(loop, { serialized });
+        assert.equal(decision.decision, 'would_start');
+        assert.equal(decision.B, 2);
+        await settle(rows);
+        assert.equal(calls.length, 1);
+        assert.equal(calls[0].url, 'http://gw/v1/chat/completions');
+        assert.equal(calls[0].init.headers.Authorization, 'Bearer k-6');
+        const sent = JSON.parse(calls[0].init.body);
+        const { messages, max_tokens, stream, ...rest } = sent;
+        const { messages: origMessages, stream: _s, ...origRest } = body;
+        assert.deepEqual(rest, origRest); // model、tools、temperature、stream_options 原样
+        assert.equal(stream, true);
+        assert.equal(max_tokens, 16000);
+        assert.deepEqual(messages.slice(0, -1), origMessages);
+        assert.deepEqual(messages.at(-1), { role: 'user', content: CHECKPOINT_PROMPT });
+    }
+});
+
+test('主循环不等存档：断点同步返回时存档请求还没回来', async () => {
+    let release;
+    const { loop, rows } = setup({ fetch: () => new Promise(r => { release = () => r(okStream()); }) });
+    const { decision } = runRound(loop);
+    assert.equal(decision.decision, 'would_start');
+    assert.equal(rows.some(row => row.type === 'checkpoint'), false);
+    // 存档在跑时，后续断点记 pending，不再发起
+    loop.noteSent({ round: 2, sentCount: 4, loopCount: 4, body: sentBody() });
+    loop.noteUsage({ prompt_tokens: 17000, completion_tokens: 10 });
+    assert.equal(loop.atBreakpoint({ kind: 'tool', gateBusy: false }).decision, 'pending');
+    loop.noteSent({ round: 3, sentCount: 6, loopCount: 6, body: sentBody() });
+    loop.noteUsage({ prompt_tokens: 18000, completion_tokens: 10 });
+    assert.equal(loop.atBreakpoint({ kind: 'tool', gateBusy: false }).decision, 'pending'); // 真请求没回来，不按两轮假设算回来
+    release();
+    await settle(rows);
+    const row = rows.find(r => r.type === 'checkpoint');
+    assert.equal(row.result, 'success');
+    assert.equal(row.cached, 980);
+    assert.equal(row.cacheHitRate, 0.98);
+    assert.equal(row.B, 2);
+});
+
+test('成功时存档写文件，记录用户原话是否原样保留', async () => {
+    const quote = '请读这些文件';
+    const { loop, rows, root } = setup({ fetch: async () => okStream(CHECKPOINT.replace('继续', quote)) });
+    runRound(loop);
+    await settle(rows);
+    const row = rows.find(r => r.type === 'checkpoint');
+    assert.equal(row.result, 'success');
+    assert.equal(row.userQuoteKept, true);
+    assert.equal(row.saved, true);
+    const file = path.join(root, 'loop-compaction', 'checkpoints', 'req1-1.md');
+    assert.match(fs.readFileSync(file, 'utf8'), /context_checkpoint/);
+});
+
+test('返回工具调用记为失败、重试一次后放弃，本条回复不再发起，也绝不执行', async () => {
+    let count = 0;
+    const fetch = async () => {
+        count++;
+        return sse([
+            { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'c1', function: { name: 'vcp_tool', arguments: '{}' } }] }, finish_reason: null }] },
+            { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] },
+        ]);
+    };
+    const { loop, rows } = setup({ fetch });
+    runRound(loop);
+    await settle(rows);
+    const row = rows.find(r => r.type === 'checkpoint');
+    assert.equal(row.result, 'tool_calls');
+    assert.deepEqual(row.attemptResults, ['tool_calls', 'tool_calls']);
+    assert.equal(count, 2);
+    // 模块里没有任何工具执行入口：只读输出、分类
+    assert.equal(/toolExecutor|processToolCall|executeAll/.test(fs.readFileSync(require.resolve('../modules/vcpLoop/breakpointCompaction'), 'utf8')), false);
+    loop.noteSent({ round: 4, sentCount: 8, loopCount: 8, body: sentBody() });
+    loop.noteUsage({ prompt_tokens: 19000, completion_tokens: 10 });
+    assert.equal(loop.atBreakpoint({ kind: 'tool', gateBusy: false }).decision, 'skipped_checkpoint_failure');
+    assert.equal(count, 2);
+});
+
+test('失败分类：没有存档块、HTTP 错误', async () => {
+    for (const [response, expected] of [
+        [() => okStream('只是一段普通回复'), 'no_checkpoint'],
+        [() => okStream(''), 'empty'],
+        [() => new Response('bad', { status: 502 }), 'http_502'],
+    ]) {
+        const { loop, rows } = setup({ fetch: async () => response() });
+        runRound(loop);
+        await settle(rows);
+        assert.equal(rows.find(r => r.type === 'checkpoint').result, expected);
+    }
+});
+
+test('按“停止”时存档请求一起中止，不重试；超时记 timeout', async () => {
+    let count = 0;
+    const hang = async (_url, init) => {
+        count++;
+        return new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason)));
+    };
+    const stopped = setup({ fetch: hang });
+    runRound(stopped.loop);
+    await new Promise(r => setTimeout(r, 20));
+    stopped.controller.abort();
+    await settle(stopped.rows);
+    assert.equal(stopped.rows.find(r => r.type === 'checkpoint').result, 'aborted');
+    assert.equal(count, 1);
+
+    const slow = setup({ fetch: hang, env: { LoopCompactionTimeoutMs: '30' } });
+    runRound(slow.loop);
+    await settle(slow.rows);
+    const row = slow.rows.find(r => r.type === 'checkpoint');
+    assert.equal(row.result, 'timeout');
+    assert.deepEqual(row.attemptResults, ['timeout', 'timeout']);
+});
+
+test('回复结束不取消在跑的存档', async () => {
+    let release;
+    const { loop, rows } = setup({ fetch: () => new Promise(r => { release = () => r(okStream()); }) });
+    runRound(loop);
+    loop.atBreakpoint({ kind: 'reply_end', gateBusy: false });
+    loop.noteReplyEnd();
+    release();
+    await settle(rows);
+    assert.equal(rows.find(r => r.type === 'checkpoint').result, 'success');
+});
+
+test('observe 模式不发请求', async () => {
+    let count = 0;
+    const { loop, rows } = setup({ fetch: async () => { count++; return okStream(); }, env: { LoopCompaction: 'observe' } });
+    assert.equal(runRound(loop).decision.decision, 'would_start');
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal(count, 0);
+    assert.equal(rows.some(r => r.type === 'checkpoint'), false);
+});
