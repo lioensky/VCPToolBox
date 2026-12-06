@@ -11,10 +11,10 @@ let pluginDebugMode = false; // To store the debug mode state for this plugin
 
 // 安全配置
 const SECURITY_CONFIG = {
-    // 允许的图片文件扩展名
-    ALLOWED_IMAGE_EXTENSIONS: ['.jpg', '.jpeg', '.png', '.gif', '.webp', '.svg', '.bmp', '.ico'],
+    // 允许的图片与生成媒体文件扩展名（兼容 ComfyUIGen 等生成至 image/ 目录的音视频产物）
+    ALLOWED_IMAGE_EXTENSIONS: ['.jpg', '.jpeg', '.png', '.gif', '.webp', '.svg', '.bmp', '.ico', '.avif', '.flac', '.mp3', '.wav', '.ogg', '.opus', '.m4a', '.aac', '.mp4', '.webm', '.mov'],
     // 允许的文件扩展名
-    ALLOWED_FILE_EXTENSIONS: ['.txt', '.pdf', '.doc', '.docx', '.json', '.xml', '.csv', '.md', '.mp4', '.webm', '.webp', '.mov', '.avi', '.pptx', '.wav', '.mp3', '.ppt', '.zip'],
+    ALLOWED_FILE_EXTENSIONS: ['.txt', '.pdf', '.doc', '.docx', '.json', '.xml', '.csv', '.md', '.mp4', '.webm', '.webp', '.mov', '.avi', '.pptx', '.wav', '.mp3', '.flac', '.ogg', '.opus', '.m4a', '.aac', '.ppt', '.zip'],
     // 最大文件大小 (100MB)
     MAX_FILE_SIZE: 100 * 1024 * 1024,
     // 异常检测配置
@@ -574,8 +574,10 @@ function shutdown() {
 
 module.exports = {
     registerRoutes,
-    // 导出纯路径判定函数，供安全回归测试复用
+    // 导出纯路径判定函数与安全配置/中间件，供安全回归测试复用
     containsParentDirectorySegment,
+    createPathSecurityMiddleware,
+    SECURITY_CONFIG,
     shutdown,
     // 保留既有清理入口，供调用方和测试使用。
     stopSecurityManager: shutdown,
