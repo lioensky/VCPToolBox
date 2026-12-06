@@ -15,6 +15,7 @@
 const fs = require('fs');
 const path = require('path');
 const toolMarkerFuzzyMatcher = require('./toolMarkerFuzzyMatcher');
+const dsmlCallAdapter = require('./dsmlCallAdapter');
 
 let defaultAgentManager = null;
 try {
@@ -590,6 +591,15 @@ function inspectTextToolCalls(content, options = {}) {
     return { validCalls: [], protocolErrors: [], hasUnclosedBlock: false };
   }
 
+  // 上游把原生 DSML 工具调用写进正文时，先翻译成标准 VCP 块再走后续校验；
+  // 否则整轮会当成普通散文，既不执行工具也不报协议错误。
+  let dsmlConverted = 0;
+  if (dsmlCallAdapter.hasDsmlCall(content)) {
+    const adapted = dsmlCallAdapter.adapt(content);
+    dsmlConverted = adapted.converted;
+    content = adapted.text;
+  }
+
   const hasFullParser = ToolCallParser && typeof ToolCallParser.parseBlock === 'function';
   const stripped = (ToolCallParser && typeof ToolCallParser.stripReasoningBlocks === 'function')
     ? ToolCallParser.stripReasoningBlocks(content)
@@ -699,7 +709,11 @@ function inspectTextToolCalls(content, options = {}) {
     };
   }
 
-  return { validCalls, protocolErrors, hasUnclosedBlock };
+  if (dsmlConverted > 0) {
+    console.warn(`[VCP DSML] 正文中的 DSML 工具调用已转换为标准协议块：converted=${dsmlConverted} validCalls=${validCalls.length}`);
+  }
+
+  return { validCalls, protocolErrors, hasUnclosedBlock, dsmlConverted };
 }
 
 /**

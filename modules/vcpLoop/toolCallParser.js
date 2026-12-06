@@ -1,5 +1,6 @@
 // modules/vcpLoop/toolCallParser.js
 const toolMarkerFuzzyMatcher = require('./toolMarkerFuzzyMatcher');
+const dsmlCallAdapter = require('./dsmlCallAdapter');
 
 class ToolCallParser {
   static MARKERS = {
@@ -426,6 +427,12 @@ class ToolCallParser {
 
   static endsWithCompleteToolRequest(content) {
     if (typeof content !== 'string') return false;
+    // 上游把原生 DSML 工具调用写进正文时，这里必须先翻译成标准块，
+    // 否则尾部接管判定会把它当成普通散文，整轮工具就被跳过了。
+    // 只认已闭合的块：流式途中块可能才写到一半，提前判完整会把流掐断。
+    if (dsmlCallAdapter.hasClosedDsmlCall(content)) {
+      content = dsmlCallAdapter.adapt(content).text;
+    }
     const raw = content.trimEnd();
     const text = this.stripReasoningBlocks(raw).trimEnd();
     // Do not treat a trailing reasoning block or unfinished thought as a tool boundary.
@@ -447,6 +454,10 @@ class ToolCallParser {
    */
   static parse(content) {
     if (!content || typeof content !== 'string') return [];
+
+    if (dsmlCallAdapter.hasDsmlCall(content)) {
+      content = dsmlCallAdapter.adapt(content).text;
+    }
 
     const contentWithoutThink = this.stripReasoningBlocks(content);
     const toolCalls = [];
