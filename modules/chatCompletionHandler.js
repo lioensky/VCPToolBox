@@ -5,7 +5,7 @@ const contextManager = require('./contextManager.js');
 const contextBudget = require('./contextBudget.js');
 const { isAgentDelegation, delegationLimit } = require('./agentDelegationBudget.js');
 const roleDivider = require('./roleDivider.js');
-const { projectToolBatchForUpstream } = require('./toolResultBatch.js');
+const { createDialogueRequest, consumeSystemTemplates, sealOrigins, cloneDialogueMessages } = require('./contextDialogue');
 const { resolveNativeVcpTools } = require('./nativeToolDebug.js');
 
 const { createHandoffGate } = require('./vcpLoop/handoffGate.js');
@@ -646,7 +646,7 @@ async function _refreshRagBlocksIfNeeded(messages, newContext, pluginManager, de
   }
 
   // 创建消息数组的深拷贝以安全地进行修改
-  const newMessages = JSON.parse(JSON.stringify(messages));
+  const newMessages = cloneDialogueMessages(messages);
   let hasRefreshed = false;
 
   // metadata 只接受 JSON 对象，避免误匹配源码示例、正则模板和未渲染占位符。
@@ -848,6 +848,10 @@ class ChatCompletionHandler {
     }
 
     // 先消费原始顶层系统提示词的压缩指令，再记录客户端历史；展开出的内容不能改变压缩配置。
+    const dialoguePreset = createDialogueRequest(originalBody.messages,
+      pluginManager.messagePreprocessors.get('ContextPresetInjector')?.getActivePreset?.());
+    consumeSystemTemplates(originalBody.messages, dialoguePreset);
+    requestPreprocessorConfig.dialoguePreset = dialoguePreset;
     const loopCompactionPrompt = consumeLoopCompactionPrompt(originalBody.messages);
     const loopCompaction = createLoopCompaction({
       model: originalBody.model, requestId: id, chat: vcpchatExtensions?.loopCompaction, prompt: loopCompactionPrompt,
@@ -1109,6 +1113,7 @@ class ChatCompletionHandler {
       // 创建一个包含所有所需依赖的统一上下文
       throwIfRequestAborted();
       const processingContext = {
+        dialoguePreset,
         pluginManager,
         webSocketServer,
         cachedEmojiLists: this.config.cachedEmojiLists,
@@ -1169,6 +1174,7 @@ class ChatCompletionHandler {
         }
         processedMessages.push(newMessage);
       }
+      dialoguePreset.trackInputs(tavernProcessedMessages, processedMessages);
       if (DEBUG_MODE) await writeDebugLog('LogAfterVariableProcessing', processedMessages);
 
       if (shouldProcessMedia && shouldProcessMediaPlus) {
@@ -1292,6 +1298,10 @@ class ChatCompletionHandler {
         if (DEBUG_MODE) await writeDebugLog('LogAfterFinalRoleDivider', processedMessages);
       }
 
+      sealOrigins(processedMessages);
+      const projectOutbound = body => dialoguePreset.project(body);
+      const presetCost = dialoguePreset.rows.length && processedMessages.some(m => dialoguePreset.isAnchor(m))
+        ? contextBudget.estimateMessagesTokens(dialoguePreset.rows) : 0;
       // --- 出站前预算：压缩与裁剪 ---
       // 所有展开和拆分都已完成，这里量到的才是模型真正收到的体积。
       // 预算 = 请求里的 contextTokenLimit 与服务端硬上限取小；非法值（负数、非数字）视为没有。
@@ -1307,13 +1317,14 @@ class ChatCompletionHandler {
         // 第一步（仅 enforce）：超预算时先把历史里较早的工具结果压成摘要（当前轮不动）。它们通常占了
         // 绝大部分体积，压掉之后多数请求就不需要删消息、也不需要拒绝了。
         // observe / off 不改写任何消息内容，即使服务端开了裁剪也一样。
-        const draftBody = () => ({ ...originalBody, messages: processedMessages });
+        const draftBody = (messages = processedMessages) => presetCost
+          ? projectOutbound({ ...originalBody, messages }) : { ...originalBody, messages };
         const isOverBudget = () => budgetGuard.estimate(draftBody()) > budgetGuard.limit;
         if (isOverBudget()) {
           const slimmedMessages = copyArrayMetadata(processedMessages, processedMessages.slice());
           const beforeSlim = budgetGuard.estimate(draftBody());
           const slimmedCount = contextBudget.slimToFit(slimmedMessages, undefined,
-            () => budgetGuard.estimate({ ...originalBody, messages: slimmedMessages }) > budgetGuard.limit);
+            () => budgetGuard.estimate(draftBody(slimmedMessages)) > budgetGuard.limit);
           if (slimmedCount > 0) {
             processedMessages = slimmedMessages;
             console.warn(`[ContextBudget] 超预算，已压缩历史中 ${slimmedCount} 条消息里的工具结果: ${beforeSlim} -> ${budgetGuard.estimate(draftBody())} / ${budgetGuard.limit}`);
@@ -1325,7 +1336,7 @@ class ChatCompletionHandler {
         const messagesBeforePrune = processedMessages;
         const prunedMessages = await contextManager.pruneMessagesSmart(
           processedMessages,
-          budgetGuard.messageBudget(originalBody),
+          Math.max(1, budgetGuard.messageBudget(originalBody) - presetCost),
           DEBUG_MODE
         );
         if (prunedMessages !== messagesBeforePrune) {
@@ -1364,14 +1375,14 @@ class ChatCompletionHandler {
       const willStreamResponse = isOriginalRequestStreaming;
       const nativeTools = resolveNativeVcpTools(originalBody, vcpchatExtensions, vcpToolUseForbidden);
       originalBody = nativeTools.body;
-      let finalUpstreamBody = projectToolBatchForUpstream({ ...originalBody, stream: willStreamResponse });
+      let finalUpstreamBody = projectOutbound({ ...originalBody, stream: willStreamResponse });
       // 断点压缩：新的一句也是断点。过压缩线就和首轮一起发存档；过等待线先等存档拼好再发，消息改了就重建首轮请求。
       if (await loopCompaction?.atRequestStart({
         body: finalUpstreamBody, messages: originalBody.messages,
         upstream: { apiUrl, apiKey, signal: abortController.signal },
       })) {
         throwIfRequestAborted();
-        finalUpstreamBody = projectToolBatchForUpstream({ ...originalBody, stream: willStreamResponse });
+        finalUpstreamBody = projectOutbound({ ...originalBody, stream: willStreamResponse });
       }
 
       // --- 出站前预算：检查 ---
@@ -1538,6 +1549,7 @@ class ChatCompletionHandler {
       loopCompaction?.bindUpstream({ apiUrl, apiKey, signal: abortController.signal });
       const context = {
         ...this.config,
+        projectOutbound,
         handoffGate,
         loopCompaction,
         touchRequestActivity,

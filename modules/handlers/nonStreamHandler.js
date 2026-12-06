@@ -3,6 +3,7 @@ const vcpInfoHandler = require('../../vcpInfoHandler.js');
 const contextBudget = require('../contextBudget.js');
 const finalContextStore = require('../finalContextStore.js');
 const roleDivider = require('../roleDivider.js');
+const { cloneDialogueMessages } = require('../contextDialogue');
 const { formatToolResultBatch, projectToolBatchForUpstream, buildToolPayloadMessage } = require('../toolResultBatch.js');
 const { NATIVE_CALL_ID, entriesOf, admitNativeCalls, rejectionNotice, buildNativeToolMessages } = require('../nativeToolLoop');
 const protocolCorrection = require('../vcpLoop/protocolCorrection');
@@ -267,8 +268,9 @@ class NonStreamHandler {
     };
 
     // round：工具循环的轮次，给断点压缩记下这一轮实际发出的请求（存档用同一份请求体，命中缓存）。
+    const projectOutbound = this.context.projectOutbound || projectToolBatchForUpstream;
     const fetchNonStreamCompletion = (body, label, round = null) => {
-      const projected = projectToolBatchForUpstream(body);
+      const projected = projectOutbound(body);
       const noteLoopDispatch = round ? this.context.loopCompaction?.noteSent({
         round, sentCount: projected.messages?.length ?? 0, loopCount: body.messages?.length ?? 0, body: projected,
       }) : null;
@@ -313,7 +315,7 @@ class NonStreamHandler {
     let delegationBudgetStop = null;
     const checkLoopBudget = (messages) => {
       if (!budgetGuard?.active) return null;
-      const build = () => projectToolBatchForUpstream({ ...originalBody, messages, stream: false });
+      const build = () => projectOutbound({ ...originalBody, messages, stream: false });
       let body = build();
       let check = budgetGuard.check(body, 'tool_loop', { silent: budgetGuard.enforcing });
       if (check.over && budgetGuard.enforcing) {
@@ -384,7 +386,7 @@ class NonStreamHandler {
     let currentAIContentForLoop = fullContentFromAI;
     let currentParsedResponse = initParsedResponse;
     let nativeTerminalResponse = null;
-    let currentMessagesForNonStreamLoop = originalBody.messages ? JSON.parse(JSON.stringify(originalBody.messages)) : [];
+    let currentMessagesForNonStreamLoop = originalBody.messages ? cloneDialogueMessages(originalBody.messages) : [];
     // 断点压缩（modules/vcpLoop/breakpointCompaction.js）：工具结果之后、派发下一轮之前是一个断点。
     // 过了压缩线就在旁边发存档；存档回来了，把切点之前的消息换成存档（原地改）。
     const loopBreakpoint = async () => {

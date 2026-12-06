@@ -4,6 +4,7 @@ const vcpInfoHandler = require('../../vcpInfoHandler.js');
 const contextBudget = require('../contextBudget.js');
 const finalContextStore = require('../finalContextStore.js');
 const roleDivider = require('../roleDivider.js');
+const { cloneDialogueMessages } = require('../contextDialogue');
 const { formatToolResultBatch, projectToolBatchForUpstream, buildToolPayloadMessage } = require('../toolResultBatch.js');
 const { NATIVE_CALL_ID, collectStreamToolCalls, admitNativeCalls, rejectionNotice, buildNativeToolMessages } = require('../nativeToolLoop');
 const protocolCorrection = require('../vcpLoop/protocolCorrection');
@@ -128,7 +129,8 @@ class StreamHandler {
       }
     };
 
-    let currentMessagesForLoop = originalBody.messages ? JSON.parse(JSON.stringify(originalBody.messages)) : [];
+    const projectOutbound = this.context.projectOutbound || projectToolBatchForUpstream;
+    let currentMessagesForLoop = originalBody.messages ? cloneDialogueMessages(originalBody.messages) : [];
     let recursionDepth = 0;
     const maxRecursion = maxVCPLoopStream || 5;
     const maxCorrectionRetries = protocolCorrection.getMaxCorrectionRetries(this.context.maxProtocolCorrectionRetries);
@@ -739,7 +741,7 @@ class StreamHandler {
     });
 
     const prepareLoopRequest = (roundStartIndex) => {
-      const build = () => projectToolBatchForUpstream({ ...originalBody, messages: currentMessagesForLoop, stream: true });
+      const build = () => projectOutbound({ ...originalBody, messages: currentMessagesForLoop, stream: true });
       let body = build();
       if (!budgetGuard?.active) return body;
       let check = budgetGuard.check(body, 'tool_loop', { silent: budgetGuard.enforcing });
@@ -797,6 +799,8 @@ class StreamHandler {
           role: 'user',
           content: '[系统提示]你的上一个回复在思维链里输出了call导致报错，不要在思维链里输出call啦，正常回复用户的回复吧！'
         });
+        const recoveryBody = prepareLoopRequest(currentMessagesForLoop.length - 1);
+        if (!recoveryBody) return { ...data, content: '', completed: false };
         const heartbeat = setInterval(() => {
           if (!res.writableEnded && !res.destroyed) {
             try { res.write(': vcp-recovery-keepalive\n\n'); } catch (_) {}
@@ -813,9 +817,7 @@ class StreamHandler {
               Authorization: `Bearer ${apiKey}`,
               Accept: 'text/event-stream'
             },
-            body: JSON.stringify(noteLoopRequest(projectToolBatchForUpstream({
-              ...originalBody, messages: currentMessagesForLoop, stream: true
-            }))),
+            body: JSON.stringify(recoveryBody),
             signal: abortController.signal
           }, {
             retries: 1, delay: apiRetryDelay, debugMode: DEBUG_MODE,

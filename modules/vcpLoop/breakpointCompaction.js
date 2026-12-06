@@ -1,4 +1,5 @@
 'use strict';
+const { checkpointMessages } = require('../contextDialogue');
 // 工具循环断点压缩：上下文过了压缩线，就用同一个模型、同一份请求在旁边写一份存档（命中缓存）；
 // 存档回来后，在下一个工具调用间隙或下一句进来时，把存档之前的消息换成存档，回复不中断。
 // 和 Chat 的中途压缩（/v1/interrupt prepare_handoff → 独立模型压缩 → 接力）并存：默认关闭，交接闸门忙时让路。
@@ -519,7 +520,7 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
         const body = sent.serializedBody === undefined ? sent.body : JSON.parse(sent.serializedBody);
         const serialized = JSON.stringify({
             ...body,
-            messages: [...body.messages, { role: 'user', content: CHECKPOINT_PROMPT }],
+            messages: [...checkpointMessages(sent.body, body.messages), { role: 'user', content: CHECKPOINT_PROMPT }],
             stream: true,
             max_tokens: config.maxOutputTokens,
         });

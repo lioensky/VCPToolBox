@@ -334,7 +334,8 @@ async function resolveAllVariables(text, model, role, context, processingStack =
                     continue;
                 }
 
-                const agentContent = await agentManager.getAgentPrompt(alias);
+                let agentContent = await agentManager.getAgentPrompt(alias);
+                if (context.dialoguePreset) agentContent = context.dialoguePreset.consume(agentContent);
 
                 processingStack.add(alias);
                 const resolvedAgentContent = await resolveAllVariables(agentContent, model, role, context, processingStack);

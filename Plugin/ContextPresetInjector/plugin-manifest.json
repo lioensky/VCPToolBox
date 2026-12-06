@@ -1,0 +1,11 @@
+{
+  "manifestVersion": "1.0.0",
+  "name": "ContextPresetInjector",
+  "displayName": "上下文对话预注入",
+  "version": "1.0.0",
+  "description": "在此阶段装配系统模板 {{VCPContextPreset}} 选用的预设；对话块只在最终模型请求中按真实用户深度插入。",
+  "author": "白金喵",
+  "pluginType": "messagePreprocessor",
+  "entryPoint": { "type": "nodejs", "script": "ContextPresetInjector.js" },
+  "communication": { "protocol": "direct" }
+}

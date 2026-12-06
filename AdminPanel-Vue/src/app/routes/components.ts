@@ -8,6 +8,7 @@ export const APP_ROUTE_COMPONENTS = {
   "image-cache-editor": () => import("@/views/ImageCacheEditor.vue"),
   "emoji-gallery": () => import("@/views/EmojiGallery.vue"),
   "semantic-groups-editor": () => import("@/views/SemanticGroupsEditor.vue"),
+  "context-dialogue": () => import("@/views/ContextDialogue.vue"),
   "vcptavern-editor": () => import("@/views/VcptavernEditor.vue"),
   "agent-files-editor": () => import("@/views/AgentFilesEditor.vue"),
   "agent-assistant-config": () => import("@/views/AgentAssistantConfig.vue"),

@@ -192,3 +192,27 @@ test('observe 模式不发请求', async () => {
     assert.equal(count, 0);
     assert.equal(rows.some(r => r.type === 'checkpoint'), false);
 });
+
+test('首轮及工具轮存档均不包含只给模型的对话预设', async t => {
+    const { createDialogueRequest, setDialoguePreset, sealOrigins } = require('../modules/contextDialogue');
+    for (const first of [true,false]) {
+        const calls=[];
+        const {loop,rows,root} = setup({env:{LoopCompaction:first?'on':'request'},fetch:async (_url,init)=>{
+            calls.push(JSON.parse(init.body)); return okStream();
+        }});
+        t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+        const body=sentBody(); body.messages[0].content='a'.repeat(110000);
+        const state=createDialogueRequest(body.messages); state.consume('{{VCPContextPreset}}');
+        setDialoguePreset(state,{depth:1,messages:[{role:'assistant',content:'ONLY-ON-WIRE',enabled:true}]});
+        const work=structuredClone(body.messages); state.trackInputs(body.messages,work); sealOrigins(work);
+        const sent=state.project({...body,messages:work}); assert.equal(sent.messages.length,3);
+        if(first) await loop.atRequestStart({body:sent,messages:work});
+        else {
+            loop.noteSent({round:2,sentCount:3,loopCount:2,body:sent})('m',JSON.stringify(sent));
+            loop.noteUsage({prompt_tokens:24000,completion_tokens:10}); loop.atBreakpoint({kind:'tool',gateBusy:false});
+        }
+        await settle(rows); assert.equal(calls.length,1);
+        assert.deepEqual(calls[0].messages.slice(0,-1),body.messages);
+        assert.equal(calls[0].messages.at(-1).content,CHECKPOINT_PROMPT);
+    }
+});

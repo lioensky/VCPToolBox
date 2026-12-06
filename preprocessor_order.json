@@ -9,5 +9,6 @@
   "ChromeBridge",
   "OpenHerPersona",
   "OneRing",
-  "ContextFoldingV2"
+  "ContextFoldingV2",
+  "ContextPresetInjector"
 ]

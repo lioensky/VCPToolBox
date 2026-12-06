@@ -102,6 +102,7 @@ module.exports = function (
   mount("/", "taskAssistant"); // Handles /task-assistant/*
   mount("/", "toolListEditor"); // Handles /tool-list/*
   mount("/", "dynamicTools"); // Handles /dynamic-tools/*
+  mount("/", "contextDialogue"); // Plugin preset settings (main process)
   mount("/", "semanticRouter"); // Handles /semantic-router/*
   mount("/", "dream"); // Handles /dream-logs/*, /dream-operation/*
   mount("/", "dailyNotes"); // Wrapper for existing dailyNotesRoutes (Handles /dailynotes/*)

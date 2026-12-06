@@ -22,6 +22,7 @@ export type AppRouteId =
   | "image-cache-editor"
   | "emoji-gallery"
   | "semantic-groups-editor"
+  | "context-dialogue"
   | "vcptavern-editor"
   | "agent-files-editor"
   | "agent-assistant-config"
@@ -267,6 +268,16 @@ export const APP_ROUTE_MANIFEST: readonly AppRouteMeta[] = [
     path: "/vcptavern-editor",
     title: "VCPTavern 预设编辑",
     icon: "casino",
+    requiresAuth: true,
+    navGroup: "agentContent",
+    showInSidebar: true,
+  },
+  {
+    id: "context-dialogue",
+    routeName: "ContextDialogue",
+    path: "/context-dialogue",
+    title: "上下文对话预注入",
+    icon: "forum",
     requiresAuth: true,
     navGroup: "agentContent",
     showInSidebar: true,

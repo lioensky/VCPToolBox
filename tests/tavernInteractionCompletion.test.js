@@ -316,3 +316,21 @@ test('OneRing：显式失败禁止 insert/update/摘要，成功及旧入口兼�
   await ring.recordAIResponse(meta, 'legacy');
   assert.deepEqual(calls, [['update', 42, 'legacy'], ['complete', 'pending']]);
 });
+test('预注入：流式及非流式工具续轮沿用请求快照，不把示例塞进工作历史', async () => {
+  const { createDialogueRequest, setDialoguePreset, sealOrigins } = require('../modules/contextDialogue');
+  for (const Handler of [StreamHandler, NonStreamHandler]) {
+    const input = [{role:'user',content:'实际问题'}], work = structuredClone(input);
+    const state = createDialogueRequest(input); state.consume('{{VCPContextPreset}}');
+    setDialoguePreset(state, {depth:1,messages:[{role:'assistant',content:'示例A',enabled:true}]});
+    state.trackInputs(input,work); sealOrigins(work);
+    const make = text => Handler === StreamHandler ? streamResponse(text) : jsonResponse(text);
+    const sent = [];
+    const ctx = context({ originalBody:{model:'test',messages:work}, projectOutbound: body=>state.project(body),
+      fetchWithRetry:async (_url,opt)=>{sent.push(JSON.parse(opt.body)); return make('final');} });
+    const result = await new Handler(ctx).handle({},response(),make('TOOL'));
+    assert.equal(result.completed,true); assert.equal(sent.length,1);
+    assert.deepEqual(sent[0].messages.slice(0,2),[{role:'assistant',content:'示例A'},...input]);
+    assert.equal(sent[0].messages.filter(m=>m.content==='示例A').length,1);
+    assert.equal(work.some(m=>m.content==='示例A'),false);
+  }
+});
