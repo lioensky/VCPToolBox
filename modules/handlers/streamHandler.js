@@ -1092,8 +1092,6 @@ class StreamHandler {
       }
       if (toolCalls.length === 0) {
         if (DEBUG_MODE) console.log('[VCP Stream Loop] No tool calls found. Exiting loop.');
-        // 断点压缩：回复正常结束，压缩过的上下文按内容记下，下一句接着用。
-        this.context.loopCompaction?.noteFinal(currentMessagesForLoop, currentAIContentForLoop);
         if (!res.writableEnded) {
           try {
             if (
@@ -1158,6 +1156,8 @@ class StreamHandler {
         if (res.writableEnded || res.destroyed || abortController?.signal.aborted) return;
         const content = formatToolResultBatch(visibleToolResults, enableRoleDivider);
         if (!content) return;
+        // 断点压缩：这一批的时间戳是这一轮存档的契约点（Chat 原样存进历史，下一句按它接续）。
+        this.context.loopCompaction?.noteBatch(content);
         res.write(`data: ${JSON.stringify({
           id: `chatcmpl-vcp-batch-${Date.now()}`,
           object: 'chat.completion.chunk',

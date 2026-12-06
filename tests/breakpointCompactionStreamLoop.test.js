@@ -1,6 +1,6 @@
 'use strict';
 // 断点压缩接进流式工具循环：过压缩线就在工具断点旁边发存档（同一份请求体加一句指令）；
-// 过等待线时等存档回来，把切点之前的消息换成存档再发下一轮；回复正常结束后记下接续记录。
+// 过等待线时等存档回来，把切点之前的消息换成存档再发下一轮；存档按工具批次时间戳记下，下一句接续。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -27,7 +27,7 @@ function archiveStream() {
     return new Response(text, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
 }
 
-test('流式工具循环：过压缩线发存档，过等待线等存档拼好再发，正常结束后记下接续记录', { timeout: 5000 }, async () => {
+test('流式工具循环：过压缩线发存档，过等待线等存档拼好再发，存档按工具批次记下接续记录', { timeout: 5000 }, async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vcp-loop-stream-'));
     const rows = [];
     const archiveCalls = [];
@@ -103,9 +103,13 @@ test('流式工具循环：过压缩线发存档，过等待线等存档拼好�
     assert.ok(rows.some(row => row.type === 'wait'));
     assert.ok(rows.some(row => row.type === 'splice'));
 
-    // 回复正常结束：压缩过的上下文按内容记下，下一句接着用
-    const saved = rows.find(row => row.type === 'carry_saved');
-    assert.ok(saved);
-    assert.equal(fs.readdirSync(path.join(dir, 'carry')).length, 1);
+    // 存档以第 1 轮发给 Chat 的工具批次为契约点记下：键是批次时间戳，下一句按它接续
+    const anchor = writes.join('').match(/VCP_TOOL_BATCH_END:([^\]]+)\]/)?.[1];
+    assert.ok(anchor);
+    const files = fs.readdirSync(path.join(dir, 'carry'));
+    assert.equal(files.length, 1);
+    const record = JSON.parse(fs.readFileSync(path.join(dir, 'carry', files[0]), 'utf8'));
+    assert.equal(record.anchor, anchor);
+    assert.equal(record.content, CHECKPOINT);
     assert.match(writes.join(''), /"content":"done"/);
 });

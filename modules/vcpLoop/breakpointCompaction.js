@@ -13,18 +13,33 @@ const CHAT_CHECKPOINT = '[系统提示:][VCHAT上下文智能压缩块]';
 const CHECKPOINT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const warned = new Set();
 
-// 跨回复接着用：压缩过的回复正常结束时，把最后实际发出的上下文和这条回复的结尾写进 loop-compaction/carry/，
-// 文件名是这一句 Chat 发来的历史（非 system 消息）指纹的哈希。下一句进来时去掉最后两条（上一条回复和新的一句）算同样的哈希，
-// 找到记录、上一条回复的结尾也对得上，就用记下的那份代替 Chat 的完整历史。
-// 按内容找：不需要话题 ID，后台重启也接得上，Chat 不用改；历史被编辑、删除、换分支时哈希变了，
-// 找不到记录，就照 Chat 的完整历史发，到线了重新压缩。重新生成时去掉最后两条正好是上上句的历史，接上那条记录。
+// 跨回复接着用，以工具批次为契约点：工具结果发给 Chat 时带着批次边界 <<<[VCP_TOOL_BATCH_END:时间戳]>>>
+// （modules/toolResultBatch.js，服务端生成，Chat 原样存进历史）。存档发出时记下它覆盖到哪一批，回来后按这个时间戳
+// 写进 loop-compaction/carry/，连同这一批之前 Chat 历史（非 system 消息）指纹的哈希。
+// 下一句进来时从后往前找历史里的批次结束标记：第一个有记录、它之前的历史也没改过的，就把它和它之前的消息换成存档，
+// 之后的消息照 Chat 发来的保留。不需要会话 ID，后台重启也接得上；在契约点之后编辑、删除、重新生成都不影响它，
+// 在它之前改过就往前找更早的契约点，都找不到就照 Chat 的完整历史发，到线了重新压缩。
 const CARRY_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
-const CARRY_REPLY_TAIL_CHARS = 200;
-// 回复结束时还在路上的存档，按记录键记下，下一句进来可以接着等；只在内存里，后台重启就丢（下一句重新压缩）。
+const CARRY_SCAN_LIMIT = 64; // 每句最多往前看这么多个批次
+const BATCH_END_PATTERN = /<<<\[VCP_TOOL_BATCH_END:([^\]\r\n]+)\]>>>/g;
+// 还在路上的存档，按契约点记下，下一句进来可以接着等；只在内存里，后台重启就丢（下一句重新压缩）。
 const carryJobs = new Map();
 
-function carryKey(fingerprints) {
+function carryKey(anchor) {
+    return createHash('sha256').update(String(anchor)).digest('hex').slice(0, 32);
+}
+
+function prefixKey(fingerprints) {
     return createHash('sha256').update(fingerprints.join('\n')).digest('hex').slice(0, 32);
+}
+
+function batchEndMarker(anchor) {
+    return `<<<[VCP_TOOL_BATCH_END:${anchor}]>>>`;
+}
+
+/** 文本里的批次结束时间戳，按出现先后。 */
+function batchAnchors(text) {
+    return Array.from(String(text ?? '').matchAll(BATCH_END_PATTERN), match => match[1]);
 }
 
 function carryFile(env, key) {
@@ -56,16 +71,6 @@ function carryWrite(env, key, record, now) {
     }
 }
 
-function carryRemove(env, key) {
-    try {
-        fs.unlinkSync(carryFile(env, key));
-    } catch { /* 已经没有了 */ }
-}
-
-// 回复结尾：Chat 把整条多轮回复存成一条消息，最后一轮的文字在它末尾附近；只比结尾一段，用来认出回复被改过。
-function replyTail(text) {
-    return Array.from(collapseWhitespace(typeof text === 'string' ? text : '')).slice(-CARRY_REPLY_TAIL_CHARS).join('');
-}
 
 function warnConfig(key, fallback) {
     if (warned.has(key)) return;
@@ -360,11 +365,34 @@ function buildSplice(messages, { B, headFingerprints, content }, blocks = new Se
     if (heads.length !== headFingerprints.length || heads.some((m, i) => fingerprint(m) !== headFingerprints[i])) {
         return { reason: 'system_changed' };
     }
-    const quote = before.slice(heads.length).findLast(isRealUserMessage);
+    // 角色拆分后单独成条的工具批次不是用户的话
+    const quote = before.slice(heads.length)
+        .findLast(message => isRealUserMessage(message) && !batchAnchors(normalizedContent(message.content)).length);
     const kept = before.slice(heads.length).filter(message => blocks.has(fingerprint(message)));
     const prefix = [...heads, continuationMessage(content), ...kept, ...(quote ? [quote] : [])];
     if (!pairsIntact([...prefix, ...messages.slice(B)])) return { reason: 'unpaired' };
     return { prefix, quoteKept: Boolean(quote) };
+}
+
+// 契约点在这份消息里的切点：契约点所在那条及之前都换成存档。关了角色拆分时批次嵌在消息中间，
+// 从标记后面切开，后半段留在存档之后。多段内容切不开，批次之后又还有文字，就不接（免得压掉没进存档的文字）。
+function cutAtAnchor(messages, anchor) {
+    const marker = batchEndMarker(anchor);
+    const at = messages.findLastIndex(message => normalizedContent(message?.content).includes(marker));
+    if (at < 0) return { reason: 'anchor_missing' };
+    const work = [...messages];
+    const content = work[at].content;
+    if (typeof content === 'string') {
+        const cut = content.lastIndexOf(marker) + marker.length;
+        const rest = content.slice(cut).replace(/^[ \t]*\r?\n/, '');
+        if (rest.trim()) work.splice(at, 1, { ...work[at], content: content.slice(0, cut) }, { ...work[at], content: rest });
+        return { work, B: at + 1 };
+    }
+    const parts = Array.isArray(content) ? content : [];
+    const last = parts.findLastIndex(part => String(part?.text ?? '').includes(marker));
+    const textAfter = parts.slice(last + 1).some(part => part?.type === 'text' && String(part.text ?? '').trim())
+        || String(parts[last]?.text ?? '').slice(String(parts[last]?.text ?? '').lastIndexOf(marker) + marker.length).trim();
+    return textAfter ? { reason: 'anchor_inline' } : { work, B: at + 1 };
 }
 
 function createLoopCompaction({ env = process.env, model = null, requestId, chat = null,
@@ -393,13 +421,10 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
     let afterSplice = false;
     // 跨回复接着用
     let incoming = null; // Chat 发来的非 system 消息指纹
-    let carryMatch = null; // 记录对得上：这一句可以接着用
-    let carriedKey = null; // 接上的那条记录的键，存新记录时用来清掉更早的
-    let carried = false;
-    let carryUsed = null;
+    let incomingMessages = null; // 同上，消息本身：找契约点在 Chat 历史里的位置
+    let carryMatch = null; // 对得上的契约点：这一句可以接着用
+    let lastBatch = null; // 这条回复最近一次发给 Chat 的工具批次 { anchor, k }
     let blocks = new Set(); // 这一句的伪系统块指纹（isRequestBlock）
-    let spliceCount = 0;
-    let finalNoted = false;
 
     function emit(type, fields) {
         try {
@@ -443,11 +468,13 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
             }
             if (job) {
                 job.result = { k, sentB: B, content }; // 回复结束后才回来的存档，由下一句接着用
-                for (const listener of job.listeners ?? []) {
+                if (job.anchor) {
                     try {
-                        listener(job.result);
+                        carryWrite(env, carryKey(job.anchor), {
+                            anchor: job.anchor, prefix: job.prefix, k, content, time: now(), requestId: id,
+                        }, now());
                     } catch (error) {
-                        console.warn('[BreakpointCompaction] 补写接续记录失败:', error.message);
+                        console.warn('[BreakpointCompaction] 写入接续记录失败:', error.message);
                     }
                 }
             }
@@ -505,41 +532,73 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
         };
     }
 
-    function launch(k, B, sent, jobB) {
-        const job = { B: jobB };
+    // 存档覆盖到的契约点：工具断点上是这一轮刚发给 Chat 的批次；新的一句进来时是切点之前最后一个批次。
+    // prefix 是契约点所在那条 Chat 消息之前的历史指纹哈希，下一句用它确认前面没改过。
+    function anchorAt(k, messages, B) {
+        if (!incoming) return null;
+        if (k > 0) return lastBatch?.k === k ? { anchor: lastBatch.anchor, prefix: prefixKey(incoming) } : null;
+        let anchor = null;
+        for (let i = Math.min(B, messages.length) - 1; i >= 0 && !anchor; i--) {
+            anchor = batchAnchors(normalizedContent(messages[i]?.content)).at(-1) ?? null;
+        }
+        if (!anchor) return null;
+        const marker = batchEndMarker(anchor);
+        const at = incomingMessages.findLastIndex(message => normalizedContent(message?.content).includes(marker));
+        return at < 0 ? null : { anchor, prefix: prefixKey(incoming.slice(0, at)) };
+    }
+
+    function launch(k, B, sent, jobB, contract = null) {
+        const job = { B: jobB, ...(contract ?? {}) };
         inflight = job;
+        if (job.anchor) carryJobs.set(job.anchor, job);
         pending = startCheckpoint({ k, B, sent, upstream, observedModel: model, headFingerprints: headAtStart, job })
             .catch(error => {
                 checkpointFailed = true;
                 console.warn('[BreakpointCompaction] 存档处理失败:', error.message);
             })
-            .finally(() => { pending = null; if (inflight === job) inflight = null; });
+            .finally(() => {
+                pending = null;
+                if (inflight === job) inflight = null;
+                if (job.anchor && carryJobs.get(job.anchor) === job) carryJobs.delete(job.anchor);
+            });
         job.promise = pending;
     }
 
     function applySplice(messages, k, used) {
         if (!ready) return null;
-        const checkpoint = ready;
+        let checkpoint = ready;
         ready = null;
-        const result = buildSplice(messages, checkpoint, blocks);
+        // 跨回复接上的存档按契约点切（这时才找，存档在路上期间消息可能变过）
+        let target = messages;
+        if (checkpoint.anchor) {
+            const cut = cutAtAnchor(messages, checkpoint.anchor);
+            if (cut.reason) {
+                emit('splice_skipped', { k, checkpointK: checkpoint.k, anchor: checkpoint.anchor, count: messages.length, reason: cut.reason });
+                return null;
+            }
+            target = cut.work;
+            checkpoint = { ...checkpoint, B: cut.B };
+        }
+        const result = buildSplice(target, checkpoint, blocks);
         if (result.reason) {
             emit('splice_skipped', { k, checkpointK: checkpoint.k, B: checkpoint.B, count: messages.length, reason: result.reason });
             return null;
         }
         const tokensBefore = estimateBodyTokens({ messages });
-        const tokensAfter = estimateBodyTokens({ messages: [...result.prefix, ...messages.slice(checkpoint.B)] });
+        const tokensAfter = estimateBodyTokens({ messages: [...result.prefix, ...target.slice(checkpoint.B)] });
         if (tokensAfter >= tokensBefore) { // 存档比换掉的部分还长：拼了反而更大（压缩线太低时出现）
             emit('splice_skipped', { k, checkpointK: checkpoint.k, B: checkpoint.B, count: messages.length,
                 reason: 'no_gain', tokensBefore, tokensAfter });
             return null;
         }
         const countBefore = messages.length;
-        messages.splice(0, checkpoint.B, ...result.prefix);
+        target.splice(0, checkpoint.B, ...result.prefix);
+        if (target !== messages) messages.splice(0, messages.length, ...target);
         // 同一断点上新发起的存档按拼接前的下标记了切点，拼接后跟着平移，否则会换错消息。
-        if (inflight) inflight.B -= checkpoint.B - result.prefix.length;
+        if (inflight) inflight.B -= countBefore - messages.length;
         afterSplice = true;
-        spliceCount++;
-        const summary = { round: k, replaced: checkpoint.B, kept: messages.length - result.prefix.length, tokensBefore, tokensAfter };
+        const kept = messages.length - result.prefix.length;
+        const summary = { round: k, replaced: countBefore - kept, kept, tokensBefore, tokensAfter };
         emit('splice', { k, checkpointK: checkpoint.k, B: checkpoint.B, sentB: checkpoint.sentB, countBefore,
             countAfter: messages.length, usedBefore: used, tokensBefore, tokensAfter, quoteKept: result.quoteKept });
         return summary;
@@ -582,12 +641,12 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
             // 回复结束不发存档（用户可能不再说话）；下一句进来时再按线判断。
             if (shouldRequest && decision === candidate && kind !== 'reply_end') {
                 headAtStart = Array.isArray(messages) ? leadingSystems(messages).map(fingerprint) : null;
-                launch(k, candidate.B, lastSent, lastSent.loopCount);
+                launch(k, candidate.B, lastSent, lastSent.loopCount, anchorAt(k));
             }
             if (kind === 'reply_end') endDecision = decision;
             return decision;
         },
-        // 新的一句进来、首轮发出之前，在处理器展开完以后调用：对得上就把 Chat 的完整历史换成上次记下的那份（原地改）。
+        // 新的一句进来、首轮发出之前，在处理器展开完以后调用：对得上契约点就把它和它之前的消息换成存档（原地改）。
         carryInto(messages) {
             if (!Array.isArray(messages)) return false;
             if (incoming) {
@@ -595,74 +654,36 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
                 blocks = new Set(messages.filter(message => isRequestBlock(message, chat)).map(fingerprint));
             }
             if (!carryMatch) return false;
-            const record = carryMatch;
+            const { anchor, record, waiting } = carryMatch;
             carryMatch = null;
-            const last = messages.at(-1);
-            if (last?.role !== 'user') {
-                emit('carry_skipped', { reason: 'last_not_user', count: messages.length });
+            const check = cutAtAnchor(messages, anchor);
+            if (check.reason) {
+                emit('carry_skipped', { reason: check.reason, anchor, count: messages.length });
                 return false;
             }
-            const heads = leadingSystems(messages);
-            // 记录里上一句的伪系统块去掉，这一句的按它到末尾隔着几条消息放回去（托盘按深度插，同样的位置）。
-            const oldBlocks = new Set(record.blocks ?? []);
-            const removedAt = [];
-            const base = [...heads];
-            record.messages.forEach((message, index) => {
-                if (index < record.heads) return;
-                if (oldBlocks.has(fingerprint(message))) removedAt.push(index);
-                else base.push(message);
-            });
-            base.push(last);
-            const inserts = [];
-            messages.forEach((message, index) => {
-                if (!blocks.has(fingerprint(message))) return;
-                const after = messages.slice(index + 1).filter(other => !blocks.has(fingerprint(other))).length;
-                let at = Math.max(heads.length, base.length - after);
-                while (at > heads.length && base[at]?.role === 'tool') at--;
-                inserts.push({ at, message });
-            });
-            const next = [];
-            base.forEach((message, index) => {
-                for (const insert of inserts) if (insert.at === index) next.push(insert.message);
-                next.push(message);
-            });
-            // 记录里的切点 B 换算到 next 里：前面去掉的旧块减掉，插在切点及之前的新块加上（新块随前段一起留在存档后面）。
-            const mapIndex = B => {
-                const at = B - record.heads + heads.length - removedAt.filter(index => index < B).length;
-                return at + inserts.filter(insert => insert.at <= at).length;
-            };
-            if (!pairsIntact(next)) {
-                emit('carry_skipped', { reason: 'unpaired', count: messages.length });
-                return false;
-            }
+            const headFingerprints = leadingSystems(messages).map(fingerprint);
             const countBefore = messages.length;
             const tokensBefore = estimateBodyTokens({ messages });
-            messages.splice(0, messages.length, ...next);
-            carried = true;
-            carriedKey = record.key;
-            const added = estimateBodyTokens({ messages: [last, ...inserts.map(insert => insert.message)] })
-                - (removedAt.length ? estimateBodyTokens({ messages: removedAt.map(index => record.messages[index]) }) : 0);
-            carryUsed = record.used === null ? null : record.used + added;
-            const headFingerprints = heads.map(fingerprint);
-            // 上一条回复结束时还在路上的存档：回来了就已补写进记录（record.ready）；还没回来就接过来接着等。
-            const waiting = carryJobs.get(record.key);
-            const done = record.ready ?? (waiting?.job.result ? { ...waiting.job.result, B: waiting.B } : null);
+            const done = record ?? (waiting?.result ? { k: waiting.result.k, content: waiting.result.content } : null);
             if (done) {
-                ready = { k: done.k, B: mapIndex(done.B), sentB: done.sentB, content: done.content, headFingerprints };
-            } else if (waiting?.job.promise) {
-                const source = waiting.job;
-                const adopted = { B: mapIndex(waiting.B), source };
-                inflight = adopted;
-                state = { ...state, pendingSince: 0 };
-                pending = source.promise.then(() => {
-                    const result = source.result;
-                    if (result) ready = { k: result.k, B: adopted.B, sentB: result.sentB, content: result.content, headFingerprints };
-                }).finally(() => { pending = null; if (inflight === adopted) inflight = null; });
-                adopted.promise = pending;
+                ready = { k: done.k ?? 0, anchor, sentB: null, content: done.content, headFingerprints };
+                if (!applySplice(messages, 0, null)) return false;
+                emit('carry', { anchor, countBefore, countAfter: messages.length, tokensBefore,
+                    tokensAfter: estimateBodyTokens({ messages }) });
+                return true;
             }
-            emit('carry', { countBefore, countAfter: messages.length, tokensBefore, tokensAfter: estimateBodyTokens({ messages }),
-                used: carryUsed, ready: ready !== null, pending: pending !== null });
-            return true;
+            // 存档还在路上（上一条回复先结束了）：接过来接着等，回来后在首轮或下一个断点按契约点拼上。
+            const source = waiting;
+            const adopted = { anchor, source };
+            inflight = adopted;
+            state = { ...state, pendingSince: 0 };
+            pending = source.promise.then(() => {
+                const result = source.result;
+                if (result) ready = { k: result.k, anchor, sentB: result.sentB, content: result.content, headFingerprints };
+            }).finally(() => { pending = null; if (inflight === adopted) inflight = null; });
+            adopted.promise = pending;
+            emit('carry', { anchor, countBefore, countAfter: countBefore, tokensBefore, tokensAfter: tokensBefore, pending: true });
+            return false;
         },
         // 新的一句也是断点：发首轮之前按用量判断。过压缩线就和首轮一起发存档（同一份请求加一句指令，命中缓存）；
         // 过等待线就先等存档回来、拼好再发。有现成的存档直接拼，不用等。返回 true 表示 messages 改了，调用方要重建首轮请求。
@@ -672,7 +693,7 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
             const heads = leadingSystems(messages).map(fingerprint);
             headAtStart = heads;
             const { H, W, maxPerReply } = config;
-            let used = carried && carryUsed !== null ? carryUsed : estimateBodyTokens(body);
+            let used = estimateBodyTokens(body);
             let changed = false;
             if (pending && used >= W) {
                 const startedAt = now();
@@ -692,9 +713,9 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
             else if (candidate.decision === 'would_start' && !upstream) decision = { decision: 'skipped_upstream' };
             else state = nextState;
             emit('breakpoint', { kind: 'request_in', k: 0, used, H, W, maxPerReply, completed: state.completed, gateBusy: false,
-                carried, ...decision });
+                ...decision });
             if (decision !== candidate || candidate.decision !== 'would_start') return changed;
-            launch(0, messages.length, { body, loopCount: messages.length }, messages.length);
+            launch(0, messages.length, { body, loopCount: messages.length }, messages.length, anchorAt(0, messages, messages.length));
             if (used >= W) {
                 const startedAt = now();
                 await pending;
@@ -703,55 +724,10 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
             }
             return changed;
         },
-        // 回复正常结束（最后一轮没有工具调用）时调用：压缩过的链记下来给下一句接着用。
-        noteFinal(messages, content) {
-            if (!splices || !Array.isArray(messages) || !incoming) return;
-            finalNoted = true;
-            finishRound();
-            // 接续过、拼接过，或者有存档已回来 / 还在路上（回复可能比存档先结束，不记的话存档白发）才记。
-            if (!carried && spliceCount === 0 && !ready && !inflight?.promise) return;
-            const text = typeof content === 'string' ? content.replace(/^\n/, '') : '';
-            // 处理器在判断有没有工具调用之前就把这轮的助手消息追加了，这里不再重复。
-            const tail = messages.at(-1);
-            const final = tail?.role === 'assistant' && !tail.tool_calls ? messages.slice(0, -1) : messages;
-            const key = carryKey(incoming);
-            const used = lastRound ? lastRound.prompt + lastRound.completion : null;
-            const record = {
-                time: now(), requestId: id, count: incoming.length,
-                messages: [...final, { role: 'assistant', content: text }],
-                heads: leadingSystems(messages).length,
-                used,
-                ready: ready ? { k: ready.k, B: ready.B, sentB: ready.sentB, content: ready.content } : null,
-                replyTail: replyTail(text),
-                blocks: [...blocks],
-                parent: carriedKey,
-            };
-            try {
-                carryWrite(env, key, record, now());
-            } catch (error) {
-                console.warn('[BreakpointCompaction] 写入接续记录失败:', error.message);
-                return;
-            }
-            // 每条链留最新两份（这一句和上一句的，重新生成用得上），更早的删掉。
-            const parent = carriedKey ? carryRead(env, carriedKey, now()) : null;
-            if (parent?.parent && parent.parent !== key) carryRemove(env, parent.parent);
-            const waiting = !ready && inflight?.promise ? inflight : null;
-            if (waiting) {
-                // 存档还在路上：回来后补写进这份记录；下一句来得早，就从 carryJobs 接过去接着等。
-                const source = waiting.source ?? waiting;
-                const B = waiting.B;
-                carryJobs.set(key, { job: source, B });
-                (source.listeners ??= []).push(result => {
-                    const current = carryRead(env, key, now());
-                    if (current && !current.ready) {
-                        carryWrite(env, key, { ...current, ready: { k: result.k, B, sentB: result.sentB, content: result.content } }, now());
-                    }
-                });
-                source.promise.finally(() => {
-                    if (carryJobs.get(key)?.job === source) carryJobs.delete(key);
-                });
-            }
-            emit('carry_saved', { key, count: final.length + 1, used, ready: ready !== null, pending: Boolean(waiting) });
+        // 处理器把一批工具结果发给 Chat 时调用：记下批次时间戳，这一轮的存档以它为契约点。
+        noteBatch(content) {
+            const anchor = batchAnchors(content).at(-1);
+            if (anchor) lastBatch = { anchor, k: attempt?.k ?? lastRound?.k ?? 0 };
         },
         // 工具断点上，用量越过硬线且存档在路上就等它；有回来的存档就把 B 之前的消息换成存档（原地改 messages）。
         // 返回给 Chat 的拼接摘要，或 null。只在 on 模式下做事。
@@ -780,20 +756,28 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
             if (!splices) return;
             const others = input.filter(message => message?.role !== 'system');
             incoming = others.map(fingerprint);
-            // 只有“上一条回复 + 新的一句”结尾的请求才可能接上；去掉这两条，剩下的就是记录生成时 Chat 发来的历史。
-            if (others.length < 2 || others.at(-2)?.role !== 'assistant' || others.at(-1)?.role !== 'user') return;
-            const key = carryKey(incoming.slice(0, -2));
-            const record = carryRead(env, key, now());
-            if (!record) return;
-            let reason = null;
-            if (chatCheckpointAt.length) reason = 'chat_checkpoint';
-            else if (record.replyTail
-                && !collapseWhitespace(normalizedContent(others.at(-2).content)).includes(record.replyTail)) reason = 'reply_changed';
-            if (reason) {
-                emit('carry_skipped', { reason, key, recorded: record.count, count: incoming.length });
-                return;
+            incomingMessages = others;
+            // 从后往前找批次结束标记：第一个有记录（或存档还在路上）、它之前的历史也没改过的就是契约点。
+            let scanned = 0;
+            for (let i = others.length - 1; i >= 0 && scanned < CARRY_SCAN_LIMIT; i--) {
+                const anchors = batchAnchors(normalizedContent(others[i]?.content));
+                for (let j = anchors.length - 1; j >= 0 && scanned < CARRY_SCAN_LIMIT; j--, scanned++) {
+                    const anchor = anchors[j];
+                    const record = carryRead(env, carryKey(anchor), now());
+                    const waiting = record ? null : carryJobs.get(anchor);
+                    if (!record && !waiting) continue;
+                    let reason = null;
+                    if (chatCheckpointAt.length) reason = 'chat_checkpoint';
+                    else if ((record?.prefix ?? waiting.prefix) !== prefixKey(incoming.slice(0, i))) reason = 'history_changed';
+                    if (reason) {
+                        emit('carry_skipped', { reason, anchor, count: incoming.length });
+                        if (reason === 'chat_checkpoint') return;
+                        continue;
+                    }
+                    carryMatch = { anchor, record, waiting };
+                    return;
+                }
             }
-            carryMatch = { ...record, key };
         },
         noteRoundAppended(messages) {
             const k = lastRound?.k ?? attempt?.k;

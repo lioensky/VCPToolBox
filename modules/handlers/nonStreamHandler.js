@@ -393,6 +393,11 @@ class NonStreamHandler {
       loopCompaction.atBreakpoint({ kind: 'tool', gateBusy: gateBusyAt(this.context), messages: currentMessagesForNonStreamLoop });
       await loopCompaction.spliceAt(currentMessagesForNonStreamLoop);
     };
+    // 这一批的时间戳是这一轮存档的契约点（Chat 原样存进历史，下一句按它接续）。
+    const noteToolBatch = content => {
+      if (content) this.context.loopCompaction?.noteBatch(content);
+      return content;
+    };
 
     do {
       // 检查中止信号并刷新非流式多轮工具循环活性时间戳
@@ -652,7 +657,7 @@ class NonStreamHandler {
           if (archeryStatusSummaryItems.length > 0) {
             visibleToolResults.push(`\n[本轮工具调用摘要:]\n${archeryStatusSummaryItems.join('；')}。\n[本轮工具调用摘要结束]\n`);
           }
-          conversationHistoryForClient.push(formatToolResultBatch(visibleToolResults, enableRoleDivider));
+          conversationHistoryForClient.push(noteToolBatch(formatToolResultBatch(visibleToolResults, enableRoleDivider)));
 
           await loopBreakpoint();
           if (abortController?.signal.aborted || res.destroyed || res.writableEnded) break;
@@ -703,7 +708,7 @@ class NonStreamHandler {
         }
 
         if (normalCalls.length === 0) {
-          conversationHistoryForClient.push(formatToolResultBatch(visibleToolResults, enableRoleDivider));
+          conversationHistoryForClient.push(noteToolBatch(formatToolResultBatch(visibleToolResults, enableRoleDivider)));
           completed = validUpstreamTurns && archeryErrorContents.length === 0;
           break;
         }
@@ -775,7 +780,7 @@ class NonStreamHandler {
         if (toolStatusSummaryItems.length > 0) {
           visibleToolResults.push(`\n[本轮工具调用摘要:]\n${toolStatusSummaryItems.join('；')}。\n[本轮工具调用摘要结束]\n`);
         }
-        conversationHistoryForClient.push(formatToolResultBatch(visibleToolResults, enableRoleDivider));
+        conversationHistoryForClient.push(noteToolBatch(formatToolResultBatch(visibleToolResults, enableRoleDivider)));
 
         // RAG 保留原表示，与发给模型的内容块分开。
         if (RAGMemoRefresh) {
@@ -849,8 +854,6 @@ class NonStreamHandler {
       } else {
         anyToolProcessedInCurrentIteration = false;
         completed = validUpstreamTurns;
-        // 断点压缩：回复正常结束，压缩过的上下文按内容记下，下一句接着用。
-        this.context.loopCompaction?.noteFinal(currentMessagesForNonStreamLoop, currentAIContentForLoop);
       }
 
       if (!anyToolProcessedInCurrentIteration) break;
