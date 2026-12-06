@@ -42,6 +42,29 @@ function batchAnchors(text) {
     return Array.from(String(text ?? '').matchAll(BATCH_END_PATTERN), match => match[1]);
 }
 
+// 原生函数调用（tool_calls）里每个调用有模型给的 id，前后端一致，存在结构化字段里，比正文里的批次标记更不容易被改掉。
+// 两种契约点并存：批次时间戳原样作键；调用 id 加前缀作键，免得和时间戳混。VCP 文本协议没有调用 id，只有批次。
+const CALL_ANCHOR = 'call:';
+
+function toolCallIds(message) {
+    return Array.isArray(message?.tool_calls)
+        ? message.tool_calls.map(call => call?.id).filter(id => typeof id === 'string' && id) : [];
+}
+
+/** 一条消息里的契约点，按出现先后：先调用 id，再正文里的批次。 */
+function messageAnchors(message) {
+    return [...toolCallIds(message).map(id => CALL_ANCHOR + id), ...batchAnchors(normalizedContent(message?.content))];
+}
+
+function anchorIndex(messages, anchor) {
+    if (anchor.startsWith(CALL_ANCHOR)) {
+        const id = anchor.slice(CALL_ANCHOR.length);
+        return messages.findLastIndex(message => toolCallIds(message).includes(id));
+    }
+    const marker = batchEndMarker(anchor);
+    return messages.findLastIndex(message => normalizedContent(message?.content).includes(marker));
+}
+
 function carryFile(env, key) {
     return path.join(logDir(env), 'carry', key + '.json');
 }
@@ -376,7 +399,18 @@ function buildSplice(messages, { B, headFingerprints, content }, blocks = new Se
 
 // 契约点在这份消息里的切点：契约点所在那条及之前都换成存档。关了角色拆分时批次嵌在消息中间，
 // 从标记后面切开，后半段留在存档之后。多段内容切不开，批次之后又还有文字，就不接（免得压掉没进存档的文字）。
+// 调用 id 契约点：切在这批调用的工具结果之后；紧跟着的回执（带批次标记的那条）也属于这一批，按批次切。
 function cutAtAnchor(messages, anchor) {
+    if (anchor.startsWith(CALL_ANCHOR)) {
+        const at = anchorIndex(messages, anchor);
+        if (at < 0) return { reason: 'anchor_missing' };
+        const ids = toolCallIds(messages[at]);
+        let end = at + 1;
+        while (messages[end]?.role === 'tool' && ids.includes(messages[end].tool_call_id)) end++;
+        const receipt = batchAnchors(normalizedContent(messages[end]?.content)).at(-1);
+        if (receipt && anchorIndex(messages, receipt) === end) return cutAtAnchor(messages, receipt);
+        return { work: [...messages], B: end };
+    }
     const marker = batchEndMarker(anchor);
     const at = messages.findLastIndex(message => normalizedContent(message?.content).includes(marker));
     if (at < 0) return { reason: 'anchor_missing' };
@@ -468,10 +502,10 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
             }
             if (job) {
                 job.result = { k, sentB: B, content }; // 回复结束后才回来的存档，由下一句接着用
-                if (job.anchor) {
+                for (const { anchor, prefix, prefixLen } of job.contracts ?? []) {
                     try {
-                        carryWrite(env, carryKey(job.anchor), {
-                            anchor: job.anchor, prefix: job.prefix, k, content, time: now(), requestId: id,
+                        carryWrite(env, carryKey(anchor), {
+                            anchor, prefix, prefixLen, k, content, time: now(), requestId: id,
                         }, now());
                     } catch (error) {
                         console.warn('[BreakpointCompaction] 写入接续记录失败:', error.message);
@@ -532,25 +566,40 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
         };
     }
 
-    // 存档覆盖到的契约点：工具断点上是这一轮刚发给 Chat 的批次；新的一句进来时是切点之前最后一个批次。
-    // prefix 是契约点所在那条 Chat 消息之前的历史指纹哈希，下一句用它确认前面没改过。
+    // 存档覆盖到的契约点（可以有两个：批次时间戳、这批的调用 id，指同一个切点）。
+    // 工具断点上是这一轮刚发给 Chat 的批次和这一轮的调用；新的一句进来时是切点之前最后一批。
+    // prefix 是契约点所在回复之前（新的一句时是契约点那条之前）的历史指纹哈希，prefixLen 是它覆盖的条数，
+    // 下一句用它确认前面没改过。同一条回复里的前几段由 Chat 怎么拆（角色拆分、原生调用展开）决定，不计入。
     function anchorAt(k, messages, B) {
-        if (!incoming) return null;
-        if (k > 0) return lastBatch?.k === k ? { anchor: lastBatch.anchor, prefix: prefixKey(incoming) } : null;
-        let anchor = null;
-        for (let i = Math.min(B, messages.length) - 1; i >= 0 && !anchor; i--) {
-            anchor = batchAnchors(normalizedContent(messages[i]?.content)).at(-1) ?? null;
+        if (!incoming) return [];
+        if (k > 0) {
+            const prefix = prefixKey(incoming);
+            const anchors = [];
+            if (lastBatch?.k === k) anchors.push(lastBatch.anchor);
+            const call = Array.isArray(messages) ? messages.findLast(message => toolCallIds(message).length) : null;
+            if (call && lastBatch?.k === k) anchors.push(CALL_ANCHOR + toolCallIds(call).at(-1));
+            return anchors.map(anchor => ({ anchor, prefix, prefixLen: incoming.length }));
         }
-        if (!anchor) return null;
-        const marker = batchEndMarker(anchor);
-        const at = incomingMessages.findLastIndex(message => normalizedContent(message?.content).includes(marker));
-        return at < 0 ? null : { anchor, prefix: prefixKey(incoming.slice(0, at)) };
+        const window = messages.slice(0, Math.min(B, messages.length));
+        let batch = null;
+        let call = null;
+        for (let i = window.length - 1; i >= 0 && !(batch && call); i--) {
+            batch ??= batchAnchors(normalizedContent(window[i]?.content)).at(-1) ?? null;
+            call ??= toolCallIds(window[i]).length ? CALL_ANCHOR + toolCallIds(window[i]).at(-1) : null;
+        }
+        // 两个都找到时只留切得最靠后的（同一批）；更早那批的调用 id 不当契约点。
+        const cuts = [batch, call].filter(Boolean).map(anchor => ({ anchor, B: cutAtAnchor(window, anchor).B ?? -1 }));
+        const furthest = Math.max(-1, ...cuts.map(cut => cut.B));
+        return cuts.filter(cut => cut.B === furthest && cut.B >= 0).flatMap(({ anchor }) => {
+            const at = anchorIndex(incomingMessages, anchor);
+            return at < 0 ? [] : [{ anchor, prefix: prefixKey(incoming.slice(0, at)), prefixLen: at }];
+        });
     }
 
-    function launch(k, B, sent, jobB, contract = null) {
-        const job = { B: jobB, ...(contract ?? {}) };
+    function launch(k, B, sent, jobB, contracts = []) {
+        const job = { B: jobB, contracts };
         inflight = job;
-        if (job.anchor) carryJobs.set(job.anchor, job);
+        for (const { anchor } of contracts) carryJobs.set(anchor, job);
         pending = startCheckpoint({ k, B, sent, upstream, observedModel: model, headFingerprints: headAtStart, job })
             .catch(error => {
                 checkpointFailed = true;
@@ -559,7 +608,7 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
             .finally(() => {
                 pending = null;
                 if (inflight === job) inflight = null;
-                if (job.anchor && carryJobs.get(job.anchor) === job) carryJobs.delete(job.anchor);
+                for (const { anchor } of job.contracts) if (carryJobs.get(anchor) === job) carryJobs.delete(anchor);
             });
         job.promise = pending;
     }
@@ -641,7 +690,7 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
             // 回复结束不发存档（用户可能不再说话）；下一句进来时再按线判断。
             if (shouldRequest && decision === candidate && kind !== 'reply_end') {
                 headAtStart = Array.isArray(messages) ? leadingSystems(messages).map(fingerprint) : null;
-                launch(k, candidate.B, lastSent, lastSent.loopCount, anchorAt(k));
+                launch(k, candidate.B, lastSent, lastSent.loopCount, anchorAt(k, messages));
             }
             if (kind === 'reply_end') endDecision = decision;
             return decision;
@@ -757,10 +806,10 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
             const others = input.filter(message => message?.role !== 'system');
             incoming = others.map(fingerprint);
             incomingMessages = others;
-            // 从后往前找批次结束标记：第一个有记录（或存档还在路上）、它之前的历史也没改过的就是契约点。
+            // 从后往前找契约点（批次结束标记、原生调用 id）：第一个有记录（或存档还在路上）、它之前的历史也没改过的就是。
             let scanned = 0;
             for (let i = others.length - 1; i >= 0 && scanned < CARRY_SCAN_LIMIT; i--) {
-                const anchors = batchAnchors(normalizedContent(others[i]?.content));
+                const anchors = messageAnchors(others[i]);
                 for (let j = anchors.length - 1; j >= 0 && scanned < CARRY_SCAN_LIMIT; j--, scanned++) {
                     const anchor = anchors[j];
                     const record = carryRead(env, carryKey(anchor), now());
@@ -768,7 +817,11 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
                     if (!record && !waiting) continue;
                     let reason = null;
                     if (chatCheckpointAt.length) reason = 'chat_checkpoint';
-                    else if ((record?.prefix ?? waiting.prefix) !== prefixKey(incoming.slice(0, i))) reason = 'history_changed';
+                    else {
+                        const contract = record ?? waiting.contracts.find(entry => entry.anchor === anchor);
+                        const length = Number.isInteger(contract?.prefixLen) ? contract.prefixLen : i;
+                        if (length > i || contract?.prefix !== prefixKey(incoming.slice(0, length))) reason = 'history_changed';
+                    }
                     if (reason) {
                         emit('carry_skipped', { reason, anchor, count: incoming.length });
                         if (reason === 'chat_checkpoint') return;

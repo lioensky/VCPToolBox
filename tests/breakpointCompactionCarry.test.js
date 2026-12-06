@@ -292,3 +292,55 @@ test('托盘块：拼接时留在存档之后，接续时换成这一句的', as
     assert.equal(loop.carryInto(messages), true);
     assert.deepEqual(messages[2], tray); // 本句的托盘块留在存档之后
 });
+
+// 原生函数调用：Chat 把这条回复展开成 assistant(tool_calls) → tool → user(回执，带批次标记) 的一组组消息
+// （VCPChat modules/chat/hostedToolHistory.js）。调用 id 和批次标记都在，任一个都能当契约点。
+function nativeStored({ receipts = true } = {}) {
+    const turn = (text, id, anchor) => [
+        { role: 'assistant', content: text, tool_calls: [{ id, type: 'function', function: { name: 'vcptools', arguments: '{}' } }] },
+        { role: 'tool', tool_call_id: id, content: '原始结果保留上下文摘要' },
+        ...(receipts ? [{ role: 'user', content: batch(anchor) }] : []),
+    ];
+    return [...turn('我先读第一个。', 'c1', 'A1'), ...turn('再读第二个。', 'c2', 'A2'), { role: 'assistant', content: '汇总完毕。' }];
+}
+
+test('原生调用：按回执里的批次接上，切在这一批的回执之后', async () => {
+    const t = setup();
+    const raw = history();
+    await compactedReply(t, raw);
+    assert.ok(fs.existsSync(path.join(t.root, 'loop-compaction', 'carry', carryKey('call:c1') + '.json')), '调用 id 也记下');
+    const loop = t.make();
+    const raw2 = [...raw, ...nativeStored(), { role: 'user', content: '下一句' }];
+    loop.noteRequestIn(raw2);
+    const messages = structuredClone(raw2);
+    assert.equal(loop.carryInto(messages), true);
+    assert.ok(messages[1].content.includes(CHECKPOINT));
+    assert.deepEqual(messages.slice(2), [{ role: 'user', content: '请逐个读这些文件并汇总' }, ...nativeStored().slice(3), { role: 'user', content: '下一句' }]);
+    assert.equal(t.rows.findLast(row => row.type === 'carry').anchor, 'A1');
+});
+
+test('原生调用：回执被客户端去掉了，按调用 id 接上，切在这批工具结果之后', async () => {
+    const t = setup();
+    const raw = history();
+    await compactedReply(t, raw);
+    const loop = t.make();
+    const stored = nativeStored({ receipts: false });
+    const raw2 = [...raw, ...stored, { role: 'user', content: '下一句' }];
+    loop.noteRequestIn(raw2);
+    const messages = structuredClone(raw2);
+    assert.equal(loop.carryInto(messages), true);
+    assert.deepEqual(messages.slice(2), [{ role: 'user', content: '请逐个读这些文件并汇总' }, ...stored.slice(2), { role: 'user', content: '下一句' }]);
+    assert.equal(t.rows.findLast(row => row.type === 'carry').anchor, 'call:c1');
+});
+
+test('原生调用：契约点所在回复之前的历史改过，不接', async () => {
+    const t = setup();
+    const raw = history();
+    await compactedReply(t, raw);
+    const loop = t.make();
+    const edited = raw.map((message, i) => i === 1 ? { ...message, content: '改过的问题' } : message);
+    const raw2 = [...edited, ...nativeStored(), { role: 'user', content: '下一句' }];
+    loop.noteRequestIn(raw2);
+    assert.equal(loop.carryInto(structuredClone(raw2)), false);
+    assert.equal(t.rows.findLast(row => row.type === 'carry_skipped').reason, 'history_changed');
+});
