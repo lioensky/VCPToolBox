@@ -963,6 +963,16 @@ async function injectStaticPluginPlaceholdersInMessages(messages, context = {}) 
     return messages;
 }
 
+// Called only after SAR model matching. A configured .txt is a template source;
+// strings produced by expanding variables inside it are not another control source.
+async function resolveMatchedSarContent(content, model, role, context) {
+    const consume = text => context.dialoguePreset?.consume(text) ?? text;
+    if (typeof content !== 'string' || !content.toLowerCase().endsWith('.txt')) return consume(content);
+    const source = await tvsManager.getContent(content);
+    if (source === `[变量文件 (${content}) 未找到]` || source === `[处理变量文件 (${content}) 时出错]`) return source;
+    return replaceOtherVariables(consume(source), model, role, context);
+}
+
 async function replaceOtherVariables(text, model, role, context) {
     const { pluginManager, cachedEmojiLists, DEBUG_MODE } = context;
     if (text == null) return '';
@@ -992,18 +1002,7 @@ async function replaceOtherVariables(text, model, role, context) {
                 const matchMode = group.matchMode || 'exact';
                 // 检查当前模型是否匹配（支持正向和排除模式）
                 if (model && sarPromptManager.isModelMatch(modelList, model.toLowerCase(), matchMode)) {
-                    let promptValue = group.content;
-                    // 模型匹配，准备注入的文本
-                    if (typeof promptValue === 'string' && promptValue.toLowerCase().endsWith('.txt')) {
-                        const fileContent = await tvsManager.getContent(promptValue);
-                        if (fileContent.startsWith('[变量文件') || fileContent.startsWith('[处理变量文件')) {
-                            promptValue = fileContent;
-                        } else {
-                            // 递归解析文件内容中的变量
-                            promptValue = await replaceOtherVariables(fileContent, model, role, context);
-                        }
-                    }
-                    replacementText = promptValue;
+                    replacementText = await resolveMatchedSarContent(group.content, model, role, context);
                 }
             }
 
@@ -1022,17 +1021,7 @@ async function replaceOtherVariables(text, model, role, context) {
                 const matchMode = group.matchMode || 'exact';
 
                 if (model && sarPromptManager.isModelMatch(modelList, model.toLowerCase(), matchMode)) {
-                    let promptValue = group.content;
-                    // .txt 文件引用支持（复用现有模式）
-                    if (typeof promptValue === 'string' && promptValue.toLowerCase().endsWith('.txt')) {
-                        const fileContent = await tvsManager.getContent(promptValue);
-                        if (fileContent.startsWith('[变量文件') || fileContent.startsWith('[处理变量文件')) {
-                            promptValue = fileContent;
-                        } else {
-                            promptValue = await replaceOtherVariables(fileContent, model, role, context);
-                        }
-                    }
-                    matchedContents.push(promptValue);
+                    matchedContents.push(await resolveMatchedSarContent(group.content, model, role, context));
                 }
             }
 

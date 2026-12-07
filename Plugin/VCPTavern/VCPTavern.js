@@ -522,6 +522,25 @@ class VCPTavern {
         };
 
         let newMessages = [...messages];
+        // Consume controls only from configured rule text at a real insertion site,
+        // before time/static expansion. Never scan the edited conversation for triggers.
+        const consume = text => config?.dialoguePreset?.consume(text) ?? text;
+        const insertRuleMessage = (index, raw) => {
+            const message = ensureMessageObject(raw);
+            let consumed = false;
+            const cleanText = text => {
+                const value = consume(text);
+                if (value !== text) consumed = true;
+                return value;
+            };
+            const content = Array.isArray(message.content)
+                ? message.content.map(p => p?.type === 'text' ? { ...p, text: cleanText(p.text) } : p)
+                : cleanText(message.content);
+            const rendered = resolveExtendedVariables({ ...message, content });
+            if (consumed && (typeof rendered.content === 'string' ? !rendered.content.trim()
+                : rendered.content.every(p => p?.type === 'text' && !p.text?.trim()))) return;
+            newMessages.splice(index, 0, rendered);
+        };
 
         // 按照注入规则处理
         // 为了处理深度注入，我们先处理嵌入注入，再处理相对注入，最后处理深度注入
@@ -534,15 +553,15 @@ class VCPTavern {
             let textToEmbed = typeof rule.content === 'object' ? rule.content.content : rule.content;
             if (typeof textToEmbed !== 'string') continue;
 
-            // 解析时间变量
-            textToEmbed = resolveExtendedVariables(textToEmbed);
-
             const embedFn = (content) => {
+                const cleaned = consume(textToEmbed);
+                const addition = resolveExtendedVariables(cleaned).trim();
+                if (cleaned !== textToEmbed && !addition) return content;
                 return this._updateTextInContent(content, (originalText) => {
                     if (rule.position === 'before') {
-                        return textToEmbed.trim() + '\n\n' + originalText.trim();
+                        return addition + '\n\n' + originalText.trim();
                     } else { // after
-                        return originalText.trim() + '\n\n' + textToEmbed.trim();
+                        return originalText.trim() + '\n\n' + addition;
                     }
                 });
             };
@@ -573,21 +592,13 @@ class VCPTavern {
 
         // 2. 相对注入
         for (const rule of relativeRules) {
-            // 即时解析时间变量（包含新变量），将当前时间"烤死"进注入内容
-            let contentToInject = rule.content;
-
-            contentToInject = resolveExtendedVariables(contentToInject);
-
-            // 确保是对象格式
-            const msgObj = ensureMessageObject(contentToInject);
-
             if (rule.target === 'system') {
                 const systemIndex = newMessages.findIndex(m => m.role === 'system');
                 if (systemIndex !== -1) {
                     if (rule.position === 'before') {
-                        newMessages.splice(systemIndex, 0, msgObj);
+                        insertRuleMessage(systemIndex, rule.content);
                     } else { // after
-                        newMessages.splice(systemIndex + 1, 0, msgObj);
+                        insertRuleMessage(systemIndex + 1, rule.content);
                     }
                 }
             } else if (rule.target === 'last_user') {
@@ -600,9 +611,9 @@ class VCPTavern {
                 }
                 if (lastUserIndex !== -1) {
                     if (rule.position === 'after') {
-                        newMessages.splice(lastUserIndex + 1, 0, msgObj);
+                        insertRuleMessage(lastUserIndex + 1, rule.content);
                     } else { // before
-                        newMessages.splice(lastUserIndex, 0, msgObj);
+                        insertRuleMessage(lastUserIndex, rule.content);
                     }
                 }
             } else if (rule.target === 'first_user') {
@@ -610,9 +621,9 @@ class VCPTavern {
                 const firstUserIndex = newMessages.findIndex(m => m.role === 'user');
                 if (firstUserIndex !== -1) {
                     if (rule.position === 'after') {
-                        newMessages.splice(firstUserIndex + 1, 0, msgObj);
+                        insertRuleMessage(firstUserIndex + 1, rule.content);
                     } else { // before
-                        newMessages.splice(firstUserIndex, 0, msgObj);
+                        insertRuleMessage(firstUserIndex, rule.content);
                     }
                 }
             } else if (rule.target === 'all_user') {
@@ -625,15 +636,10 @@ class VCPTavern {
 
                 for (let j = userIndices.length - 1; j >= 0; j--) {
                     const userIndex = userIndices[j];
-                    let clonedContent = rule.content;
-                    clonedContent = resolveExtendedVariables(clonedContent);
-
-                    const clonedMsgObj = ensureMessageObject(clonedContent);
-
                     if (rule.position === 'after') {
-                        newMessages.splice(userIndex + 1, 0, clonedMsgObj);
+                        insertRuleMessage(userIndex + 1, rule.content);
                     } else { // before
-                        newMessages.splice(userIndex, 0, clonedMsgObj);
+                        insertRuleMessage(userIndex, rule.content);
                     }
                 }
             }
@@ -642,18 +648,13 @@ class VCPTavern {
         // 3. 深度注入
         for (const rule of depthRules) {
             if (rule.depth > 0) {
-                let contentToInject = rule.content;
-                contentToInject = resolveExtendedVariables(contentToInject);
-
-                const msgObj = ensureMessageObject(contentToInject);
-
                 if (rule.depth < newMessages.length) {
                     const injectionIndex = newMessages.length - rule.depth;
-                    newMessages.splice(injectionIndex, 0, msgObj);
+                    insertRuleMessage(injectionIndex, rule.content);
                 } else {
                     const systemIndex = newMessages.findIndex(m => m.role === 'system');
                     if (systemIndex !== -1) {
-                        newMessages.splice(systemIndex + 1, 0, msgObj);
+                        insertRuleMessage(systemIndex + 1, rule.content);
                     }
                 }
             }

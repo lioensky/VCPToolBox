@@ -6,7 +6,7 @@
       ></Teleport
     >
     <p>
-      在系统模板或 Agent 提示词中放置 <code>{{ placeholder }}</code
+      在系统模板、Agent 提示词、已启用的 Tavern 规则或匹配当前模型的 SarPrompt 正文中放置 <code>{{ placeholder }}</code
       >。保存后，下一个匹配请求使用所选预设，正在进行的对话轮次不受影响。
     </p>
     <p v-if="status" role="status">{{ status }}</p>
