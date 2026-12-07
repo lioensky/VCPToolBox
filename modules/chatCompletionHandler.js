@@ -16,6 +16,7 @@ const http = require('http');
 const https = require('https');
 const finalContextStore = require('./finalContextStore.js');
 const { withStreamUsage } = require('./streamUsageOption.js');
+const { normalizeChatOptions } = require('./geminiContextImages.js');
 
 // 多模态配置真相源（JSON 优先 + 热更新），用于在请求时动态拉取 MultiModalForceTranslateModels
 let multiModalConfigStore = null;
@@ -453,7 +454,19 @@ async function fetchWithRetry(
     Number.isFinite(Number(retries)) && Number(retries) > 0 ? Math.floor(Number(retries)) : 1,
     Array.isArray(modelFallbackCandidates) ? modelFallbackCandidates.length : 0
   );
+  let previousModel;
+  let attemptOptions;
   for (let i = 0; i < maxAttempts; i++) {
+    const model = modelFallbackCandidates?.[Math.min(i, modelFallbackCandidates.length - 1)];
+    if (!attemptOptions || model !== previousModel) {
+      options.signal?.throwIfAborted();
+      // Always branch from the original context when switching fallback models.
+      // Preparation errors are local: do not retry them as network failures.
+      attemptOptions = await normalizeChatOptions(
+        applyModelFallbackForAttempt(options, modelFallbackCandidates, i, debugMode), model
+      );
+      previousModel = model;
+    }
     // 为每次尝试创建独立的中止控制器，用于超时保护
     const attemptController = new AbortController();
     let didTimeout = false;
@@ -482,7 +495,6 @@ async function fetchWithRetry(
     };
 
     try {
-      const attemptOptions = applyModelFallbackForAttempt(options, modelFallbackCandidates, i, debugMode);
       attempt = timelineTrace?.nextAttempt();
       timelineTrace?.emit('upstream_fetch_started', { attempt });
       // 断点压缩：存档要复用实际发出的模型和请求体（见 vcpLoop/breakpointCompaction.js）。
