@@ -35,14 +35,16 @@
 需要在插件目录下创建一个名为 `config.env` 的文件，并包含以下内容（参考 [`config.env.example`](Plugin/VideoGenerator/config.env.example)）：
 
 ```env
-Wan_API_Key="YOUR_SILICONFLOW_API_KEY"
-Image2VideoModelName="Wan-AI/Wan2.1-I2V-14B-720P-Turbo" # 或其他支持的 i2v 模型
-Text2VideoModelName="Wan-AI/Wan2.1-T2V-14B-Turbo"   # 或其他支持的 t2v 模型
+SILICONFLOW_API_KEY="YOUR_SILICONFLOW_API_KEY"
+Image2VideoModelName="MiniMaxAI/MiniMax-H3"
+Text2VideoModelName="MiniMaxAI/MiniMax-H3"
 # DebugMode=True # 可选，启用详细日志
 ```
 
-*   将 `YOUR_SILICONFLOW_API_KEY` 替换为你的实际 API 密钥。
-*   模型名称可以根据需要修改为 SiliconFlow 支持的其他模型。
+*   将 `YOUR_SILICONFLOW_API_KEY` 替换为你的实际 API 密钥。**键名必须是 `SILICONFLOW_API_KEY`**，与 `video_handler.py` 中 `os.getenv("SILICONFLOW_API_KEY")` 一致。
+*   模型名称可以根据需要修改为 SiliconFlow 支持的其他模型。Wan2.1 系列已于 2026 年初下线，提交会返回 `code 30003 Model disabled`，目前请使用 `MiniMaxAI/MiniMax-H3`。
+*   `image_size` 只接受 `1280x720`、`720x1280`、`960x960` 三个值。实际输出尺寸会比请求值大约 7.5%（每维对齐到 16 的倍数），例如请求 `960x960` 得到 1056×1056、请求 `1280x720` 得到 1376×768。
+*   MiniMax-H3 支持 `duration` 参数（整数 5-15 秒），通过 `submit` 命令传入即可。
 
 ## 依赖
 
