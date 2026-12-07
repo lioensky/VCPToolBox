@@ -108,10 +108,11 @@ function filterFuzzyDiff(resultObj, timestamp) {
     }
 }
 
-async function resolveArgsFileUrls(obj, requestIp, debugMode = false) {
+async function resolveArgsFileUrls(obj, requestIp, debugMode = false, skipKeys = null) {
     if (!obj || typeof obj !== 'object') return;
 
-    for (const key of Object.keys(obj)) {
+        for (const key of Object.keys(obj)) {
+        if (skipKeys?.has(key)) continue;
         const value = obj[key];
         if (typeof value === 'string') {
             if (value.startsWith('file://')) {
@@ -1400,7 +1401,8 @@ class PluginManager extends EventEmitter {
         // 逻辑漏洞修复：如果是分布式插件，则不进行预拉取，直接透传 file:// 协议，由分布式端自行处理
         if (!plugin.isDistributed) {
             try {
-                await resolveArgsFileUrls(pluginSpecificArgs, requestIp, this.debugMode);
+                                const literalDiary = toolName === 'DailyNote' && String(pluginSpecificArgs.command).trim().toLowerCase() === 'create' && [true, 'true'].includes(pluginSpecificArgs.preserveFileUrls);
+                await resolveArgsFileUrls(pluginSpecificArgs, requestIp, this.debugMode, literalDiary ? new Set(['Content', 'content', 'contentText']) : null);
             } catch (resolveError) {
                 throw new Error(JSON.stringify({ plugin_error: `Failed to pre-fetch files: ${resolveError.message}` }));
             }

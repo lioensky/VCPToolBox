@@ -659,7 +659,7 @@ async function handleCreateCommand(args) {
 
     try {
         // 先将 file:// 本地路径转换为 ImageServer 内网 URL
-        const fileConvertedContent = await processLocalFiles(contentText);
+                const fileConvertedContent = [true, 'true'].includes(args.preserveFileUrls) ? contentText : await processLocalFiles(contentText);
         const processedContent = await processTags(fileConvertedContent, tag);
         debugLog('Content after tag processing (length):', processedContent.length);
 

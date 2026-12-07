@@ -33,6 +33,12 @@
             "type": "string"
           },
           {
+                        "name": "preserveFileUrls",
+            "description": "默认 false。显式 create 时开启，正文中的 file:// 定位符原样保存，不预取或复制正文附件。",
+            "required": false,
+            "type": "boolean"
+          },
+          {
             "name": "Date",
             "description": "日记的日期，格式建议为 YYYY-MM-DD。",
             "required": true,
