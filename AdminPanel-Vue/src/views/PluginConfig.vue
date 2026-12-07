@@ -475,7 +475,6 @@ const {
   commandExamplePending,
   hasEnvContent,
   hasConfigSchema,
-  schemaEntries,
   schemaGroups,
   customEntries,
   hasSchemaFields,
