@@ -3,7 +3,8 @@
 
 const fs = require('fs').promises;
 const path = require('path');
-const { assertSafePath } = require('../../modules/safeFilePath');
+const { assertSafePath, resolveSafePath } = require('../../modules/safeFilePath');
+const fsConstants = require('node:fs').constants;
 const { askNouls, probabilityOf } = require('../../modules/jevScorer');
 
 // --- Runtime State ---
@@ -313,24 +314,11 @@ async function handleListCommand(args, signal) {
 // Command: organize
 // 整理日记：创建新的合并日记 + 将原始文件归档到「已整理」
 // ============================================================
-async function handleOrganizeCommand(args) {
-    const urls = args.urls || args.Urls || args.URL;
-    const maid = args.maid || args.maidName || args.Maid;
-    const folder = args.folder || args.Folder || args.folderName || args.FolderName || args.fold || args.Fold;
-    const dateString = args.dateString || args.Date || args.date;
-    const contentText = args.contentText || args.Content || args.content;
-    const tag = args.Tag || args.tag;
-    const fileName = args.fileName || args.FileName;
-
-    debugLog(`Processing 'organize' command (queued) - folder: ${folder || 'Not specified'}, maid: ${maid || 'Not specified'}`);
-
-    // 本地队列维持插件内部文件操作顺序；文件整理完成后即可向 AI 返回，
-    // KBD 协调器继续在内部 FIFO 中完成旧索引删除、新文件向量化及 SQLite/Vexus 更新。
+function queueDiaryMutation(command, operation) {
     return withWriteLock(() => {
-        const operation = () => _handleOrganizeInternal(args);
         if (knowledgeBaseManager && typeof knowledgeBaseManager.runExternalFileMutation === 'function') {
             return knowledgeBaseManager.runExternalFileMutation(
-                `DailyNoteManager:organize:${Date.now()}`,
+                `DailyNoteManager:${command}:${Date.now()}`,
                 operation,
                 { waitForIndex: false }
             );
@@ -440,75 +428,34 @@ async function _handleOrganizeInternal(args) {
         return { status: "error", error: `创建整理后日记失败: ${createError.message}` };
     }
 
-    // ---- Step 2: 将原始文件移动到「已整理」文件夹 ----
+    return archiveFiles(urlList, newFilePath);
+}
+
+async function archiveFiles(urlList, newFilePath = '') {
     const archiveDir = path.join(dailyNoteRootPath, ARCHIVE_FOLDER);
-    if (!isPathWithinBase(archiveDir, dailyNoteRootPath)) {
-        return { status: "error", error: "安全错误：归档文件夹路径无效。" };
-    }
-
+    await assertSafePath(dailyNoteRootPath, archiveDir);
     await fs.mkdir(archiveDir, { recursive: true });
-
     const moveResults = [];
-    for (const url of urlList) {
-        const sourcePath = path.join(dailyNoteRootPath, url.replace(/\//g, path.sep));
-
-        if (!isPathWithinBase(sourcePath, dailyNoteRootPath)) {
-            moveResults.push({ url, status: 'error', message: '路径安全检查失败' });
-            continue;
-        }
-
+    for (const url of new Set(urlList)) {
         try {
-            await fs.access(sourcePath);
-        } catch {
-            moveResults.push({ url, status: 'error', message: '文件不存在' });
-            continue;
-        }
-
-        const baseFileName = path.basename(sourcePath);
-        const ext = path.extname(baseFileName);
-        const nameWithoutExt = path.basename(baseFileName, ext);
-        let destPath = path.join(archiveDir, baseFileName);
-        let archiveCounter = 1;
-
-        // 归档也用原子性写入检测冲突
-        const archiveMaxRetry = 50;
-        while (archiveCounter <= archiveMaxRetry) {
-            try {
-                await fs.access(destPath);
-                archiveCounter++;
-                destPath = path.join(archiveDir, `${nameWithoutExt}(${archiveCounter})${ext}`);
-            } catch {
-                break; // 文件不存在，可以使用
+            const parts = url.split('/');
+            if (parts.length !== 2 || url.includes('\\') || [ARCHIVE_FOLDER, ...IGNORED_FOLDERS].some(f => f.toLowerCase() === parts[0].toLowerCase()) || !/\.(md|txt)$/i.test(parts[1])) throw Error('需要可归档的 文件夹/日记文件 相对路径');
+            const sourcePath = resolveSafePath(dailyNoteRootPath, url);
+            await assertSafePath(dailyNoteRootPath, sourcePath);
+            if (!(await fs.lstat(sourcePath)).isFile()) throw Error('不是普通文件');
+            const { name, ext } = path.parse(parts[1]);
+            for (let i = 1; ; i++) {
+                const destName = i === 1 ? parts[1] : `${name}(${i})${ext}`;
+                const destPath = path.join(archiveDir, destName);
+                try { await fs.copyFile(sourcePath, destPath, fsConstants.COPYFILE_EXCL); }
+                catch (err) { if (err.code === 'EEXIST' && i < 1000) continue; throw err; }
+                try { await fs.unlink(sourcePath); }
+                catch (err) { await fs.unlink(destPath); throw err; }
+                moveResults.push({ url, status: 'success', sourcePath, archivedUrl: `${ARCHIVE_FOLDER}/${destName}` });
+                break;
             }
-        }
-
-        try {
-            await fs.rename(sourcePath, destPath);
-            moveResults.push({
-                url,
-                status: 'success',
-                message: `已归档到 ${ARCHIVE_FOLDER}/`,
-                sourcePath,
-                destinationPath: destPath
-            });
-            debugLog(`已移动: ${sourcePath} -> ${destPath}`);
-        } catch {
-            try {
-                await fs.copyFile(sourcePath, destPath);
-                await fs.unlink(sourcePath);
-                moveResults.push({
-                    url,
-                    status: 'success',
-                    message: `已归档到 ${ARCHIVE_FOLDER}/`,
-                    sourcePath,
-                    destinationPath: destPath
-                });
-            } catch (copyErr) {
-                moveResults.push({ url, status: 'error', message: `归档失败: ${copyErr.message}` });
-            }
-        }
+        } catch (err) { moveResults.push({ url, status: 'error', message: err.message }); }
     }
-
     const successCount = moveResults.filter(r => r.status === 'success').length;
     const failCount = moveResults.filter(r => r.status === 'error').length;
     const deletedSourcePaths = moveResults
@@ -516,7 +463,7 @@ async function _handleOrganizeInternal(args) {
         .map(result => result.sourcePath);
 
     let summaryMessage = `日记整理完成！\n`;
-    summaryMessage += `✅ 新日记已保存: ${newFilePath}\n`;
+    if (newFilePath) summaryMessage += `✅ 新日记已保存: ${newFilePath}\n`;
     summaryMessage += `📦 归档结果: ${successCount} 个文件成功归档到「${ARCHIVE_FOLDER}」`;
     if (failCount > 0) {
         summaryMessage += `，${failCount} 个文件处理失败`;
@@ -529,12 +476,14 @@ async function _handleOrganizeInternal(args) {
 
     summaryMessage += `\n🧠 知识库索引将在后台更新。`;
 
+    if (!newFilePath && !successCount) return { status: 'error', error: summaryMessage, items: moveResults };
     return {
+        items: moveResults,
         status: failCount > 0 ? "partial" : "success",
         result: summaryMessage,
         indexStatus: "queued",
         mutationPaths: {
-            upserts: [newFilePath],
+            upserts: newFilePath ? [newFilePath] : [],
             deletes: deletedSourcePaths
         }
     };
@@ -739,13 +688,18 @@ async function processToolCall(args, context = {}) {
         case 'list':
             return await handleListCommand(params, context.signal);
         case 'organize':
-            return await handleOrganizeCommand(params);
+            return queueDiaryMutation(command, () => _handleOrganizeInternal(params));
+        case 'archive': {
+            const urls = typeof params.urls === 'string' ? params.urls.split('\n').map(s => s.trim()).filter(Boolean) : [];
+            if (!urls.length) return { status: 'error', error: '需要 urls（文件夹/日记文件，每行一个）。' };
+            return queueDiaryMutation(command, () => archiveFiles(urls));
+        }
         case 'associate':
             return await handleAssociateCommand(params);
         default:
             return {
                 status: "error",
-                error: `未知命令: '${command}'。可用命令: 'list'（列出日记）, 'organize'（整理日记）, 'associate'（联想关联日记）。`
+                error: `未知命令: '${command}'。可用命令: list, organize, archive, associate。`
             };
     }
 }

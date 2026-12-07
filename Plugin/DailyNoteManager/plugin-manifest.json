@@ -1,9 +1,9 @@
 {
   "manifestVersion": "1.0.0",
   "name": "DailyNoteManager",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "displayName": "日记整理器",
-  "description": "日记管理与整理混合插件，提供列出(list)、整理(organize)和联想(associate)三个功能。list 可按日期范围查看指定文件夹内的所有日记及其URL；organize 可将多篇旧日记归档到「已整理」文件夹并创建一篇新的合并日记；associate 可基于一篇或多篇日记通过向量语义搜索发现关联日记。",
+  "description": "日记管理：list 列出，organize 合并后归档，archive 仅归档，associate 语义联想。",
   "author": "VCP",
   "pluginType": "hybridservice",
   "requiresJevClient": true,
@@ -96,6 +96,11 @@
           }
         ],
         "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」DailyNoteManager「末」,\ncommand:「始」organize「末」,\nurls:「始」Nova/2026-04-18-14_52_57.txt\nNova/2026-04-18-15_30_22.txt\nNova/2026-04-19-09_11_45.txt「末」,\nfolder:「始」Nova的知识「末」,\nmaid:「始」Nova「末」,\nDate:「始」2026-04-18「末」,\nfileName:「始」日记整理「末」,\nContent:「始」[14:54] 主人夸奖Nova可爱，给予了一个温暖的拥抱和亲吻。\n[15:30] 讨论了VCP系统的架构升级计划，Nova提出了向量索引优化方案。\n[09:11] 早间系统自检完成，所有模块运行正常。「末」,\nTag:「始」情感交互, VCP架构, 系统维护「末」\n<<<[END_TOOL_REQUEST]>>>"
+      },
+      {
+        "commandIdentifier": "archive",
+        "description": "仅将指定日记移到已整理，不创建合并日记。不需要 maid、Date、Content 或 Tag。",
+        "parameters": [{ "name": "urls", "type": "string", "required": true, "description": "日记相对路径（文件夹/文件名.txt 或 .md），多个用换行分隔。" }]
       },
       {
         "commandIdentifier": "associate",
