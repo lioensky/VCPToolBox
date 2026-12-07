@@ -23,18 +23,25 @@ function validate(value) {
     )
       invalid();
     ids.add(p.id);
+    if (p.customRole !== undefined && typeof p.customRole !== 'string') invalid();
+    const customRole = p.customRole?.trim();
+    if (customRole && /[\r\n]/.test(customRole)) invalid();
     return {
       id: p.id,
       name: p.name,
       depth: p.depth,
+      ...(customRole ? { customRole } : {}),
       messages: p.messages.map((m) => {
         if (
           !m ||
-          !['assistant', 'user'].includes(m.role) ||
+          !['assistant', 'user', 'custom'].includes(m.role) ||
           typeof m.content !== 'string' ||
           typeof m.enabled !== 'boolean'
         )
           invalid();
+        if (m.enabled && m.role === 'custom' && !customRole) {
+          throw Object.assign(new Error(`预设「${p.name}」启用了自定义消息，请填写自定义角色值。`), { code: 'INVALID_PRESET' });
+        }
         return { role: m.role, content: m.content, enabled: m.enabled };
       }),
     };

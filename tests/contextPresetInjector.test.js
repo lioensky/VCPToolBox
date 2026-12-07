@@ -167,3 +167,25 @@ test('Agent source can activate through the existing privileged resolver; ordina
     assert.equal(dialoguePreset.requested, requested);
   }
 });
+
+test('custom role is preset-scoped, survives saving and restart, and never rewrites legacy rows', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vcp-custom-role-'));
+  t.after(() => fs.rm(dir, {recursive:true, force:true}));
+  const file = path.join(dir,'presets.json'), store=createPresetStore(file);
+  const data=config(), [p]=data.presets;
+  const custom={role:'custom',content:'scene',enabled:true};
+  const q={...p,id:'q',customRole:'旁白',messages:[custom]};
+  data.presets.push(q);
+  await store.saveConfig(data);
+  assert.deepEqual(await store.readConfig(),data);
+  assert.deepEqual(store.getActivePreset(),p);
+  await store.saveConfig({...data,activeId:'q'});
+  const fresh=createPresetStore(file); await fresh.initialize();
+  assert.deepEqual(fresh.getActivePreset(),q);
+  for(const value of ['', '  ', undefined, 7]) {
+    await assert.rejects(fresh.saveConfig({...data,presets:[p,{...q,customRole:value}]}), {code:'INVALID_PRESET'});
+  }
+  assert.deepEqual(fresh.getActivePreset(),q);
+  assert.deepEqual(await fresh.readConfig(),{...data,activeId:'q'});
+  await fresh.saveConfig({...data,presets:[p,{...q,customRole:'',messages:[{...custom,enabled:false}]}]});
+});

@@ -100,7 +100,7 @@ function setDialoguePreset(state, preset) {
   state.depth = preset?.depth || 1;
   const messages = (preset?.messages || [])
     .filter((row) => row.enabled)
-    .map(({ role, content }) => ({ role, content }));
+    .map(({ role, content }) => ({ role: role === 'custom' ? preset.customRole : role, content }));
   state.rows = guardMarkdownDataImagesForUpstream({ messages }).messages;
 }
 module.exports = {

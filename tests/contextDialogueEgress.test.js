@@ -174,4 +174,16 @@ for (const stream of [false, true])
     beforeTray = null;
     await invoke('{{VCPContextPreset}}');
     assert.equal(sent[4].messages[2].content, 'new');
+    active = { ...active, customRole: 'Narrator', messages: [
+      { enabled:true, role:'custom', content:'first custom' },
+      { enabled:true, role:'user', content:'unchanged' },
+      { enabled:false, role:'custom', content:'disabled' },
+      { enabled:true, role:'custom', content:'second custom' },
+    ] };
+    await invoke('{{VCPContextPreset}}');
+    assert.deepEqual(sent[5].messages.slice(2), [
+      {role:'Narrator',content:'first custom'}, {role:'user',content:'unchanged'},
+      {role:'Narrator',content:'second custom'}, {role:'user',content:'问题'},
+    ]);
+    assert.deepEqual(finalContext.getLastFinalContext().body.messages, sent[5].messages);
   });

@@ -1,10 +1,11 @@
 import { computed, ref } from 'vue';
 
-export type DialogueRole = 'user' | 'assistant';
+export type DialogueRole = 'user' | 'assistant' | 'custom';
 export interface DialoguePreset {
   id: string;
   name: string;
   depth: number;
+  customRole?: string;
   messages: { role: DialogueRole; content: string; enabled: boolean }[];
 }
 export interface DialogueConfig {
@@ -15,6 +16,9 @@ export function useDialogueDraft() {
   const config = ref<DialogueConfig>({ activeId: null, presets: [] });
   const selectedId = ref('');
   const selected = computed(() => config.value.presets.find((p) => p.id === selectedId.value));
+  const missingCustomRole = computed(() => config.value.presets.find(p =>
+    !p.customRole?.trim() && p.messages.some(m => m.enabled && m.role === 'custom')
+  ));
   function load(value: DialogueConfig) {
     config.value = value;
     selectedId.value = value.activeId ?? value.presets[0]?.id ?? '';
@@ -43,6 +47,7 @@ export function useDialogueDraft() {
     config,
     selectedId,
     selected,
+    missingCustomRole,
     load,
     addPreset,
     removePreset,

@@ -42,3 +42,13 @@ it("renders the literal activation token accepted by VCP", async () => {
     "{{VCPContextPreset}}",
   );
 });
+
+it('checks every preset for an enabled custom row without a shared role', () => {
+  const d = useDialogueDraft(); d.addPreset(); const a=d.selected.value!; a.name='A';
+  d.addMessage('custom'); d.addPreset(); d.selected.value!.name='B';
+  expect(d.missingCustomRole.value?.id).toBe(a.id);
+  a.messages[0].enabled=false; expect(d.missingCustomRole.value).toBeUndefined();
+  a.messages[0].enabled=true; a.customRole='   '; expect(d.missingCustomRole.value?.id).toBe(a.id);
+  a.customRole='Narrator'; expect(d.missingCustomRole.value).toBeUndefined();
+  expect(d.selected.value!.customRole || '').toBe('');
+});

@@ -1,7 +1,7 @@
 <template>
   <section class="config-section active-section dialogue-page">
     <Teleport to="#page-header-actions"
-      ><UiButton variant="primary" :disabled="busy || !loaded || !dirty" @click="save"
+      ><UiButton variant="primary" :disabled="busy || !loaded || !dirty || !!missingCustomRole" @click="save"
         >保存配置</UiButton
       ></Teleport
     >
@@ -9,6 +9,7 @@
       在系统模板、Agent 提示词、已启用的 Tavern 规则或匹配当前模型的 SarPrompt 正文中放置 <code>{{ placeholder }}</code
       >。保存后，下一个匹配请求使用所选预设，正在进行的对话轮次不受影响。
     </p>
+    <p v-if="missingCustomRole" role="alert">预设「{{ missingCustomRole.name }}」启用了自定义消息，请填写自定义角色值。</p>
     <p v-if="status" role="status">{{ status }}</p>
     <p v-if="loaded && !pluginEnabled">插件当前未加载。可以编辑预设，但不会注入。</p>
     <UiButton v-if="!loaded && !busy" variant="outline" @click="reload">重新读取配置</UiButton>
@@ -38,6 +39,9 @@
           <UiField label="整块深度" for-id="dialogue-depth"
             ><UiInput id="dialogue-depth" v-model.number="selected.depth" type="number" min="1" step="1"
           /></UiField>
+          <UiField label="自定义角色值" for-id="dialogue-custom-role" description="此预设内选为「自定义」的消息共用此值。请填写上游支持的 role。">
+            <UiInput id="dialogue-custom-role" v-model.trim="selected.customRole" placeholder="例如 narrator" />
+          </UiField>
         </div>
         <p>
           1 表示最后一条真实用户消息之前，2 表示倒数第二条之前。历史不足时取最早一条；无真实用户则不插入。
@@ -48,6 +52,7 @@
             ><select v-model="m.role" :aria-label="`第 ${i + 1} 条角色`">
               <option value="assistant">assistant</option>
               <option value="user">user</option>
+              <option value="custom">自定义</option>
             </select>
             <AppSwitch v-model="m.enabled" label="启用此条" />
             <UiButton variant="outline" :disabled="i === 0" @click="move(i, -1)">上移</UiButton
@@ -60,6 +65,7 @@
         <div class="dialogue-tools">
           <UiButton variant="outline" @click="addMessage('assistant')">添加 assistant</UiButton
           ><UiButton variant="outline" @click="addMessage('user')">添加 user</UiButton>
+          <UiButton variant="outline" @click="addMessage('custom')">添加自定义消息</UiButton>
         </div>
       </UiCard>
     </fieldset>
@@ -75,7 +81,7 @@ import UiInput from '@/components/ui/UiInput.vue';
 import UiTextarea from '@/components/ui/UiTextarea.vue';
 import UiButton from '@/components/ui/UiButton.vue';
 import AppSwitch from '@/components/ui/AppSwitch.vue';
-const { config, selected, selectedId, load, addPreset, removePreset, move, addMessage } = useDialogueDraft();
+const { config, selected, selectedId, missingCustomRole, load, addPreset, removePreset, move, addMessage } = useDialogueDraft();
 const busy = ref(false),
   loaded = ref(false),
   status = ref(''),
