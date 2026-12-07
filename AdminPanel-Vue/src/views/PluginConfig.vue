@@ -69,34 +69,39 @@
           </div>
         </div>
 
-        <div v-if="hasSchemaFields" class="schema-fields-section">
-          <h3>Schema 定义的配置</h3>
+        <template v-if="hasSchemaFields">
+        <div
+          v-for="group in schemaGroups"
+          :key="group.name"
+          class="schema-fields-section"
+        >
+          <h3>{{ group.name }}</h3>
           <UiField
-            v-for="(entry, index) in schemaEntries"
+            v-for="(entry, index) in group.entries"
             :key="entry.key || `schema-${index}`"
             :label="entry.key || ''"
             :for-id="`plugin-${entry.key}`"
             class="config-field"
           >
 
-            <div v-if="entry.type === 'boolean'" class="switch-container">
+            <template v-if="entry.type === 'boolean'" #action>
               <AppSwitch
                 :input-id="`plugin-${entry.key}`"
                 :model-value="Boolean(entry.value)"
                 :label="entry.value ? '启用' : '禁用'"
                 @update:model-value="entry.value = $event"
               />
-            </div>
+            </template>
 
             <UiInput
-              v-else-if="entry.type === 'integer'"
+              v-if="entry.type === 'integer'"
               type="number"
               :id="`plugin-${entry.key}`"
               :model-value="toNumberInputValue(entry.value)"
               @update:model-value="entry.value = $event"
             />
 
-            <div v-if="entry.isMultilineQuoted || String(entry.value || '').length > 60" class="textarea-wrapper">
+            <div v-if="entry.type !== 'boolean' && (entry.isMultilineQuoted || String(entry.value || '').length > 60)" class="textarea-wrapper">
               <div v-if="entry.key && isSensitiveKey(entry.key)" class="input-with-toggle">
                 <UiTextarea
                   :id="`plugin-${entry.key}`"
@@ -126,7 +131,7 @@
               />
             </div>
 
-            <div v-else-if="entry.key && isSensitiveKey(entry.key)" class="input-with-toggle">
+            <div v-else-if="entry.type !== 'boolean' && entry.key && isSensitiveKey(entry.key)" class="input-with-toggle">
               <UiInput
                 :type="sensitiveFields[entry.key] ? 'text' : 'password'"
                 :id="`plugin-${entry.key}`"
@@ -147,7 +152,7 @@
             </div>
 
             <UiInput
-              v-else
+              v-else-if="entry.type !== 'boolean'"
               type="text"
               :id="`plugin-${entry.key}`"
               :model-value="toTextInputValue(entry.value)"
@@ -162,6 +167,7 @@
             </span>
           </UiField>
         </div>
+        </template>
 
         <div v-if="hasCustomFields || hasCommentEntries" class="custom-fields-section">
           <h3>自定义 .env 配置项 (及注释/空行)</h3>
@@ -470,6 +476,7 @@ const {
   hasEnvContent,
   hasConfigSchema,
   schemaEntries,
+  schemaGroups,
   customEntries,
   hasSchemaFields,
   hasCommentEntries,
