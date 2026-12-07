@@ -321,7 +321,8 @@ def poll_and_callback(api_key, request_id, callback_base_url, plugin_name, debug
 
 # --- API 调用 ---
 def submit_video_request_api(api_key, model, prompt, negative_prompt, image_size, image_base64=None, 
-                             callback_base_url=None, plugin_name_for_callback=None, debug_mode_for_polling=False):
+                             callback_base_url=None, plugin_name_for_callback=None, debug_mode_for_polling=False,
+                             duration=None):
     url = f"{SILICONFLOW_API_BASE}/video/submit"
     headers = {
         "Authorization": f"Bearer {api_key}",
@@ -334,10 +335,13 @@ def submit_video_request_api(api_key, model, prompt, negative_prompt, image_size
         "image_size": image_size,
         "seed": random.randint(0, 2**32 - 1)
     }
+    # MiniMax-H3 支持 5-15 秒；不传则由服务端取默认值
+    if duration is not None:
+        payload["duration"] = duration
     if image_base64:
         payload["image"] = image_base64
 
-    log_event("info", "Submitting video request to API", {"url": url, "model": model, "image_size": image_size, "prompt_length": len(prompt), "has_image": bool(image_base64)})
+    log_event("info", "Submitting video request to API", {"url": url, "model": model, "image_size": image_size, "prompt_length": len(prompt), "has_image": bool(image_base64), "duration": duration})
     try:
         response = requests.post(url, json=payload, headers=headers, timeout=60)
         response.raise_for_status()
@@ -433,6 +437,18 @@ def main():
     resolution = input_data.get("resolution")
     image_url = input_data.get("image_url")
     image_base64_input = input_data.get("image_base64")
+    duration = input_data.get("duration")
+
+    # duration 校验：MiniMax-H3 官方支持 5-15 秒
+    if duration is not None:
+        try:
+            duration = int(duration)
+        except (TypeError, ValueError):
+            print_json_output("error", error=f"无效的 'duration' 参数: {duration}。必须是 5 到 15 之间的整数。")
+            sys.exit(1)
+        if duration < 5 or duration > 15:
+            print_json_output("error", error=f"无效的 'duration' 参数: {duration}。必须是 5 到 15 之间的整数。")
+            sys.exit(1)
 
     try:
         if command == "submit":
@@ -449,9 +465,10 @@ def main():
                 req_id_submit = submit_video_request_api(api_key, t2v_model, prompt, negative_prompt, resolution,
                                                          callback_base_url=callback_base_url_env, 
                                                          plugin_name_for_callback=PLUGIN_NAME_FOR_CALLBACK,
-                                                         debug_mode_for_polling=debug_mode)
+                                                         debug_mode_for_polling=debug_mode,
+                                                         duration=duration)
                 result_string_for_ai = (
-                    f"文生视频任务 (ID: {req_id_submit}) 已成功提交。\n"
+                    f"文生视频任务 (ID: {req_id_submit}) 已成功提交，时长 {duration or 5} 秒。\n"
                     f"这是一个动态上下文占位符，当任务完成时，它会被自动替换为实际结果。\n"
                     f"请在你的回复中包含以下占位符原文：{{{{VCP_ASYNC_RESULT::Wan2.1VideoGen::{req_id_submit}}}}}"
                 )
@@ -474,9 +491,10 @@ def main():
                 req_id_submit = submit_video_request_api(api_key, i2v_model, prompt or "", negative_prompt, target_res_key, image_base64=base64_image,
                                                          callback_base_url=callback_base_url_env,
                                                          plugin_name_for_callback=PLUGIN_NAME_FOR_CALLBACK,
-                                                         debug_mode_for_polling=debug_mode)
+                                                         debug_mode_for_polling=debug_mode,
+                                                         duration=duration)
                 result_string_for_ai = (
-                    f"图生视频任务 (ID: {req_id_submit}) 已成功提交。\n"
+                    f"图生视频任务 (ID: {req_id_submit}) 已成功提交，时长 {duration or 5} 秒。\n"
                     f"这是一个动态上下文占位符，当任务完成时，它会被自动替换为实际结果。\n"
                     f"请在你的回复中包含以下占位符原文：{{{{VCP_ASYNC_RESULT::Wan2.1VideoGen::{req_id_submit}}}}}"
                 )
