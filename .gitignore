@@ -202,6 +202,14 @@ Plugin/VCPLog/log/VCPlog.txt
 Plugin/WeatherReporter/weather_cache.json
 Plugin/WeatherReporter/weather_cache.txt
 Plugin/WeatherReporter/city_cache.txt
+Plugin/DoubaoGen/.doubao_api_cache.json
+Plugin/SunoMusicGen/.suno_api_cache.json
+Plugin/JapaneseHelper/online_cache.json
+Plugin/JapaneseHelper/provider_circuit.json
+Plugin/ProjectAnalyst/file_cache/
+Plugin/Randomness/data/active_decks.json
+Plugin/SkillBridge/**/bin/
+Plugin/SkillBridge/**/obj/
 ToolConfigs/dynamic_tool_catalog.json
 ToolConfigs/dynamic_tool_categories.json
 ToolConfigs/*.tmp
