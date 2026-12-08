@@ -69,11 +69,53 @@ class AgentManager {
         try {
             // 检查文件是否存在，如果不存在则不监视
             if (fsSync.existsSync(MAP_FILE)) {
-                fsSync.watch(MAP_FILE, (eventType, filename) => {
-                    if (filename && (eventType === 'change' || eventType === 'rename')) {
-                        console.log(`[AgentManager] Detected change in ${filename}. Reloading agent map...`);
-                        this.loadMap();
+                // Windows 上 fs.watch 底层是 ReadDirectoryChangesW，目录元数据变化
+                // （杀毒扫描、备份工具、atime 更新、同目录其它文件增删）都会产生事件，
+                // 即使 agent_map.json 内容一个字节都没改。实测该文件自 2026-10-27 起
+                // 从未被修改，却触发过 828 次重载，每次都白白清空 promptCache。
+                // 这里加两道闸：先防抖合并成簇事件，再比对内容哈希，真变了才重载。
+                const MAP_WATCH_DEBOUNCE_MS = 500;
+                let mapWatchTimer = null;
+                let lastMapHash = null;
+                // 先记下启动时的内容哈希：之后的误报（内容没变）一律静默忽略。
+                // watchFiles 不是 async，这里用同步读——文件仅 410 字节，只在启动时执行一次。
+                try {
+                    lastMapHash = require('crypto')
+                        .createHash('sha256')
+                        .update(fsSync.readFileSync(MAP_FILE, 'utf8'))
+                        .digest('hex');
+                } catch (error) {
+                    // 读不到就保持 null，等第一次真实变化时再建立基线。
+                    lastMapHash = null;
+                }
+                const reloadMapIfChanged = async () => {
+                    try {
+                        const raw = await fs.readFile(MAP_FILE, 'utf8');
+                        const nextHash = require('crypto').createHash('sha256').update(raw).digest('hex');
+                        if (nextHash === lastMapHash) {
+                            // 内容未变：仅元数据抖动，静默忽略，不碰 promptCache。
+                            return;
+                        }
+                        lastMapHash = nextHash;
+                        console.log('[AgentManager] agent_map.json content changed. Reloading agent map...');
+                        await this.loadMap();
+                    } catch (error) {
+                        if (error.code === 'ENOENT') {
+                            console.warn('[AgentManager] agent_map.json disappeared while reloading.');
+                        } else {
+                            console.error('[AgentManager] Error reloading agent map on change:', error.message);
+                        }
                     }
+                };
+                fsSync.watch(MAP_FILE, (eventType, filename) => {
+                    if (!filename || (eventType !== 'change' && eventType !== 'rename')) return;
+                    // 成簇事件在 500ms 内合并成一次检查
+                    if (mapWatchTimer) clearTimeout(mapWatchTimer);
+                    mapWatchTimer = setTimeout(() => {
+                        mapWatchTimer = null;
+                        reloadMapIfChanged();
+                    }, MAP_WATCH_DEBOUNCE_MS);
+                    mapWatchTimer.unref?.();
                 });
             } else {
                 console.log(`[AgentManager] agent_map.json not found, not watching for changes.`);
