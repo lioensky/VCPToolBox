@@ -7,6 +7,8 @@ const roleDivider = require('../roleDivider.js');
 const { formatToolResultBatch, projectToolBatchForUpstream, buildToolPayloadMessage } = require('../toolResultBatch.js');
 const { NATIVE_CALL_ID, collectStreamToolCalls, admitNativeCalls, rejectionNotice, buildNativeToolMessages } = require('../nativeToolLoop');
 const protocolCorrection = require('../vcpLoop/protocolCorrection');
+const dsmlCallAdapter = require('../vcpLoop/dsmlCallAdapter');
+const DsmlStreamFilter = require('../vcpLoop/dsmlStreamFilter');
 const { gateBusyAt } = require('../vcpLoop/breakpointCompaction');
 
 const {
@@ -93,6 +95,10 @@ class StreamHandler {
       vcpToolUseForbidden,
       apiConnectionTimeoutMs,
       semanticModelFallbackCandidates,
+      // 带图请求走视觉链时，整链被拒不一定会拿到上游错误体：trae 这类渠道会把图
+      // 静默丢掉、直接回空正文。下面的「上游空回」兜底要据此换成人能看懂的原因。
+      visionMessageRoute,
+      visionAllRejectedHint,
       oneRingResponseMeta,
       budgetGuard,
       shouldProcessMedia,
@@ -208,6 +214,9 @@ class StreamHandler {
         let message = { content: '', reasoning_content: '' };
         let clientReasoningBlockOpen = false;
         let clientReasoningEndsWithNewline = false;
+        // 本轮的工具块出现情况决定 DSML 是「唯一表达（转换）」还是「重复补写（丢弃）」。
+        let roundSawStandardToolBlock = false;
+        const dsmlFilter = new DsmlStreamFilter();
 
         let finishReason = null;
         let nativeFinishReason = null;
@@ -290,6 +299,11 @@ class StreamHandler {
           if (delta && delta.content) {
             collectedContentThisTurn += delta.content;
             message.content += delta.content;
+            // 一旦正文里出现标准工具块，说明模型这一步是用 VCP 协议表达的，
+            // 之后的 DSML 都属于重复补写，应当丢弃而不是转换。
+            if (!roundSawStandardToolBlock && delta.content.indexOf('<<<[TOOL_REQUEST]>>>') !== -1) {
+              roundSawStandardToolBlock = true;
+            }
           }
 
           const reasoningText = extractReasoningText(delta);
@@ -301,10 +315,32 @@ class StreamHandler {
           if (delta?.content || reasoningText) refreshToolTailTimer();
         };
 
+        // DSML 拦截独立于 reasoning 展示开关：即使不把推理写进正文，
+        // 也不能让 <｜DSML｜ 的字节流到客户端。
+        const filterDsmlInPayload = (parsedData) => {
+          if (!parsedData || typeof parsedData !== 'object') return parsedData;
+          const choice = parsedData.choices?.[0];
+          const delta = choice?.delta;
+          if (!delta || typeof delta.content !== 'string') return parsedData;
+
+          const kept = dsmlFilter.push(delta.content, roundSawStandardToolBlock);
+          if (kept === delta.content) return parsedData;
+
+          const copy = JSON.parse(JSON.stringify(parsedData));
+          const c2 = copy.choices?.[0]?.delta;
+          if (!c2) return parsedData;
+          if (kept) {
+            c2.content = kept;
+          } else {
+            delete c2.content;
+          }
+          return copy;
+        };
+
         const transformParsedDataForClient = (parsedData) => {
           if (!parsedData || typeof parsedData !== 'object') return parsedData;
 
-          if (!reasoningToContentEnabled) return parsedData;
+          if (!reasoningToContentEnabled) return filterDsmlInPayload(parsedData);
           const transformed = JSON.parse(JSON.stringify(parsedData));
           const choice = transformed.choices?.[0];
           const delta = choice?.delta;
@@ -339,8 +375,16 @@ class StreamHandler {
           }
 
           removeReasoningFields(delta);
+          // DSML 必须在转发前拦下：上游写 <｜DSML｜ 的字节一旦 res.write 出去，
+          // 前端就已经渲染，之后再清理历史对界面没有任何作用。
           if (clientContent) {
-            delta.content = clientContent;
+            const kept = dsmlFilter.push(clientContent, roundSawStandardToolBlock);
+            if (kept) {
+              delta.content = kept;
+            } else {
+              // 整块被扣住，本次不产出正文 delta
+              delete delta.content;
+            }
           } else if (Object.prototype.hasOwnProperty.call(delta, 'content')) {
             delete delta.content;
           }
@@ -463,6 +507,24 @@ class StreamHandler {
           for (const frame of nativeToolFrames) res.write(frame);
           nativeToolCallCommitted = true;
         };
+        // 流结束时把过滤器里还扣着的内容放出来。
+        // 未闭合的 DSML 也放 —— 宁可让用户看到半截标记，也不能吞掉模型真正写出的正文。
+        const flushDsmlFilter = () => {
+          if (res.writableEnded || res.destroyed) return;
+          const rest = dsmlFilter.flush();
+          if (!rest) return;
+          const payload = {
+            id: `chatcmpl-VCP-dsml-flush-${Date.now()}`,
+            object: 'chat.completion.chunk',
+            created: Math.floor(Date.now() / 1000),
+            model: originalBody.model || 'unknown',
+            choices: [{ index: 0, delta: { content: rest }, finish_reason: null }]
+          };
+          try {
+            res.write(`data: ${JSON.stringify(payload)}\n\n`);
+          } catch (_) { /* 连接已断，忽略 */ }
+        };
+
         const writeClientReasoningCloseChunk = () => {
           if (!reasoningToContentEnabled || !clientReasoningBlockOpen || res.writableEnded || res.destroyed) {
             return;
@@ -546,6 +608,7 @@ class StreamHandler {
             resolve(outcome);
           }, CHUNK_IDLE_TIMEOUT);
         };
+
         resetChunkIdleTimer(); // 启动首次空闲计时
 
         const abortHandler = () => {
@@ -669,6 +732,7 @@ class StreamHandler {
 
           sseLineBuffer = '';
           if (!finishReason && !sawDone && takeToolTail('upstream_end_without_terminal')) return;
+          flushDsmlFilter();
           writeClientReasoningCloseChunk();
           try {
             commitNativeToolFrames();
@@ -692,6 +756,7 @@ class StreamHandler {
             return;
           }
           console.error('Error reading AI response stream:', streamError);
+          flushDsmlFilter();
           if (!res.writableEnded) {
             try {
               res.write(`data: ${JSON.stringify({ error: 'STREAM_READ_ERROR', message: streamError.message })}\n\n`);
@@ -966,6 +1031,20 @@ class StreamHandler {
         continue;
       }
 
+      // 上游把原生 DSML 写进正文时，工具可能已经正确执行，正文里却留着一段无法解析的标记。
+      // 这段标记会顺带进入模型上下文，因此在入栈之前先清理：
+      //   有标准块   → 整段剥离（避免同一批查询被重复执行）
+      //   无标准块   → 转成标准块（这一轮的工具调用因此得以执行）
+      if (!nativeTurn) {
+        const cleaned = dsmlCallAdapter.adapt(currentAIContentForLoop);
+        if (cleaned.converted > 0 || cleaned.stripped > 0) {
+          console.warn(
+            `[VCP DSML] 清理正文中的 DSML：converted=${cleaned.converted} stripped=${cleaned.stripped}`
+          );
+          currentAIContentForLoop = cleaned.text;
+        }
+      }
+
       let assistantMessages = [nativeTurn ? {
         role: 'assistant',
         content: currentAIContentForLoop || null,
@@ -1109,12 +1188,18 @@ class StreamHandler {
               }
               if (lastAIResponseData?.hasPayloadError) reasonParts.push('上游payload报错');
               const emptyReason = reasonParts.length > 0 ? reasonParts.join(', ') : '上游未返回任何正文';
+              // 带图请求拿到空正文，几乎都是候选模型看不到图：有的渠道返回 400 让
+              // fetchWithRetry 换下一个候选（那条链路走得到），有的直接把图丢掉照常
+              // 回空（trae 系列）。后者原先只吐一句「上游空回」，用户看不出问题出在图上。
+              const emptyText = visionMessageRoute
+                ? `\n[上游空回：${emptyReason}]\n\n${visionAllRejectedHint || '本次请求带图片，但候选模型都没有实际看到图。'}\n`
+                : `\n[上游空回：${emptyReason}]\n`;
               res.write(`data: ${JSON.stringify({
                 id: `chatcmpl-VCP-empty-${Date.now()}`,
                 object: 'chat.completion.chunk',
                 created: Math.floor(Date.now() / 1000),
                 model: originalBody.model,
-                choices: [{ index: 0, delta: { content: `\n[上游空回：${emptyReason}]\n` }, finish_reason: null }],
+                choices: [{ index: 0, delta: { content: emptyText }, finish_reason: null }],
               })}\n\n`);
             }
             if (!lastTurnSawNativeToolCall) {

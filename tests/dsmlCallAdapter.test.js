@@ -36,11 +36,16 @@ test('hasDsmlCall: 半角竖线与标记内空格也接受', () => {
     assert.equal(adapter.hasDsmlCall('< ｜ DSML ｜ calls >'), true);
 });
 
-test('hasClosedDsmlCall: 未闭合的块不算完成', () => {
+test('hasParsableDsmlCall: 未闭合的块不算完成，空块也不算', () => {
     const unclosed = [BLOCK_OPEN, INVOKE('VSearch'), PARAM('SearchTopic', '测试')].join('\n');
     assert.equal(adapter.hasDsmlCall(unclosed), true);
-    assert.equal(adapter.hasClosedDsmlCall(unclosed), false);
-    assert.equal(adapter.hasClosedDsmlCall(buildBlock([])), true);
+    // 没有闭合标签 → 流可能还在继续写，流式侧不能接管
+    assert.equal(adapter.hasParsableDsmlCall(unclosed), false);
+    // 有闭合标签但没有可执行调用 → 同样不算完成
+    assert.equal(adapter.hasParsableDsmlCall(buildBlock([])), false);
+    // 有闭合标签且有完整调用 → 算完成
+    const closed = buildBlock([INVOKE('VSearch'), PARAM('SearchTopic', '测试'), INVOKE_END]);
+    assert.equal(adapter.hasParsableDsmlCall(closed), true);
 });
 
 test('adapt: 单个 invoke 翻成标准 VCP 块，正文原样保留', () => {
@@ -198,4 +203,80 @@ test('inspectTextToolCalls: 已经写成标准 VCP 块时不做二次转换', ()
     const r = protocolCorrection.inspectTextToolCalls(standard, { ToolCallParser });
     assert.equal(r.dsmlConverted, 0);
     assert.equal(r.validCalls.length, 1);
+});
+
+// ── 实测第二种形态：XML 混写 + 缺闭合标签 + 与标准块共存 ──────────────
+
+// 模型把 invoke 写成 DSML，其余参数退化成裸 XML；且整段没有任何闭合标签。
+const REAL_XML_MIX = [
+    BLOCK_OPEN,
+    '<\uFF5CDSML\uFF5C invoke name="TOOL_REQUEST">',
+    '<\uFF5CDSML\uFF5C parameter name="maid">微明</maid>',
+    '<tool_name>VSearch</tool_name>',
+    '<SearchTopic>第一段查询</SearchTopic>',
+    '<SearchMode>tavily</SearchMode>',
+    '<ShowURL>true</ShowURL>',
+    '</TOOL_REQUEST>',
+    '<TOOL_REQUEST>',
+    '<maid>微明</maid>',
+    '<tool_name>VSearch</tool_name>',
+    '<SearchTopic>第二段查询</SearchTopic>',
+    '<SearchMode>grok</SearchMode>',
+    '</TOOL_REQUEST>'
+].join('\n');
+
+test('XML 混写形态：invoke name 坏掉时用 tool_name 定名', () => {
+    const { text, converted } = adapter.adapt(REAL_XML_MIX);
+    // 这段里有两个独立的调用（第二个用裸 <TOOL_REQUEST> 开头），都要救回来。
+    assert.equal(converted, 2);
+    const calls = ToolCallParser.parse(text);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0].name, 'VSearch');
+    assert.equal(calls[0].args.SearchTopic, '第一段查询');
+    assert.equal(calls[0].args.SearchMode, 'tavily');
+    assert.equal(calls[0].args.ShowURL, 'true');
+    assert.equal(calls[0].args.maid, '微明');
+    assert.equal(calls[1].name, 'VSearch');
+    assert.equal(calls[1].args.SearchTopic, '第二段查询');
+});
+
+test('XML 混写形态：裸 TOOL_REQUEST 也要切成独立调用', () => {
+    // 本例中第一个 invoke 的 body 一直延伸到文本末尾，
+    // 其中的 <TOOL_REQUEST> 是第二个调用的开始，必须当边界，不能被当成参数吞掉。
+    const withClose = REAL_XML_MIX + '\n' + BLOCK_CLOSE;
+    const calls = ToolCallParser.parse(adapter.adapt(withClose).text);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0].args.SearchTopic, '第一段查询');
+    assert.equal(calls[1].args.SearchTopic, '第二段查询');
+    assert.equal(calls[1].args.SearchMode, 'grok');
+});
+
+test('已有标准块时，混写形态整段剥离而不重复执行', () => {
+    const standard = [
+        '<<<[TOOL_REQUEST]>>>',
+        'tool_name:「始」VSearch「末」,',
+        'SearchTopic:「始」已执行过「末」',
+        '<<<[END_TOOL_REQUEST]>>>'
+    ].join('\n');
+    const mixed = standard + '\n\n[[VCP调用结果信息汇总: 结果]]\n\n' + REAL_XML_MIX;
+
+    const { text, converted, stripped } = adapter.adapt(mixed);
+    assert.equal(converted, 0, '不应转换，否则同一批查询会跑两遍');
+    assert.equal(stripped, 1);
+    assert.ok(!text.includes('DSML'), '不应残留 DSML 标记');
+    assert.equal(ToolCallParser.parse(text).length, 1);
+});
+
+test('未经转换时 hasParsableDsmlCall 对无闭合标签的混写形态返回 false', () => {
+    // 流式侧必须保守：没有闭合标签就不接管，否则会截断还在写的流。
+    assert.equal(adapter.hasParsableDsmlCall(REAL_XML_MIX), false);
+    assert.equal(adapter.hasParsableDsmlCall(REAL_XML_MIX + '\n' + BLOCK_CLOSE), true);
+});
+
+test('参数值里的标准块字面量不会被误判成「已有工具块」', () => {
+    const tricky = buildBlock([INVOKE('VSearch'), PARAM('q', '含 <<<[TOOL_REQUEST]>>> 的值'), INVOKE_END]);
+    assert.equal(adapter.hasStandardToolBlock(tricky), false, 'DSML 区段内部的字面量不算标准块');
+    const calls = ToolCallParser.parse(adapter.adapt(tricky).text);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].args.q, '含 <<<[TOOL_REQUEST]>>> 的值');
 });

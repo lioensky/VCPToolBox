@@ -6,6 +6,7 @@ const roleDivider = require('../roleDivider.js');
 const { formatToolResultBatch, projectToolBatchForUpstream, buildToolPayloadMessage } = require('../toolResultBatch.js');
 const { NATIVE_CALL_ID, entriesOf, admitNativeCalls, rejectionNotice, buildNativeToolMessages } = require('../nativeToolLoop');
 const protocolCorrection = require('../vcpLoop/protocolCorrection');
+const dsmlCallAdapter = require('../vcpLoop/dsmlCallAdapter');
 const { gateBusyAt } = require('../vcpLoop/breakpointCompaction');
 
 const {
@@ -110,6 +111,7 @@ async function readNonStreamResponseWithSemanticRetry({
     const upstreamAttempt = timelineTrace?.responses.get(response);
     timelineTrace?.emit('upstream_body_read_started', { attempt: upstreamAttempt });
     let arrayBuffer;
+
     try {
       arrayBuffer = await response.arrayBuffer();
       timelineTrace?.emit('upstream_body_read_finished', { attempt: upstreamAttempt });
@@ -499,6 +501,17 @@ class NonStreamHandler {
         }
       }
 
+      // 与流式侧同一处理：DSML 残留不得进入模型上下文与客户端响应。
+      if (!ownedCalls) {
+        const cleaned = dsmlCallAdapter.adapt(currentAIContentForLoop);
+        if (cleaned.converted > 0 || cleaned.stripped > 0) {
+          console.warn(
+            `[VCP DSML] 清理正文中的 DSML 残留：converted=${cleaned.converted} stripped=${cleaned.stripped}`
+          );
+          currentAIContentForLoop = cleaned.text;
+        }
+      }
+
       let textProtocolErrors = [];
       let toolCalls;
       if (vcpToolUseForbidden) {
@@ -860,6 +873,8 @@ class NonStreamHandler {
       recursionDepth++;
     } while (recursionDepth < maxRecursion && !(abortController && abortController.signal.aborted));
 
+    // 静默提示只加在给用户看的正文上，不污染 conversationHistoryForClient，
+    // 否则这条告警会随下一轮请求被当作助手发言送回上游。
     const finalContentForClient = conversationHistoryForClient.join('');
     let finalJsonResponse;
     try {
