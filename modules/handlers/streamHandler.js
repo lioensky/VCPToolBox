@@ -205,6 +205,15 @@ class StreamHandler {
         const TOOL_TAIL_TIMEOUT_MS = 15000;
         const configuredIdleTimeout = Number(process.env.STREAM_CHUNK_IDLE_TIMEOUT_MS);
         const CHUNK_IDLE_TIMEOUT = Number.isFinite(configuredIdleTimeout) && configuredIdleTimeout > 0 ? configuredIdleTimeout : 90000; // 默认 90 秒（可通过 STREAM_CHUNK_IDLE_TIMEOUT_MS 配置）
+        // ── 内容静默告警 ──────────────────────────────────────
+        // chunkIdleTimer 挂在网络字节层：任何字节（空 delta、keepalive、role 包）
+        // 都会重置它，因此它只能发现「连接断了」，发现不了「连接活着但模型不吐字」。
+        // 这里换一个语义：只有真正的正文或思考内容到达才重置。
+        // 静默超时不掐流，只向客户端追加一条可见提示，让用户知道可以停下来重发。
+        let contentSilenceTimer = null;
+        let contentSilenceWarned = false;
+        const configuredSilence = Number(process.env.STREAM_CONTENT_SILENCE_MS);
+        const CONTENT_SILENCE = Number.isFinite(configuredSilence) && configuredSilence > 0 ? configuredSilence : 120000; // 默认 120 秒
         let message = { content: '', reasoning_content: '' };
         let clientReasoningBlockOpen = false;
         let clientReasoningEndsWithNewline = false;
@@ -298,7 +307,12 @@ class StreamHandler {
             // 客户端展示转换在独立副本上进行，避免进入 VCP Loop、OneRing 和日记。
             message.reasoning_content += reasoningText;
           }
-          if (delta?.content || reasoningText) refreshToolTailTimer();
+          if (delta?.content || reasoningText) {
+            refreshToolTailTimer();
+            // 真正的模型产出：重置内容静默计时，并解除已告警状态（后续再静默可再次提示）
+            contentSilenceWarned = false;
+            armContentSilence();
+          }
         };
 
         const transformParsedDataForClient = (parsedData) => {
@@ -497,6 +511,7 @@ class StreamHandler {
           streamSettled = true;
           if (toolTailTimer) clearTimeout(toolTailTimer);
           if (chunkIdleTimer) clearTimeout(chunkIdleTimer);
+          if (contentSilenceTimer) { clearTimeout(contentSilenceTimer); contentSilenceTimer = null; }
           if (keepAliveTimer) clearInterval(keepAliveTimer);
           abortController?.signal.removeEventListener('abort', abortHandler);
           writeClientReasoningCloseChunk();
@@ -531,6 +546,7 @@ class StreamHandler {
         // 则判定上游流已冻结，主动中止并 resolve，防止无限挂起
         const resetChunkIdleTimer = () => {
           if (chunkIdleTimer) clearTimeout(chunkIdleTimer);
+          if (contentSilenceTimer) { clearTimeout(contentSilenceTimer); contentSilenceTimer = null; }
           chunkIdleTimer = setTimeout(() => {
             if (streamSettled || streamAborted) return;
             if (takeToolTail('upstream_idle')) return;
@@ -546,13 +562,48 @@ class StreamHandler {
             resolve(outcome);
           }, CHUNK_IDLE_TIMEOUT);
         };
+        /**
+         * 内容静默计时：只有实质内容到达才重置。
+         * 空 delta / keepalive / role 包一律不算，这正是与 chunkIdleTimer 的区别。
+         * 超时后发一条可见提示，但不中止流——用户可能只是遇到慢模型。
+         */
+        const armContentSilence = () => {
+          if (contentSilenceTimer) clearTimeout(contentSilenceTimer);
+          contentSilenceTimer = setTimeout(() => {
+            if (streamSettled || streamAborted) return;
+            if (contentSilenceWarned) return;
+            contentSilenceWarned = true;
+            console.warn(
+              `[Stream ContentSilence] No content or reasoning for ${CONTENT_SILENCE / 1000}s. ` +
+              'Not aborting; notified client.'
+            );
+            if (!res.writableEnded && !res.destroyed) {
+              try {
+                res.write(`data: ${JSON.stringify({
+                  object: 'chat.completion.chunk',
+                  model: originalBody?.model,
+                  choices: [{
+                    index: 0,
+                    delta: {
+                      content: `\n\n⚠️ 已有 ${CONTENT_SILENCE / 1000} 秒未收到模型输出（思考与正文均无），可能已卡住。可点停止后重发。\n\n`
+                    },
+                    finish_reason: null
+                  }]
+                })}\n\n`);
+              } catch (_) { /* 写失败说明连接已断，交给既有断流逻辑处理 */ }
+            }
+          }, CONTENT_SILENCE);
+        };
+
         resetChunkIdleTimer(); // 启动首次空闲计时
+        armContentSilence();   // 启动内容静默计时
 
         const abortHandler = () => {
           if (streamSettled) return;
           streamAborted = true;
           if (keepAliveTimer) clearInterval(keepAliveTimer);
           if (chunkIdleTimer) clearTimeout(chunkIdleTimer);
+          if (contentSilenceTimer) { clearTimeout(contentSilenceTimer); contentSilenceTimer = null; }
           if (DEBUG_MODE) console.log('[Stream Abort] Abort signal received, stopping stream processing.');
           if (abortController?.signal) abortController.signal.removeEventListener('abort', abortHandler);
           if (aiResponse.body && !aiResponse.body.destroyed) aiResponse.body.destroy();
@@ -570,6 +621,7 @@ class StreamHandler {
           streamAborted = true;
           if (keepAliveTimer) clearInterval(keepAliveTimer);
           if (chunkIdleTimer) clearTimeout(chunkIdleTimer);
+          if (contentSilenceTimer) { clearTimeout(contentSilenceTimer); contentSilenceTimer = null; }
           if (abortController?.signal) abortController.signal.removeEventListener('abort', abortHandler);
           resolve(result());
         });
@@ -630,6 +682,7 @@ class StreamHandler {
           upstreamEnded = true;
           if (keepAliveTimer) clearInterval(keepAliveTimer);
           if (chunkIdleTimer) clearTimeout(chunkIdleTimer);
+          if (contentSilenceTimer) { clearTimeout(contentSilenceTimer); contentSilenceTimer = null; }
           const remainingString = decoder.end();
           if (remainingString) {
             sseLineBuffer += remainingString;
@@ -685,6 +738,7 @@ class StreamHandler {
           if (toolTailTimer) clearTimeout(toolTailTimer);
           if (keepAliveTimer) clearInterval(keepAliveTimer);
           if (chunkIdleTimer) clearTimeout(chunkIdleTimer);
+          if (contentSilenceTimer) { clearTimeout(contentSilenceTimer); contentSilenceTimer = null; }
           if (abortController?.signal) abortController.signal.removeEventListener('abort', abortHandler);
           if (streamAborted || streamError.name === 'AbortError' || streamError.type === 'aborted') {
             streamAborted = true;
