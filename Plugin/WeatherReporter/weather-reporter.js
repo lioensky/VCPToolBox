@@ -275,31 +275,55 @@ async function get24HourForecast(cityId, weatherKey, weatherUrl) {
   }
 }
 
-// Function to get Weather Warning from City ID
-async function getWeatherWarning(cityId, weatherKey, weatherUrl) {
-  if (!cityId || !weatherKey || !weatherUrl) {
-    console.error('[WeatherReporter] City ID, Weather Key or Weather URL is missing for getWeatherWarning.');
+// Function to get Weather Alerts (QWeather Weather Alert API v1)
+// 旧接口 /v7/warning/now 已停用（403 Deprecated，2026-12-01 发现），改用
+// /weatheralert/v1/current/{lat}/{lon}，并映射回原来的 warning 字段，下游不用改。
+function mapWeatherAlert(a) {
+  const code = a?.messageType?.code || 'alert';
+  return {
+    id: a?.id,
+    title: a?.headline,
+    sender: a?.senderName,
+    pubTime: a?.issuedTime,
+    startTime: a?.effectiveTime || a?.onsetTime,
+    endTime: a?.expireTime,
+    status: code === 'cancel' ? 'cancel' : 'active',
+    severity: a?.severity,
+    severityColor: a?.color?.code,
+    typeName: a?.eventType?.name,
+    type: a?.eventType?.code,
+    text: a?.description,
+    instruction: a?.instruction,
+  };
+}
+
+async function getWeatherWarning(latitude, longitude, weatherKey, weatherUrl) {
+  if (!latitude || !longitude || !weatherKey || !weatherUrl) {
+    console.error('[WeatherReporter] Latitude, longitude, Weather Key or Weather URL is missing for getWeatherWarning.');
     return { success: false, data: null, error: new Error('Missing parameters for getWeatherWarning.') };
   }
 
-  const warningUrlEndpoint = `https://${weatherUrl}/v7/warning/now?location=${cityId}&key=${weatherKey}`;
+  const lat = Number(latitude).toFixed(2);
+  const lon = Number(longitude).toFixed(2);
+  const alertUrlEndpoint = `https://${weatherUrl}/weatheralert/v1/current/${lat}/${lon}?localTime=true&lang=zh&key=${weatherKey}`;
 
   try {
-    console.error(`[WeatherReporter] Fetching weather warning for city ID: ${cityId}`);
-    const response = await requestWeather(warningUrlEndpoint);
+    console.error(`[WeatherReporter] Fetching weather alerts for ${lat},${lon}`);
+    const response = await requestWeather(alertUrlEndpoint);
 
     if (!response.ok) {
       const errorText = await response.text();
-      throw new Error(`QWeather Weather Warning API failed: ${response.status} ${errorText.substring(0, 200)}`);
+      throw new Error(`QWeather Weather Alert API failed: ${response.status} ${errorText.substring(0, 200)}`);
     }
 
     const data = await response.json();
-    if (data.code === '200') {
-      console.error(`[WeatherReporter] Successfully fetched weather warning for ${cityId}.`);
-      // The 'warning' field might be empty if no warnings exist
-      return { success: true, data: data.warning || [], error: null };
+    if (data && Array.isArray(data.alerts)) {
+      console.error(`[WeatherReporter] Successfully fetched weather alerts (${data.alerts.length}).`);
+      return { success: true, data: data.alerts.map(mapWeatherAlert), error: null };
+    } else if (data?.metadata?.zeroResult) {
+      return { success: true, data: [], error: null };
     } else {
-      throw new Error(`Failed to get weather warning for ${cityId}. API returned code ${data.code}`);
+      throw new Error('Weather Alert API returned an unexpected response.');
     }
   } catch (error) {
     console.error(`[WeatherReporter] Error fetching weather warning: ${safeErrorMessage(error)}`);
@@ -549,7 +573,7 @@ async function fetchQWeather() {
     getAirQuality(latitude, longitude, weatherKey, weatherUrl),
     getSolarElevationAngle(latitude, longitude, altitude, date, time, tzParam, weatherKey, weatherUrl),
     get24HourForecast(cityId, weatherKey, weatherUrl),
-    getWeatherWarning(cityId, weatherKey, weatherUrl),
+    getWeatherWarning(latitude, longitude, weatherKey, weatherUrl),
     getNDayForecast(cityId, weatherKey, weatherUrl, forecastDays),
     getMoonPhase(cityId, weatherKey, weatherUrl),
   ]);
