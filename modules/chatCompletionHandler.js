@@ -1560,6 +1560,12 @@ class ChatCompletionHandler {
         abortController,
         originalBody,
         clientIp,
+        sourceServerName: (() => {
+          const rawHeader = req.headers?.['x-vcp-source-server-name'];
+          const rawVal = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
+          if (!rawVal) return null;
+          try { return decodeURIComponent(String(rawVal).trim()) || null; } catch { return String(rawVal).trim() || null; }
+        })(),
         forceShowVCP,
         _refreshRagBlocksIfNeeded,
         fetchWithRetry: fetchUpstreamWithUsage,

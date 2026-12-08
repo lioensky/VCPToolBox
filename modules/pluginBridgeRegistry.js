@@ -230,12 +230,22 @@ function createDefaultExecutionBridgeRegistry() {
                     'Cannot call distributed tool.'
                 );
             }
+            const targetServerId = (context.distributedRouter && typeof context.distributedRouter.resolveTargetServerId === 'function')
+                ? context.distributedRouter.resolveTargetServerId({
+                    webSocketServer: context.webSocketServer,
+                    originalServerId: plugin.serverId,
+                    toolName: context.toolName,
+                    explicitAlias: context.executionOptions?.targetDeviceAlias || null,
+                    sourceServerName: context.executionOptions?.sourceServerName || null,
+                    requestIp: context.requestIp || null
+                })
+                : plugin.serverId;
             context.debugLog(
                 `Processing distributed tool call for: ${context.toolName} ` +
-                `on server ${plugin.serverId}`
+                `on server ${targetServerId}`
             );
             const result = await context.webSocketServer.executeDistributedTool(
-                plugin.serverId,
+                targetServerId,
                 context.toolName,
                 toolArgs
             );

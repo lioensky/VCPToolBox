@@ -828,11 +828,11 @@ async function handleDistributedServerMessage(serverId, message) {
             if (serverEntry && message.data && Array.isArray(message.data.tools)) {
                 // 过滤掉内部工具，不让它们显示在插件列表中
                 const externalTools = message.data.tools.filter(t => t.name !== 'internal_request_file');
-                pluginManager.registerDistributedTools(serverId, externalTools);
-                serverEntry.tools = externalTools.map(t => t.name);
                 if (message.data.serverName) {
                     serverEntry.serverName = message.data.serverName;
                 }
+                pluginManager.registerDistributedTools(serverId, externalTools, serverEntry.serverName || null);
+                serverEntry.tools = externalTools.map(t => t.name);
                 serverEntry.capabilities = message.data.capabilities && typeof message.data.capabilities === 'object'
                     ? { ...message.data.capabilities }
                     : {};
@@ -859,6 +859,9 @@ async function handleDistributedServerMessage(serverId, message) {
                };
                serverInfo.lastSeenAt = formatDateTimeForConfiguredTimezone();
                distributedServers.set(serverId, serverInfo);
+               if (typeof pluginManager.recordDistributedServerIpReport === 'function') {
+                   pluginManager.recordDistributedServerIpReport(serverId, ipData);
+               }
 
                // 强制日志记录，无论debug模式如何
                console.log(`[IP Tracker] Received IP report from Distributed Server '${ipData.serverName}': Local IPs: [${ipData.localIPs.join(', ')}], Public IP: [${ipData.publicIP || 'N/A'}]`);
