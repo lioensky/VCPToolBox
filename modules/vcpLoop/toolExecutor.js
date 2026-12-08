@@ -215,7 +215,7 @@ class ToolExecutor {
    * 执行单个工具调用
    * @returns {Promise<{success: boolean, content: Array, contentForAI?: Array, error?: string, raw?: any}>}
    */
-  async execute(toolCall, clientIp, contextMessages = []) {
+  async execute(toolCall, clientIp, contextMessages = [], executionMeta = {}) {
     const { name, args, river, vref, archeryNoReply } = toolCall;
     if (referencesVault(args)) return this._createErrorResult(name, 'Tool arguments reference a protected resource.');
     if (toolCall[JEV_PLANNING_ERROR]) {
@@ -427,6 +427,7 @@ class ToolExecutor {
     try {
       if (this.debugMode) console.log(`[ToolExecutor] Calling processToolCall for ${name} with args keys: ${Object.keys(args).join(', ')}`);
       const result = await this.pluginManager.processToolCall(name, args, clientIp, 'post', {
+        ...executionMeta,
         archeryNoReply: !!archeryNoReply,
         toolCallRecordHandle: recordHandle
       });
@@ -453,9 +454,9 @@ class ToolExecutor {
   /**
    * 批量执行工具调用
    */
-  async executeAll(toolCalls, clientIp, contextMessages = []) {
+  async executeAll(toolCalls, clientIp, contextMessages = [], executionMeta = {}) {
     return Promise.all(
-      toolCalls.map(tc => this.execute(tc, clientIp, contextMessages))
+      toolCalls.map(tc => this.execute(tc, clientIp, contextMessages, executionMeta))
     );
   }
 

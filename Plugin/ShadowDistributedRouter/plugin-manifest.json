@@ -1,0 +1,24 @@
+{
+  "name": "ShadowDistributedRouter",
+  "displayName": "Shadow Distributed Router",
+  "version": "0.2.0",
+  "description": "基于 VCP 官方分布式路由扩展点契约 (registerDistributedRouter) 的多实例池、会话亲和与 #设备别名 路由插件（零 Monkey Patch、以 ServerName 为唯一逻辑主键）。",
+  "pluginType": "hybridservice",
+  "entryPoint": {
+    "script": "ShadowDistributedRouter.js"
+  },
+  "communication": {
+    "protocol": "direct"
+  },
+  "capabilities": {
+    "systemPromptPlaceholders": [
+      {
+        "placeholder": "{{VCPShadowDistributedRouter}}",
+        "description": "动态提供当前在线分布式设备、设备别名与 tool_name#设备别名 路由规则。",
+        "isDynamic": true
+      }
+    ],
+    "invocationCommands": []
+  },
+  "enabled": true
+}

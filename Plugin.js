@@ -169,6 +169,24 @@ class PluginManager extends EventEmitter {
         this.dependencyBridgeRegistry = createDefaultDependencyBridgeRegistry();
         this.executionBridgeRegistry = createDefaultExecutionBridgeRegistry();
         this.jevRegistryGeneration = 0; // 防止并发重建时旧结果覆盖新结果
+        this.distributedRouter = null;
+    }
+
+    registerDistributedRouter(router) {
+        this.distributedRouter = router || null;
+        if (this.distributedRouter && typeof this.distributedRouter.bind === 'function') {
+            this.distributedRouter.bind({
+                pluginManager: this,
+                webSocketServer: this.webSocketServer
+            });
+        }
+        return this.distributedRouter;
+    }
+
+    unregisterDistributedRouter(router = null) {
+        if (!router || this.distributedRouter === router) {
+            this.distributedRouter = null;
+        }
     }
 
     _sanitizeToolResultForAi(result) {
@@ -192,6 +210,9 @@ class PluginManager extends EventEmitter {
 
     setWebSocketServer(wss) {
         this.webSocketServer = wss;
+        if (this.distributedRouter && typeof this.distributedRouter.setWebSocketServer === 'function') {
+            this.distributedRouter.setWebSocketServer(wss);
+        }
         if (this.debugMode) console.log('[PluginManager] WebSocketServer instance has been set.');
     }
 
@@ -651,6 +672,12 @@ class PluginManager extends EventEmitter {
         }
 
         this._cancelObsoleteStaticPluginJobs(activeStaticPluginNames);
+
+        if (this.distributedRouter && typeof this.distributedRouter.getProtectedPlaceholderKeys === 'function') {
+            for (const key of this.distributedRouter.getProtectedPlaceholderKeys() || []) {
+                activeLocalPlaceholderKeys.add(key);
+            }
+        }
 
         // 清理已删除插件或已删除 placeholder 声明留下的本地值；
         // 分布式值始终由 serverId 所有权管理，不受本地重载影响。
@@ -1240,7 +1267,12 @@ class PluginManager extends EventEmitter {
     // }
 
     getPlugin(name) {
-        return this.plugins.get(name);
+        const direct = this.plugins.get(name);
+        if (direct) return direct;
+        if (this.distributedRouter && typeof this.distributedRouter.resolvePlugin === 'function') {
+            return this.distributedRouter.resolvePlugin(name, this.plugins);
+        }
+        return undefined;
     }
 
     getServiceModule(name) {
@@ -1373,9 +1405,40 @@ class PluginManager extends EventEmitter {
             ? toolCallRecordStore.beginRecord({ toolName, args: toolArgs || {}, requestIp, sourceNode })
             : null;
 
-        const plugin = this.plugins.get(toolName);
+        let effectiveToolName = toolName;
+        let effectiveExecutionOptions = executionOptions ? { ...executionOptions } : {};
+        const pluginSpecificArgs = { ...toolArgs };
+        let plugin = this.plugins.get(toolName);
+
+        if (this.distributedRouter && typeof this.distributedRouter.prepareToolCall === 'function') {
+            try {
+                const prepared = this.distributedRouter.prepareToolCall({
+                    toolName,
+                    toolArgs: pluginSpecificArgs,
+                    requestIp,
+                    sourceNode,
+                    executionOptions: effectiveExecutionOptions,
+                    localPlugin: plugin,
+                    plugins: this.plugins,
+                    webSocketServer: this.webSocketServer
+                });
+                if (prepared) {
+                    if (prepared.toolName) effectiveToolName = prepared.toolName;
+                    if (prepared.plugin !== undefined) plugin = prepared.plugin;
+                    if (prepared.executionOptions) effectiveExecutionOptions = prepared.executionOptions;
+                }
+            } catch (routingErr) {
+                toolCallRecordStore.finishRecord(managedToolCallRecord, {
+                    success: false,
+                    result: { plugin_execution_error: routingErr.message },
+                    error: routingErr
+                });
+                throw new Error(JSON.stringify({ plugin_execution_error: routingErr.message }));
+            }
+        }
+
         if (!plugin) {
-            const notFoundError = new Error(`[PluginManager] Plugin "${toolName}" not found for tool call.`);
+            const notFoundError = new Error(`[PluginManager] Plugin "${effectiveToolName}" not found for tool call.`);
             toolCallRecordStore.finishRecord(managedToolCallRecord, {
                 success: false,
                 result: { plugin_execution_error: notFoundError.message },
@@ -1385,7 +1448,6 @@ class PluginManager extends EventEmitter {
         }
 
         const maidNameFromArgs = toolArgs && toolArgs.maid ? toolArgs.maid : null;
-        const pluginSpecificArgs = { ...toolArgs };
 
         if (maidNameFromArgs && sourceNode) {
             console.log(`[VCPToolUse]来自${sourceNode}节点(${requestIp || '未知IP'})的${maidNameFromArgs}调用了${toolName}`);
@@ -1544,10 +1606,11 @@ class PluginManager extends EventEmitter {
                 plugin,
                 pluginSpecificArgs,
                 {
-                    toolName,
+                    toolName: effectiveToolName,
                     requestIp,
                     sourceNode,
-                    executionOptions,
+                    executionOptions: effectiveExecutionOptions,
+                    distributedRouter: this.distributedRouter,
                     webSocketServer: this.webSocketServer,
                     debugMode: this.debugMode,
                     debugLog: (...args) => {
@@ -2183,20 +2246,13 @@ class PluginManager extends EventEmitter {
         console.log('[PluginManager] Service plugins initialized.'); // Keep
     }
     // --- 新增分布式插件管理方法 ---
-    registerDistributedTools(serverId, tools) {
+    registerDistributedTools(serverId, tools, serverName = null) {
         if (this.debugMode) console.log(`[PluginManager] Registering ${tools.length} tools from distributed server: ${serverId}`);
+        const acceptedTools = [];
         for (const toolManifest of tools) {
             if (!toolManifest.name || !toolManifest.pluginType || !toolManifest.entryPoint) {
                 if (this.debugMode) console.warn(`[PluginManager] Invalid manifest from ${serverId} for tool '${toolManifest.name}'. Skipping.`);
                 continue;
-            }
-            const existing = this.plugins.get(toolManifest.name);
-            if (existing && existing.isDistributed !== true) {
-                if (this.debugMode) console.warn(`[PluginManager] Distributed tool '${toolManifest.name}' from ${serverId} conflicts with an existing local tool. Skipping.`);
-                continue;
-            }
-            if (existing && existing.serverId !== serverId) {
-                console.log(`[PluginManager] Reassigning distributed tool '${toolManifest.name}' from ${existing.serverId} to ${serverId}.`);
             }
 
             // 标记为分布式插件并存储其来源服务器ID（浅拷贝避免污染原对象）
@@ -2210,8 +2266,22 @@ class PluginManager extends EventEmitter {
                 ? rawDisplayName
                 : `[云端] ${rawDisplayName}`;
 
+            acceptedTools.push(normalizedManifest);
+
+            const existing = this.plugins.get(toolManifest.name);
+            if (existing && existing.isDistributed !== true) {
+                if (this.debugMode) console.warn(`[PluginManager] Distributed tool '${toolManifest.name}' from ${serverId} conflicts with an existing local tool in primary map; delegated to distributedRouter.`);
+                continue;
+            }
+            if (existing && existing.serverId !== serverId) {
+                console.log(`[PluginManager] Reassigning distributed tool '${toolManifest.name}' from ${existing.serverId} to ${serverId}.`);
+            }
+
             this.plugins.set(normalizedManifest.name, normalizedManifest);
             console.log(`[PluginManager] Registered distributed tool: ${normalizedManifest.displayName} (${normalizedManifest.name}) from ${serverId}`);
+        }
+        if (this.distributedRouter && typeof this.distributedRouter.onRegisterServerTools === 'function') {
+            this.distributedRouter.onRegisterServerTools(serverId, acceptedTools, serverName);
         }
         // 注册后重建描述，以包含新插件
         this.buildVCPDescription();
@@ -2219,13 +2289,32 @@ class PluginManager extends EventEmitter {
         this.emit('tools_changed', { reason: 'distributed_register', serverId });
     }
 
+    recordDistributedServerIpReport(serverId, ipData = {}) {
+        if (this.distributedRouter && typeof this.distributedRouter.onServerIpReport === 'function') {
+            this.distributedRouter.onServerIpReport(serverId, ipData);
+        }
+    }
+
     unregisterAllDistributedTools(serverId) {
         if (this.debugMode) console.log(`[PluginManager] Unregistering all tools from distributed server: ${serverId}`);
+        const failoverState = (this.distributedRouter && typeof this.distributedRouter.onUnregisterServerTools === 'function')
+            ? this.distributedRouter.onUnregisterServerTools(serverId)
+            : null;
+        const failoverTools = failoverState?.failoverTools || new Map();
+
         let unregisteredCount = 0;
+        let failoverCount = 0;
         const unregisteredPluginNames = [];
         const unregisteredManifests = [];
         for (const [name, manifest] of this.plugins.entries()) {
             if (manifest.isDistributed && manifest.serverId === serverId) {
+                const fallback = failoverTools.get(name);
+                if (fallback && fallback.manifest) {
+                    this.plugins.set(name, fallback.manifest);
+                    failoverCount++;
+                    console.log(`[PluginManager] Failover distributed tool '${name}' from disconnected ${serverId} to active ${fallback.serverId}.`);
+                    continue;
+                }
                 unregisteredPluginNames.push(name);
                 unregisteredManifests.push(JSON.parse(JSON.stringify(manifest)));
             }
@@ -2239,15 +2328,13 @@ class PluginManager extends EventEmitter {
                 if (this.debugMode) console.log(`  - Unregistered: ${name}`);
             }
         }
-        if (unregisteredCount > 0) {
-            console.log(`[PluginManager] Unregistered ${unregisteredCount} tools from server ${serverId}.`);
+        if (unregisteredCount > 0 || failoverCount > 0) {
+            if (unregisteredCount > 0) {
+                console.log(`[PluginManager] Unregistered ${unregisteredCount} tools from server ${serverId}.`);
+            }
             // 注销后重建描述
             this.buildVCPDescription();
             this._scheduleJevRegistryRebuild('distributed_unregister');
-        }
-
-        // 新增：清理分布式静态占位符
-        if (unregisteredCount > 0) {
             this.emit('tools_changed', { reason: 'distributed_unregister', serverId, pluginNames: unregisteredPluginNames });
         }
         this.clearDistributedStaticPlaceholders(serverId);
