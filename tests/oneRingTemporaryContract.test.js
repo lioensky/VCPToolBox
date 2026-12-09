@@ -122,3 +122,36 @@ test('resolveDefaultUserName prefers ONERING_USER_NAME, then VarUser, then Ryan 
     assert.equal(ring.resolveDefaultUserName({ VarUser: 'Carol' }, {}), 'Carol');
     assert.equal(ring.resolveDefaultUserName({}, {}), 'Ryan');
 });
+
+test('assistant timeline metadata produces a separate notice without touching assistant content', () => {
+    const ring = loadRing();
+    const quoted = '[系统提示:][OneRing通知:上一条消息由Nova于2026-12-08 03:09:02.658发送于VCPChat]';
+    const body = `前缀起手是：${quoted}[系统通知]\n广播正文\n[系统通知结束]\n回复仍然完整。\n `;
+    const timestamp = '2026-12-09 09:55:21.000';
+
+    for (const content of [body, [{ type: 'text', text: body }, { type: 'image_url', image_url: { url: 'https://example.invalid/image' } }]]) {
+        const assistant = { role: 'assistant', content };
+        const question = user('再测一轮');
+        const input = [assistant, question];
+        const bound = ring._markTimelineBindings(input, input, {
+            0: { timestamp, senderName: 'Nova', frontendSource: 'VCPChat' },
+            1: { timestamp, senderName: '莱恩', frontendSource: 'VCPChat' }
+        }, '莱恩', 'Nova', 'VCPChat');
+
+        const staged = ring._upsertTimelineTailTags(bound, '莱恩', 'Nova', 'VCPChat');
+        assert.strictEqual(staged[0].content, content);
+
+        const output = ring._applyTailTagPlacement(staged);
+        assert.equal(output.length, 3);
+        assert.strictEqual(output[0].content, content);
+        assert.equal(output[1].role, 'user');
+        assert.equal(output[1].content, `[系统提示:][OneRing通知:上一条消息由Nova于${timestamp}发送于VCPChat]`);
+        assert.equal(output[2].content, `再测一轮\n[OneRing通知:莱恩于${timestamp}发送于VCPChat]`);
+    }
+
+    const unbound = [{ role: 'assistant', content: body }];
+    const staged = ring._upsertTimelineTailTags(unbound, '莱恩', 'Nova', 'VCPChat');
+    const output = ring._applyTailTagPlacement(staged);
+    assert.equal(output.length, 1);
+    assert.strictEqual(output[0], unbound[0]);
+});

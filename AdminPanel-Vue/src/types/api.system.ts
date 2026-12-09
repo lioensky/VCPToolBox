@@ -359,7 +359,6 @@ export interface OneRingMemoConfig {
 
 export interface OneRingConfig {
   enabled: boolean;
-  tailTagPlacement: 'inline' | 'system_user_block';
   maxContextBlocks: number;
   timeInsert: boolean;
   timeInsertPrepend: boolean;

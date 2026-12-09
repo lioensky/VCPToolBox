@@ -159,11 +159,17 @@ const AA_COMM_REGEX = /\[Tips:这是一条来自AgentAssistant通讯中心\s+([\
 const GROUPCHAT_SENDER_REGEX = /^\s*\[([^\]]{1,30})的发言\]\s*[:：]\s*/;
 
 const NEW_CONVERSATION_START_SUFFIX = '；这是一个新对话的起点';
-const ONERING_TAIL_STACK_REGEX = /(?:\s*\[OneRing通知:[\s\S]*?于\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d{3})?发送于[^\]]*?(?:；这是一个新对话的起点)?\]\s*)+$/;
+// 内联尾标只用于 user；兼容读取旧尾标时，也只识别消息末尾的独立一行。
+const ONERING_TAIL_LINE_REGEX = /(?:^|\r?\n)\[OneRing通知:([^\[\]\r\n]+?)于(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d{3})?)发送于([^\[\]；\r\n]+?)(；这是一个新对话的起点)?\]\s*$/;
 const LEADING_SYSTEM_NOTICE_REGEX = /^\s*\[系统通知\][\s\S]*?\[系统通知结束\]\s*/;
 
 function stripOneRingTailTagText(text) {
-    return typeof text === 'string' ? text.replace(ONERING_TAIL_STACK_REGEX, '').trim() : '';
+    if (typeof text !== 'string') return '';
+    let tail;
+    while ((tail = ONERING_TAIL_LINE_REGEX.exec(text))) {
+        text = text.slice(0, tail.index);
+    }
+    return text;
 }
 
 function stripLeadingSystemNoticeText(text) {
@@ -294,13 +300,7 @@ function classifyAssistantContent(rawContent, defaultAssistantName) {
 }
 
 function getOneRingTailMeta(content) {
-    const text = fuzzy.extractText(content);
-    const re = /\[OneRing通知:([\s\S]*?)于(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d{3})?)发送于([^\]；]*?)(；这是一个新对话的起点)?\]/g;
-    let m;
-    let last = null;
-    while ((m = re.exec(text)) !== null) {
-        last = m;
-    }
+    const last = ONERING_TAIL_LINE_REGEX.exec(fuzzy.extractText(content));
     return last ? {
         senderName: last[1].trim(),
         timestamp: last[2].trim(),
@@ -414,30 +414,7 @@ function cloneMessageWithOneRingMetadata(message, overrides = {}) {
 }
 
 /**
- * 为消息附加 OneRing 尾部标记。
- * 只在 cleanText 末尾追加，不影响原消息开头，对下游处理透明。
- */
-function appendTailTag(content, senderName, timestamp, frontendSource, isNewConversationStart = false) {
-    const newConversationSuffix = isNewConversationStart ? NEW_CONVERSATION_START_SUFFIX : '';
-    const tag = `\n[OneRing通知:${senderName}于${timestamp}发送于${frontendSource}${newConversationSuffix}]`;
-    if (typeof content === 'string') return content + tag;
-    if (Array.isArray(content)) {
-        // 找最后一个 text part 追加
-        const result = [...content];
-        for (let i = result.length - 1; i >= 0; i--) {
-            if (result[i] && result[i].type === 'text' && typeof result[i].text === 'string') {
-                result[i] = { ...result[i], text: result[i].text + tag };
-                return result;
-            }
-        }
-        result.push({ type: 'text', text: tag.trim() });
-        return result;
-    }
-    return content;
-}
-
-/**
- * 替换或附加 OneRing 尾部标记。
+ * 替换或附加 user 消息的 OneRing 尾部标记。
  * 用于修正旧上下文中曾经打错 senderName/frontendSource 的尾标。
  */
 function upsertTailTag(content, senderName, timestamp, frontendSource, isNewConversationStart = false) {
@@ -536,7 +513,6 @@ function replaceOnlyTriggerWithNotice(content, triggerText) {
 const HOT_CONFIG_FILE_NAME = 'OneRingConfig.json';
 const DEFAULT_HOT_CONFIG = Object.freeze({
     enabled: true,
-    tailTagPlacement: 'system_user_block',
     maxContextBlocks: 10,
     timeInsert: true,
     timeInsertPrepend: true,
@@ -544,8 +520,6 @@ const DEFAULT_HOT_CONFIG = Object.freeze({
     asyncOnlyMode: true,
     memo: { ...oneRingMemo.DEFAULT_CONFIG }
 });
-const TAIL_TAG_PLACEMENT_INLINE = 'inline';
-const TAIL_TAG_PLACEMENT_SYSTEM_USER_BLOCK = 'system_user_block';
 
 let config = {};
 let projectBasePath = '';
@@ -570,14 +544,6 @@ function toPositiveInteger(value, defaultValue) {
     return Number.isFinite(parsed) && parsed > 0 ? parsed : defaultValue;
 }
 
-function normalizeTailTagPlacement(value) {
-    const normalized = String(value || DEFAULT_HOT_CONFIG.tailTagPlacement).trim().toLowerCase();
-    if (['system_user_block', 'system-user-block', 'user_block', 'user-block', 'pseudo_system_user'].includes(normalized)) {
-        return TAIL_TAG_PLACEMENT_SYSTEM_USER_BLOCK;
-    }
-    return TAIL_TAG_PLACEMENT_INLINE;
-}
-
 function normalizeHotConfig(raw = {}) {
     const rawMemo = raw.memo && typeof raw.memo === 'object' ? raw.memo : {};
     const memoFallbackMessageCount = Object.prototype.hasOwnProperty.call(rawMemo, 'fallbackMessageCount')
@@ -586,7 +552,6 @@ function normalizeHotConfig(raw = {}) {
 
     return {
         enabled: toBoolean(raw.enabled, DEFAULT_HOT_CONFIG.enabled),
-        tailTagPlacement: normalizeTailTagPlacement(raw.tailTagPlacement),
         maxContextBlocks: toPositiveInteger(raw.maxContextBlocks, DEFAULT_HOT_CONFIG.maxContextBlocks),
         timeInsert: toBoolean(raw.timeInsert, DEFAULT_HOT_CONFIG.timeInsert),
         timeInsertPrepend: toBoolean(raw.timeInsertPrepend, DEFAULT_HOT_CONFIG.timeInsertPrepend),
@@ -608,7 +573,7 @@ function readHotConfigFile() {
         }
         const parsed = JSON.parse(fs.readFileSync(hotConfigPath, 'utf8'));
         hotConfig = normalizeHotConfig(parsed);
-        console.log(`[OneRing] Hot config loaded: enabled=${hotConfig.enabled}, tailTagPlacement=${hotConfig.tailTagPlacement}, maxContextBlocks=${hotConfig.maxContextBlocks}, timeInsert=${hotConfig.timeInsert}, asyncOnlyMode=${hotConfig.asyncOnlyMode}`);
+        console.log(`[OneRing] Hot config loaded: enabled=${hotConfig.enabled}, maxContextBlocks=${hotConfig.maxContextBlocks}, timeInsert=${hotConfig.timeInsert}, asyncOnlyMode=${hotConfig.asyncOnlyMode}`);
     } catch (e) {
         console.error(`[OneRing] Failed to load hot config "${hotConfigPath}", keeping previous config:`, e.message);
     }
@@ -845,8 +810,8 @@ function mergeConversationByOneRingTimestamp(messages) {
 }
 
 function choosePreferredDuplicateMessage(prev, current) {
-    const prevMeta = getOneRingTailMeta(prev?.content);
-    const currentMeta = getOneRingTailMeta(current?.content);
+    const prevMeta = getOneRingTimelineMeta(prev) || getOneRingTailMeta(prev?.content);
+    const currentMeta = getOneRingTimelineMeta(current) || getOneRingTailMeta(current?.content);
 
     // 优先保留带 OneRing 时间戳的记录，保证跨端时间线稳定。
     if (!prevMeta && currentMeta) return current;
@@ -1433,7 +1398,7 @@ class OneRingPreprocessor {
 
         const padded = missing.slice(-remaining).map((item) => markOneRingWorkingKey(markOneRingTimelineMeta(markOneRingInjectedFromDb({
             role: item.role,
-            content: stripOneRingTailTagText(item.content)
+            content: item.role === 'assistant' ? item.content : stripOneRingTailTagText(item.content)
         }), {
             timestamp: item.timestamp,
             senderName: item.senderName || item.agentName || '?',
@@ -1489,18 +1454,13 @@ class OneRingPreprocessor {
         return messages.map((m, index) => {
             if (!m || (m.role !== 'user' && m.role !== 'assistant')) return m;
 
-            const timelineMeta = getOneRingTimelineMeta(m);
-            const existingMeta = getOneRingTailMeta(m.content);
-            const meta = timelineMeta || existingMeta;
-            if (!meta) {
-                return existingMeta
-                    ? { ...m, content: this._stripTailTagFromContent(m.content) }
-                    : m;
+            const meta = getOneRingTimelineMeta(m) || getOneRingTailMeta(m.content);
+            if (!meta) return m;
+            if (m.role === 'assistant') {
+                return markOneRingTimelineMeta(cloneMessageWithOneRingMetadata(m), meta);
             }
 
-            const classified = m.role === 'assistant'
-                ? classifyAssistantContent(m.content, agentName)
-                : classifyUserContent(m.content, defaultUserName, agentName);
+            const classified = classifyUserContent(m.content, defaultUserName, agentName);
             if (!classified) return m;
 
             const isNewConversationStart = !!meta.isNewConversationStart || index === newConversationStartUserIndex;
@@ -1517,9 +1477,7 @@ class OneRingPreprocessor {
     }
 
     _applyTailTagPlacement(messages) {
-        if (!Array.isArray(messages) || hotConfig.tailTagPlacement !== TAIL_TAG_PLACEMENT_SYSTEM_USER_BLOCK) {
-            return messages;
-        }
+        if (!Array.isArray(messages)) return messages;
 
         const result = [];
         for (const message of messages) {
@@ -1528,15 +1486,10 @@ class OneRingPreprocessor {
                 continue;
             }
 
-            const meta = getOneRingTailMeta(message.content);
-            if (!meta) {
-                result.push(message);
-                continue;
-            }
+            result.push(message);
+            const meta = getOneRingTimelineMeta(message);
+            if (!meta) continue;
 
-            result.push(cloneMessageWithOneRingMetadata(message, {
-                content: this._stripTailTagFromContent(message.content)
-            }));
             result.push({
                 role: 'user',
                 content: `[系统提示:][OneRing通知:上一条消息由${meta.senderName}于${meta.timestamp}发送于${meta.frontendSource}]`
@@ -2456,30 +2409,16 @@ class OneRingPreprocessor {
                 const originalIndex = result.indexOf(m);
                 const shouldMarkNewConversationStart = originalIndex === newConversationStartUserIndex;
                 const bound = timestampBindings[originalIndex] || null;
-                if (
-                    existingMeta &&
-                    existingMeta.senderName === classifiedAssistant.senderName &&
-                    (!shouldMarkNewConversationStart || existingMeta.isNewConversationStart) &&
-                    (!bound || (
-                        existingMeta.timestamp === bound.timestamp &&
-                        existingMeta.frontendSource === (bound.frontendSource || frontendSource)
-                    ))
-                ) return m;
+                const meta = bound || getOneRingTimelineMeta(m) || existingMeta;
+                if (!meta) return m;
 
-                if (!bound) {
-                    return existingMeta
-                        ? cloneMessageWithOneRingMetadata(m, { content: this._stripTailTagFromContent(m.content) })
-                        : m;
-                }
-
-                return cloneMessageWithOneRingMetadata(m, {
-                    content: upsertTailTag(
-                        m.content,
-                        classifiedAssistant.senderName,
-                        bound.timestamp,
-                        bound.frontendSource || frontendSource,
-                        shouldMarkNewConversationStart || existingMeta?.isNewConversationStart
-                    )
+                return markOneRingTimelineMeta(cloneMessageWithOneRingMetadata(m), {
+                    timestamp: meta.timestamp,
+                    senderName: classifiedAssistant.senderName,
+                    frontendSource: meta.frontendSource || frontendSource,
+                    isNewConversationStart: shouldMarkNewConversationStart ||
+                        meta.isNewConversationStart || existingMeta?.isNewConversationStart,
+                    source: meta.source
                 });
             }
 
@@ -3326,8 +3265,7 @@ class OneRingPreprocessor {
                     classifiedAssistant.cleanText,
                     nextTimestamp(),
                     threshold,
-                    classifiedAssistant.senderName,
-                    block.index === newConversationStartUserIndex
+                    classifiedAssistant.senderName
                 );
                 if (assistantResult === 'insert') stats.inserted++;
                 if (assistantResult === 'update') stats.updated++;
@@ -3364,13 +3302,9 @@ class OneRingPreprocessor {
         return stats;
     }
 
-    async _recordAssistantMessage(agentName, frontendSource, cleanText, timestamp, threshold = 0.92, senderName = agentName, isNewConversationStart = false) {
+    async _recordAssistantMessage(agentName, frontendSource, cleanText, timestamp, threshold = 0.92, senderName = agentName) {
         const timing = createOneRingTimingProbe('record-assistant-message', { agentName, frontendSource });
         try {
-            const dbContent = isNewConversationStart
-                ? upsertTailTag(cleanText, senderName, timestamp, frontendSource, true)
-                : cleanText;
-            timing.mark('prepareDbContent', `cleanLen=${String(cleanText || '').length} dbLen=${String(dbContent || '').length} newStart=${isNewConversationStart}`);
             const recentRows = db.getRecentMessagesByFrontend(agentName, frontendSource, 12, projectBasePath);
             timing.mark('getRecentMessagesByFrontend', `rows=${recentRows.length}`);
             const recent = recentRows
@@ -3382,7 +3316,7 @@ class OneRingPreprocessor {
                 const sim = await fuzzyPool.similarity(cleanText, recent.content);
                 timing.mark('similarityRecentAssistant', `sim=${sim.toFixed(4)} cleanLen=${String(cleanText || '').length} recentLen=${String(recent.content || '').length}`);
                 if (sim >= threshold) {
-                    db.updateMessageById(agentName, recent.id, dbContent, projectBasePath);
+                    db.updateMessageById(agentName, recent.id, cleanText, projectBasePath);
                     timing.mark('updateMessageById', `dbId=${recent.id}`);
                     timing.finish('result=update');
                     if (debugMode) console.log(`[OneRing] Updated recent assistant message dbId=${recent.id}`);
@@ -3396,11 +3330,11 @@ class OneRingPreprocessor {
                 role: 'assistant',
                 senderName,
                 frontendSource,
-                content: dbContent,
+                content: cleanText,
                 timestamp,
                 maxRecords: getOneRingMaxDbRecords(),
             }, projectBasePath);
-            timing.mark('insertMessage', `contentLen=${String(dbContent || '').length}`);
+            timing.mark('insertMessage', `contentLen=${String(cleanText || '').length}`);
             timing.finish('result=insert');
             if (debugMode) console.log(`[OneRing] Recorded assistant message for agent=${agentName}, sender=${senderName}, frontend=${frontendSource}`);
             return 'insert';
