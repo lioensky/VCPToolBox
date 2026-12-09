@@ -64,3 +64,30 @@ test('KBM re-chunks prepared text still over admission instead of trusting its r
     assert.deepEqual(tags, ['Tag']);
     assert.ok(chunks.every(chunk => getTokenCount(chunk) <= 6800));
 });
+
+test('single-batch mode sends 100 inputs once and rejects overflow before fetch', async () => {
+    const previous = process.env.EMBEDDING_MAX_BATCH_ITEMS;
+    delete process.env.EMBEDDING_MAX_BATCH_ITEMS;
+    let calls = 0;
+    const config = {
+        singleBatchOnly: true, apiUrl: 'http://127.0.0.1:65530', apiKey: 'test-key', model: 'test-embedding',
+        async fetchImpl(_url, request) {
+            calls++;
+            const { input } = JSON.parse(request.body);
+            assert.equal(input.length, 100);
+            return { ok: true, text: async () => JSON.stringify({
+                data: input.map((_, index) => ({ index, embedding: [index, 1] })).reverse()
+            }) };
+        }
+    };
+    try {
+        const inputs = Array.from({ length: 100 }, (_, i) => `测试${i}`);
+        const vectors = await getEmbeddingsBatch(inputs, config);
+        assert.deepEqual(vectors[99], [99, 1]);
+        await assert.rejects(getEmbeddingsBatch([...inputs, '超限'], config), { code: 'EMBEDDING_SINGLE_BATCH_BUDGET' });
+        await assert.rejects(getEmbeddingsBatch(['你'.repeat(5600), '你'.repeat(1201)], config), { code: 'EMBEDDING_SINGLE_BATCH_BUDGET' });
+        assert.equal(calls, 1);
+    } finally {
+        process.env.EMBEDDING_MAX_BATCH_ITEMS = previous;
+    }
+});

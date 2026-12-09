@@ -1,6 +1,7 @@
 'use strict';
 
 const { buildQueryTokens } = require('./queryTokens');
+const composedQueryAB = require('./composedQueryAB');
 
 function parseRequest(plugin, args) {
     const parsed = plugin._parseMaidScopedFolder(args.maid);
@@ -49,14 +50,14 @@ function parseRequest(plugin, args) {
     };
 }
 
-async function execute(plugin, request, args, { ab = false, topK = request.k } = {}) {
+async function execute(plugin, request, args, { ab = false, topK = request.k, embedding } = {}) {
     const manager = plugin.vectorDBManager;
     if (typeof manager?.executeLightMemoQuery !== 'function') {
         const error = new Error('LIGHTMEMO_NATIVE_QUERY_UNAVAILABLE: 请更新匹配的 Rust 模块与 KBM');
         error.code = 'LIGHTMEMO_NATIVE_QUERY_UNAVAILABLE';
         throw error;
     }
-    const raw = await plugin.getSingleEmbedding(request.text);
+    const raw = embedding ?? await plugin.getSingleEmbedding(request.text);
     if (!raw) throw new Error('查询内容向量化失败。');
     const vector = raw instanceof Float32Array ? raw : new Float32Array(raw);
     const useBm25 = request.useBM25 && (ab || request.mode !== 'knn');
@@ -124,10 +125,35 @@ async function search(args) {
     return this.formatResults(results, request.originalQuery);
 }
 
-async function laboratory(args = {}) {
+async function laboratory(args = {}, embeddingDeps) {
     const request = parseRequest(this, args);
     if (request.k > 100) throw new RangeError('实验室 k 最大为 100。');
-    const response = await execute(this, request, args, { ab: true, topK: request.k });
+    const verbose = this._parseBoolean(args.verbose, false);
+    const plan = await composedQueryAB.prepare(this, request, args, embeddingDeps);
+    const poolK = Math.min(100, Math.max(request.k, Math.floor(this._parseNumber(
+        args.candidate_k ?? args.candidateK, Math.min(100, 3 * request.k)))));
+    const baselineArgs = plan?.vector ? { ...args, candidate_k: poolK } : args;
+    const response = await execute(this, request, baselineArgs, {
+        ab: true, topK: plan?.vector ? poolK : request.k, embedding: plan?.baseline
+    });
+    let composedRows = [];
+    if (plan?.vector) {
+        try {
+            const manager = this.vectorDBManager;
+            // Non-AB knn is native warped ANN only, without Tag/River readout or BM25.
+            const coarse = await manager.executeLightMemoQuery({ text: request.text, vector: plan.vector }, {
+                scope: request.scope, engineMode: 'knn', k: poolK, candidateK: poolK, useBm25: false
+            });
+            const before = response.diagnostics?.databaseGeneration;
+            const after = coarse.diagnostics?.databaseGeneration;
+            if (before != null && after != null && before !== after) throw new Error('对照期间知识库代际变更，请重试');
+            if (!coarse.warpedTopK?.length) throw new Error('合成粗榜没有候选');
+            composedRows = await composedQueryAB.rank(coarse.warpedTopK, plan.terms, plan.weights,
+                id => manager.getVectorByChunkId(id));
+        } catch (error) {
+            plan.skipped = error.message;
+        }
+    }
     const pool = response.comparisonPool;
     if (!pool.length) {
         console.warn('[LightMemo] Empty AB candidate pool:', JSON.stringify(
@@ -155,27 +181,21 @@ async function laboratory(args = {}) {
             && Number.isFinite(item.jev_score)).slice(0, request.k);
     }
     const tracks = [
-        ['TDB 向量基线', response.tdbTopK, 'vectorScore'],
+        ['TDB', response.tdbTopK.slice(0, request.k), 'vectorScore'],
         ['Rerank', external, 'rerank_score'],
         ['Jev', jev, 'jev_score'],
-        ['RiverMemo V3/4 · TDB候选', response.river?.results || [], 'score'],
-        ['双曲 Chunk ANN', response.warpedTopK || [], 'warpedScore'],
-        ['双曲 RiverMemo V5', response.warpedRiver?.results || [], 'score']
+        ['River V3/4', (response.river?.results || []).slice(0, request.k), 'score'],
+        ['双曲 ANN', (response.warpedTopK || []).slice(0, request.k), 'warpedScore'],
+        ['River V5', (response.warpedRiver?.results || []).slice(0, request.k), 'score']
     ];
     const rows = new Map();
     tracks.forEach(([, items]) => items.forEach(item => rows.set(Number(item.id ?? item.chunkId), item)));
-    let output = '# LightMemo 六轨实验室\n\n';
-    output += `- 查询：${this._escapeMarkdownCell(request.originalQuery)}\n`;
-    output += `- 对照并集候选：${pool.length}；Top-K：${request.k}；Chunk 读取同快照、同过滤边界。\n`;
-    output += '- 原生 TDB ANN：保留现有 2-bit SM 无图扫描召回及原件余弦排序；双曲 Chunk ANN：全局共享几何，按范围检索，按双曲距离升序（展示负距离，越大越近）。范围内不超过 128 条时走共享几何上的精确扫描，不冒充图导航。\n';
-    output += '- 两条 Tag 观测分别准备并校验同资产签名，不保证跨阶段同一 SQL 快照；首次构建或快照恢复成本包含在诊断中；日常成员同步不重建冻结几何。\n';
-    output += '- RiverMemo V3/4：TDB 候选 + 现有 Tag/NNLS 观测；双曲 RiverMemo V5：双曲 Chunk 候选 + 双曲 Tag 观测。最终均由现有原生 RiverMemo 读出器重新评分，不沿用 ANN 排名；V5 是生产链路名，不伪造读出算法版本。\n';
-    output += '- Rerank/Jev 使用两套召回候选的去重并集；两条 RiverMemo 各用自己的召回池，因此这是端到端对照，不是固定池排序消融。\n';
-    output += '- TDB 按原件余弦排序；比较排序/读出，不代表全库精确召回率。\n';
-    output += `- Rerank：${external.length ? '获得有效外部评分' : '关闭、未配置或失败；不冒充回退评分'}。\n`;
-    output += `- Jev：${jev.length ? '获得有效外部评分' : '关闭、未配置或失败；不冒充回退评分'}；共同池受 JevRerankMaxChoices 上限限制。\n`;
-    output += '- BM25：候选内子串词频证据，不是全库倒排召回。\n\n';
-    output += '| Chunk | 摘要 | 原生 TDB ANN | Rerank | Jev | RiverMemo V3/4 · TDB候选 | 双曲 Chunk ANN | 双曲 RiverMemo V5 |\n|---:|---|---:|---:|---:|---:|---:|---:|\n';
+    let output = '# LightMemo AB 实验室\n\n';
+    output += `查询：${this._escapeMarkdownCell(request.originalQuery)} · Top ${request.k} · 原六轨并集 ${pool.length}\n\n`;
+    if (plan) output += composedQueryAB.format(this, plan, composedRows, poolK, request.k, response.warpedTopK, verbose);
+    output += '\n## 原六轨对照\n\n';
+    output += 'Rerank/Jev 共用并集；两路 River 各在自己的召回池重排，不沿用 ANN 排名。— 表示未进入该榜或轨道不可用。\n\n';
+    output += `| Chunk | 摘要 | ${tracks.map(([name]) => name).join(' | ')} |\n|---:|---|---:|---:|---:|---:|---:|---:|\n`;
     for (const [id, item] of rows) {
         const cells = tracks.map(([, items, scoreField]) => {
             const index = items.findIndex(item => Number(item.id ?? item.chunkId) === id);
@@ -185,8 +205,13 @@ async function laboratory(args = {}) {
         });
         output += `| ${id} | ${this._escapeMarkdownCell(String(item.text || '').replace(/\s+/g, ' ').slice(0, 100))} | ${cells.join(' | ')} |\n`;
     }
-    output += require('./abDiagnostics').formatScopeDiagnostics(this, request, response);
-    output += require('./abDiagnostics').formatDiagnostics(this, request, response);
+    const { formatScopeDiagnostics, formatDiagnostics } = require('./abDiagnostics');
+    if (!verbose) {
+        if (!pool.length) output += formatScopeDiagnostics(this, request, response);
+        return output + '\n详细数学诊断：`verbose=true`。\n';
+    }
+    output += formatScopeDiagnostics(this, request, response);
+    output += formatDiagnostics(this, request, response);
     if (response.recallPools) {
         output += `\n## 双召回对照\n\n- 候选 ID 与交集：${this._escapeMarkdownCell(JSON.stringify(response.recallPools))}\n`;
     }
@@ -194,7 +219,7 @@ async function laboratory(args = {}) {
     output += `- Tag 双曲诊断：${this._escapeMarkdownCell(JSON.stringify(response.warpedMemoObservation?.diagnostics?.tagRouting) ?? '未返回')}\n`;
     if (response.warpedRiver) {
         output += '\n## 双曲 RiverMemo V5 生产链路\n';
-        output += require('./abDiagnostics').formatDiagnostics(this, request, {
+        output += formatDiagnostics(this, request, {
             ...response, river: response.warpedRiver,
             memoObservation: response.warpedMemoObservation
         });

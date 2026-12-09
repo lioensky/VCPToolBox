@@ -233,7 +233,11 @@ async function _sendBatch(batchTexts, config, batchNumber) {
                 console.warn(`[Embedding] Warning: Batch ${batchNumber} returned empty embeddings array`);
             }
 
-            const sortedData = data.data.sort((a, b) => a.index - b.index);
+            const sortedData = data.data.sort((a, b) => a?.index - b?.index);
+            if (config?.singleBatchOnly && (sortedData.length !== batchTexts.length ||
+                sortedData.some((item, index) => item?.index !== index))) {
+                throw new Error('Invalid embedding indices for single-batch comparison');
+            }
             const successfullyVectorizedTexts = sortedData
                 .filter(item => item && item.embedding && Number.isInteger(item.index) && item.index >= 0 && item.index < batchTexts.length)
                 .map(item => batchTexts[item.index]);
@@ -265,6 +269,9 @@ async function getEmbeddingsBatch(texts, config) {
 
     // 1. ⚡️ 第一步：纯 CPU 操作，先把所有文本切分成 Batches
     //    同时记录每个文本在原始数组中的索引，以便后续对齐
+    const maxBatchItems = config?.singleBatchOnly
+        ? Math.max(1, Math.min(100, parseInt(process.env.EMBEDDING_MAX_BATCH_ITEMS, 10) || 100))
+        : MAX_BATCH_ITEMS;
     const batches = [];         // 每个元素: { texts: string[], originalIndices: number[] }
     let currentBatchTexts = [];
     let currentBatchIndices = [];
@@ -283,7 +290,7 @@ async function getEmbeddingsBatch(texts, config) {
         }
 
         const isTokenFull = currentBatchTexts.length > 0 && (currentBatchTokens + textTokens > batchTargetTokens);
-        const isItemFull = currentBatchTexts.length >= MAX_BATCH_ITEMS;
+        const isItemFull = currentBatchTexts.length >= maxBatchItems;
 
         if (isTokenFull || isItemFull) {
             batches.push({ texts: currentBatchTexts, originalIndices: currentBatchIndices });
@@ -298,6 +305,12 @@ async function getEmbeddingsBatch(texts, config) {
     }
     if (currentBatchTexts.length > 0) {
         batches.push({ texts: currentBatchTexts, originalIndices: currentBatchIndices });
+    }
+
+    if (config?.singleBatchOnly && (batches.length !== 1 || oversizeIndices.size > 0)) {
+        const error = new RangeError('Embedding inputs exceed a single batch budget');
+        error.code = 'EMBEDDING_SINGLE_BATCH_BUDGET';
+        throw error;
     }
 
     if (oversizeIndices.size > 0) {

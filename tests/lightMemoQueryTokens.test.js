@@ -91,7 +91,7 @@ test('native search and laboratory enforce effective keyword mode per request', 
     await search.call(plugin('rivermemo'), { ...args, bm25: false });
     assert(plans.every(plan => !plan.useBm25 && plan.queryTokens.length === 0));
     plans.length = 0;
-    await laboratory.call(plugin('knn'), args);
+    await laboratory.call(plugin('knn'), { ...args, compare_composed: false });
     assert.equal(plans[0].useBm25, true);
     assert.equal(plans[0].queryTokens.length, 256);
 });
