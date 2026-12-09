@@ -69,7 +69,7 @@
     "invocationCommands": [
       {
                 "commandIdentifier": "Investigate",
-        "description": "command=investigate 调查模式。query 为主查询；subqueries 可选 JSON 数组，元素为字符串或 {text,weight}，最多8条，0<weight<=1。folder 以 | 分隔索引，或 search_all_knowledge_bases=true，全库与手选互斥。按时间返回原块，tokenBudget 默认12000，不以 k 截断。",
+        "description": "command=investigate 调查模式。query 为主查询；subqueries 可选 JSON 数组，元素为字符串或 {text,weight}，最多8条，0<weight<=1。folder 以 | 分隔索引，或 search_all_knowledge_bases=true，全库与手选互斥。按时间返回原块，tokenBudget 默认32000，允许1至200000的整数，用于原文片段的预算筛选，不以 k 截断。",
         "example": "command=investigate, query=盛欣经营变化, subqueries=[{\"text\":\"迁址与菜单\",\"weight\":0.7}], folder=公共的日常|公共的知识"
       },
       {

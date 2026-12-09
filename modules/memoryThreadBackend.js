@@ -74,8 +74,9 @@ function projectMemoryThread(result, tokenBudget, countTokens) {
 function createMemoryThreadTool({ service, countTokens }) {
     return async function runTool({ query, subqueries, diaries, tokenBudget }, { scope, signal } = {}) {
         const input = require('../routes/memoryThreads').validateThreadInput({ query, subqueries, diaries });
-        if (!input || !Number.isSafeInteger(tokenBudget) || tokenBudget < 1 || tokenBudget > 100_000) {
-            throw new TypeError('Invalid MemoryThread tool arguments');
+        if (!input) throw new TypeError('Invalid MemoryThread tool arguments');
+        if (!Number.isSafeInteger(tokenBudget) || tokenBudget < 1 || tokenBudget > 200_000) {
+            throw new RangeError('tokenBudget 必须为 1 到 200000 之间的整数');
         }
         input.diaries = input.diaries.filter(isThreadIndex);
         if (!input.diaries.length) throw new Error('没有可检索的索引');

@@ -252,3 +252,18 @@ test('getBM25DiaryCandidates tolerates missing diary directories while propagati
         { code: 'EACCES' }
     );
 });
+
+
+test('LightMemo investigation defaults to 32000 tokens and accepts up to 200000', async () => {
+    const { investigate } = require('../modules/lightMemoInvestigation');
+    const { createMemoryThreadTool } = require('../modules/memoryThreadBackend');
+    const run = createMemoryThreadTool({
+        service: { run: async () => ({ status: 'complete', reasons: [], chunks: [], diagnostics: { nodes: [] } }) },
+        countTokens: () => 40_000
+    });
+    const invoke = args => investigate({ query: 'q', folder: '日记', ...args }, async () => ['日记'], [],
+        (input, options) => run(input, options).then(() => input.tokenBudget));
+    assert.equal(await invoke({}), 32_000);
+    assert.equal(await invoke({ tokenBudget: '200000' }), 200_000);
+    await assert.rejects(invoke({ tokenBudget: 200_001 }), /tokenBudget/);
+});

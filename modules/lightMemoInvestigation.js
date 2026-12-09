@@ -20,6 +20,6 @@ async function investigate(args, catalog, excluded, run = tool) {
     const diaries = full ? [...scope] : [...new Set(selected.filter(isThreadIndex))];
     if (!diaries.length) throw new Error('没有可检索的索引');
     if (diaries.some(name => !scope.has(name))) throw new Error('指定的调查范围不存在或已排除');
-    return run({query:args.query, diaries, subqueries, tokenBudget:Number(args.tokenBudget ?? 12000)}, {scope,signal:AbortSignal.timeout(60000)});
+    return run({query:args.query, diaries, subqueries, tokenBudget:Number(args.tokenBudget ?? 32_000)}, {scope,signal:AbortSignal.timeout(60000)});
 }
 module.exports = { bindInvestigation, investigate };
