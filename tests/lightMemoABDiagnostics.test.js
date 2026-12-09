@@ -242,7 +242,6 @@ test('split query uses one baseline+terms batch and ranks only the composed warp
     };
     const output = await laboratory.call(plugin, { query: '华为汽车', folder: '日记', k: 1,
         compare_rerank: false, compare_jev: false }, {
-        count: () => 1,
         async batch(texts) { batches.push(texts); return [[-1, 0], [1, 0], [0, 1]]; }
     });
     assert.deepEqual(batches, [['华为汽车', '华为', '汽车']]);
@@ -255,5 +254,25 @@ test('split query uses one baseline+terms batch and ranks only the composed warp
     assert.equal(calls[1].query.vector[0], calls[1].query.vector[1]);
     assert.deepEqual(reads, [21, 22, 23]);
     assert.match(output, /23 \| 尊界 \| — \| 3 \| 1 \/ 2 \| #1/);
+    assert.match(output, /按字数（Unicode 码点）.*华为:2、汽车:2/);
     assert.doesNotMatch(output, /21 \| 手机|22 \| 汽车|77 \|/);
+});
+
+test('composed weights count Unicode characters by default and allow explicit token counts', async () => {
+    const { prepare } = require('../Plugin/LightMemo/composedQueryAB');
+    const plugin = {
+        _parseBoolean: (v, fallback) => v ?? fallback,
+        _parseStringArray: v => v,
+        _tokenize: () => ['华为', '汽车', '幽默', '操作', '𠀀A', 'AI车']
+    };
+    const request = { text: '华为汽车的幽默操作𠀀A AI车' };
+    const deps = { batch: async texts => texts.map(() => [1, 1]) };
+    const plan = await prepare(plugin, request, {}, deps);
+    assert.deepEqual(plan.counts, [2, 2, 2, 2, 2, 3]);
+    assert.equal(plan.weights[0], 2 / 13);
+    assert.equal(plan.weights[5], 3 / 13);
+    const override = await prepare(plugin, request, {
+        query_parts: ['华为', '汽车'], query_part_token_counts: [3, 1]
+    }, deps);
+    assert.deepEqual(override.weights, [0.75, 0.25]);
 });
