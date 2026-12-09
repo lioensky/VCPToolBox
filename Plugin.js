@@ -19,6 +19,28 @@ const { referencesVault } = require('./modules/protectedToolArgs');
 const trust = require('./modules/trustRuntime');
 const { issueCallbackToken } = require('./modules/pluginCallbackCredential');
 const CORE_API_CONFIG_CONSUMERS = new Set(['AgentAssistant', 'AgentDream', 'CapturePreprocessor', 'OneRing', 'VCPBridgeServer', 'VCPTimeLine']);
+
+function addTrustedStdioUpstream(plugin, env) {
+    if (plugin.pluginType !== 'synchronous' || plugin.communication?.protocol !== 'stdio') return;
+    const schema = plugin.configSchema;
+    if (!schema || !['API_URL', 'API_Key'].every(key => Object.hasOwn(schema, key))) return;
+
+    // A manifest can request the fields but cannot grant itself access.
+    const allowed = (process.env.VCP_SYNC_UPSTREAM_PLUGINS || '').split(',').map(name => name.trim());
+    if (!plugin.name || !plugin.basePath || path.basename(plugin.basePath) !== plugin.name || !allowed.includes(plugin.name)) return;
+
+    // Treat URL and key as a pair, including case variants on Windows.
+    if (Object.entries(env).some(([key, value]) =>
+        /^(?:API_URL|API_KEY)$/i.test(key) && typeof value === 'string' && value.trim())) return;
+
+    const { apiUrl, apiKey } = trust.upstream();
+    if (!apiUrl || !apiKey) return;
+    for (const key of Object.keys(env)) {
+        if (/^(?:API_URL|API_KEY)$/i.test(key)) delete env[key];
+    }
+    env.API_URL = apiUrl;
+    env.API_Key = apiKey;
+}
 const { ToolLifecycleVcpInfo } = require('./modules/toolLifecycleVcpInfo');
 const {
     createDefaultDependencyBridgeRegistry,
@@ -1867,6 +1889,7 @@ class PluginManager extends EventEmitter {
         // Force Python stdio encoding to UTF-8
         additionalEnv.PYTHONIOENCODING = 'utf-8';
         const finalEnv = { ...envForProcess, ...additionalEnv };
+        addTrustedStdioUpstream(plugin, finalEnv);
 
         if (this.debugMode && plugin.pluginType === 'asynchronous') {
             console.log(`[PluginManager executePlugin] Prepared environment for async plugin ${pluginName}.`);

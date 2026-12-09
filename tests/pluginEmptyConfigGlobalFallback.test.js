@@ -188,6 +188,64 @@ test('PluginManager._getPluginConfig respects boolean schema fallback and explic
     });
 });
 
+test('synchronous stdio upstream settings require both declarations and host allowlist approval', async t => {
+    const trust = require('../modules/trustRuntime');
+    const upstream = { apiUrl: 'https://upstream.example.invalid', apiKey: 'fake-test-upstream-key' };
+    t.mock.method(trust, 'upstream', () => upstream);
+    const name = 'TestSyncUpstream';
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vcp-sync-upstream-'));
+    const basePath = path.join(tmpDir, name);
+    fs.mkdirSync(basePath);
+    const prev = pluginManager.plugins.get(name);
+    t.after(() => {
+        if (prev) pluginManager.plugins.set(name, prev);
+        else pluginManager.plugins.delete(name);
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    });
+    const probe = `
+        process.stdin.resume();
+        process.stdin.once('end', () => {
+            const { API_URL, API_Key } = process.env;
+            console.log(JSON.stringify({ status: 'success', result: {
+                upstreamUrl: API_URL === ${JSON.stringify(upstream.apiUrl)},
+                upstreamKey: API_Key === ${JSON.stringify(upstream.apiKey)},
+                privateUrl: API_URL === 'https://private.example.invalid',
+                privateKey: API_Key === 'fake-test-private-key'
+            } }));
+        });
+    `;
+    fs.writeFileSync(path.join(basePath, 'probe.js'), probe);
+    fs.writeFileSync(path.join(tmpDir, 'probe.js'), probe);
+    const manifest = {
+        name,
+        basePath,
+        pluginType: 'synchronous',
+        communication: { protocol: 'stdio' },
+        entryPoint: { command: 'node probe.js' },
+        configSchema: { API_URL: 'string', API_Key: 'string' }
+    };
+    async function run(overrides = {}) {
+        pluginManager.plugins.set(name, { ...manifest, ...overrides });
+        return (await pluginManager.executePlugin(name, '{}')).result;
+    }
+    const absent = { upstreamUrl: false, upstreamKey: false, privateUrl: false, privateKey: false };
+    await withEnvOverrides({ API_URL: undefined, API_Key: undefined, API_KEY: undefined, VCP_SYNC_UPSTREAM_PLUGINS: undefined }, async () => {
+        assert.deepEqual(await run(), absent);
+        await withEnvOverrides({ VCP_SYNC_UPSTREAM_PLUGINS: `SomeOtherPlugin, ${name}` }, async () => {
+            assert.deepEqual(await run(), { ...absent, upstreamUrl: true, upstreamKey: true });
+            assert.deepEqual(await run({ configSchema: { API_URL: 'string' } }), absent);
+            assert.deepEqual(await run({ basePath: tmpDir }), absent);
+            assert.deepEqual(await run({ pluginType: 'asynchronous' }), absent);
+            assert.deepEqual(await run({ pluginSpecificEnvConfig: { API_URL: 'https://private.example.invalid' } }),
+                { ...absent, privateUrl: true });
+            assert.deepEqual(await run({ pluginSpecificEnvConfig: { API_URL: 'https://private.example.invalid', API_Key: 'fake-test-private-key' } }),
+                { ...absent, privateUrl: true, privateKey: true });
+            assert.equal(process.env.API_URL, undefined);
+            assert.equal(process.env.API_Key, undefined);
+        });
+    });
+});
+
 test('PluginManager.executePlugin: GPTImageGen inherits global USE_PUBLIC_URL=true despite plugin USE_PUBLIC_URL=\'\', while explicit false overrides', async t => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vcp-empty-fallback-gpt-'));
     t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
