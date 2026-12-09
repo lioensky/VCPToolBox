@@ -34,6 +34,29 @@ test('keeps discovery edges but reviews unique chunks, recovers a correction by 
     assert.equal(result.diagnostics.nodes.some(n => n.id === 4), false);
 });
 
+test('default Jev thresholds include at 0.6 and expand at 0.7', async () => {
+    for (const [include, expand, expectedChunks, expectedExpansions] of [
+        [0.59, 0.70, 0, 0],
+        [0.60, 0.69, 1, 0],
+        [0.60, 0.70, 1, 1]
+    ]) {
+        let expansions = 0;
+        const engine = createMemoryThread({
+            gate, embed: async () => [[100]],
+            search: async ({ seed }) => {
+                if (seed) return [hit(1)];
+                expansions++;
+                return [];
+            },
+            hydrate: async () => [row(1, 'raw', 0)],
+            review: async () => ({ include, expand })
+        });
+        const result = await engine.run({ query: 'x', diaries: ['allowed'] });
+        assert.equal(result.chunks.length, expectedChunks);
+        assert.equal(expansions, expectedExpansions);
+    }
+});
+
 test('invalid Jev output is unknown, not a rejection', async () => {
     const engine = createMemoryThread({ gate, embed: async () => [[100]], search: async () => [hit(1)],
         hydrate: async () => [row(1, 'raw', 0)], review: async () => ({ include: null }) });

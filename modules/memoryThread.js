@@ -68,7 +68,7 @@ function makeLocalGate(policy) {
 }
 
 function createMemoryThread({ embed, search, hydrate, review, gate, concurrency = 10,
-    probeK = 128, includeAt = 0.8, expandAt = 0.8, maxCandidates = 4096, maxCenters = 64 }) {
+    probeK = 128, includeAt = 0.6, expandAt = 0.7, maxCandidates = 4096, maxCenters = 64 }) {
     if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 64) throw new RangeError('Invalid Jev concurrency');
     const submit = createReviewPool(concurrency);
     return { run };

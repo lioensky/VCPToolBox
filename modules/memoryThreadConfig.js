@@ -25,7 +25,7 @@ function loadMemoryThreadConfig(root) {
         policy[mode] = { default: { weak: cut.weak, strong: cut.strong } };
     }
     const policyHash = createHash('sha256').update(JSON.stringify(policy)).digest('hex');
-    return { policy, concurrency, archiveDir: resolve(root, archiveDir), cacheNamespace: `memory-thread-admin-v4.2:${policyHash}` };
+    return { policy, concurrency, archiveDir: resolve(root, archiveDir), cacheNamespace: `memory-thread-admin-v4.3:${policyHash}` };
 }
 
 module.exports = { loadMemoryThreadConfig };
