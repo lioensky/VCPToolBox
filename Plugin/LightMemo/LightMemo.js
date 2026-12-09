@@ -103,10 +103,10 @@ class LightMemoPlugin {
             if (/^(tagmemo[-_](ab|compare)|v91_compare)$/i.test(String(args.command || args.action || ''))) {
                 throw new RangeError('TagMemo A/B 已退休，请使用 memory_ab');
             }
-                        if (['investigate', '调查'].includes(String(args.command || args.mode || '').toLowerCase())) {
+            if (['investigate', '调查'].includes(String(args.command || args.mode || '').toLowerCase())) {
                 const result = await require('../../modules/lightMemoInvestigation').investigate(args,
                     () => this.vectorDBManager.listDistinctDiaries(), this.excludedFolders);
-                return this._normalizeToolResult(JSON.stringify(result));
+                return this._normalizeToolResult(this._formatInvestigationResults(result));
             }
             const result = this._isMemoryABRequest(args)
                 ? await this.handleMemoryAB(args)
@@ -264,6 +264,30 @@ class LightMemoPlugin {
                 ]
             }
         };
+    }
+
+    _formatInvestigationResults({ status, reasons, chunks, truncated, confidenceExclusiveFloor }) {
+        const statusLabel = { complete: '完成', partial: '部分完成', cancelled: '已取消' }[status] ?? status;
+        const report = [
+            '# LightMemo 调查报告',
+            `- 调查状态：${statusLabel}`,
+            `- 返回原文片段：${chunks.length} 条`
+        ];
+        if (reasons.length) report.push(`- 状态说明：${reasons.join('、')}`);
+        if (truncated) {
+            report.push(`- 受 Token 预算限制，已省略置信度不高于 ${confidenceExclusiveFloor} 的片段。`);
+        }
+
+        if (!chunks.length) {
+            report.push('', truncated ? '预算筛选后无可返回的原文片段。' : '没有可返回的原文片段。');
+        }
+        for (const chunk of chunks) {
+            report.push('', `## ${chunk.recordedAt ?? '日期未知'} · 片段 ${chunk.id}`, '',
+                `- 索引：${chunk.index}`);
+            if (chunk.path) report.push(`- 来源：${chunk.path}`);
+            report.push(`- 块序号：${chunk.ordinal}`, '', chunk.text);
+        }
+        return report.join('\n');
     }
 
     _escapeMarkdownCell(value) {
