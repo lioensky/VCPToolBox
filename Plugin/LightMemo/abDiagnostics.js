@@ -1,6 +1,14 @@
 'use strict';
 
 // 仅格式化原生查询回执，不求解图、不读取数据库、不修改排序。
+const scopeReasons = {
+    no_valid_global_chunks: '全局 Chunk 表没有有效向量行；检查入库、向量维度和同步状态，不是查询相关性不足。',
+    no_matching_diaries: '没有目录通过请求范围及排除规则；检查女仆/目录参数。',
+    matched_diaries_have_no_valid_chunks: '目录已匹配，但目录内没有可检索的有效 Chunk。',
+    time_filter_empty: '日期过滤后为空。',
+    maid_signature_filter_empty: '女仆署名过滤后为空：仅传 maid 时既匹配目录，也要求 Chunk 首行含署名；不会自动扩大到全库。'
+};
+
 function formatScopeDiagnostics(plugin, request, response) {
     const escape = value => plugin._escapeMarkdownCell(String(value));
     const scope = response.diagnostics?.scope;
@@ -8,15 +16,8 @@ function formatScopeDiagnostics(plugin, request, response) {
     if (!scope) return output + '- 原生未返回分阶段范围计数，请更新匹配的原生模块。\n';
     output += `- 全局有效 Chunk：${scope.globalValidChunks}；匹配目录：${scope.matchedDiaryCount}；目录内 Chunk：${scope.diaryChunks}；日期过滤后：${scope.afterTimeChunks}；署名过滤后：${scope.afterMaidChunks}。\n`;
     output += `- 匹配目录（最多32个）：${escape(JSON.stringify(scope.matchedDiaries))}。\n`;
-    const reasons = {
-        no_valid_global_chunks: '全局 Chunk 表没有有效向量行；检查入库、向量维度和同步状态，不是查询相关性不足。',
-        no_matching_diaries: '没有目录通过请求范围及排除规则；检查女仆/目录参数。',
-        matched_diaries_have_no_valid_chunks: '目录已匹配，但目录内没有可检索的有效 Chunk。',
-        time_filter_empty: '日期过滤后为空。',
-        maid_signature_filter_empty: '女仆署名过滤后为空：仅传 maid 时既匹配目录，也要求 Chunk 首行含署名；不会自动扩大到全库。'
-    };
     if (scope.emptyReason) {
-        output += `- 空候选原因：${escape(reasons[scope.emptyReason] || scope.emptyReason)}\n`;
+        output += `- 空候选原因：${escape(scopeReasons[scope.emptyReason] || scope.emptyReason)}\n`;
         if (scope.sqlChunks != null) {
             output += `- SQL 中 Chunk：${scope.sqlChunks}；含向量行：${scope.sqlVectorChunks}。\n`;
         }
@@ -158,4 +159,52 @@ function formatDiagnostics(plugin, request, response) {
     return output;
 }
 
-module.exports = { formatDiagnostics, formatScopeDiagnostics };
+function formatSummary(plugin, response, poolSize) {
+    const text = (value, limit = 80) => {
+        if (typeof value !== 'string') return '';
+        const line = value.replace(/\s+/g, ' ').trim();
+        return plugin._escapeMarkdownCell(line.length > limit ? `${line.slice(0, limit)}…` : line);
+    };
+    const lines = ['\n## 数学诊断速览\n'];
+    const scope = response.diagnostics?.scope;
+    if (!poolSize) {
+        const reason = scopeReasons[scope?.emptyReason] || text(scope?.emptyReason);
+        lines.push(`- 无对照候选：${reason || '原生未提供空候选原因。'}`);
+    }
+    const pools = response.recallPools;
+    if (Array.isArray(pools?.tdb) && Array.isArray(pools?.warped) && Number.isFinite(pools.overlap)) {
+        lines.push(`- 召回池：TDB ${pools.tdb.length} 条，双曲 ${pools.warped.length} 条，重合 ${pools.overlap} 条。`);
+    }
+
+    const summarizeRiver = (label, river, observation) => {
+        if (!river) return `- **${label}**：未执行或原生未返回。`;
+        if (river.diagnostics?.available === false) {
+            const reason = river.diagnostics.reason;
+            const routing = observation?.diagnostics?.tagRouting ?? river.diagnostics.tagRouting;
+            const description = reason === 'empty_chunk_candidates' ? '召回池为空'
+                : reason?.startsWith?.('Tag warped route unavailable') ? '双曲 Tag 路由不可用'
+                    : text(reason);
+            const route = text(routing?.used, 40);
+            return `- **${label}**：不可用${description ? `（${description}）` : ''}${route ? `；Tag 路由 ${route}` : ''}。`;
+        }
+
+        const fields = [];
+        const version = text(river.algorithmVersion);
+        if (version) fields.push(`读出 ${version}`);
+        const omega = river.omega?.omega;
+        if (Number.isFinite(omega)) fields.push(`Ω ${omega.toFixed(3)}`);
+        if (Number.isFinite(observation?.effectiveTagBoost)) {
+            fields.push(`标签增益 ${observation.effectiveTagBoost.toFixed(3)}`);
+        }
+        const graph = river.queryRiverGraph;
+        if (Number.isFinite(graph?.totalNodes) && Number.isFinite(graph?.totalEdges)) {
+            fields.push(`传播图 ${graph.totalNodes} 节点 / ${graph.totalEdges} 边`);
+        }
+        return `- **${label}**：${fields.join('；') || '原生未提供数学诊断'}。`;
+    };
+    lines.push(summarizeRiver('RiverMemo V3/4', response.river, response.memoObservation));
+    lines.push(summarizeRiver('双曲 RiverMemo V5', response.warpedRiver, response.warpedMemoObservation));
+    return `${lines.join('\n')}\n`;
+}
+
+module.exports = { formatDiagnostics, formatScopeDiagnostics, formatSummary };

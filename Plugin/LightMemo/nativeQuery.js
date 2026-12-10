@@ -1,6 +1,7 @@
 'use strict';
 
 const { buildQueryTokens } = require('./queryTokens');
+const { formatSummary, formatDiagnostics, formatScopeDiagnostics } = require('./abDiagnostics');
 
 function parseRequest(plugin, args) {
     const parsed = plugin._parseMaidScopedFolder(args.maid);
@@ -185,8 +186,12 @@ async function laboratory(args = {}) {
         });
         output += `| ${id} | ${this._escapeMarkdownCell(String(item.text || '').replace(/\s+/g, ' ').slice(0, 100))} | ${cells.join(' | ')} |\n`;
     }
-    output += require('./abDiagnostics').formatScopeDiagnostics(this, request, response);
-    output += require('./abDiagnostics').formatDiagnostics(this, request, response);
+    output += formatSummary(this, response, pool.length);
+    if (!this._parseBoolean(args.ab_details ?? args.abDetails, false)) {
+        return output + '\n需要完整数学诊断时，传入 `ab_details=true`。\n';
+    }
+    output += formatScopeDiagnostics(this, request, response);
+    output += formatDiagnostics(this, request, response);
     if (response.recallPools) {
         output += `\n## 双召回对照\n\n- 候选 ID 与交集：${this._escapeMarkdownCell(JSON.stringify(response.recallPools))}\n`;
     }
@@ -194,12 +199,10 @@ async function laboratory(args = {}) {
     output += `- Tag 双曲诊断：${this._escapeMarkdownCell(JSON.stringify(response.warpedMemoObservation?.diagnostics?.tagRouting) ?? '未返回')}\n`;
     if (response.warpedRiver) {
         output += '\n## 双曲 RiverMemo V5 生产链路\n';
-        output += require('./abDiagnostics').formatDiagnostics(this, request, {
+        output += formatDiagnostics(this, request, {
             ...response, river: response.warpedRiver,
             memoObservation: response.warpedMemoObservation
         });
-    } else {
-        output += '\n- V5 未执行或原生未返回；不使用旧 RiverMemo 分数冒充 V5。\n';
     }
     return output;
 }

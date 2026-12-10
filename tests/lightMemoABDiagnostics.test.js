@@ -60,7 +60,7 @@ test('missing graph is not misreported as no propagation; empty river is explici
         /RiverMemo 未执行/);
 });
 
-test('laboratory appends diagnostics but normal search keeps its original output', async () => {
+test('laboratory keeps rankings and defaults to short diagnostics without changing normal search', async () => {
     const data = response();
     const plugin = {
         excludedFolders: [],
@@ -88,9 +88,11 @@ test('laboratory appends diagnostics but normal search keeps its original output
     assert.match(output, /六轨实验室/);
     assert.match(output, /双曲 Chunk 候选/);
     assert.match(output, /不沿用 ANN 排名/);
-    assert.match(output, /V5 未执行或原生未返回/);
-    assert.match(output, /RiverMemo 查询诊断/);
-    assert.match(output, /confidence/);
+    assert.match(output, /双曲 RiverMemo V5\*\*：未执行或原生未返回/);
+    assert.match(output, /数学诊断速览/);
+    assert.match(output, /Ω 0\.800；标签增益 0\.420；传播图 3 节点 \/ 2 边/);
+    assert.match(output, /无对照候选/);
+    assert.doesNotMatch(output, /RiverMemo 查询诊断|confidence/);
     assert.equal(await search.call(plugin, args), 'ordinary search');
     data.warpedTopK = [{ id: 22, text: '双曲独有', warpedScore: -0.125 }];
     data.warpedRiver = { results: [{ id: 22, text: '双曲独有', score: 0.83 }],
@@ -99,7 +101,17 @@ test('laboratory appends diagnostics but normal search keeps its original output
     const warpedOutput = await laboratory.call(plugin, args);
     assert.match(warpedOutput, /22 \| 双曲独有 \| — \| — \| — \| — \| #1 \/ -0.1250 \| #1 \/ 0.8300/);
     assert.match(warpedOutput, /real-native-readout/);
-    assert.match(warpedOutput, /双召回对照/);
+    assert.match(warpedOutput, /召回池：TDB 1 条，双曲 1 条，重合 0 条/);
+    assert.match(warpedOutput, /ab_details=true/);
+
+    data.river.candidateDiagnostics = Array.from({ length: 100 },
+        () => ({ id: 999, geometry: { trace: 'large-math-trace'.repeat(100) } }));
+    assert.equal(await laboratory.call(plugin, { ...args, ab_details: false }), warpedOutput);
+    const detailedOutput = await laboratory.call(plugin, { ...args, ab_details: true });
+    assert.match(detailedOutput, /RiverMemo 查询诊断/);
+    assert.match(detailedOutput, /large-math-trace/);
+    assert.equal(detailedOutput.split('## 数学诊断速览')[0],
+        warpedOutput.split('## 数学诊断速览')[0]);
 });
 
 test('2.4 diagnostics exposes out-of-top-k candidates and intent route ledger', () => {
@@ -192,7 +204,7 @@ test('confidence RRF exposes baseline rank, explanation weight and separate fusi
 });
 
 test('empty Chunk diagnostics distinguishes maid filtering from missing global vectors', () => {
-    const { formatScopeDiagnostics } = require('../Plugin/LightMemo/abDiagnostics');
+    const { formatScopeDiagnostics, formatSummary } = require('../Plugin/LightMemo/abDiagnostics');
     const data = { diagnostics: { scope: {
         requested: { maid: '小克', searchAll: false, folders: [] },
         globalValidChunks: 50, matchedDiaryCount: 1, matchedDiaries: ['小克的消费研究'],
@@ -204,6 +216,13 @@ test('empty Chunk diagnostics distinguishes maid filtering from missing global v
     assert.match(output, /女仆署名过滤后为空/);
     assert.match(output, /Tag 全局命中不证明/);
     assert.match(output, /不会自动扩大到全库/);
+    data.warpedRiver = { diagnostics: { available: false,
+        reason: 'Tag warped route unavailable; no cosine result presented as V5',
+        tagRouting: { used: 'legacy' } } };
+    const summary = formatSummary({ _escapeMarkdownCell: cell }, data, 0);
+    assert.match(summary, /女仆署名过滤后为空/);
+    assert.match(summary, /双曲 RiverMemo V5\*\*：不可用（双曲 Tag 路由不可用）；Tag 路由 legacy/);
+    assert.doesNotMatch(summary, /小克的消费研究/);
     data.diagnostics.scope = { ...data.diagnostics.scope, globalValidChunks: 0,
         sqlChunks: 100, sqlVectorChunks: 90, emptyReason: 'no_valid_global_chunks' };
     output = formatScopeDiagnostics({ _escapeMarkdownCell: cell }, {}, data);
