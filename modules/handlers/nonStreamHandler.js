@@ -903,7 +903,7 @@ class NonStreamHandler {
 
       if (!msg0) {
         finalJsonResponse.choices = [{ message: { content: finalContentForClient } }];
-        finalJsonResponse.choices[0].finish_reason = recursionDepth >= maxRecursion ? 'length' : 'stop';
+        finalJsonResponse.choices[0].finish_reason = recursionDepth >= maxRecursion ? 'tool-limit' : 'stop';
       } else {
         if (!preserveNativeToolTurn) {
           delete msg0.tool_calls;
@@ -917,7 +917,7 @@ class NonStreamHandler {
           removeReasoningFields(choice0);
         }
         if (recursionDepth >= maxRecursion) {
-          choice0.finish_reason = 'length';
+          choice0.finish_reason = 'tool-limit';
         } else if (preserveNativeToolTurn && ['tool_calls', 'function_call'].includes(choice0.finish_reason)) {
           // Keep native tool termination reason intact for downstream tool-calling clients.
         } else if (preserveNativeToolTurn) {
@@ -928,7 +928,7 @@ class NonStreamHandler {
       }
     } catch (e) {
       finalJsonResponse = {
-        choices: [{ index: 0, message: { role: 'assistant', content: finalContentForClient }, finish_reason: recursionDepth >= maxRecursion ? 'length' : 'stop' }]
+        choices: [{ index: 0, message: { role: 'assistant', content: finalContentForClient }, finish_reason: recursionDepth >= maxRecursion ? 'tool-limit' : 'stop' }]
       };
     }
 

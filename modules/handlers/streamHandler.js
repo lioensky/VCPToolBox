@@ -1530,7 +1530,7 @@ class StreamHandler {
         res.write(`data: ${JSON.stringify({
           id: `chatcmpl-VCP-final-length-${Date.now()}`,
           object: 'chat.completion.chunk',
-          choices: [{ index: 0, delta: {}, finish_reason: 'length' }],
+          choices: [{ index: 0, delta: {}, finish_reason: 'tool-limit' }],
         })}\n\n`);
         res.write('data: [DONE]\n\n', () => {
           try { res.end(); } catch (e) { }
