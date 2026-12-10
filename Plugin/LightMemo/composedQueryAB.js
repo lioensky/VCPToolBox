@@ -33,6 +33,7 @@ async function prepare(plugin, request, args, deps) {
     if (!deps) {
         const { upstream } = require('../../modules/trustRuntime');
         deps = {
+            count: require('../../TextChunker').getTokenCount,
             batch: texts => require('../../EmbeddingUtils').getEmbeddingsBatch(texts, {
                 ...upstream(), singleBatchOnly: true
             })
@@ -44,7 +45,7 @@ async function prepare(plugin, request, args, deps) {
         provided.some(n => !Number.isSafeInteger(n) || n <= 0 || n > 1_000_000))) {
         throw new RangeError('query_part_token_counts 需与显式 query_parts 一一对应（正整数）');
     }
-    const counts = provided || parts.map(part => Array.from(part).length);
+    const counts = provided || parts.map(deps.count);
     const total = counts.reduce((a, b) => a + b, 0);
     const weights = counts.map(n => n / total);
     const inputs = [...new Set([request.text, ...parts])];
@@ -61,7 +62,7 @@ async function prepare(plugin, request, args, deps) {
     try {
         const terms = parts.map(part => unit(vectors[inputs.indexOf(part)], baseline.length));
         return { baseline, terms, parts, counts, weights, vector: compose(terms, weights),
-            weightSource: provided ? '调用方提供的 token 数' : '按字数（Unicode 码点）' };
+            tokenSource: provided ? '调用方提供' : 'cl100k_base 估算（非上游实测）' };
     } catch (error) {
         return { baseline, skipped: error.message };
     }
@@ -95,7 +96,7 @@ function format(plugin, plan, rows, poolK, topK, baselinePool = [], verbose = fa
     if (plan.skipped) return output + `- 未执行：${plugin._escapeMarkdownCell(plan.skipped)}。\n`;
     const escape = text => plugin._escapeMarkdownCell(String(text));
     const baselineRanks = new Map(baselinePool.map((item, i) => [Number(item.chunkId ?? item.id ?? item.label), i + 1]));
-    output += `- 输入权重（${plan.weightSource}）：${plan.parts.map((part, i) => `${escape(part)}:${plan.counts[i]}`).join('、')}\n`;
+    output += `- 输入权重（${plan.tokenSource}）：${plan.parts.map((part, i) => `${escape(part)}:${plan.counts[i]}`).join('、')}\n`;
     output += `- 双曲粗池 ${rows.length}/${poolK}；逐词余弦重排后加权 RRF，粗榜不投票。\n`;
     if (verbose) output += `- RRF 常数 ${RRF_K}；同分按 ID；回表不与粗召回共用 SQL 快照。\n`;
     output += '\n';
