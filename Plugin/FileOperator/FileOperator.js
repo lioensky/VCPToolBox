@@ -8,6 +8,7 @@ const mammoth = require('mammoth');
 const ExcelJS = require('exceljs');
 const axios = require('axios');
 const { validateCode } = require('./CodeValidator.js');
+const { sniffImageMime } = require('../../shared/fileKit/reader.js');
 
 // Load environment variables
 require('dotenv').config({ path: path.join(__dirname, 'config.env') });
@@ -583,7 +584,8 @@ async function readFile(filePath, encoding = 'utf8', lines) {
       content = sheetContent;
       isExtracted = true;
     } else if (imageExtensions.includes(extension)) {
-      const mimeType = `image/${extension.slice(1).replace('jpg', 'jpeg')}`;
+      const fallbackMime = `image/${extension.slice(1).replace('jpg', 'jpeg')}`;
+      const mimeType = sniffImageMime(fileBuffer, fallbackMime);
       content = `data:${mimeType};base64,${fileBuffer.toString('base64')}`;
       isExtracted = true;
     } else if (audioExtensions.includes(extension)) {

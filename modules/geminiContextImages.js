@@ -3,6 +3,7 @@ const { createHash } = require('node:crypto');
 const PIXELS = 2097152;
 const EDGE = 2560;
 const INLINE = /^data:image\/(jpeg|png|webp);base64,/i;
+const SUPPORTED_INLINE_FORMATS = new Set(['jpeg', 'png', 'webp', 'gif']);
 const MAX_BASE64 = 4 * Math.ceil(32 * 1024 * 1024 / 3);
 const CACHE_BYTES = 16 * 1024 * 1024;
 const cache = new Map();
@@ -47,18 +48,22 @@ async function convert(url, prefix) {
   const { default: sharp } = await import('sharp');
   const image = sharp(buffer, { limitInputPixels: 64 * 1024 * 1024 });
   const meta = await image.metadata();
-  if (meta.format !== prefix[1].toLowerCase()) throw new Error('Gemini inline image MIME mismatch');
+  const actualFormat = typeof meta.format === 'string' ? meta.format.toLowerCase() : '';
+  if (!SUPPORTED_INLINE_FORMATS.has(actualFormat)) throw new Error('Gemini inline image MIME mismatch');
+  const declaredFormat = prefix[1].toLowerCase();
   const { width, height } = meta.autoOrient || meta;
   const scale = Math.min(1, EDGE / Math.max(width, height), Math.sqrt(PIXELS / (width * height)));
   let result = null;
-  if (scale < 1 && !(meta.pages > 1) && !(meta.format === 'png' && animatedPng(buffer))) {
+  if (actualFormat !== 'gif' && scale < 1 && !(meta.pages > 1) && !(actualFormat === 'png' && animatedPng(buffer))) {
     const resized = image.autoOrient().resize({
       width: Math.max(1, Math.floor(width * scale)),
       height: Math.max(1, Math.floor(height * scale)),
       fit: 'inside', withoutEnlargement: true,
     });
-    const output = await resized.toFormat(meta.format).toBuffer();
-    result = `data:image/${meta.format};base64,${output.toString('base64')}`;
+    const output = await resized.toFormat(actualFormat).toBuffer();
+    result = `data:image/${actualFormat};base64,${output.toString('base64')}`;
+  } else if (actualFormat !== declaredFormat) {
+    result = `data:image/${actualFormat};base64,${url.slice(prefix[0].length)}`;
   }
   remember(key, result);
   return result;

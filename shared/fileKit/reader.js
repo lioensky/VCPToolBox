@@ -22,9 +22,33 @@ function mediaKind(filePath) {
     return 'text';
 }
 
-function mimeOf(filePath, kind) {
+function sniffImageMime(buffer, fallbackMime = 'application/octet-stream') {
+    if (Buffer.isBuffer(buffer) && buffer.length >= 4) {
+        if (buffer.length >= 8 &&
+            buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4E && buffer[3] === 0x47 &&
+            buffer[4] === 0x0D && buffer[5] === 0x0A && buffer[6] === 0x1A && buffer[7] === 0x0A) {
+            return 'image/png';
+        }
+        if (buffer[0] === 0xFF && buffer[1] === 0xD8 && buffer[2] === 0xFF) {
+            return 'image/jpeg';
+        }
+        if (buffer.length >= 6 &&
+            buffer[0] === 0x47 && buffer[1] === 0x49 && buffer[2] === 0x46 && buffer[3] === 0x38 &&
+            (buffer[4] === 0x37 || buffer[4] === 0x39) && buffer[5] === 0x61) {
+            return 'image/gif';
+        }
+        if (buffer.length >= 12 &&
+            buffer[0] === 0x52 && buffer[1] === 0x49 && buffer[2] === 0x46 && buffer[3] === 0x46 &&
+            buffer[8] === 0x57 && buffer[9] === 0x45 && buffer[10] === 0x42 && buffer[11] === 0x50) {
+            return 'image/webp';
+        }
+    }
+    return fallbackMime;
+}
+
+function mimeOf(filePath, kind, buffer) {
     const ext = path.extname(filePath).toLowerCase().slice(1);
-    if (kind === 'image') return `image/${ext === 'jpg' ? 'jpeg' : ext}`;
+    if (kind === 'image') return sniffImageMime(buffer, `image/${ext === 'jpg' ? 'jpeg' : ext}`);
     if (kind === 'audio') return `audio/${ext === 'mp3' ? 'mpeg' : ext}`;
     return `video/${ext}`;
 }
@@ -79,7 +103,7 @@ async function readFileRaw(filePath, options = {}) {
     };
 
     if (kind === 'image' || kind === 'audio' || kind === 'video') {
-        return { ...base, dataUrl: `data:${mimeOf(filePath, kind)};base64,${buffer.toString('base64')}` };
+        return { ...base, dataUrl: `data:${mimeOf(filePath, kind, buffer)};base64,${buffer.toString('base64')}` };
     }
 
     let text;
@@ -187,6 +211,8 @@ async function readFilesAsContent(files, options = {}) {
 
 module.exports = {
     mediaKind,
+    mimeOf,
+    sniffImageMime,
     readFileRaw,
     readFileAsContent,
     readFilesAsContent,

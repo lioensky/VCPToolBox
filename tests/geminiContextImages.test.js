@@ -50,5 +50,19 @@ test('Gemini context image policy', async t => {
   assert.equal(input.body, payload('vendor/pre-GeMiNi-custom', urls).body);
   assert.equal((await normalizeChatOptions(input)).body, result.body);
   assert.equal(await normalizeChatOptions(result), result);
+
+  // Regression: NTQQ/WeChat JPEG saved with .png extension (data:image/png header wrapping JPEG bytes)
+  const smallJpegBuf = await sharp({ create: { width: 48, height: 48, channels: 3, background: '#123456' } }).jpeg().toBuffer();
+  const largeJpegBuf = await sharp({ create: { width: 1440, height: 1842, channels: 3, background: '#654321' } }).jpeg().toBuffer();
+  const disguisedSmall = `data:image/png;base64,${smallJpegBuf.toString('base64')}`;
+  const disguisedLarge = `data:image/png;base64,${largeJpegBuf.toString('base64')}`;
+  const healedPayload = await normalizeChatOptions(payload('vendor/Gemini-4', [disguisedSmall, disguisedLarge]));
+  const healedParts = JSON.parse(healedPayload.body).messages[1].content;
+  assert.equal(healedParts[0].image_url.url, `data:image/jpeg;base64,${smallJpegBuf.toString('base64')}`);
+  assert.match(healedParts[1].image_url.url, /^data:image\/jpeg;base64,/);
+  const healedLargeMeta = await sharp(Buffer.from(healedParts[1].image_url.url.split(',')[1], 'base64')).metadata();
+  assert.equal(healedLargeMeta.format, 'jpeg');
+  assert.ok(healedLargeMeta.width * healedLargeMeta.height <= 2097152);
+
   await assert.rejects(normalizeChatOptions(disabled));
 });
