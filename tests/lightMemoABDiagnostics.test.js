@@ -84,11 +84,9 @@ test('laboratory appends diagnostics but normal search keeps its original output
         formatResults: () => 'ordinary search'
     };
     const args = { query: '查询', folder: '日记', core_tags: ['核心'] };
-    const compact = await laboratory.call(plugin, args);
-    assert.match(compact, /原六轨对照/);
-    assert.match(compact, /分词合成 · 固定池 RRF/);
-    assert.doesNotMatch(compact, /RiverMemo 查询诊断|confidence/);
-    const output = await laboratory.call(plugin, { ...args, verbose: true });
+    const output = await laboratory.call(plugin, args);
+    assert.match(output, /六轨实验室/);
+    assert.match(output, /双曲 Chunk 候选/);
     assert.match(output, /不沿用 ANN 排名/);
     assert.match(output, /V5 未执行或原生未返回/);
     assert.match(output, /RiverMemo 查询诊断/);
@@ -98,7 +96,7 @@ test('laboratory appends diagnostics but normal search keeps its original output
     data.warpedRiver = { results: [{ id: 22, text: '双曲独有', score: 0.83 }],
         diagnostics: { available: true }, algorithmVersion: 'real-native-readout' };
     data.recallPools = { tdb: [11], warped: [22], overlap: 0 };
-    const warpedOutput = await laboratory.call(plugin, { ...args, verbose: true });
+    const warpedOutput = await laboratory.call(plugin, args);
     assert.match(warpedOutput, /22 \| 双曲独有 \| — \| — \| — \| — \| #1 \/ -0.1250 \| #1 \/ 0.8300/);
     assert.match(warpedOutput, /real-native-readout/);
     assert.match(warpedOutput, /双召回对照/);
@@ -211,49 +209,4 @@ test('empty Chunk diagnostics distinguishes maid filtering from missing global v
     output = formatScopeDiagnostics({ _escapeMarkdownCell: cell }, {}, data);
     assert.match(output, /SQL 中 Chunk：100；含向量行：90/);
     assert.match(output, /不是查询相关性不足/);
-});
-
-test('split query uses one baseline+terms batch and ranks only the composed warped pool', async () => {
-    const baseline = response();
-    const chunks = [
-        { id: 21, text: '手机', warpedScore: -0.1 },
-        { id: 22, text: '汽车', warpedScore: -0.2 },
-        { id: 23, text: '尊界', warpedScore: -0.3 }
-    ];
-    const calls = [];
-    const reads = [];
-    const batches = [];
-    const plugin = {
-        excludedFolders: [], _parseMaidScopedFolder: () => ({}), _mergeFolderScopes: v => v,
-        _parseBoolean: (v, fallback) => v ?? fallback, _parseBooleanAlias: () => false,
-        _parseNumber: (v, fallback) => v ?? fallback, _parseEngineMode: () => 'rivermemo',
-        _parseStringArray: v => v || [], _tokenize: () => ['华为', '汽车'], _escapeMarkdownCell: cell,
-        getSingleEmbedding: () => assert.fail('must reuse baseline from the batch'),
-        vectorDBManager: {
-            async executeLightMemoQuery(query, options) {
-                calls.push({ query, options });
-                return options.abMode ? baseline : { warpedTopK: chunks, comparisonPool: [{ id: 77 }] };
-            },
-            async getVectorByChunkId(id) {
-                reads.push(id);
-                return { 21: [0.6, -0.8], 22: [0, 1], 23: [1, 1] }[id];
-            }
-        }
-    };
-    const output = await laboratory.call(plugin, { query: '华为汽车', folder: '日记', k: 1,
-        compare_rerank: false, compare_jev: false }, {
-        count: () => 1,
-        async batch(texts) { batches.push(texts); return [[-1, 0], [1, 0], [0, 1]]; }
-    });
-    assert.deepEqual(batches, [['华为汽车', '华为', '汽车']]);
-    assert.equal(calls.length, 2);
-    assert.deepEqual([...calls[0].query.vector], [-1, 0]);
-    assert.deepEqual(calls[0].options.scope, calls[1].options.scope);
-    assert.equal(calls[1].options.engineMode, 'knn');
-    assert.equal(calls[1].options.k, 3);
-    assert.ok(Math.abs(calls[1].query.vector[0] - Math.SQRT1_2) < 1e-6);
-    assert.equal(calls[1].query.vector[0], calls[1].query.vector[1]);
-    assert.deepEqual(reads, [21, 22, 23]);
-    assert.match(output, /23 \| 尊界 \| — \| 3 \| 1 \/ 2 \| #1/);
-    assert.doesNotMatch(output, /21 \| 手机|22 \| 汽车|77 \|/);
 });
