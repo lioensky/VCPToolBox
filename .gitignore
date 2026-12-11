@@ -259,6 +259,7 @@ image/zimagegen/
 
 # MediaRenderer 与 AgnesVideoGen 渲染/生成输出
 image/media-renderer/
+image/tool-call-records/
 file/media-renderer/
 file/agnesvideogen/
 file/mimo-dubbing/

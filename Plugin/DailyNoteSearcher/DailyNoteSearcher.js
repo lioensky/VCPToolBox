@@ -1,5 +1,6 @@
 const crypto = require('crypto');
 const fs = require('fs').promises;
+const fsSync = require('fs');
 const http = require('http');
 const path = require('path');
 const { spawn } = require('child_process');
@@ -8,6 +9,10 @@ let serviceProcess = null;
 let serviceReadyPromise = null;
 let serviceShutdownPromise = null;
 let serviceGeneration = 0;
+let cachedEnvFileMtimeMs = -1;
+let cachedEnvFileConfig = {};
+let initialPluginConfig = {};
+
 let serviceConfig = {
     host: '127.0.0.1',
     port: 38765,
@@ -17,13 +22,63 @@ let serviceConfig = {
     debug: false
 };
 
-function createTextResult(text) {
-    return {
-        content: [{
-            type: 'text',
-            text: String(text ?? '')
-        }]
-    };
+const BUSINESS_ENV_KEYS = [
+    'DAILY_NOTE_ROOT',
+    'IGNORED_FOLDERS',
+    'ALLOWED_EXTENSIONS',
+    'MAX_RESULTS',
+    'RETURN_MODE',
+    'RETURN_FORMAT',
+    'WINDOW_CHARS',
+    'CONTEXT_CHARS',
+    'DEFAULT_FOLDERS',
+    'TARGET_FOLDERS',
+    'MAX_TOKENS'
+];
+
+function parseDotEnvContent(rawText) {
+    const result = {};
+    if (typeof rawText !== 'string') return result;
+    for (const rawLine of rawText.split('\n')) {
+        const line = rawLine.trim();
+        if (!line || line.startsWith('#')) continue;
+        const eqIndex = line.indexOf('=');
+        if (eqIndex <= 0) continue;
+        const key = line.slice(0, eqIndex).trim();
+        let val = line.slice(eqIndex + 1).trim();
+        if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+            val = val.slice(1, -1);
+        }
+        result[key] = val;
+    }
+    return result;
+}
+
+function getEffectiveBusinessConfig() {
+    const envFilePath = path.join(__dirname, 'config.env');
+    try {
+        const stat = fsSync.statSync(envFilePath);
+        if (stat.mtimeMs !== cachedEnvFileMtimeMs) {
+            const content = fsSync.readFileSync(envFilePath, 'utf8');
+            cachedEnvFileConfig = parseDotEnvContent(content);
+            cachedEnvFileMtimeMs = stat.mtimeMs;
+        }
+    } catch (_) {
+        cachedEnvFileConfig = {};
+        cachedEnvFileMtimeMs = -1;
+    }
+
+    const effective = {};
+    for (const key of BUSINESS_ENV_KEYS) {
+        if (cachedEnvFileConfig[key] !== undefined) {
+            effective[key] = String(cachedEnvFileConfig[key]);
+        } else if (initialPluginConfig[key] !== undefined) {
+            effective[key] = String(initialPluginConfig[key]);
+        } else if (process.env[key] !== undefined) {
+            effective[key] = String(process.env[key]);
+        }
+    }
+    return effective;
 }
 
 function getPlatformTarget() {
@@ -289,6 +344,7 @@ async function ensureServiceStarted() {
 }
 
 async function initialize(config = {}) {
+    initialPluginConfig = { ...(config || {}) };
     serviceConfig.host = String(config.DAILY_NOTE_SEARCHER_HOST || process.env.DAILY_NOTE_SEARCHER_HOST || '127.0.0.1');
     serviceConfig.port = parseInt(config.DAILY_NOTE_SEARCHER_PORT || process.env.DAILY_NOTE_SEARCHER_PORT || '38765', 10) || 38765;
     serviceConfig.timeout = parseInt(config.DAILY_NOTE_SEARCHER_TIMEOUT || process.env.DAILY_NOTE_SEARCHER_TIMEOUT || '60000', 10) || 60000;
@@ -304,10 +360,89 @@ async function initialize(config = {}) {
     console.log(`[DailyNoteSearcher Service] Initialized on http://${serviceConfig.host}:${serviceConfig.port}`);
 }
 
+function isWildcardAllFolder(value) {
+    if (typeof value !== 'string') return false;
+    const norm = value.trim().replace(/^\[|\]$/g, '').trim().toLowerCase();
+    return norm === '*' || norm === 'all' || norm === '全部';
+}
+
+function isWindowModeName(modeStr) {
+    if (typeof modeStr !== 'string') return false;
+    const m = modeStr.trim().toLowerCase();
+    return m === 'window' || m === 'snippet' || m === 'chars' || m === 'context' || m === 'context_chars';
+}
+
+function buildRequestPayloadWithEnvDefaults(args = {}) {
+    const envCfg = getEffectiveBusinessConfig();
+    const payload = { ...(args || {}) };
+    const isBm25 = String(payload.mode || '').trim().toLowerCase() === 'bm25';
+
+    payload.caller = 'ai_tool';
+    payload.include_notes = false;
+
+    if (payload.root_path === undefined && envCfg.DAILY_NOTE_ROOT) {
+        payload.root_path = envCfg.DAILY_NOTE_ROOT;
+    }
+    if (payload.ignored_folders === undefined && envCfg.IGNORED_FOLDERS !== undefined) {
+        payload.ignored_folders = envCfg.IGNORED_FOLDERS;
+    }
+    if (payload.allowed_extensions === undefined && envCfg.ALLOWED_EXTENSIONS) {
+        payload.allowed_extensions = envCfg.ALLOWED_EXTENSIONS;
+    }
+
+    if (typeof payload.folder === 'string' && payload.folder.trim() === '') {
+        delete payload.folder;
+    }
+    if (isWildcardAllFolder(payload.folder)) {
+        payload.folder = '*';
+        delete payload.default_folders;
+    } else if (payload.folder === undefined && payload.folders === undefined) {
+        const envFolders = envCfg.DEFAULT_FOLDERS ?? envCfg.TARGET_FOLDERS;
+        if (envFolders !== undefined && String(envFolders).trim() !== '' && !isWildcardAllFolder(String(envFolders))) {
+            payload.default_folders = String(envFolders).trim();
+        }
+    }
+
+    if (payload.max_tokens === undefined && payload.token_budget === undefined && envCfg.MAX_TOKENS !== undefined && envCfg.MAX_TOKENS !== '') {
+        payload.max_tokens = envCfg.MAX_TOKENS;
+    }
+
+    if (!isBm25) {
+        if (payload.max_results === undefined && payload.limit === undefined && envCfg.MAX_RESULTS !== undefined && envCfg.MAX_RESULTS !== '') {
+            payload.max_results = envCfg.MAX_RESULTS;
+        }
+        if (payload.return_mode === undefined && payload.return_format === undefined) {
+            const envMode = envCfg.RETURN_MODE || envCfg.RETURN_FORMAT;
+            if (envMode && String(envMode).trim() !== '') {
+                payload.return_mode = String(envMode).trim();
+            }
+        }
+        const effectiveMode = payload.return_mode ?? payload.return_format;
+        if (payload.window_chars === undefined && payload.context_chars === undefined && isWindowModeName(effectiveMode)) {
+            const envWin = envCfg.WINDOW_CHARS || envCfg.CONTEXT_CHARS;
+            if (envWin !== undefined && envWin !== '') payload.window_chars = envWin;
+        }
+        if (payload.folder_stats === undefined) {
+            const hasFolderScope = Boolean(
+                (typeof payload.folder === 'string' && payload.folder.trim() !== '' && payload.folder.trim() !== '*') ||
+                (Array.isArray(payload.folders) && payload.folders.length > 0) ||
+                (typeof payload.default_folders === 'string' && payload.default_folders.trim() !== '')
+            );
+            payload.folder_stats = hasFolderScope;
+        }
+    }
+
+    return payload;
+}
+
 async function processToolCall(args) {
     await ensureServiceStarted();
-    const result = await postJson(args || {});
-    return result;
+    const payload = buildRequestPayloadWithEnvDefaults(args);
+    const response = await postJson(payload);
+    if (response && response.status === 'success' && response.result && typeof response.result === 'object') {
+        delete response.result.notes;
+    }
+    return response;
 }
 
 async function shutdown() {
@@ -359,14 +494,13 @@ function getServiceEndpoint() {
     return `http://${serviceConfig.host}:${serviceConfig.port}/search`;
 }
 
-// stdin stays open for the lifetime of the Node parent. If Node is force-killed
-// before PluginManager reaches shutdown(), Rust observes EOF and exits itself.
-
 module.exports = {
     initialize,
     processToolCall,
     shutdown,
     getServiceEndpoint,
     ensureServiceStarted,
-    postJson
+    postJson,
+    buildRequestPayloadWithEnvDefaults,
+    parseDotEnvContent
 };

@@ -2,11 +2,14 @@
 1.基于VCP-RustSearch的纯文本检索器
 tool_name:「始」DailyNoteSearcher「末」,
 query:「始」关键词或正则表达式「末」,
-folder:「始」(可选)子文件夹名称/日记索引名称「末」,
+folder:「始」(可选)单或多个子文件夹名称(逗号/竖线分隔，如Nova,VCP论坛；指定后自动在顶层列出其他文件夹命中篇数与词频)「末」,
+return_mode:「始」(可选)full(全文)/window(关键词±window_chars字去重)/paragraph(匹配所在段落去重)「末」,
+window_chars:「始」(可选)window模式下关键词前后字数，默认100「末」,
+max_results:「始」(可选)返回日记篇数上限，0为无上限「末」,
+max_tokens:「始」(可选)单次回执总Token上限，0为无上限「末」,
 is_regex:「始」(可选)true/false「末」,
 case_sensitive:「始」(可选)true/false「末」,
-whole_word:「始」(可选)true/false「末」,
-context_lines:「始」(可选)数字/不选就是返回整篇日记「末」
+whole_word:「始」(可选)true/false「末」
 
 支持BM25模式
 mode:「始」bm25「末」,

@@ -382,7 +382,9 @@ class DirectDiaryTextProcessor {
             whole_word: false,
             is_regex: true,
             context_lines: 0,
-            preview_length: 80
+            preview_length: 80,
+            include_notes: true,
+            folder_stats: false
         };
 
         try {

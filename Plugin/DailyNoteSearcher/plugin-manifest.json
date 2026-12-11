@@ -41,25 +41,45 @@
     },
     "MAX_RESULTS": {
       "type": "integer",
-      "description": "单次搜索返回的最大结果数量。",
-      "default": 200
+      "description": "单次搜索返回的最大日记篇数上限（默认 50 篇，设为 0 表示无上限）。",
+      "default": 50
     },
     "IGNORED_FOLDERS": {
       "type": "string",
-      "description": "搜索时需要忽略的文件夹列表，用逗号分隔。",
+      "description": "搜索时需要忽略的文件夹列表，用逗号分隔（显式在 folder 中指定时自动豁免）。",
       "default": "VectorStore,DebugLog"
     },
     "ALLOWED_EXTENSIONS": {
       "type": "string",
-      "description": "允许搜索的文件扩展名白名单，用逗号分隔。用于 knowledge 冷知识库时可覆盖为 .md,.txt,.json,.html。",
-      "default": ".md,.txt,.json,.html"
+      "description": "允许搜索的文件扩展名白名单，用逗号分隔（默认 txt,md，覆盖日记与论坛帖子）。",
+      "default": "txt,md"
+    },
+    "RETURN_MODE": {
+      "type": "string",
+      "description": "返回日记内容形式：full（全文，默认）、window（关键词前后±WINDOW_CHARS字去重切片）、paragraph（匹配所在自然段落去重）。",
+      "default": "full"
+    },
+    "WINDOW_CHARS": {
+      "type": "integer",
+      "description": "当 RETURN_MODE=window 时，关键词前后各保留的字符数（±xx 字）。",
+      "default": 100
+    },
+    "DEFAULT_FOLDERS": {
+      "type": "string",
+      "description": "可选指定默认仅返回的单或多个日记文件夹（逗号或竖线分隔）；指定后自动扫描全库并在顶层列出其他文件夹命中的篇数与词频次数。",
+      "default": ""
+    },
+    "MAX_TOKENS": {
+      "type": "integer",
+      "description": "单次回执总 Token 上限（默认 50000，设为 0 表示无上限；>0 时在完成所有参数处理后对结果部分进行截断）。",
+      "default": 50000
     }
   },
   "capabilities": {
     "invocationCommands": [
       {
         "commandIdentifier": "SearchDailyNote",
-        "description": "调用此工具在日记本或 knowledge 冷知识库文件中搜索指定文本或关键词。支持两种模式：默认文本/正则检索，以及 mode=bm25 的 BM25 排序召回。\n\n默认文本/正则检索参数:\n- query (字符串, 必需): 需要搜索的关键词、文本片段或正则表达式。\n- queries (字符串数组, 可选): 多关键词 AND 匹配。提供后会覆盖单一 query 的匹配逻辑。\n- folder (字符串, 可选): 指定要搜索的一级子文件夹。如果未提供，则搜索整个 root_path。\n- root_path (字符串, 可选): 覆盖搜索根目录。默认 dailynote；检索冷知识库文件时传入 knowledge 或绝对 knowledge 路径。\n- allowed_extensions (字符串, 可选): 扩展名白名单，逗号分隔。日记默认 md,txt；冷知识库建议 md,txt,json,html。\n- ignored_folders (字符串, 可选): 忽略目录，逗号分隔。\n- max_results (整数, 可选): 最大返回数量。\n- is_regex (布尔值, 可选, 默认false): 是否使用正则表达式搜索。\n- case_sensitive (布尔值, 可选, 默认false): 是否区分大小写搜索。\n- whole_word (布尔值, 可选, 默认false): 是否进行全词匹配。\n- context_lines (整数, 可选, 默认2): 返回结果时，在匹配行前后额外显示的上下文行数。\n\nBM25 排序召回参数:\n- mode (字符串, 必需): 传入 bm25 启用 BM25 模式。\n- query (字符串, 必需): 原始查询文本；当 query_tokens 未提供时由 Rust 侧正则分词。\n- query_tokens (字符串数组, 可选): 预分词后的查询词数组；由上游传入时可保持与 JS/Jieba 分词一致。\n- folder (字符串, 必需): 指定日记本角色目录，例如 Nova。BM25 模式只检索该目录下的 md/txt 文件。\n- root_path (字符串, 可选): 日记根目录，默认 dailynote；也可传绝对路径。\n- bm25_limit (整数, 可选): 候选范围，按文件修改时间倒序取最近 N 条，默认 10。\n- bm25_search_mode (字符串, 可选): body 表示匹配正文；tag 表示只匹配底部 tags/标签行，默认 body。\n- tag_blacklist (字符串, 可选): 逗号/顿号/竖线/换行分隔的停用词黑名单。\n- max_results (整数, 可选): 未设置 bm25_limit 时作为候选范围兜底。\n\n默认检索调用格式:\n\n\nBM25 调用格式:\n",
+        "description": "调用此工具在日记本或 knowledge 冷知识库文件中搜索指定文本或关键词。支持默认文本/正则检索以及 mode=bm25 的 BM25 排序召回。\n\n默认文本/正则检索参数:\n- query (字符串, 必需): 需要搜索的关键词、文本片段或正则表达式。\n- queries (字符串数组, 可选): 多关键词 AND 匹配。\n- folder (字符串, 可选): 指定要搜索的单或多个子文件夹（逗号或竖线分隔，如 Nova,VCP论坛）。指定后仅返回目标文件夹内的日记，同时在顶层列出其他文件夹出现的篇数与词频次数。\n- root_path (字符串, 可选): 覆盖搜索根目录。默认 dailynote；检索冷知识库文件时传入 knowledge。\n- max_results (整数, 可选): 返回日记篇数上限（0 为无上限）。\n- return_mode (字符串, 可选): 返回形式：full（全文）、window（关键词±xx字去重）、paragraph（匹配所在段落去重）。\n- window_chars (整数, 可选): window 模式下关键词前后字数（默认 100）。\n- max_tokens (整数, 可选): 单次回执总 Token 上限（0 为无上限）。\n- is_regex (布尔值, 可选, 默认false): 是否使用正则表达式搜索。\n- case_sensitive (布尔值, 可选, 默认false): 是否区分大小写搜索。\n- whole_word (布尔值, 可选, 默认false): 是否进行全词匹配。\n\nBM25 排序召回参数:\n- mode (字符串, 必需): 传入 bm25 启用 BM25 模式。\n- query (字符串, 必需): 原始查询文本。\n- folder (字符串, 必需): 指定日记本目录，例如 Nova。\n- root_path (字符串, 可选): 日记根目录，默认 dailynote。\n- bm25_limit (整数, 可选): 候选范围，按文件修改时间倒序取最近 N 条，默认 10。\n- bm25_search_mode (字符串, 可选): body 表示匹配正文；tag 表示只匹配底部标签行，默认 body。",
         "example": "默认文本检索：\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」DailyNoteSearcher「末」,\nquery:「始」TriviumDB search_hybrid「末」,\nroot_path:「始」knowledge「末」,\nfolder:「始」TDBdocs「末」,\nallowed_extensions:「始」md,txt,json,html「末」,\nis_regex:「始」false「末」\n<<<[END_TOOL_REQUEST]>>>\n\nBM25 正文召回（默认推荐）：\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」DailyNoteSearcher「末」,\nmode:「始」bm25「末」,\nquery:「始」分布式节点如何跨节点取文件「末」,\nfolder:「始」VCP桌面知识「末」,\nroot_path:「始」dailynote「末」,\nbm25_limit:「始」20「末」,\nbm25_search_mode:「始」body「末」\n<<<[END_TOOL_REQUEST]>>>\n\nBM25 Tag 行召回（需要只按标签行筛选时使用）：\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」DailyNoteSearcher「末」,\nmode:「始」bm25「末」,\nquery:「始」今天聊到桌面图标和壁纸操作「末」,\nfolder:「始」VCP桌面知识「末」,\nroot_path:「始」dailynote「末」,\nbm25_limit:「始」10「末」,\nbm25_search_mode:「始」tag「末」\n<<<[END_TOOL_REQUEST]>>>"
       }
     ]
