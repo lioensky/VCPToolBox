@@ -145,6 +145,16 @@ function normalizeClientKind(kind) {
     return 'user';
 }
 
+function normalizeProfileId(value) {
+    if (value === undefined || value === null) return null;
+    const raw = String(value).trim();
+    if (!raw) return null;
+    if (/^\d+$/.test(raw)) return `profile_${raw}`;
+    const match = /^profile[_-]?(\d+)$/i.exec(raw);
+    if (match) return `profile_${match[1]}`;
+    return raw.toLowerCase();
+}
+
 function parseBoolean(value, defaultValue = false) {
     if (value === undefined || value === null || value === '') return defaultValue;
     if (typeof value === 'boolean') return value;
@@ -542,6 +552,7 @@ function updateClientFromHello(entry, helloData = {}) {
     entry.featureSettings = helloData.featureSettings && typeof helloData.featureSettings === 'object'
         ? helloData.featureSettings
         : {};
+    entry.profileId = normalizeProfileId(helloData.profileId ?? helloData.profile) || entry.profileId || null;
     entry.extensionVersion = helloData.extensionVersion || entry.extensionVersion || null;
     entry.managedTokenCreatedAt = Number(helloData.managedTokenCreatedAt) || 0;
     entry.stageGeneration = helloData.stageGeneration || null;
@@ -557,7 +568,7 @@ function updateClientFromHello(entry, helloData = {}) {
         browserRuntimeManager.touchManagedBrowser();
     }
 
-    console.log(`[ChromeBridge] 🤝 clientHello: ${entry.clientId}, protocol=v${entry.protocolVersion}, kind=${entry.clientKind}, permission=${entry.permissionLevel}, tokenValid=${entry.managedTokenValid}, manualManaged=${entry.manualManagedSelection}`);
+    console.log(`[ChromeBridge] 🤝 clientHello: ${entry.clientId}, profile=${entry.profileId || 'none'}, protocol=v${entry.protocolVersion}, kind=${entry.clientKind}, permission=${entry.permissionLevel}, tokenValid=${entry.managedTokenValid}, manualManaged=${entry.manualManagedSelection}`);
 }
 
 // WebSocketServer调用：新Chrome客户端连接
@@ -567,6 +578,7 @@ function handleNewClient(ws) {
 
     const entry = {
         clientId,
+        profileId: null,
         ws,
         clientKind: 'user',
         remoteAddress,
@@ -712,10 +724,14 @@ function handleClientMessage(clientId, message) {
             console.log(`[ChromeBridge] 📄 收到页面更新，长度: ${markdown?.length || 0}`);
         }
 
-        // 检查是否有等待此页面信息的命令
+        // 检查是否有等待此页面信息的命令（必须校验 clientId，防止多 Profile 并发串台）
         pendingCommands.forEach((pendingCmd, requestId) => {
-            if (pendingCmd.waitForPageInfo && pendingCmd.commandExecuted) {
-                console.log(`[ChromeBridge] 🎉 命令 ${requestId} 收到页面信息，准备返回`);
+            if (
+                (!pendingCmd.clientId || pendingCmd.clientId === clientId) &&
+                pendingCmd.waitForPageInfo &&
+                pendingCmd.commandExecuted
+            ) {
+                console.log(`[ChromeBridge] 🎉 命令 ${requestId} 收到来自 ${clientId} 的页面信息，准备返回`);
                 clearTimeout(pendingCmd.timeout);
                 if (pendingCmd.fallbackTimer) {
                     clearTimeout(pendingCmd.fallbackTimer);
@@ -754,6 +770,8 @@ function buildCommandFromParams(params, suffix = '') {
     const cmd = {
         command: params[`command${suffix}`],
         browserTarget: params[`browserTarget${suffix}`] || params.browserTarget,
+        profile: params[`profile${suffix}`] ?? params[`profileId${suffix}`] ?? params.profile ?? params.profileId,
+        clientId: params[`clientId${suffix}`] ?? params.clientId,
         target: params[`target${suffix}`],
         text: params[`text${suffix}`],
         value: params[`value${suffix}`],
@@ -919,9 +937,32 @@ function getManagedConnectionDiagnostics() {
 }
 
 async function selectChromeClient(cmdParams = {}, options = {}) {
+    const requestedClientId = cmdParams.clientId !== undefined && cmdParams.clientId !== null
+        ? String(cmdParams.clientId).trim()
+        : '';
+    const requestedProfileId = normalizeProfileId(cmdParams.profile ?? cmdParams.profileId);
     const target = normalizeClientKind(cmdParams.browserTarget || options.browserTarget || 'managed');
     const allowAutoCreate = options.allowAutoCreate !== false;
     let clients = getOpenClients();
+
+    if (requestedClientId) {
+        const matchedById = clients.find(entry => entry.clientId === requestedClientId);
+        if (!matchedById) {
+            throw new Error(`未找到指定的 Chrome 客户端连接: clientId=${requestedClientId}`);
+        }
+        return matchedById;
+    }
+
+    if (requestedProfileId) {
+        const matchedByProfile = clients.find(entry => normalizeProfileId(entry.profileId) === requestedProfileId);
+        if (!matchedByProfile) {
+            const onlineProfiles = clients
+                .map(entry => entry.profileId ? `${entry.profileId}(${entry.clientId})` : entry.clientId)
+                .join(', ') || '无';
+            throw new Error(`未找到指定的 Chrome Profile 连接: ${requestedProfileId}（当前在线: ${onlineProfiles}）`);
+        }
+        return matchedByProfile;
+    }
 
     const findByKind = (kind) => clients.find(entry => {
         // managed 接受 token 自动认证或 Popup 人工明确选择；agent 保持独立目标，
@@ -1092,6 +1133,7 @@ async function executeSingleCommand(chromeEntryOrWs, cmdParams, waitForPageInfo 
 
         // 注册等待
         pendingCommands.set(bridgeRequestId, {
+            clientId: entry.clientId,
             resolve,
             reject,
             timeout,
@@ -1345,6 +1387,7 @@ async function runLifecycleCommand(command, params = {}) {
 function summarizeClient(entry) {
     return {
         clientId: entry.clientId,
+        profileId: entry.profileId || null,
         protocolVersion: entry.protocolVersion || 1,
         clientKind: entry.clientKind,
         remoteAddress: entry.remoteAddress,
@@ -1713,8 +1756,8 @@ async function processToolCall(params) {
             continue;
         }
 
-        if (!chromeEntry || cmd.browserTarget) {
-            chromeEntry = await selectChromeClient(cmd, { allowAutoCreate: true });
+        if (!chromeEntry || cmd.browserTarget || cmd.profile !== undefined || cmd.clientId !== undefined) {
+            chromeEntry = await selectChromeClient(cmd, { allowAutoCreate: cmd.profile === undefined && cmd.clientId === undefined });
         }
 
         if (!chromeEntry) {

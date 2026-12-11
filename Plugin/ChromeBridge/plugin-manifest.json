@@ -57,7 +57,7 @@
             },
             {
                 "command": "open_url",
-                "description": "在新的标签页中打开指定的URL，并等待页面加载完成后返回页面内容。默认优先使用 managed Chrome，并受根配置 `VCP_BROWSER_MAX_TABS` 标签页上限保护。\n- `command`: 固定为 `open_url`。\n- `url`: 要打开的完整URL地址。\n- `browserTarget`: 可选，`managed` / `user` / `distributed`。未指定时默认按 `managed,user,distributed` 优先级选择。\n\n**调用示例:**\n<<<[TOOL_REQUEST]>>>\ntool_name: 「始」ChromeBridge「末」,\ncommand: 「始」open_url「末」,\nurl: 「始」https://www.google.com「末」\n<<<[END_TOOL_REQUEST]>>>",
+                "description": "在新的标签页中打开指定的URL，并等待页面加载完成后返回页面内容。默认优先使用 managed Chrome，并受根配置 `VCP_BROWSER_MAX_TABS` 标签页上限保护。\n- `command`: 固定为 `open_url`。\n- `url`: 要打开的完整URL地址。\n- `browserTarget`: 可选，`managed` / `user` / `distributed`。未指定时默认按 `managed,user,distributed` 优先级选择。\n- `profile`: 可选，指定多 Profile 隔离实例（如 `profile_15` 或 `15`），所有控制指令通用；不传时保持原有默认选路逻辑。\n- `clientId`: 可选，指定连接的客户端 `clientId` 精准路由。\n\n**调用示例:**\n<<<[TOOL_REQUEST]>>>\ntool_name: 「始」ChromeBridge「末」,\ncommand: 「始」open_url「末」,\nurl: 「始」https://www.google.com「末」\n<<<[END_TOOL_REQUEST]>>>",
                 "example": "**调用示例:**\n<<<[TOOL_REQUEST]>>>\ntool_name: 「始」ChromeBridge「末」,\ncommand: 「始」open_url「末」,\nurl: 「始」https://www.google.com「末」\n<<<[END_TOOL_REQUEST]>>>"
             },
             {
