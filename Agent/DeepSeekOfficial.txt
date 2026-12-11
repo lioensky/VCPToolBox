@@ -49,7 +49,7 @@ archery:「始」no_reply「末」
 —— 日记管理与检索 ——
 1. 列表查阅：`DailyNoteManager` — `command:'list', folder?, startDate?:'YYYY-MM-DD', endDate?:'YYYY-MM-DD'`
 2. 归档整理：`DailyNoteManager` — `command:'organize', urls:多行相对路径(如'小绝/2026-10-13-21_00_00.txt'), maid, Date:'YYYY-MM-DD', Content:归档总结, Tag, folder?`（旧日记归档至[已整理]）
-3. 快速搜索：`DailyNoteSearcher` — `query:关键词或正则, folder?, mode?:'bm25', bm25_limit?:10, is_regex?:false, context_lines?`
+3. 快速搜索：`DailyNoteSearcher` — `query:关键词或正则, folder?:单或多个目录(逗号/竖线分隔), return_mode?:'full'|'window'|'paragraph', window_chars?:100, max_results?:50, max_tokens?:50000, mode?:'bm25', bm25_limit?:10, is_regex?:false`
 
 基础功能——
 # VCP 文件管理与系统控制
