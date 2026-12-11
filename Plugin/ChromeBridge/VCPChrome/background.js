@@ -32,6 +32,7 @@ const defaultServerUrl = 'ws://localhost:8088';
 const defaultVcpKey = 'your_secret_key';
 let runtimeIdentity = {
     protocolVersion: 3,
+    profileId: null,
     clientKind: 'user',
     managedRuntime: false,
     manualManagedSelection: false,
@@ -118,6 +119,7 @@ function applyRuntimeConfig(config, source = 'unknown') {
 
     runtimeIdentity = {
         ...runtimeIdentity,
+        profileId: config.profileId || runtimeIdentity.profileId || null,
         clientKind: 'managed',
         managedRuntime: true,
         manualManagedSelection: false,
@@ -217,6 +219,7 @@ function sendClientHello() {
         type: 'clientHello',
         data: {
             protocolVersion: runtimeIdentity.protocolVersion,
+            profileId: runtimeIdentity.profileId || null,
             clientKind: runtimeIdentity.clientKind,
             extensionVersion: chrome.runtime.getManifest()?.version || 'unknown',
             capabilities: runtimeIdentity.capabilities,
@@ -287,10 +290,15 @@ function connect(options = {}) {
 
     // 从 storage 获取连接参数。发布文件已经确立 managed 身份后，storage 中的旧
     // agent/user 字段不得反向覆盖本次启动代次的 Token 与身份。
-    chrome.storage.local.get(['serverUrl', 'vcpKey', 'clientKind', 'managedRuntime', 'managedToken', 'maxTabs', 'connectionEnabled'], (result) => {
+    chrome.storage.local.get(['serverUrl', 'vcpKey', 'clientKind', 'managedRuntime', 'manualManagedSelection', 'managedToken', 'maxTabs', 'connectionEnabled', 'profileId'], (result) => {
         connectAttemptInProgress = false;
         if (result.connectionEnabled !== undefined) connectionEnabled = result.connectionEnabled === true;
-        if (!runtimeIdentity.managedRuntime) {
+        if (result.profileId) runtimeIdentity.profileId = String(result.profileId).trim();
+        if (result.clientKind === 'managed' && result.managedRuntime === true && result.manualManagedSelection === true) {
+            runtimeIdentity.clientKind = 'managed';
+            runtimeIdentity.managedRuntime = true;
+            runtimeIdentity.manualManagedSelection = true;
+        } else if (!runtimeIdentity.managedRuntime) {
             if (result.clientKind) runtimeIdentity.clientKind = result.clientKind;
             if (result.managedRuntime === true) runtimeIdentity.managedRuntime = true;
             if (result.managedToken) runtimeIdentity.managedToken = result.managedToken;
@@ -2159,9 +2167,52 @@ if (chrome.alarms && chrome.alarms.onAlarm) {
     });
 }
 
+if (globalThis.chrome?.storage?.onChanged) {
+    globalThis.chrome.storage.onChanged.addListener((changes, areaName) => {
+        if (areaName !== 'local') return;
+        let shouldResendHello = false;
+        let shouldReconnect = false;
+        if (changes.profileId && changes.profileId.newValue) {
+            runtimeIdentity.profileId = String(changes.profileId.newValue).trim();
+            shouldResendHello = true;
+        }
+        if (changes.manualManagedSelection?.newValue === true && changes.clientKind?.newValue === 'managed') {
+            runtimeIdentity.clientKind = 'managed';
+            runtimeIdentity.managedRuntime = true;
+            runtimeIdentity.manualManagedSelection = true;
+            isMonitoringEnabled = true;
+            connectionEnabled = true;
+            shouldResendHello = true;
+        }
+        if (changes.serverUrl?.newValue) {
+            runtimeConnectionConfig.serverUrl = String(changes.serverUrl.newValue).trim();
+            shouldReconnect = true;
+        }
+        if (changes.vcpKey?.newValue) {
+            runtimeConnectionConfig.vcpKey = String(changes.vcpKey.newValue).trim();
+            shouldReconnect = true;
+        }
+        if (shouldReconnect) {
+            if (ws && ws.readyState === WebSocket.OPEN) {
+                try {
+                    ws.close();
+                } catch (closeErr) {
+                    console.warn('[VCP Background] 关闭旧连接失败:', closeErr);
+                }
+            }
+            setTimeout(() => connect({ force: true }), 150);
+        } else if (shouldResendHello && ws && ws.readyState === WebSocket.OPEN) {
+            sendClientHello();
+        } else if (shouldResendHello && !isConnected && !connectAttemptInProgress) {
+            connect({ force: true });
+        }
+    });
+}
+
 // 恢复用户明确选择的模式。人工 Managed 优先于自动 staging 探测。
-chrome.storage.local.get(['connectionEnabled', 'clientKind', 'managedRuntime', 'manualManagedSelection'], (result) => {
+globalThis.chrome.storage.local.get(['connectionEnabled', 'clientKind', 'managedRuntime', 'manualManagedSelection', 'profileId'], (result) => {
     if (result.connectionEnabled !== undefined) connectionEnabled = result.connectionEnabled === true;
+    if (result.profileId) runtimeIdentity.profileId = String(result.profileId).trim();
     if (result.clientKind === 'agent') runtimeIdentity.clientKind = 'agent';
     if (
         result.clientKind === 'managed' &&
