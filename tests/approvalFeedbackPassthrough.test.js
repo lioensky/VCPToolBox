@@ -10,6 +10,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const acorn = require('acorn');
+const { assertToolArgsWithinLimit } = require('../modules/payloadLimits');
 
 const PLUGIN_SOURCE = fs.readFileSync(
     path.join(__dirname, '..', 'Plugin.js'),
@@ -376,6 +377,39 @@ test('允许后执行失败：错误文本仍包含允许留言', () => {
 
 const PROCESS_TOOL_BODY = extractMethodBody(PLUGIN_AST, PLUGIN_SOURCE, 'processToolCall');
 
+test('oversized tool args are rejected before recording, scheduling or dispatch', async () => {
+    const args = { timely_contact: '2030-01-01', content: '中'.repeat(100) };
+    const checkLimit = value => assertToolArgsWithinLimit(value, 64);
+    const sandbox = {
+        assertToolArgsWithinLimit: checkLimit,
+        referencesVault: () => false,
+        JEV_PLANNING_ERROR: Symbol('planning error'),
+        jevToolCallExp: { isVirtualToolName: () => false },
+        toolCallRecordStore: { beginRecord: () => assert.fail('must not record oversized args') }
+    };
+    const runPlugin = vm.runInNewContext(
+        `(async function (toolName, toolArgs, requestIp, sourceNode, executionOptions = {}) {${PROCESS_TOOL_BODY}})`,
+        sandbox
+    );
+    await assert.rejects(runPlugin('DemoTool', args), { code: 'TOOL_ARGS_TOO_LARGE' });
+
+    const executeBody = extractMethodBody(EXECUTOR_AST, EXECUTOR_SOURCE, 'execute');
+    const execute = vm.runInNewContext(
+        `(async function (toolCall, clientIp, contextMessages, executionMeta) {${executeBody}})`,
+        sandbox
+    );
+    const executor = {
+        _createErrorResult: (_name, message) => ({ success: false, error: message }),
+        _scheduleTimedToolCall: () => assert.fail('must not schedule oversized args'),
+        _resolveVRefFiles: async () => ['file:///' + 'x'.repeat(100)]
+    };
+    const expected = { success: false, error: 'Tool arguments exceed the 64-byte payload limit.' };
+    assert.deepEqual(await execute.call(executor, { name: 'DemoTool', args }), expected);
+    assert.deepEqual(await execute.call(executor, {
+        name: 'DemoTool', args: { timely_contact: '2030-01-01' }, vref: 'lookup'
+    }), expected);
+});
+
 test('真实工具审核链：普通、富内容、裸数组、短路、异常均携带允许留言且不污染参数', async () => {
     const image = { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } };
     const cases = [
@@ -392,6 +426,14 @@ test('真实工具审核链：普通、富内容、裸数组、短路、异常�
             `(async function processToolCall(toolName, toolArgs, requestIp = null, sourceNode = null, executionOptions = {}) {${PROCESS_TOOL_BODY}})`,
             {
                 console, setTimeout, clearTimeout,
+                process: { platform: process.platform },
+                assertToolArgsWithinLimit,
+                referencesVault: () => false,
+                trust: {
+                    shellInputReferencesVaultDirectory: () => false,
+                    containsVaultMarker: () => false
+                },
+                jevToolReview: { review: async () => null },
                 resolveArgsFileUrls: async () => {},
                 buildToolChangePreview: () => null,
                 getFormattedLocalTimestamp: () => 'test-time',
@@ -426,7 +468,7 @@ test('真实工具审核链：普通、富内容、裸数组、短路、异常�
             result = await run.call(ctx, 'DemoTool', { command: 'read' });
             assert.equal(output.error, undefined);
         } catch (error) {
-            assert.equal(output.error, true);
+            if (!output.error) throw error;
             result = JSON.parse(error.message);
         }
         assert.equal(result.__vcpApprovalFeedback, '审核留言');

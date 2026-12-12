@@ -6,6 +6,7 @@ const { pathToFileURL } = require('url');
 const { cosineSimilarity } = require('../../EmbeddingUtils');
 const { findLastRealUserMessage } = require('../messageProcessor');
 const toolCallRecordStore = require('../toolCallRecordStore');
+const { assertToolArgsWithinLimit } = require('../payloadLimits');
 const { referencesVault } = require('../protectedToolArgs');
 const jevRiverReranker = require('../jevRiverReranker'); // river semantic:N 的级联第二阶段
 const jevToolCallExp = require('../jevToolCallExp');
@@ -217,6 +218,11 @@ class ToolExecutor {
    */
   async execute(toolCall, clientIp, contextMessages = [], executionMeta = {}) {
     const { name, args, river, vref, archeryNoReply } = toolCall;
+    try {
+      assertToolArgsWithinLimit(args);
+    } catch (error) {
+      return this._createErrorResult(name, error.message);
+    }
     if (referencesVault(args)) return this._createErrorResult(name, 'Tool arguments reference a protected resource.');
     if (toolCall[JEV_PLANNING_ERROR]) {
       return this._createErrorResult(name, toolCall[JEV_PLANNING_ERROR]);
@@ -373,6 +379,14 @@ class ToolExecutor {
       }
     }
 
+    // Context injection can enlarge otherwise valid arguments before recording or scheduling.
+    if (river || vref) {
+      try {
+        assertToolArgsWithinLimit(args);
+      } catch (error) {
+        return this._createErrorResult(name, error.message);
+      }
+    }
     const recordHandle = toolCallRecordStore.beginRecord({
       toolName: name,
       args,

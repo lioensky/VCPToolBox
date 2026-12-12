@@ -5,6 +5,7 @@ const { createLocalHumanTool } = require('./modules/localHumanTool');
 const { once } = require('node:events');
 trust.bootstrapTrust(__dirname);
 const express = require('express');
+const { PAYLOAD_LIMIT_BYTES } = require('./modules/payloadLimits');
 const schedule = require('node-schedule');
 const lunarCalendar = require('chinese-lunar-calendar');
 const dayjs = require('dayjs');
@@ -620,9 +621,9 @@ app.set('trust proxy', true); // 新增：信任代理，以便正确解析 X-Fo
 app.use(cors({ origin: '*' })); // 启用 CORS，允许所有来源的跨域请求，方便本地文件调试
 
 // 在路由决策之前解析请求体，以便 req.body 可用
-app.use(express.json({ limit: '300mb' }));
-app.use(express.urlencoded({ limit: '300mb', extended: true }));
-app.use(express.text({ limit: '300mb', type: 'text/plain' })); // 新增：用于处理纯文本请求体
+app.use(express.json({ limit: PAYLOAD_LIMIT_BYTES }));
+app.use(express.urlencoded({ limit: PAYLOAD_LIMIT_BYTES, extended: true }));
+app.use(express.text({ limit: PAYLOAD_LIMIT_BYTES, type: 'text/plain' }));
 
 // 新增：IP追踪中间件
 app.use((req, res, next) => {

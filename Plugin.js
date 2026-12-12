@@ -15,6 +15,7 @@ const jevToolReview = require('./modules/jevToolReview');
 const { hasFoldMarkers, buildDynamicFoldObject } = require('./modules/foldProtocol');
 const { sanitizeToolResult } = require('./modules/toolResultPrivacyGuard');
 const toolCallRecordStore = require('./modules/toolCallRecordStore');
+const { assertToolArgsWithinLimit } = require('./modules/payloadLimits');
 const { referencesVault } = require('./modules/protectedToolArgs');
 const trust = require('./modules/trustRuntime');
 const { issueCallbackToken } = require('./modules/pluginCallbackCredential');
@@ -1420,6 +1421,7 @@ class PluginManager extends EventEmitter {
     }
 
     async processToolCall(toolName, toolArgs, requestIp = null, sourceNode = null, executionOptions = {}) {
+        assertToolArgsWithinLimit(toolArgs);
         if (referencesVault(toolArgs) || trust.shellInputReferencesVaultDirectory(toolName, toolArgs)) {
             throw new Error('Tool arguments reference a protected resource.');
         }

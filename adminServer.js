@@ -4,6 +4,7 @@
 const trust = require('./modules/trustRuntime');
 trust.bootstrapTrust(__dirname);
 const express = require('express');
+const { PAYLOAD_LIMIT_BYTES } = require('./modules/payloadLimits');
 
 const path = require("path");
 const { promises: fs, existsSync } = require("fs");
@@ -139,9 +140,9 @@ const NO_CREDENTIAL_BLOCK_DURATION = 15 * 60 * 1000; // 无凭据DDoS触发封�
 const app = express();
 app.set("trust proxy", true);
 app.use(cors({ origin: "*" }));
-app.use(express.json({ limit: "300mb" }));
-app.use(express.urlencoded({ limit: "300mb", extended: true }));
-app.use(express.text({ limit: "300mb", type: "text/plain" }));
+app.use(express.json({ limit: PAYLOAD_LIMIT_BYTES }));
+app.use(express.urlencoded({ limit: PAYLOAD_LIMIT_BYTES, extended: true }));
+app.use(express.text({ limit: PAYLOAD_LIMIT_BYTES, type: "text/plain" }));
 
 // ============================================================
 // Admin Authentication Middleware (从 server.js 复制并精简)
