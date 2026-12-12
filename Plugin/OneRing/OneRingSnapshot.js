@@ -183,10 +183,10 @@ function applySnapshotEdits(agentName, frontendSource, postBlocks, projectBasePa
     if (!alignment.reliable) return result;
 
     const conn = db.getDb(agentName, projectBasePath);
-    const updateStmt = conn.prepare('UPDATE messages SET content=? WHERE agentName=? AND id=?');
+
     const tx = conn.transaction((edits) => {
         for (const edit of edits) {
-            updateStmt.run(edit.text, agentName, edit.dbId);
+            db.updateMessageById(agentName, edit.dbId, edit.text, projectBasePath);
         }
     });
 

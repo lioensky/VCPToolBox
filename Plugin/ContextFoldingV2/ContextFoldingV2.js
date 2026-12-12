@@ -16,7 +16,7 @@ const FOLDING_REGEX = /\[VCP上下文语义折叠-本层摘要:([\s\S]+?)\]/;
 const ACTIVATION_PLACEHOLDER = '{{ContextFoldingV2}}';
 const ACTIVATION_PLACEHOLDER_BRACKET = '[[ContextFoldingV2]]';
 
-const ONERING_TAIL_REGEX = /\s*\[OneRing通知:[\s\S]*?\]\s*$/g;
+const ONERING_NOTICE_PREFIX = '[OneRing通知:';
 const VCP_RAG_BLOCK_REGEX = /<!--\s*VCP_RAG_BLOCK_START\b[\s\S]*?<!--\s*VCP_RAG_BLOCK_END\s*-->/gi;
 
 class ContextFoldingV2 {
@@ -690,7 +690,9 @@ class ContextFoldingV2 {
      */
     _sanitizeOneRingMarkers(text) {
         if (typeof text !== 'string') return text;
-        return text.replace(ONERING_TAIL_REGEX, '').trim();
+        const trimmed = text.trim();
+        const start = trimmed.endsWith(']') ? trimmed.indexOf(ONERING_NOTICE_PREFIX) : -1;
+        return start < 0 ? trimmed : trimmed.slice(0, start).trimEnd();
     }
 
     /**
