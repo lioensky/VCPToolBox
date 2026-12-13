@@ -31,7 +31,7 @@ function fixture() {
     const deps = {
         signal: new AbortController().signal,
         kb: {
-            config: { apiUrl: 'http://127.0.0.1:9/', apiKey: 'private-key', model: 'index-model', dimension: 2 },
+            config: { apiUrl: 'http://127.0.0.1:9/', apiKey: 'private-key', model: 'provider/index-model', modelSig: 'index-model', dimension: 2 },
             async executeLightMemoQuery(query, options) {
                 assert.equal(query.text, input.text);
                 assert.deepEqual(query.vector, Float32Array.of(1, 2));
@@ -48,7 +48,7 @@ function fixture() {
             assert.equal(url, 'http://127.0.0.1:9/v1/embeddings');
             assert.equal(options.signal, deps.signal);
             assert.equal(options.redirect, 'error');
-            assert.equal(JSON.parse(options.body).model, 'index-model');
+            assert.equal(JSON.parse(options.body).model, 'provider/index-model');
             assert.deepEqual(JSON.parse(options.body).input, [input.text]);
             return Response.json({ data: [{ embedding: [1, 2] }] });
         },
@@ -56,6 +56,8 @@ function fixture() {
             assert.deepEqual(request.chunkIds, [123, 124]);
             assert.deepEqual(request.tagIds, [5]);
             assert.equal(request.artifactSig, 'asset-1');
+            // 快照按向量空间签名比对，不按请求用的模型名。
+            assert.equal(request.model, 'index-model');
             return {
                 fields: { tag: { maxRadius: 3, points: [[0, 1, 5]] },
                     chunk: { maxRadius: 3, points: [[0, 1, 123], [1, 2, 124]] } },

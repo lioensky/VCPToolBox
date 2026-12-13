@@ -103,7 +103,8 @@ async function runLiveReplay({ text, folder }, { kb, getDiaries, getContext, sig
     result.queryRadius = response.warpedRiver?.diagnostics?.chunkRouting?.queryRadius
         ?? response.diagnostics?.warpedChunks?.queryRadius;
     const context = await getContext({
-        folder, tagIds, chunkIds, model: kb.config.model, vector, queryRadius: result.queryRadius,
+        // 片段场快照按向量空间签名（EmbeddingModelSig）命名，不是请求嵌入时用的模型名；两者可以不同（例如模型名带服务商前缀）。
+        folder, tagIds, chunkIds, model: kb.config.modelSig || kb.config.model, vector, queryRadius: result.queryRadius,
         artifactSig: observation?.artifactSig,
         observed: (response.warpedTopK ?? []).filter(row => Number.isFinite(row.warpedDistance))
             .map(row => [row.chunkId ?? row.id, row.warpedDistance]),
