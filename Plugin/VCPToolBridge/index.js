@@ -217,7 +217,9 @@ class VCPToolBridge {
                     description: plugin.description || "",
                     version: plugin.version || "1.0.0",
                     capabilities: {
-                        invocationCommands: plugin.capabilities.invocationCommands
+                        invocationCommands: plugin.capabilities.invocationCommands,
+                        ...(name === 'VCPContextBridge' && pluginManager.getServiceModule?.(name)?.listMacros
+                            ? { contextMacros: pluginManager.getServiceModule(name).listMacros() } : {})
                     }
                 });
             }

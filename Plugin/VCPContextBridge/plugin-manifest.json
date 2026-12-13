@@ -1,0 +1,51 @@
+{
+  "manifestVersion": "1.0.0",
+  "name": "VCPContextBridge",
+  "version": "1.2.0",
+  "displayName": "VCP 上下文桥接器",
+  "description": "为外部客户端展开系统消息中的环境宏，调用 VCP 原生检索处理日记与知识库指令，返回完整消息供客户端发送给模型。",
+  "author": "VCP",
+  "pluginType": "hybridservice",
+  "agentCallable": false,
+  "entryPoint": {
+    "script": "VCPContextBridge.js"
+  },
+  "communication": {
+    "protocol": "direct",
+    "timeout": 115000
+  },
+  "configSchema": {},
+  "capabilities": {
+    "invocationCommands": [
+      {
+        "commandIdentifier": "ResolveContext",
+        "description": "展开指定 system 消息的环境宏，可用 {{TransBase64+}} 转写本轮媒体辅助记忆检索，返回原始媒体和检索结果。",
+        "example": "{\"command\":\"ResolveContext\",\"messages\":[{\"role\":\"system\",\"content\":\"{{公共日记本::Last1}}\"},{\"role\":\"user\",\"content\":\"最近讨论了什么？\"}]}",
+        "parameters": {
+          "type": "object",
+          "required": [
+            "messages"
+          ],
+          "properties": {
+            "messages": {
+              "type": "array",
+              "description": "完整的 OpenAI 格式聊天消息，包含原始角色、正文和媒体内容"
+            },
+            "model": {
+              "type": "string",
+              "description": "匹配 Sar 提示词的模型 ID"
+            },
+            "environment": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "description": "允许展开环境宏的 system 消息下标（从 0 开始）"
+            }
+          }
+        }
+      }
+    ]
+  }
+}
