@@ -37,6 +37,13 @@ export interface ToolCallRecord {
   callerType: string | null;
   requestIp: string | null;
   sourceNode: string | null;
+  distributedTarget?: {
+    serverId: string;
+    serverName: string | null;
+    requestId: string;
+    appVersion?: string;
+    appMode?: "development" | "release";
+  } | null;
   startedAt: string | null;
   finishedAt: string | null;
   durationMs: number | null;

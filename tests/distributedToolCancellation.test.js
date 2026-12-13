@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const webSocketServer = require('../WebSocketServer');
+const { createDefaultExecutionBridgeRegistry } = require('../modules/pluginBridgeRegistry');
 
 const {
     distributedServers,
@@ -35,7 +36,8 @@ test.beforeEach(() => {
     webSocketServer.setPluginManager({
         getPlugin() {
             return { communication: { timeout: 20 } };
-        }
+        },
+        registerDistributedTools() {}
     });
 });
 
@@ -98,4 +100,41 @@ test('tool_result from a non-target server cannot complete another node request'
     });
     await assert.doesNotReject(execution);
     assert.equal(await execution, 'target-node');
+});
+
+test('distributed dispatch records the selected connection and keeps build fields out of the tool exchange', async () => {
+    const development = createFakeServer();
+    const release = createFakeServer();
+    const register = (id, node, nodeMetadata) => {
+        distributedServers.set(id, node.server);
+        return webSocketServer.handleDistributedServerMessage(id, {
+            type: 'register_tools',
+            data: { serverName: 'same-name', tools: [{ name: 'demo-tool' }], nodeMetadata }
+        });
+    };
+    await register('dev-node', development, { appVersion: '0.8.0-alpha.1', appMode: 'development' });
+    await register('release-node', release, { appVersion: '0.7.1-build.test', appMode: 'release', extra: 'ignored' });
+
+    const targets = [];
+    const execution = createDefaultExecutionBridgeRegistry().execute(
+        { isDistributed: true, serverId: 'release-node' },
+        { value: 1 },
+        { webSocketServer, toolName: 'demo-tool', onDistributedDispatch: target => targets.push(target), debugLog() {} }
+    );
+    await Promise.resolve();
+    const requestId = release.messages[0].data.requestId;
+    assert.deepEqual(release.messages[0], {
+        type: 'execute_tool', data: { requestId, toolName: 'demo-tool', toolArgs: { value: 1 } }
+    });
+    assert.deepEqual(development.messages, []);
+    assert.deepEqual(targets, [{
+        serverId: 'release-node', serverName: 'same-name', requestId,
+        appVersion: '0.7.1-build.test', appMode: 'release'
+    }]);
+    assert.doesNotMatch(webSocketServer.formatDistributedServerListForPrompt(), /0\.8\.0-alpha\.1|0\.7\.1-build\.test/);
+
+    await webSocketServer.handleDistributedServerMessage('release-node', {
+        type: 'tool_result', data: { requestId, status: 'success', result: 'done' }
+    });
+    assert.deepEqual(await execution, { result: 'done' });
 });

@@ -142,6 +142,7 @@ function initDb() {
       caller_type TEXT,
       request_ip TEXT,
       source_node TEXT,
+      distributed_target_json TEXT,
       started_at TEXT NOT NULL,
       started_at_ms INTEGER NOT NULL,
       finished_at TEXT,
@@ -163,6 +164,17 @@ function initDb() {
     CREATE INDEX IF NOT EXISTS idx_tool_call_records_status ON tool_call_records(status);
     CREATE INDEX IF NOT EXISTS idx_tool_call_records_success ON tool_call_records(success);
   `);
+  try {
+    db.transaction(() => {
+      if (!db.pragma('table_info(tool_call_records)').some(column => column.name === 'distributed_target_json')) {
+        db.exec('ALTER TABLE tool_call_records ADD COLUMN distributed_target_json TEXT');
+      }
+    }).immediate();
+  } catch (error) {
+    db.close();
+    db = null;
+    throw error;
+  }
 
   return db;
 }
@@ -356,6 +368,19 @@ function beginRecord({ toolName, args, requestIp = null, sourceNode = null }) {
     startedAt: nowIso(startedDate),
     startedAtMs: startedDate.getTime()
   };
+}
+
+function recordDistributedTarget(recordHandle, target) {
+  if (!recordHandle?.id) return;
+  try {
+    initDb().prepare(`
+      UPDATE tool_call_records
+      SET distributed_target_json = ?
+      WHERE id = ?
+    `).run(safeJsonStringify(target), recordHandle.id);
+  } catch (error) {
+    console.warn('[ToolCallRecordStore] Failed to record distributed tool target:', error.message);
+  }
 }
 
 function finishRecord(recordHandle, { success, result = null, error = null }) {
@@ -589,11 +614,15 @@ function queryRecords(options = {}) {
   };
 }
 
-function getRecordById(id) {
+function getRecordById(id, { includeDistributedTarget = false } = {}) {
   initialize();
   const row = initDb().prepare('SELECT * FROM tool_call_records WHERE id = ?').get(String(id || ''));
   if (!row) return null;
-  return rowToRecord(row, { detail: true });
+  const record = rowToRecord(row, { detail: true });
+  if (includeDistributedTarget) {
+    record.distributedTarget = parseJsonField(row.distributed_target_json);
+  }
+  return record;
 }
 
 function getRecordsByIds(rawIds) {
@@ -652,6 +681,7 @@ module.exports = {
   saveConfig,
   getStatus,
   beginRecord,
+  recordDistributedTarget,
   finishRecord,
   queryRecords,
   getRecordById,
