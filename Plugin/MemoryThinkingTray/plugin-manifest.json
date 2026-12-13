@@ -3,7 +3,7 @@
     "name": "MemoryThinkingTray",
     "displayName": "记忆思维托盘",
     "version": "0.1.0",
-    "description": "实验性记忆区整合托盘：在记忆解析前，将系统提示词中的完整记忆思维区搬运为指定深度的伪系统 user 块。只搬运，不检索、不解析占位符。",
+    "description": "实验性记忆区整合托盘：在记忆解析前，将系统提示词中的完整记忆思维区搬运为指定深度的user 或 system 块。只搬运，不检索、不解析占位符。",
     "author": "VCP",
     "pluginType": "messagePreprocessor",
     "entryPoint": {
@@ -16,8 +16,15 @@
     "configSchema": {
         "MEMORY_THINKING_TRAY_DEPTH": {
             "type": "integer",
-            "default": 1,
+            "default": 3,
             "description": "托盘注入深度：0 为上下文末尾，1 为末条消息之前；超出长度时置于开头连续 system 块之后"
+        },
+        "MEMORY_THINKING_TRAY_ROLE": {
+            "type": "string", "default": "user", "description": "默认托盘角色 user 或 system"
+        },
+        "MEMORY_THINKING_TRAY_MODEL_RULES": {
+            "type": "string", "default": "[{\"model\":\"gpt-6\",\"role\":\"system\",\"depth\":2}]",
+            "description": "JSON 数组，按 model 子串忽略大小写，首条有效命中覆盖 role 和 depth；[] 禁用"
         },
         "MEMORY_THINKING_TRAY_CACHE_BREAKPOINT": {
             "type": "boolean",

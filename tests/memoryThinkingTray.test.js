@@ -2,7 +2,10 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const tray = require('../Plugin/MemoryThinkingTray/MemoryThinkingTray');
+const plugin = require('../Plugin/MemoryThinkingTray/MemoryThinkingTray');
+// Legacy fixtures explicitly exercise depth 1.
+const tray = new plugin.constructor();
+test.before(() => tray.initialize({ MEMORY_THINKING_TRAY_DEPTH: 1 }));
 const START = '<---VCP记忆思维区Start--->';
 const END = '<---VCP记忆思维区End--->';
 const block = body => START + body + END;
@@ -30,7 +33,7 @@ test('moves body exactly once without modifying sources or unrelated messages', 
 });
 
 test('depth counts messages from tail, clamps after leading systems and rejects invalid values', async () => {
-    for (const [depth, expected] of [[0, 4], [1, 3], [2, 2], [999, 1], [-1, 3], ['bad', 3], ['', 3]]) {
+    for (const [depth, expected] of [[0, 4], [1, 3], [2, 2], [999, 1], [-1, 1], ['bad', 1], ['', 1]]) {
         const result = await tray.processMessages(input('memory'), { MEMORY_THINKING_TRAY_DEPTH: depth });
         assert.equal(result.findIndex(m => m.content === '[系统提示:]\nmemory'), expected);
     }
@@ -153,7 +156,8 @@ test('configured order places the tray immediately before RAG and timeline', () 
     assert.deepEqual(order.slice(index, index + 3), ['MemoryThinkingTray', 'RAGDiaryPlugin', 'VCPTimeLine']);
     const manifest = require('../Plugin/MemoryThinkingTray/plugin-manifest.json');
     assert.deepEqual(Object.keys(manifest.configSchema), [
-        'MEMORY_THINKING_TRAY_DEPTH', 'MEMORY_THINKING_TRAY_CACHE_BREAKPOINT'
+        'MEMORY_THINKING_TRAY_DEPTH', 'MEMORY_THINKING_TRAY_ROLE',
+        'MEMORY_THINKING_TRAY_MODEL_RULES', 'MEMORY_THINKING_TRAY_CACHE_BREAKPOINT'
     ]);
     assert.equal(manifest.configSchema.MEMORY_THINKING_TRAY_CACHE_BREAKPOINT.default, false);
 });
@@ -247,4 +251,20 @@ test('depth 9999 always stays below all leading system messages', async () => {
     assert.strictEqual(result[1], messages[1]);
     assert.equal(result[2].content, '[系统提示:]\nmemory');
     assert.strictEqual(result[3], messages[2]);
+});
+
+test('request model overrides placement without changing defaults', async () => {
+    const check = async (config, index, role) => {
+        const output = await plugin.processMessages(input('mem'), config);
+        assert.deepEqual(output[index], { role, content: '[系统提示:]\nmem' });
+        assert.strictEqual(await plugin.processMessages(output, config), output);
+    };
+    await check({ model: 'vendor/GpT-6.1' }, 2, 'system');
+    await check({ model: 'gemini' }, 1, 'user');
+    await check({}, 1, 'user');
+    for (const rules of ['[]', 'broken']) await check({ model: 'gpt-6', MEMORY_THINKING_TRAY_MODEL_RULES: rules }, 1, 'user');
+    await check({ model: 'Claude', MEMORY_THINKING_TRAY_MODEL_RULES: JSON.stringify([
+        { model: '', role: 'system', depth: 1 }, { model: 'CLA', role: 'system', depth: 0 },
+        { model: 'claude', role: 'user', depth: 2 }
+    ]) }, 4, 'system');
 });

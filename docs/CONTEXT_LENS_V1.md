@@ -1,5 +1,7 @@
 # VCP Context Lens V1 · 三协议上下文楼层投影桥施工图
 
+> 2026-12-14 当前里程碑以 §9 为准：Responses 首包上下文编译。§7–8 的生产放行条件仍有效，不是离线编译验收前提。
+
 2026-12-13 · p3l57 · 设计评审稿，非运行时承诺。源码定位基线 98db1f6e 工作树；行号仅作导航。
 
 ## 1. 范围与红线
@@ -99,3 +101,26 @@ type Projection = {model:string, messages:Floor[]};
 - ContextFoldingV2 的源码 manifest 已转 `.block`，内核预算/压缩不变；此操作不是确认远端部署或热卸载。
 - 尚未替换生产 handler：必须实测常规插件对 string/array 的分支、真实媒体载荷需求、OneRing 数组元信息、预算边界及重试旁路。独立管线不把任意旧插件自动视作已准入。
 - 验收：`node --test tests/contextLens.test.js tests/contextPipeline.test.js tests/roleDividerToolResults.test.js tests/oneRingUntriggeredPassthrough.test.js tests/protocolBridgeResponses.test.js`。
+
+## 9. Responses 首包编译契约（2026-12-14 · 莱恩确认）
+
+### 9.1 权威与生命周期
+
+- VChat 持有可编辑、跨模型的本地历史，按目标模型尽可能兼容地组装每次请求。本期基线是 POST /v1/responses 的完整 input[]，不依赖 previous_response_id；不从摘要伪造供应商状态。前端跨模型尽力兼容，不降低后端对已收到的原生底稿的保真要求。
+- 后端以本次入站请求为准，在旧桥转 Chat 之前取原件。首包只预处理一次，产物为可交给上游的原生 Responses 请求体。ToolLoop 只维护当轮内存态，不重新注入；重试复用已编译产物，不以失败为由重跑插件。换模型重试的再编译策略另议。
+- 本期验收终点是发送前的请求体。无需真实推理、SSE、原生 ToolLoop 或远端续传。旧兼容桥聊天成功不算通过；离线通过也不等于开放原生路由。
+
+### 9.2 编译顺序与条件角色
+
+Tavern 默认角色插楼 → 语义选模及重定向确定有效模型 → 结算条件角色 → 变量、配置顺序插件（含静态占位符、媒体、RAG、OneRing）→ detectors → RoleDivider → 原生候选体预算及受检裁剪 → 最终请求体。发送边界核对 body.model 与有效模型一致，不能只更新管线返回的 model。
+
+- relative/depth 可选 `roleOverride: { modelIncludes: ['gemini-4','gpt-6'], role: 'system' }`。非空关键词去空白、忽略大小写、子串 OR；未命中沿用 content.role。仅变更此次新楼，不改共享模板、历史或 embed 宿主。模型匹配不代表端点能力证明。
+- Responses 的 instructions 头区与 input 内 system 消息分开；合法中间 system 保持位置。不可表达的操作显式报告，不擅自移位或提权。Gemini Interactions 与已实现的 generateContent 投影不同，另立适配与验证，不阻塞本期。
+
+### 9.3 联调验收（待执行）
+
+1. 同一首包对照 Request 与 Compiled；用本地捕获出口替代上游发送，不另跑一遍预处理。Response 为可选观察项。预览仅限授权调试环境，默认脱敏，不把原生签名、媒体载荷或内部票据写入日志。无上游请求不等于插件无副作用，不触发成功交互回调。
+2. 混合历史含重复文本、媒体、reasoning、工具调用/结果、扩展字段；无操作深等，编辑只允许预期差分。隐含组不拆散、媒体不重编码、票据不出网。验证动态 system 紧邻目标 user、未命中回退、完整回执内标签不误切。
+3. 真实插件链核对 OneRing 元数据、媒体处理、预算包含隐藏项、取消与失败不发送、续跑不重复召回。用同一份本地历史再发新请求，确认无上轮临时注入累积。
+
+进度：条件角色已接现役 Chat 和独立投影管线，已有定向回归 146 项通过；完整插件链接线、Responses 原生入口与编译观察仍待验收。

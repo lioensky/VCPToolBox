@@ -1111,6 +1111,7 @@ class ChatCompletionHandler {
       }
 
       tavernRoles.resolve(tavernProcessedMessages, originalBody.model);
+      requestPreprocessorConfig.model = originalBody.model;
       // --- 纯文本模型强制翻译多模态 ---
       // 当语义路由 / ModelRedirect 解析后的真实后端模型命中
       // MultiModalForceTranslateModels 列表（不区分大小写、tag 子串匹配）时：

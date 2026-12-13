@@ -107,6 +107,27 @@ function markPrefixCacheBreakpoint(messages, insertionIndex) {
     return -1;
 }
 
+const defaults = require('./plugin-manifest.json').configSchema;
+
+function resolvePlacement(config) {
+    const raw = config.MEMORY_THINKING_TRAY_DEPTH;
+    const depth = /^\d+$/.test(String(raw).trim()) ? Number(raw) : NaN;
+    const fallback = {
+        role: config.MEMORY_THINKING_TRAY_ROLE === 'system' ? 'system' : 'user',
+        depth: Number.isSafeInteger(depth) ? depth : defaults.MEMORY_THINKING_TRAY_DEPTH.default
+    };
+    if (typeof config.model !== 'string' || !config.model) return fallback;
+    const model = config.model.toLowerCase();
+    let rules = config.MEMORY_THINKING_TRAY_MODEL_RULES ?? defaults.MEMORY_THINKING_TRAY_MODEL_RULES.default;
+    if (typeof rules === 'string') {
+        try { rules = JSON.parse(rules); } catch { return fallback; }
+    }
+    if (!Array.isArray(rules)) return fallback;
+    return rules.find(rule => typeof rule?.model === 'string' && rule.model.trim() &&
+        (rule.role === 'user' || rule.role === 'system') &&
+        Number.isSafeInteger(rule.depth) && rule.depth >= 0 &&
+        model.includes(rule.model.trim().toLowerCase())) ?? fallback;
+}
 class MemoryThinkingTray {
     constructor() {
         this.config = {};
@@ -120,10 +141,7 @@ class MemoryThinkingTray {
         const effective = { ...this.config, ...config };
         if (!Array.isArray(messages)) return messages;
 
-        const rawDepth = effective.MEMORY_THINKING_TRAY_DEPTH;
-        const parsedDepth = rawDepth === undefined || String(rawDepth).trim() === ''
-            ? NaN : Number(rawDepth);
-        const depth = Number.isSafeInteger(parsedDepth) && parsedDepth >= 0 ? parsedDepth : 1;
+        const { role, depth } = resolvePlacement(effective);
         const replacements = new Map();
         const bodies = [];
         try {
@@ -157,9 +175,9 @@ class MemoryThinkingTray {
         while (index > leadingSystemCount && output[index]?.role === 'tool') index--;
         const cacheEnabled = String(effective.MEMORY_THINKING_TRAY_CACHE_BREAKPOINT).toLowerCase() === 'true';
         const cacheIndex = cacheEnabled ? markPrefixCacheBreakpoint(output, index) : -1;
-        output.splice(index, 0, { role: 'user', content: `[系统提示:]\n${body}` });
+        output.splice(index, 0, { role, content: `[系统提示:]\n${body}` });
         if (effective.DebugMode === true) {
-            console.log(`[MemoryThinkingTray] 已搬移 ${bodies.length} 个托盘区，depth=${depth}, index=${index}, cacheIndex=${cacheIndex}`);
+            console.log(`[MemoryThinkingTray] 已搬移 ${bodies.length} 个托盘区，role=${role}, depth=${depth}, index=${index}, cacheIndex=${cacheIndex}`);
         }
         return output;
     }
