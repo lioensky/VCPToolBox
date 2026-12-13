@@ -222,6 +222,27 @@ pub(crate) struct ObservationTransition {
     pub(crate) immediate_return: bool,
 }
 
+// Replay records branch counts independently of the bounded transition log.
+#[derive(Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PropagationRound {
+    pub(crate) input_states: usize,
+    pub(crate) below_firing_threshold: usize,
+    pub(crate) negative_momentum: usize,
+    /// States that passed the firing gates but visited no positive selected edge.
+    pub(crate) states_without_positive_selected_edge: usize,
+    pub(crate) positive_selected_edges: usize,
+    pub(crate) below_minimum_current: usize,
+    pub(crate) rejected_next_momentum: usize,
+    /// Edge events accepted into `next`, before state merging, pruning and event caps.
+    pub(crate) accepted_transfers: usize,
+    pub(crate) retained_next_states: usize,
+    pub(crate) state_cap_dropped: usize,
+    /// Any retained destination node, summed across states, strictly exceeds minimum current.
+    /// The hop limit can still prevent another round.
+    pub(crate) continued_by_current: bool,
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SenseOutput {
@@ -235,6 +256,9 @@ pub(crate) struct SenseOutput {
     pub(crate) diagnostics: SenseDiagnostics,
     pub(crate) transitions: Vec<ObservationTransition>,
     pub(crate) transitions_truncated: bool,
+    // Internal evidence: only LightMemo's opt-in V5 replay exports it.
+    #[serde(skip)]
+    pub(crate) propagation_rounds: Option<Vec<PropagationRound>>,
 }
 
 type StateKey = (Option<usize>, usize);
@@ -475,6 +499,7 @@ pub(crate) fn sense_with_context(
     let transition_limit = config.max_transition_records.min(16_000);
     let mut transitions = Vec::new();
     let mut transitions_truncated = false;
+    let mut propagation_rounds = (transition_limit > 0).then(Vec::new);
 
     let mut wormhole_edges_fired = 0;
     let mut dynamic_wormhole_edges_fired = 0;
@@ -488,9 +513,18 @@ pub(crate) fn sense_with_context(
         if let Some(ctx) = context.as_deref_mut() { ctx.prepare(artifact, &active, &config)?; }
         let mut next: HashMap<StateKey, SpikeState> = HashMap::new();
         let mut hop_transitions = Vec::new();
+        let mut round = propagation_rounds.as_ref().map(|_| PropagationRound {
+            input_states: active.len(),
+            ..PropagationRound::default()
+        });
 
         for spike in ordered_states(&active) {
             if spike.energy < config.firing_threshold || spike.momentum < 0.0 {
+                if let Some(counts) = round.as_mut() {
+                    // Both gates can apply to the same state.
+                    counts.below_firing_threshold += usize::from(spike.energy < config.firing_threshold);
+                    counts.negative_momentum += usize::from(spike.momentum < 0.0);
+                }
                 continue;
             }
             let start = artifact.row_offsets[spike.node_index];
@@ -536,11 +570,16 @@ pub(crate) fn sense_with_context(
             } else {
                 selected_scratch.extend((start..limit).map(|c| (c, false)));
             }
+            let mut has_positive_edge = false;
             for &(cursor, dynamic_wormhole) in &selected_scratch {
                 dynamic_wormhole_selected += usize::from(dynamic_wormhole);
                 let target_index = artifact.targets[cursor];
                 let conductance = positive(artifact.weights[cursor]);
                 if conductance <= 0.0 { break; }
+                if let Some(counts) = round.as_mut() {
+                    has_positive_edge = true;
+                    counts.positive_selected_edges += 1;
+                }
                 let source_id = artifact.node_ids[spike.node_index];
                 let target_id = artifact.node_ids[target_index];
                 let residual = artifact.node_anchor_gain[target_index];
@@ -563,6 +602,9 @@ pub(crate) fn sense_with_context(
                     return_flow_suppressed_mass += positive(unpenalized - injected);
                 }
                 if injected < config.minimum_injected_current {
+                    if let Some(counts) = round.as_mut() {
+                        counts.below_minimum_current += 1;
+                    }
                     continue;
                 }
 
@@ -605,7 +647,13 @@ pub(crate) fn sense_with_context(
 
                 let next_momentum = spike.momentum - if wormhole { 0.0 } else { 1.0 };
                 if next_momentum < 0.0 && !wormhole {
+                    if let Some(counts) = round.as_mut() {
+                        counts.rejected_next_momentum += 1;
+                    }
                     continue;
+                }
+                if let Some(counts) = round.as_mut() {
+                    counts.accepted_transfers += 1;
                 }
                 if transition_limit > 0 {
                     // Bound temporary storage as well as the retained observation.
@@ -640,8 +688,12 @@ pub(crate) fn sense_with_context(
                         residual_level: spike.residual_level,
                     });
             }
+            if let Some(counts) = round.as_mut() {
+                counts.states_without_positive_selected_edge += usize::from(!has_positive_edge);
+            }
         }
 
+        let truncations_before_round = state_truncations;
         if next.len() > config.max_propagation_states.max(100) {
             let mut retained: Vec<SpikeState> = next.into_values().collect();
             // Equal energies keep the state with the smaller key, independent of input order.
@@ -719,6 +771,12 @@ pub(crate) fn sense_with_context(
         for (node_index, energy) in node_energy {
             *accumulated.entry(node_index).or_default() += energy * field_weight;
             propagated |= energy > config.minimum_injected_current;
+        }
+        if let (Some(rounds), Some(mut counts)) = (propagation_rounds.as_mut(), round) {
+            counts.retained_next_states = next.len();
+            counts.state_cap_dropped = state_truncations - truncations_before_round;
+            counts.continued_by_current = propagated;
+            rounds.push(counts);
         }
         if !propagated {
             break;
@@ -855,6 +913,7 @@ pub(crate) fn sense_with_context(
         edges,
         transitions,
         transitions_truncated,
+        propagation_rounds,
     })
 }
 
@@ -862,6 +921,106 @@ pub(crate) fn sense_with_context(
 mod csr_preparation_tests {
     use super::*;
     use std::collections::HashSet;
+
+    // Cover the gates independently of the bounded replay event list.
+    fn stop_fixture() -> NativeArtifact {
+        NativeArtifact {
+            node_ids: vec![1, 2, 3, 4],
+            node_index: HashMap::from([(1, 0), (2, 1), (3, 2), (4, 3)]),
+            row_offsets: vec![0, 1, 2, 2, 2],
+            targets: vec![3, 3],
+            weights: vec![0.125, 0.5],
+            ..NativeArtifact::default()
+        }.prepared()
+    }
+
+    fn stop_run(graph: &NativeArtifact, seeds: &[(i64, f64)], config: SenseConfig) -> SenseOutput {
+        sense_typed(graph, "test", SenseInput {
+            query_id: None,
+            seeds: seeds.iter().map(|&(id, energy)| SenseSeed {
+                id, energy, source_type: "seed".into(),
+            }).collect(),
+            config,
+        }).unwrap()
+    }
+
+    #[test]
+    fn propagation_stop_counts_follow_taken_branches() {
+        let graph = stop_fixture();
+        let config = SenseConfig {
+            max_transition_records: 1, firing_threshold: 0.25, minimum_injected_current: 0.125,
+            ..SenseConfig::default()
+        };
+        let empty = stop_run(&graph, &[(0, 1.0), (9, 1.0)], config.clone());
+        assert_eq!(empty.diagnostics.invalid_seed_nodes, 1);
+        assert_eq!(empty.diagnostics.missing_seed_nodes, 1);
+        assert_eq!(empty.diagnostics.accepted_seed_nodes, 0);
+        let rounds = empty.propagation_rounds.as_ref().unwrap();
+        assert_eq!(rounds.len(), 1);
+        assert_eq!(rounds[0].input_states, 0);
+        assert!(!rounds[0].continued_by_current);
+
+        let mixed = stop_run(&graph, &[(1, 1.0), (2, 0.125), (3, 1.0)], config.clone());
+        let round = &mixed.propagation_rounds.as_ref().unwrap()[0];
+        assert_eq!(round.input_states, 3);
+        assert_eq!(round.below_firing_threshold, 1);
+        assert_eq!(round.states_without_positive_selected_edge, 1);
+        assert_eq!(round.positive_selected_edges, 1);
+        assert_eq!(round.below_minimum_current, 1);
+        assert_eq!(round.accepted_transfers, 0);
+        assert!(mixed.transitions.is_empty());
+
+        let stale = stop_run(&graph, &[(2, 0.125)], SenseConfig {
+            base_momentum: -1.0, ..config.clone()
+        });
+        let round = &stale.propagation_rounds.as_ref().unwrap()[0];
+        assert_eq!((round.below_firing_threshold, round.negative_momentum), (1, 1));
+
+        let exhausted = stop_run(&graph, &[(2, 1.0)], SenseConfig {
+            base_momentum: 0.0, ..config.clone()
+        });
+        let round = &exhausted.propagation_rounds.as_ref().unwrap()[0];
+        assert_eq!(round.below_minimum_current, 0);
+        assert_eq!(round.rejected_next_momentum, 1);
+        assert_eq!(round.retained_next_states, 0);
+        assert_eq!(exhausted.edges.len(), 1); // An aggregate edge is not a transfer.
+
+        let exact = stop_run(&graph, &[(2, 1.0)], config.clone());
+        let round = &exact.propagation_rounds.as_ref().unwrap()[0];
+        assert_eq!((round.accepted_transfers, round.retained_next_states), (1, 1));
+        assert_eq!(exact.transitions.len(), 1);
+        // Equality permits injection, but cannot start another round.
+        assert!(!round.continued_by_current);
+
+        let zero_hops = stop_run(&graph, &[(2, 1.0)], SenseConfig {
+            max_safe_hops: 0, ..config
+        });
+        assert!(zero_hops.propagation_rounds.unwrap().is_empty());
+    }
+
+    #[test]
+    fn propagation_stop_recording_preserves_observation_and_counts_past_event_cap() {
+        let graph = stop_fixture();
+        let seeds = [(1, 1.0), (2, 1.0)];
+        let config = SenseConfig::default();
+        let plain = stop_run(&graph, &seeds, config.clone());
+        let traced = stop_run(&graph, &seeds, SenseConfig { max_transition_records: 1, ..config });
+        assert!(plain.propagation_rounds.is_none());
+        let round = &traced.propagation_rounds.as_ref().unwrap()[0];
+        assert_eq!((round.accepted_transfers, round.retained_next_states), (2, 2));
+        assert_eq!(traced.transitions.len(), 1);
+        assert!(traced.transitions_truncated);
+        let comparable = |observation| {
+            let mut value = serde_json::to_value(observation).unwrap();
+            let object = value.as_object_mut().unwrap();
+            assert!(!object.contains_key("propagationRounds"));
+            object.remove("transitions");
+            object.remove("transitionsTruncated");
+            value["diagnostics"].as_object_mut().unwrap().remove("elapsedMs");
+            value
+        };
+        assert_eq!(comparable(plain), comparable(traced));
+    }
 
     #[test]
     fn ranked_rows_preserve_flags_and_request_thresholds() {
@@ -1091,6 +1250,9 @@ mod deterministic_order_tests {
             },
         }).unwrap();
         let truncations = output.diagnostics.state_truncations;
+        let rounds = output.propagation_rounds.as_ref().unwrap();
+        assert_eq!(rounds.iter().map(|r| r.state_cap_dropped).sum::<usize>(), truncations);
+        assert_eq!(rounds.len(), output.diagnostics.hop_in_flight_mass.len());
         let mut value = serde_json::to_value(output).unwrap();
         value["diagnostics"]["elapsedMs"] = serde_json::Value::Null;
         // serde_json writes the shortest round-trip form: equal text means equal bits.

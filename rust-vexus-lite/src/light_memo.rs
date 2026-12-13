@@ -50,6 +50,9 @@ pub(crate) struct Plan {
     warped_ab: bool,
     #[serde(default)]
     warped_river_input: Value,
+    // Local replay evidence is opt-in and uses the V5 branch only.
+    #[serde(default)]
+    include_warped_replay: bool,
     /// Experimental request-local route; absent means byte-compatible legacy recall.
     #[serde(default)]
     pelorus_route2: bool,
@@ -250,7 +253,8 @@ impl Task for LightMemoTask {
                     plan.scope.diagnose(connection,table,&diaries)?
                 } else { Value::Null };
                 let (warped_hits, warped_diagnostics) = if !plan.ab_mode || plan.warped_ab {
-                    table.search_warped(connection, &self.query, plan.candidate_k.max(plan.k),
+                    table.search_warped_with_replay(connection, &self.query, plan.candidate_k.max(plan.k),
+                        plan.ab_mode && plan.warped_ab && plan.include_warped_replay,
                         |row| plan.scope.admits(row, &diaries))?
                 } else { (Vec::new(), Value::Null) };
                 let warped_distances = warped_hits.iter().copied()
@@ -380,6 +384,31 @@ impl Task for LightMemoTask {
                                 || edges.len() < observation.edges.len(),
                             "diagnostics": observation.diagnostics
                         });
+                        if variant == 1 && plan.include_warped_replay {
+                            // This is the retained state-transition log, not the aggregate edge list.
+                            const EXPORT_LIMIT: usize = 1024;
+                            let transitions = &observation.transitions;
+                            let shown = transitions.len().min(EXPORT_LIMIT);
+                            let mut replay = serde_json::to_value(&transitions[..shown])
+                                .map_err(|e| e.to_string())?;
+                            for event in replay.as_array_mut().into_iter().flatten() {
+                                for key in ["sourceId", "targetId"] {
+                                    let id = event[key].as_i64().ok_or("Invalid replay tag ID")?;
+                                    let name: Option<String> = names.query_row([id], |row| row.get(0))
+                                        .optional().map_err(|e| e.to_string())?;
+                                    event[if key == "sourceId" { "sourceName" } else { "targetName" }] = json!(name);
+                                }
+                            }
+                            river["propagationReplay"] = json!({
+                                "events": replay,
+                                "retainedTotal": transitions.len(),
+                                "engineTruncated": observation.transitions_truncated,
+                                "exportTruncated": shown < transitions.len(),
+                                "roundMass": observation.diagnostics.hop_in_flight_mass,
+                                "stateTruncations": observation.diagnostics.state_truncations,
+                                "stopDiagnostics": propagation_stop_diagnostics(observation)
+                            });
+                        }
                         river["requestedParameters"] = input["config"].clone();
                     }
                     let originals = candidates.iter().map(|c| (c["id"].as_i64().unwrap(), c))
@@ -545,6 +574,19 @@ impl Task for GlobalChunkCheckpointTask {
     }
 
     fn resolve(&mut self, _env: Env, output: String) -> Result<String> { Ok(output) }
+}
+
+// Reuse seed-validation counts; null rounds mean no branch recording was requested.
+fn propagation_stop_diagnostics(observation: &crate::memo_sensing::SenseOutput) -> Value {
+    let diagnostics = &observation.diagnostics;
+    json!({
+        "seedInputs": diagnostics.seed_nodes,
+        "acceptedSeedStates": diagnostics.accepted_seed_nodes,
+        "invalidSeedInputs": diagnostics.invalid_seed_nodes,
+        "missingSeedInputs": diagnostics.missing_seed_nodes,
+        "duplicateSeedInputs": diagnostics.duplicate_seed_nodes,
+        "rounds": observation.propagation_rounds
+    })
 }
 
 /// Transitional bounded lexical evidence, not an independent global BM25 recall route.

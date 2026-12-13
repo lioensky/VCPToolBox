@@ -4,7 +4,7 @@ use crate::chunk_metric::{alignment, configuration, norm, quantile_knots, quanti
 use std::io::Read;
 use std::sync::Mutex;
 use vcp_tdb_index::index::quiver::hyperbolic::{
-    HyperbolicSearchConfig, WarpedFieldIndex, warped_size_budget,
+    HyperbolicSearchConfig, WarpedFieldIndex, WarpedSearchTrace, warped_size_budget,
 };
 
 const LEGACY_RULE: &str = "chunk-axis-residual-v1";
@@ -362,7 +362,14 @@ impl WarpedChunks {
 
 impl GlobalChunks {
     pub(crate) fn search_warped<P>(&mut self, connection: &Connection, query: &[f32],
-        limit: usize, mut admits: P) -> Result<(Vec<(i64, f64)>, serde_json::Value), String>
+        limit: usize, admits: P) -> Result<(Vec<(i64, f64)>, serde_json::Value), String>
+    where P: FnMut(&ChunkHeader) -> bool {
+        self.search_warped_with_replay(connection, query, limit, false, admits)
+    }
+
+    // Request-local evidence only; default callers do not allocate an index trace.
+    pub(crate) fn search_warped_with_replay<P>(&mut self, connection: &Connection, query: &[f32],
+        limit: usize, replay: bool, mut admits: P) -> Result<(Vec<(i64, f64)>, serde_json::Value), String>
     where P: FnMut(&ChunkHeader) -> bool {
         if connection.is_autocommit() || query.len() != self.dimension || limit == 0 || limit > 2000 {
             return Err("Invalid warped Chunk query contract".into());
@@ -422,6 +429,8 @@ impl GlobalChunks {
             "candidateBudget":limit,"hotBytes":field.hot_bytes(),
             "facts":self.facts,"fallback":false
         });
+        const DISPLAY_LIMIT: usize = 512;
+        let mut trace = replay.then(WarpedSearchTrace::default);
         // A tiny scope is cheaper and more reliable than walking a mostly excluded graph.
         let hits = if allowed.len() <= 128 {
             let mut hits = Vec::with_capacity(allowed.len());
@@ -431,10 +440,24 @@ impl GlobalChunks {
                     field.radius(&row)?).map_err(|e| e.to_string())?;
                 hits.push((id, distance));
             }
+            // Keep the measured distances before truncating to the recalled list.
+            let replay_distances = replay.then(|| {
+                let mut distances = hits.clone();
+                distances.sort_unstable_by_key(|&(id, _)| id);
+                distances
+            });
             hits.sort_by(|a,b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
             hits.truncate(limit);
             diagnostics["path"] = serde_json::json!("scope-exact-warped");
             diagnostics["coldReads"] = serde_json::json!(allowed.len());
+            if replay {
+                let mut direct_ids = allowed.iter().copied().collect::<Vec<_>>();
+                direct_ids.sort_unstable();
+                diagnostics["replay"] = serde_json::json!({
+                    "directExactIds":direct_ids,"directExactTotal":direct_ids.len(),
+                    "exactDistances":replay_distances
+                });
+            }
             hits
         } else {
             let mut error = None;
@@ -442,7 +465,7 @@ impl GlobalChunks {
                 top_k: limit, width: 128.max(limit * 2), rerank_limit: rerank_budget(limit),
                 max_visits: max_visits.max(limit * 4),
                 max_expansions: max_expansions.max(limit * 2), radial_bound: true,
-            }, None, |id| !allowed.contains(&id) || delta.contains(&id), |slot, output| {
+            }, trace.as_mut(), |id| !allowed.contains(&id) || delta.contains(&id), |slot, output| {
                 match read_vector(connection, field.index.ids()[slot], self.dimension) {
                     Ok(row) => { output.extend(row); true },
                     Err(e) => { error = Some(e); false },
@@ -452,21 +475,53 @@ impl GlobalChunks {
             diagnostics["path"] = serde_json::json!("global-warped-ann");
             diagnostics["visited"] = serde_json::json!(output.stats.visited);
             diagnostics["expanded"] = serde_json::json!(output.stats.expanded);
+            // Keep replay evidence alongside the incremental conversion counters.
             diagnostics["convertedScored"] = serde_json::json!(output.stats.converted_scored);
             diagnostics["coldReads"] = serde_json::json!(output.stats.cold_reads + delta.len() + converted_now);
+            if let Some(t) = trace {
+                let mut direct_ids = delta.iter().copied().collect::<Vec<_>>();
+                direct_ids.sort_unstable();
+                diagnostics["replay"] = serde_json::json!({
+                    "coarseIds": &t.stage05_top64[..t.stage05_top64.len().min(DISPLAY_LIMIT)],
+                    "coarseTotal": t.stage05_top64.len(),
+                    "retainedTotal": t.retained.len(),
+                    "outcomes": &t.exact_outcomes[..t.exact_outcomes.len().min(DISPLAY_LIMIT)],
+                    "outcomeTotal": t.exact_outcomes.len(),
+                    "directExactIds": &direct_ids[..direct_ids.len().min(DISPLAY_LIMIT)],
+                    "directExactTotal": direct_ids.len(),
+                    "indexExactEvals": output.stats.exact_distance_evals,
+                    "exactDistances": t.replay_exact_distances
+                });
+            }
             // Only live vector deltas read originals here. Memory stays bounded
             // by the candidate budget; no FP32 corpus and no per-write graph build.
             let mut hits = output.neighbors;
+            // Retain only the direct-exact IDs already exported in the trace.
+            let mut replay_direct = replay.then(|| {
+                let mut ids = delta.iter().copied().collect::<Vec<_>>();
+                ids.sort_unstable();
+                ids.truncate(DISPLAY_LIMIT);
+                ids.into_iter().map(|id| (id, None)).collect::<std::collections::BTreeMap<_, _>>()
+            });
             for &id in &delta {
                 let row = read_vector(connection, id, self.dimension)?;
                 let distance = field.index.exact_distance_at_radius(query, qr, &row,
                     field.radius(&row)?).map_err(|e|e.to_string())?;
+                if let Some(slot) = replay_direct.as_mut().and_then(|rows| rows.get_mut(&id)) {
+                    *slot = Some(distance);
+                }
                 let hit = (id, distance);
                 let position = hits.binary_search_by(|other|
                     other.1.total_cmp(&distance).then(other.0.cmp(&id))).unwrap_or_else(|p|p);
                 if position < limit {
                     hits.insert(position, hit);
                     hits.truncate(limit);
+                }
+            }
+            if let Some(rows) = replay_direct {
+                if let Some(distances) = diagnostics["replay"]["exactDistances"].as_array_mut() {
+                    distances.extend(rows.into_iter().filter_map(|(id, distance)|
+                        distance.map(|value| serde_json::json!([id, value]))));
                 }
             }
             hits
@@ -575,11 +630,27 @@ mod tests {
         assert_eq!(stats["source"],"built");
         assert_eq!(all.len(),100);
         assert!(all.windows(2).all(|w|w[0].1 <= w[1].1));
+        assert!(stats.get("replay").is_none());
+        let (traced, stats) = table.search_warped_with_replay(&db, &query, 100, true, |_| true).unwrap();
+        assert_eq!(all, traced);
+        let replay = &stats["replay"];
+        let coarse = replay["coarseIds"].as_array().unwrap();
+        let outcomes = replay["outcomes"].as_array().unwrap();
+        assert!(!coarse.is_empty());
+        assert_eq!(coarse.len(), outcomes.len());
+        assert!(coarse.iter().zip(outcomes).all(|(id, entry)| *id == entry[0]));
+        assert_eq!(replay["indexExactEvals"],
+            outcomes.iter().filter(|entry| entry[1] == "evaluated").count());
         let (scoped, stats) = table.search_warped(&db,&query,100,|r|r.diary=="A").unwrap();
         assert_eq!(stats["path"],"scope-exact-warped");
         assert_eq!(stats["source"],"memory");
         assert_eq!(scoped.len(),80);
         assert!(scoped.iter().all(|h|h.0 % 2 == 0));
+        let (traced, stats) = table.search_warped_with_replay(&db, &query, 100, true,
+            |row| row.diary == "A").unwrap();
+        assert_eq!(scoped, traced);
+        assert!(stats["replay"].get("coarseIds").is_none());
+        assert_eq!(stats["replay"]["directExactIds"].as_array().unwrap().len(), scoped.len());
         let field = table.warped.as_ref().unwrap();
         let bytes = field.encode().unwrap();
         let restored = WarpedChunks::decode(&bytes,&field.identity).unwrap().unwrap();

@@ -557,6 +557,9 @@ impl MemoQueryObservation {
                 + node.origin_type.as_ref().map_or(0, String::capacity)).sum::<usize>()
             + observation.edges.capacity() * size_of::<crate::memo_sensing::ObservationEdge>()
             + observation.transitions.capacity() * size_of::<crate::memo_sensing::ObservationTransition>()
+            + observation.propagation_rounds.as_ref().map_or(0, |rounds| {
+                rounds.capacity() * size_of::<crate::memo_sensing::PropagationRound>()
+            })
             + observation.diagnostics.backend.capacity()
             + observation.diagnostics.hop_in_flight_mass.capacity() * size_of::<f64>()
             + [&self.original_query_vector, &self.enhanced_query_vector,

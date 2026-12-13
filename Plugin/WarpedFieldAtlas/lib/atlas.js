@@ -3,6 +3,7 @@
 // 双曲场图的数据服务。对知识库只读；缓存只写在 cacheDirectory（插件自己的目录）里。
 // 接口（都是 GET，返回 JSON）：
 //   /status                      知识库里有哪些场、快照是否当前一代、距离函数自检结果
+//   /diaries                     库里有哪些日记本（检索回放选日记本用）
 //   /field/<tag|chunk>           全部节点：半径、角度、话题团、名称等，画全景图用
 //   /field/<kind>/node/<id>      一个节点的详情：数值、连线、对应的片段或 Tag
 //   /field/<kind>/query?node=<id>  以一个节点为查询：夹角、距离、等距离线和精算名次保证
@@ -11,6 +12,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { chunkTitle } = require('./chunkTitle');
 const { parseTagField, parseChunkField } = require('./snapshot');
 const { createGeometry } = require('./geometry');
 const { computeLayout, LAYOUT_VERSION } = require('./layout');
@@ -59,6 +61,32 @@ function transformInto(index, raw, out, at, scratch) {
     return Math.sqrt(squared);
 }
 
+const isCluster = name => String(name || '').endsWith('簇');
+
+/** 只留 keep 标出的节点：编号、半径、导航图和三类路标都换成新下标；几何参数不变。 */
+function restrictIndex(index, keep) {
+    const remap = new Int32Array(keep.length).fill(-1);
+    let count = 0;
+    keep.forEach((kept, i) => { if (kept) remap[i] = count++; });
+    const graph = [];
+    const offsets = new Uint32Array(count + 1);
+    for (let i = 0; i < keep.length; i++) {
+        if (!keep[i]) continue;
+        for (let e = index.offsets[i]; e < index.offsets[i + 1]; e++) {
+            const to = remap[index.graph[e]];
+            if (to >= 0) graph.push(to);
+        }
+        offsets[remap[i] + 1] = graph.length;
+    }
+    const marks = list => Uint32Array.from(Array.from(list, i => remap[i]).filter(i => i >= 0));
+    return {
+        ...index,
+        ids: index.ids.filter((_, i) => keep[i]), radius: index.radius.filter((_, i) => keep[i]),
+        graph: Uint32Array.from(graph), offsets,
+        entries: marks(index.entries), directionLandmarks: marks(index.directionLandmarks), shellLandmarks: marks(index.shellLandmarks),
+    };
+}
+
 /**
  * exactMegabytes：一个场的向量按原样全部放进内存最多占多少（MB）。超过了就改用压缩装法（见 loadVectors）。
  * 默认 256：3072 维时两万个节点以内全部精确。
@@ -78,9 +106,9 @@ function createAtlas({
         return tagNames;
     }
 
-    function layoutFor(kind, snapshot) {
+    function layoutFor(kind, snapshot, variant = '') {
         const index = snapshot.index;
-        const file = cacheDirectory && path.join(cacheDirectory, `layout-${kind}-${snapshot.checksum}-${index.ids.length}-v${LAYOUT_VERSION}.json`);
+        const file = cacheDirectory && path.join(cacheDirectory, `layout-${kind}${variant}-${snapshot.checksum}-${index.ids.length}-v${LAYOUT_VERSION}.json`);
         if (file && fs.existsSync(file)) {
             try {
                 const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -99,27 +127,52 @@ function createAtlas({
         return { ...layout, cached: false, ms };
     }
 
-    function build(kind) {
+    /** 每个节点是不是只属于思维簇：Tag 看它挂的文件是否全在思维簇里，片段看它所在的本子。 */
+    function clusterMask(kind, ids) {
+        if (kind === 'tag') {
+            const only = library.clusterOnlyTags();
+            return Array.from(ids, id => only.has(id));
+        }
+        const diaryOf = new Map(library.chunks().map(row => [row.id, row.diary]));
+        return Array.from(ids, id => isCluster(diaryOf.get(id)));
+    }
+
+    /**
+     * scope：'all' 是快照里的全部节点（检索回放用它，和真实检索一致）；
+     * 'diary' 去掉只属于思维簇的节点，剩下的重新排布。库里没有思维簇时两者是同一个场。
+     */
+    function build(kind, scope = 'all') {
         const located = kind === 'tag' ? library.tagSnapshot() : library.chunkSnapshot();
         if (!located) throw new AtlasError(404, kind === 'tag' ? '这个知识库还没有双曲 Tag 场文件。' : '这个知识库还没有双曲 Chunk 场文件。');
-        const snapshot = kind === 'tag' ? parseTagField(fs.readFileSync(located.file)) : parseChunkField(fs.readFileSync(located.file));
+        let snapshot = kind === 'tag' ? parseTagField(fs.readFileSync(located.file)) : parseChunkField(fs.readFileSync(located.file));
+        const mask = clusterMask(kind, snapshot.index.ids);
+        const clusterNodes = mask.reduce((n, hidden) => n + (hidden ? 1 : 0), 0);
+        const restricted = scope === 'diary' && clusterNodes > 0;
+        if (restricted) {
+            const keep = mask.map(hidden => !hidden);
+            snapshot = {
+                ...snapshot, index: restrictIndex(snapshot.index, keep),
+                ...(snapshot.inboundQuantile ? { inboundQuantile: snapshot.inboundQuantile.filter((_, i) => keep[i]) } : {}),
+            };
+        }
         const index = snapshot.index;
         const count = index.ids.length;
         const geometry = createGeometry(index);
         const check = geometry.supported ? geometry.selfCheck(index.table, index.config.radiusMax) : { ok: false, reason: geometry.reason };
-        const layout = layoutFor(kind, snapshot);
+        const layout = layoutFor(kind, snapshot, restricted ? '-diary' : '');
         const indexOf = new Map(index.ids.map((id, i) => [id, i]));
         const flags = new Uint8Array(count);
         for (const i of index.entries) flags[i] |= FLAG_ENTRY;
         for (const i of index.directionLandmarks) flags[i] |= FLAG_DIRECTION;
         for (const i of index.shellLandmarks) flags[i] |= FLAG_SHELL;
-        const field = { kind, located, snapshot, index, count, geometry, check, layout, indexOf, flags, vectors: null, legs: null, river: undefined };
+        const field = { kind, scope, clusterNodes, located, snapshot, index, count, geometry, check, layout, indexOf, flags, vectors: null, legs: null, river: undefined };
         if (kind === 'tag') {
             const all = names();
             field.labels = index.ids.map(id => all.get(id) || `Tag#${id}`);
             const residual = library.residuals(snapshot.geometry);
             field.residual = index.ids.map(id => residual.ratio.get(id));
-            field.outside = [...all].filter(([id]) => !indexOf.has(id))
+            const hidden = restricted ? library.clusterOnlyTags() : null;
+            field.outside = [...all].filter(([id]) => !indexOf.has(id) && !hidden?.has(id))
                 .map(([id, name]) => ({ id, name, reason: residual.reason.get(id) || null }));
         } else {
             const rows = new Map(library.chunks().map(row => [row.id, row]));
@@ -127,7 +180,7 @@ function createAtlas({
             field.labels = index.ids.map(id => {
                 const row = rows.get(id);
                 if (!row) return `片段#${id}`;
-                const name = path.basename(String(row.path || '')).replace(/\.(txt|md)$/i, '');
+                const name = chunkTitle(row.path, row.content) || path.basename(String(row.path || '')).replace(/\.(txt|md)$/i, '');
                 return `${row.diary} · ${name}${row.position ? ` #${row.position + 1}` : ''}`;
             });
         }
@@ -151,10 +204,14 @@ function createAtlas({
         return field;
     }
 
-    function fieldOf(kind) {
+    function fieldOf(kind, scope = 'all') {
         if (kind !== 'tag' && kind !== 'chunk') throw new AtlasError(404, '没有这个场。');
         if (!fields.has(kind)) fields.set(kind, build(kind));
-        return fields.get(kind);
+        const full = fields.get(kind);
+        if (scope !== 'diary' || !full.clusterNodes) return full;
+        const key = `${kind}:diary`;
+        if (!fields.has(key)) fields.set(key, build(kind, 'diary'));
+        return fields.get(key);
     }
 
     /**
@@ -168,7 +225,7 @@ function createAtlas({
         if (field.vectors) return field.vectors;
         const { index, count } = field;
         const dim = index.dimension;
-        const exact = count * dim * 4 <= exactBytes;
+        const exact = canLoadExact(field);
         const read = library.vectorReader(field.kind === 'tag' ? 'tags' : 'chunks');
         const norm = new Float64Array(count);
         const missing = [];
@@ -198,6 +255,10 @@ function createAtlas({
         }
         field.vectors = { exact: false, codes, scale, slack, norm, missing, dim, read, one, scratch };
         return field.vectors;
+    }
+
+    function canLoadExact(field) {
+        return field.count * field.index.dimension * Float32Array.BYTES_PER_ELEMENT <= exactBytes;
     }
 
     /** 一个节点的精确向量（场的坐标）。压缩装法下现从库里读，写进 vectors.one；读不出来返回 null。 */
@@ -320,7 +381,7 @@ function createAtlas({
             try {
                 const f = fieldOf(kind);
                 out.fields[kind] = {
-                    available: true, nodes: f.count, file: path.basename(f.located.file), current: f.located.current !== false,
+                    available: true, nodes: f.count, clusterNodes: f.clusterNodes, file: path.basename(f.located.file), current: f.located.current !== false,
                     distanceCheck: f.check, layoutCached: f.layout.cached, layoutMs: round(f.layout.ms, 1),
                 };
             } catch (error) {
@@ -331,11 +392,11 @@ function createAtlas({
         return out;
     }
 
-    function fieldPayload(kind) {
-        const f = fieldOf(kind);
+    function fieldPayload(kind, scope) {
+        const f = fieldOf(kind, scope);
         const { index } = f;
         return {
-            kind, count: f.count, ids: index.ids, labels: f.labels,
+            kind, scope: f.scope, clusterNodes: f.clusterNodes, count: f.count, ids: index.ids, labels: f.labels,
             radius: rounded(index.radius, 4), angle: rounded(f.layout.angle, 5), group: Array.from(f.layout.group),
             quantile: kind === 'tag' ? rounded(f.snapshot.inboundQuantile, 3) : null,
             residual: kind === 'tag' ? f.residual.map(v => (v == null ? null : round(v, 3))) : null,
@@ -357,14 +418,14 @@ function createAtlas({
         return Array.from(f.index.graph.subarray(f.index.offsets[i], f.index.offsets[i + 1]));
     }
 
-    function tagDetail(id) {
-        const f = fieldOf('tag');
+    function tagDetail(id, scope) {
+        const f = fieldOf('tag', scope);
         const i = f.indexOf.get(id);
         const name = names().get(id);
         if (name === undefined) throw new AtlasError(404, '没有这个 Tag。');
         const fragments = library.chunksOfTag(id);
         let chunkIndex = null;
-        try { chunkIndex = fieldOf('chunk').indexOf; } catch { /* 没有 Chunk 场时片段只列出、不能跳转 */ }
+        try { chunkIndex = fieldOf('chunk', scope).indexOf; } catch { /* 没有 Chunk 场时片段只列出、不能跳转 */ }
         const chunks = { total: fragments.total, rows: fragments.rows.map(row => ({ ...row, index: chunkIndex?.get(row.id) ?? null })) };
         if (i === undefined) {
             const outside = f.outside.find(row => row.id === id);
@@ -374,15 +435,16 @@ function createAtlas({
         let river = null;
         if (network && network.position.has(id)) {
             const p = network.position.get(id);
-            const describe = (other, weight, wormhole) => {
+            const describe = (other, weight, from, to) => {
                 const otherId = network.ids[other];
-                return { id: otherId, name: names().get(otherId) || `Tag#${otherId}`, index: f.indexOf.get(otherId) ?? null, weight: round(weight, 4), wormhole };
+                return { id: otherId, name: names().get(otherId) || `Tag#${otherId}`, index: f.indexOf.get(otherId) ?? null, weight: round(weight, 4),
+                    wormhole: network.isWormhole(from, to), sources: network.sources(from, to) };
             };
             const outgoing = [];
             for (let e = network.offsets[p]; e < network.offsets[p + 1]; e++) {
-                outgoing.push(describe(network.targets[e], network.weights[e], network.isWormhole(id, network.ids[network.targets[e]])));
+                outgoing.push(describe(network.targets[e], network.weights[e], id, network.ids[network.targets[e]]));
             }
-            const incoming = network.incoming[p].map(([source, weight]) => describe(source, weight, network.isWormhole(network.ids[source], id)));
+            const incoming = network.incoming[p].map(([source, weight]) => describe(source, weight, network.ids[source], id));
             const byWeight = (a, b) => b.weight - a.weight || a.id - b.id;
             river = {
                 outgoing: outgoing.sort(byWeight), incoming: incoming.sort(byWeight),
@@ -398,13 +460,13 @@ function createAtlas({
         };
     }
 
-    function chunkDetail(id) {
-        const f = fieldOf('chunk');
+    function chunkDetail(id, scope) {
+        const f = fieldOf('chunk', scope);
         const i = f.indexOf.get(id);
         const row = library.chunkDetail(id);
         if (!row) throw new AtlasError(404, '没有这个片段。');
         let tagIndex = null;
-        try { tagIndex = fieldOf('tag').indexOf; } catch { /* 没有 Tag 场时 Tag 只列出 */ }
+        try { tagIndex = fieldOf('tag', scope).indexOf; } catch { /* 没有 Tag 场时 Tag 只列出 */ }
         const tags = row.tags.map(tag => ({ ...tag, index: tagIndex?.get(tag.id) ?? null }));
         const base = { kind: 'chunk', id, label: i === undefined ? null : f.labels[i], diary: row.diary, path: row.path, position: row.position, text: row.text, tags };
         if (i === undefined) return { ...base, inField: false };
@@ -507,8 +569,8 @@ function createAtlas({
      * target.message：以一条对话消息为查询。Tag 场的查询半径在生产里由 EPA 信号决定，这里取一个常见值（可用 radius 指定）；
      *   Chunk 场的查询半径按上游的规则由向量本身算出。
      */
-    function query(kind, target, { diagnostics = false } = {}) {
-        const f = fieldOf(kind);
+    function query(kind, target, { diagnostics = false, scope = 'all' } = {}) {
+        const f = fieldOf(kind, scope);
         if (!f.geometry.supported) throw new AtlasError(409, f.geometry.reason);
         if (!f.check.ok) throw new AtlasError(409, '距离函数与快照里的距离表对不上，查询视图停用。');
         const started = performance.now();
@@ -597,19 +659,22 @@ function createAtlas({
     /** 路由：pathname 不含插件前缀。 */
     function handle(pathname, params = new URLSearchParams()) {
         const parts = pathname.split('/').filter(Boolean).map(decodeURIComponent);
+        // 默认是快照里的全部节点；scope=diary 去掉只属于思维簇的节点。
+        const scope = params.get('scope') === 'diary' ? 'diary' : 'all';
         if (parts.length === 1 && parts[0] === 'status') return status();
-        if (parts[0] === 'field' && parts.length === 2) return fieldPayload(parts[1]);
+        if (parts.length === 1 && parts[0] === 'diaries') return { diaries: library.diaries() };
+        if (parts[0] === 'field' && parts.length === 2) return fieldPayload(parts[1], scope);
         if (parts[0] === 'field' && parts[2] === 'node' && parts.length === 4) {
             const id = Number(parts[3]);
             if (!Number.isSafeInteger(id)) throw new AtlasError(400, '节点编号不对。');
-            if (parts[1] === 'tag') return tagDetail(id);
-            if (parts[1] === 'chunk') return chunkDetail(id);
+            if (parts[1] === 'tag') return tagDetail(id, scope);
+            if (parts[1] === 'chunk') return chunkDetail(id, scope);
         }
         if (parts[0] === 'field' && parts[2] === 'query' && parts.length === 3) {
-            if (params.get('message')) return query(parts[1], { message: params.get('message'), radius: params.get('radius') });
+            if (params.get('message')) return query(parts[1], { message: params.get('message'), radius: params.get('radius') }, { scope });
             const id = Number(params.get('node'));
             if (!Number.isSafeInteger(id)) throw new AtlasError(400, '节点编号不对。');
-            return query(parts[1], { node: id });
+            return query(parts[1], { node: id }, { scope });
         }
         if (parts.length === 1 && parts[0] === 'messages') return listMessages(params.get('q'));
         throw new AtlasError(404, '没有这个接口。');
@@ -617,8 +682,9 @@ function createAtlas({
 
     return {
         handle, status, fieldOf, loadVectors, query, rankVector, chunkQueryRadius,
+        replayChunkMetadata: library.replayChunkMetadata, canLoadExact,
         close: () => { library.close(); messageDb?.close(); },
     };
 }
 
-module.exports = { createAtlas, transformInto, AtlasError, FLAG_ENTRY, FLAG_DIRECTION, FLAG_SHELL };
+module.exports = { createAtlas, transformInto, restrictIndex, AtlasError, FLAG_ENTRY, FLAG_DIRECTION, FLAG_SHELL };

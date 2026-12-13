@@ -97,6 +97,22 @@ function openLibrary(directory) {
         const payload = JSON.parse(zlib.gunzipSync(Buffer.from(row.payload)).toString('utf8'));
         const transport = payload.sharedTransport;
         if (!transport || !Array.isArray(transport.nodeIds) || !Array.isArray(transport.rowOffsets)) return null;
+        // only use directional file contributions in this artifact, never infer them from matching text.
+        const evidence = new Map();
+        const filesById = new Map(db.all('SELECT id, diary_name AS diary, path FROM files')
+            .map(file => [file.id, { diary: file.diary, name: path.win32.basename(file.path || '') }]));
+        for (const [key, contributions] of payload.provenanceView?.edges || []) {
+            if (!Array.isArray(contributions)) continue;
+            let first, second;
+            for (const row of contributions) {
+                if (!Array.isArray(row)) continue;
+                const fileId = row[0], mass = row[row.length - 1];
+                if (!filesById.has(fileId) || !Number.isFinite(mass) || mass <= 0) continue;
+                if (!first || mass > first.mass) { second = first; first = { fileId, mass }; }
+                else if (!second || mass > second.mass) second = { fileId, mass };
+            }
+            if (first) evidence.set(key, [first, second].filter(Boolean).map(item => filesById.get(item.fileId)));
+        }
         const wormholes = new Set(Array.isArray(payload.wormholeView) ? payload.wormholeView : []);
         return {
             ids: transport.nodeIds,
@@ -104,6 +120,7 @@ function openLibrary(directory) {
             targets: transport.targetIndices,
             weights: transport.weights,
             inbound: new Map(payload.inboundMassView || []),
+            sources: (from, to) => evidence.get(`${from}:${to}`) || [],
             isWormhole: (from, to) => wormholes.has(`${from}:${to}`),
         };
     }
@@ -119,8 +136,28 @@ function openLibrary(directory) {
     }
 
     function chunks() {
-        return db.all('SELECT c.id, c.file_id AS file, c.chunk_index AS position, f.diary_name AS diary, f.path ' +
+        return db.all('SELECT c.id, c.file_id AS file, c.chunk_index AS position, f.diary_name AS diary, f.path, substr(c.content, 1, 240) AS content ' +
             'FROM chunks c JOIN files f ON f.id = c.file_id ORDER BY c.id');
+    }
+
+    /** 思维簇（名字以“簇”结尾的日记本，检索按这个约定跳过它们）独占的 Tag：挂着的文件全在这类本子里。 */
+    function clusterOnlyTags() {
+        return new Set(db.all("SELECT ft.tag_id AS id FROM file_tags ft JOIN files f ON f.id = ft.file_id " +
+            "GROUP BY ft.tag_id HAVING SUM(CASE WHEN f.diary_name LIKE '%簇' THEN 0 ELSE 1 END) = 0").map(row => row.id));
+    }
+
+    function diaries() {
+        return db.all("SELECT DISTINCT diary_name AS name FROM files WHERE diary_name <> '' ORDER BY name")
+            .map(row => row.name);
+    }
+
+    /** 检索回放用：这些片段的路径和开头一段，只取指定日记本里的。 */
+    function replayChunkMetadata(ids, diary) {
+        if (!ids.length) return [];
+        const placeholders = ids.map(() => '?').join(',');
+        return db.all('SELECT c.id, f.path, substr(c.content, 1, 240) AS content ' +
+            'FROM chunks c JOIN files f ON f.id = c.file_id ' +
+            `WHERE f.diary_name = ? AND c.id IN (${placeholders})`, diary, ...ids);
     }
 
     const excerptOf = text => String(text || '').replace(/\s+/g, ' ').trim();
@@ -144,7 +181,7 @@ function openLibrary(directory) {
 
     return {
         directory, readyArtifacts, tagSnapshot, chunkSnapshot, tags, residuals, riverNetwork, vectorReader,
-        chunks, chunksOfTag, chunkDetail, close: () => db.close(),
+        chunks, clusterOnlyTags, diaries, replayChunkMetadata, chunksOfTag, chunkDetail, close: () => db.close(),
     };
 }
 

@@ -119,6 +119,10 @@ pub struct WarpedSearchTrace {
     pub visited: Vec<u64>,
     pub retained: Vec<u64>,
     pub stage05_top64: Vec<u64>,
+    // Optional replay evidence, in the same order as the exact-stage input.
+    pub exact_outcomes: Vec<(u64, &'static str)>,
+    // Only evaluated entries in the exported outcome prefix have a measured distance.
+    pub replay_exact_distances: Vec<(u64, f64)>,
 }
 
 fn select_direction_seeds<P>(entries:&[u32],scored:&[(f64,u32)],cap:usize,
@@ -660,7 +664,7 @@ impl WarpedFieldIndex {
         }
         let converted_scored=pool.len()-graph_candidates;
         pool.sort_unstable_by(|a,b|a.0.total_cmp(&b.0).then(self.ids[a.1 as usize].cmp(&self.ids[b.1 as usize])));
-        if let Some(t)=trace {
+        if let Some(t)=trace.as_deref_mut() {
             t.stage05_top64=pool.iter().take(config.rerank_limit).map(|p|self.ids[p.1 as usize]).collect();
             t.stage05_evaluations=converted_scored+if reuse_scores {0} else {graph_candidates};
             t.stage05_ms=stage05_started.elapsed().as_secs_f64()*1000.0;
@@ -681,10 +685,19 @@ impl WarpedFieldIndex {
         for (_,node) in pool.into_iter().take(config.rerank_limit) {
             if config.radial_bound && exact.len()>=config.top_k
                 && (radius as f64-self.meta[node as usize].depth as f64).abs()-1e-10>exact.last().unwrap().1 {
-                stats.radial_rejections+=1;continue;
+                stats.radial_rejections+=1;
+                if let Some(t) = trace.as_deref_mut() {
+                    t.exact_outcomes.push((self.ids[node as usize], "radial_bound"));
+                }
+                continue;
             }
             row.clear();stats.cold_reads+=1;
-            if !fill(self.cold_slot(node as usize),&mut row) {continue;}
+            if !fill(self.cold_slot(node as usize),&mut row) {
+                if let Some(t) = trace.as_deref_mut() {
+                    t.exact_outcomes.push((self.ids[node as usize], "vector_unavailable"));
+                }
+                continue;
+            }
             let d=if rerank.reuse_transform {
                 let cosine=self.prepared_cosine(&unit,query_norm,&row,&mut scratch,&mut candidate)?;
                 let c=self.config.effective_cosine(cosine);
@@ -693,6 +706,9 @@ impl WarpedFieldIndex {
                         profile,radius as f64,self.meta[node as usize].depth as f64,c);
                     if bound>exact.last().unwrap().1 {
                         stats.exact_quad_skips+=1;
+                        if let Some(t) = trace.as_deref_mut() {
+                            t.exact_outcomes.push((self.ids[node as usize], "distance_bound"));
+                        }
                         continue;
                     }
                 }
@@ -702,6 +718,12 @@ impl WarpedFieldIndex {
                 stats.exact_distance_evals+=1;
                 self.exact_distance(query,radius,&row,node as usize)?
             };
+            if let Some(t) = trace.as_deref_mut() {
+                if t.exact_outcomes.len() < 512 {
+                    t.replay_exact_distances.push((self.ids[node as usize], d));
+                }
+                t.exact_outcomes.push((self.ids[node as usize], "evaluated"));
+            }
             exact.push((self.ids[node as usize],d));
             exact.sort_unstable_by(|a,b|a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
             exact.truncate(config.top_k);
@@ -795,6 +817,15 @@ mod tests {
             let diagnosed=index.search_diagnosed(&q,radii[33],config,WarpedSeedMode::LegacySample,
                 Some(&mut trace),|id|id<=10,|s,o|{*o=row((s-10)/3,dim);true}).unwrap();
             assert_eq!(diagnosed.neighbors,out.neighbors);
+            // Replay distances mirror the actual evaluated outcomes, in processing order.
+            let evaluated = trace.exact_outcomes.iter().filter_map(|(id, status)|
+                (*status == "evaluated").then_some(*id)).collect::<Vec<_>>();
+            assert_eq!(trace.replay_exact_distances.iter().map(|(id, _)| *id).collect::<Vec<_>>(), evaluated);
+            for &(id, distance) in &trace.replay_exact_distances {
+                let i = ids.iter().position(|&candidate| candidate == id).unwrap();
+                assert_eq!(distance.to_bits(),
+                    index.exact_distance(&q, radii[33], &row(i, dim), i).unwrap().to_bits());
+            }
             assert_eq!(trace.visited.len(),diagnosed.stats.visited);
             assert!(trace.retained.iter().all(|id|trace.visited.contains(id) && *id>10));
             assert!(trace.stage05_top64.iter().all(|id|trace.retained.contains(id)));
