@@ -210,12 +210,15 @@ class VCPToolBridge {
         const exportablePlugins = [];
         for (const [name, plugin] of pluginManager.plugins.entries()) {
             if (this.canExport(name, plugin)) {
+                const timeout = plugin.communication?.timeout;
                 exportablePlugins.push({
                     name: plugin.name,
                     ...(plugin.agentCallable === false ? { agentCallable: false } : {}),
                     displayName: plugin.displayName || plugin.name,
                     description: plugin.description || "",
                     version: plugin.version || "1.0.0",
+                    pluginType: plugin.pluginType,
+                    ...(Number.isSafeInteger(timeout) && timeout > 0 ? { communication: { timeout } } : {}),
                     capabilities: {
                         invocationCommands: plugin.capabilities.invocationCommands,
                         ...(name === 'VCPContextBridge' && pluginManager.getServiceModule?.(name)?.listMacros
