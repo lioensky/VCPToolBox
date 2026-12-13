@@ -1,5 +1,6 @@
 // modules/chatCompletionHandler.js
 const messageProcessor = require('./messageProcessor.js');
+const { createNodeToolScope } = require('./nodeToolScope');
 const vcpInfoHandler = require('../vcpInfoHandler.js');
 const contextManager = require('./contextManager.js');
 const contextBudget = require('./contextBudget.js');
@@ -842,6 +843,12 @@ class ChatCompletionHandler {
     };
 
     let clientIp = normalizeClientIp(req.ip);
+    const header = req.headers?.['x-vcp-node-callback'] ?? req.headers?.['x-aio-vcp-callback'];
+    if (header !== undefined) {
+      delete req.headers['x-vcp-node-callback'];
+      delete req.headers['x-aio-vcp-callback'];
+    }
+    const toolScope = createNodeToolScope(pluginManager, webSocketServer, header);
 
     const id = req.body.requestId || req.body.messageId;
     let originalBody = req.body;
@@ -861,7 +868,7 @@ class ChatCompletionHandler {
     // 请求独享，PluginManager 浅拷贝配置时仍保留此对象引用。
     requestPreprocessorConfig.tavernInteraction = {};
     const isOriginalRequestStreaming = originalBody.stream === true;
-    const responseCacheKey = this.responseReplayCache.buildKey(clientIp, id);
+    const responseCacheKey = this.responseReplayCache.buildKey(toolScope ? `${clientIp}:${toolScope.sourceServerId}` : clientIp, id);
 
     if (responseCacheKey && this.responseReplayCache.replay(responseCacheKey, req, res)) {
       return;
@@ -1129,7 +1136,7 @@ class ChatCompletionHandler {
       // 创建一个包含所有所需依赖的统一上下文
       throwIfRequestAborted();
       const processingContext = {
-        pluginManager,
+        pluginManager: toolScope || pluginManager,
         webSocketServer,
         cachedEmojiLists: this.config.cachedEmojiLists,
         detectors: this.config.detectors,
@@ -1561,7 +1568,8 @@ class ChatCompletionHandler {
         handoffGate,
         loopCompaction,
         touchRequestActivity,
-        toolExecutor: this.toolExecutor,
+        pluginManager: toolScope || pluginManager,
+        toolExecutor: toolScope ? Object.assign(Object.create(this.toolExecutor), { pluginManager: toolScope }) : this.toolExecutor,
         ownsNativeVcpTools: nativeTools.owned,
         explicitlyHostedNativeFc: nativeTools.explicitlyHosted,
         ToolCallParser,

@@ -428,7 +428,7 @@ class ToolExecutor {
     }
 
     // 检查插件是否存在
-    if (!this.pluginManager.getPlugin(name)) {
+    if (!this.pluginManager.getPlugin(name, args)) {
       const mismatch = protocolCorrection.buildRoleToolMismatchHint(name, args, { pluginManager: this.pluginManager });
       const message = mismatch.isMismatch
         ? `未找到名为 "${name}" 的插件。${mismatch.hint}`
@@ -666,11 +666,18 @@ class ToolExecutor {
       return this._createErrorResult(name, `无效的 'timely_contact' 时间: '${timelyContact}'。不能设置为过去或当前时间。`);
     }
 
-    if (!this.pluginManager.getPlugin(name)) {
+    if (!this.pluginManager.getPlugin(name, args)) {
       return this._createErrorResult(name, `未找到名为 "${name}" 的插件`);
     }
 
     const scheduledArgs = JSON.parse(JSON.stringify(args || {}));
+    // Keep the destination, never the short-lived chat grant, in a scheduled task.
+    let destination;
+    try {
+      destination = this.pluginManager.resolveToolDestination?.(name, scheduledArgs);
+    } catch (error) {
+      return this._createErrorResult(name, error.message);
+    }
     const requestedAt = this._formatToLocalDateTimeWithOffset(new Date());
 
     const taskId = `task-${targetDate.getTime()}-${crypto.randomUUID ? crypto.randomUUID() : crypto.randomBytes(16).toString('hex')}`;
@@ -678,8 +685,9 @@ class ToolExecutor {
       taskId,
       createdAt: requestedAt,
       scheduledLocalTime: this._formatToLocalDateTimeWithOffset(targetDate),
+      ...(destination ? { pinnedServerId: destination.serverId } : {}),
       tool_call: {
-        tool_name: name,
+        tool_name: destination?.name || name,
         arguments: scheduledArgs
       },
       requestor: `ToolExecutor: ${name}`

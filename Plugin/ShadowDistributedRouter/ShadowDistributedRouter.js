@@ -415,6 +415,23 @@ class ShadowDistributedRouter {
         return online;
     }
 
+    // Bound chats may deliberately address another device. Never infer its identity
+    // from a cached connection or IP: multiple AIO instances can share both IP and name.
+    resolveConnectedAlias(alias, servers) {
+        const online = servers.filter(server => server.connected);
+        if (online.some(server => server.serverId === alias)) return alias;
+        this._reloadAliasesIfChanged();
+        const key = value => String(value || '').trim().toLowerCase();
+        const names = new Set([key(alias)]);
+        for (const device of this.devices) {
+            if (device.enabled !== false && device.friendlyNames?.some(name => key(name) === key(alias))) {
+                names.add(key(device.serverName));
+            }
+        }
+        const matches = online.filter(server => names.has(key(server.serverName)));
+        return matches.length === 1 ? matches[0].serverId : null;
+    }
+
     _matchAliasToServerId(alias, candidateServerIds = null) {
         if (!alias) return null;
         const needle = String(alias).trim();

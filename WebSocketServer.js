@@ -414,7 +414,8 @@ function initialize(httpServer, config) {
                 message: 'WebSocket connection successful for DistributedServer.',
                 data: {
                     serverId: ws.serverId,
-                    clientId: ws.clientId
+                    clientId: ws.clientId,
+                    capabilities: { nodeCallback: true, aioAgentCallback: true }
                 }
             }));
         }
@@ -840,7 +841,9 @@ async function handleDistributedServerMessage(serverId, message) {
                 if (message.data.serverName) {
                     serverEntry.serverName = message.data.serverName;
                 }
-                pluginManager.registerDistributedTools(serverId, externalTools, serverEntry.serverName || null);
+                const registered = pluginManager.registerDistributedTools(serverId, externalTools, serverEntry.serverName || null);
+                // A registration replaces this connection's entire tool set, including removals.
+                serverEntry.toolManifests = new Map((registered || []).map(tool => [tool.name, tool]));
                 serverEntry.tools = externalTools.map(t => t.name);
                 serverEntry.capabilities = message.data.capabilities && typeof message.data.capabilities === 'object'
                     ? { ...message.data.capabilities }
@@ -1026,7 +1029,13 @@ function rejectPendingToolRequestsForServer(serverId) {
 
 async function executeDistributedTool(serverIdOrName, toolName, toolArgs, timeout, onDispatch) {
     // 优先从插件 manifest 获取超时设置
-    const plugin = pluginManager.getPlugin(toolName);
+    // Legacy callers pass an ID or name. A chat can pin a specific connection instead.
+    const binding = typeof serverIdOrName === 'object' && serverIdOrName;
+    if (binding) serverIdOrName = binding.serverId;
+    const plugin = binding ? getDistributedToolManifests(serverIdOrName)?.get(toolName) : pluginManager.getPlugin(toolName);
+    if (binding && (!plugin || plugin.agentCallable === false)) {
+        throw new Error(`目标节点已断开或未开放工具 ${toolName}，请重新连接后重试。`);
+    }
     const defaultTimeout = plugin?.communication?.timeout || 180000;
     const effectiveTimeout = timeout ?? defaultTimeout;
 
@@ -1034,7 +1043,7 @@ async function executeDistributedTool(serverIdOrName, toolName, toolArgs, timeou
     let server = distributedServers.get(serverIdOrName); // 优先尝试通过 ID 查找
 
     // 如果通过 ID 找不到，则遍历并尝试通过 name 查找
-    if (!server) {
+    if (!server && !binding) {
         for (const [candidateServerId, srv] of distributedServers.entries()) {
             if (srv.serverName === serverIdOrName) {
                 targetServerId = candidateServerId;
@@ -1063,6 +1072,10 @@ async function executeDistributedTool(serverIdOrName, toolName, toolArgs, timeou
             toolArgs
         }
     };
+    if (binding?.callbackToken) {
+        if (server.capabilities?.nodeCallback === true) payload.data.callbackToken = binding.callbackToken;
+        else if (server.capabilities?.aioAgentCallback === true) payload.data.aioCallbackToken = binding.callbackToken;
+    }
 
     return new Promise((resolve, reject) => {
         const pending = {
@@ -1179,6 +1192,11 @@ function findServersByConnectionIp(ip) {
     return list.reverse();
 }
 
+function getDistributedToolManifests(serverId) {
+    const server = distributedServers.get(serverId);
+    return server?.ws.readyState === WebSocket.OPEN ? server.toolManifests : undefined;
+}
+
 function getDistributedServerSnapshot() {
     return Array.from(distributedServers.entries()).map(([serverId, serverInfo]) => {
         const ipInfo = distributedServerIPs.get(serverId) || {};
@@ -1266,6 +1284,7 @@ module.exports = {
     findServersByReportedIp,
     findServersByConnectionIp,
     getDistributedServerSnapshot,
+    getDistributedToolManifests,
     formatDistributedServerListForPrompt,
     shutdown,
     // 暴露给 PluginManager,在审核响应到达时清除对应缓存
