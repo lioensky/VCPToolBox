@@ -926,7 +926,8 @@ async function injectStaticPluginPlaceholders(text, context = {}) {
         }
 
         const replacement = valueToInject || `[${placeholder} 信息不可用]`;
-        processedText = replaceFirstPlaceholder(processedText, fullPlaceholder, replacement);
+        processedText = replaceFirstPlaceholder(processedText, fullPlaceholder,
+            context.renderStaticValue ? context.renderStaticValue(replacement) : replacement);
 
         if (context.expandedStaticPlaceholders) {
             context.expandedStaticPlaceholders.add(placeholder);
@@ -1043,6 +1044,7 @@ async function replaceOtherVariables(text, model, role, context) {
     if (role === 'system') {
         for (const envKey in process.env) {
             if (envKey.startsWith('Tar') || envKey.startsWith('Var')) {
+                if (context.allowVariable && !context.allowVariable(envKey)) continue;
                 const placeholder = `{{${envKey}}}`;
                 if (processedText.includes(placeholder)) {
                     const value = process.env[envKey];
@@ -1076,7 +1078,7 @@ async function replaceOtherVariables(text, model, role, context) {
             }
         }
 
-        if (processedText.includes('{{VCPDistributedServerList}}')) {
+        if (!context.promptOnly && processedText.includes('{{VCPDistributedServerList}}')) {
             if (context.expandedGlobalPlaceholders && context.expandedGlobalPlaceholders.has('VCPDistributedServerList')) {
                 processedText = processedText.replaceAll('{{VCPDistributedServerList}}', '');
             } else {
@@ -1132,6 +1134,8 @@ async function replaceOtherVariables(text, model, role, context) {
             processedText = await injectStaticPluginPlaceholders(processedText, context);
         }
 
+        // Context-only consumers own tool delivery. Stop before tool, server and async-result substitutions.
+        if (context.promptOnly) return processedText;
         const individualPluginDescriptions = pluginManager.getIndividualPluginDescriptions();
         if (processedText.includes('{{VCPDynamicTools}}')) {
             if (context.expandedGlobalPlaceholders && context.expandedGlobalPlaceholders.has('VCPDynamicTools')) {

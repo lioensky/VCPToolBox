@@ -691,6 +691,7 @@ const { apiKey, apiUrl } = trust.upstream();
 const serverKey = trust.apiKey();
 
 const cachedEmojiLists = new Map();
+pluginManager.cachedEmojiLists = cachedEmojiLists;
 
 // The mount chooses the security domain; request spelling never chooses the credential.
 const publicPanelAssets = new Set(['/login.html', '/VCPLogo2.png', '/favicon.ico', '/style.css', '/woff.css', '/font.woff2']);
