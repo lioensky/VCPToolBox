@@ -50,6 +50,21 @@ const manifest = (name, description) => ({
     capabilities: { invocationCommands: [{ command: 'Read', description }] }
 });
 
+test('manifest exports plugin type and only the declared positive timeout from communication', async () => {
+    const sync = { ...manifest('Snapshot', 'snapshot'), pluginType: 'synchronous',
+        communication: { protocol: 'stdio', timeout: 90000 } };
+    const asyncPlugin = { ...manifest('Render', 'render'), pluginType: 'asynchronous',
+        communication: { protocol: 'stdio', timeout: 0 } };
+    const plugins = new Map([[sync.name, sync], [asyncPlugin.name, asyncPlugin]]);
+    let reply;
+    const instance = Object.create(bridge);
+    instance.wss = { sendMessageToClient: (_, packet) => { reply = packet.data; } };
+    await instance.handleGetManifests('dist-fixture', { data: { requestId: 'list' } }, { plugins });
+    assert.deepEqual(reply.plugins.map(({ pluginType, communication }) => [pluginType, communication]), [
+        ['synchronous', { timeout: 90000 }], ['asynchronous', undefined]
+    ]);
+});
+
 test('bridge only executes exported local plugins; ambiguous task ids settle both callers without sharing results', async () => {
     const replies = [], executed = [];
     const pm = new EventEmitter();
