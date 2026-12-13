@@ -1244,10 +1244,11 @@ function protectToolContent(message, options) {
  * @param {Object} options.scanSwitches - Scan switches { system: bool, assistant: bool, user: bool }.
  * @returns {Array<Object>} - Array of resulting messages.
  */
-function processSingleMessage(message, { ignoreList = [], switches = { system: true, assistant: true, user: true }, scanSwitches = { system: true, assistant: true, user: true }, removeDisabledTags = true, fuzzyToolMatching } = {}) {
+const splitSource = Symbol('contextSplitSource');
+function processSingleMessage(message, { ignoreList = [], switches = { system: true, assistant: true, user: true }, scanSwitches = { system: true, assistant: true, user: true }, removeDisabledTags = true, fuzzyToolMatching, trackSource = false } = {}) {
     // Handle array content (multi-modal)
     if (Array.isArray(message.content)) {
-        return processArrayMessage(message, { ignoreList, switches, scanSwitches, removeDisabledTags, fuzzyToolMatching });
+        return processArrayMessage(message, { ignoreList, switches, scanSwitches, removeDisabledTags, fuzzyToolMatching, trackSource });
     }
 
     if (typeof message.content !== 'string') {
@@ -1473,7 +1474,7 @@ function processSingleMessage(message, { ignoreList = [], switches = { system: t
 /**
  * Process a message with array content (multi-modal).
  */
-function processArrayMessage(message, { ignoreList = [], switches = { system: true, assistant: true, user: true }, scanSwitches = { system: true, assistant: true, user: true }, removeDisabledTags = true, fuzzyToolMatching } = {}) {
+function processArrayMessage(message, { ignoreList = [], switches = { system: true, assistant: true, user: true }, scanSwitches = { system: true, assistant: true, user: true }, removeDisabledTags = true, fuzzyToolMatching, trackSource = false } = {}) {
     const baseRole = message.role;
     const originalParts = message.content;
     const resultMessages = [];
@@ -1495,6 +1496,7 @@ function processArrayMessage(message, { ignoreList = [], switches = { system: tr
         // Process the text part using the string logic
         const tempMsg = { role: baseRole, content: part.text };
         const splitResults = processSingleMessage(tempMsg, { ignoreList, switches, scanSwitches, removeDisabledTags, fuzzyToolMatching });
+        if (trackSource) for (const fragment of splitResults) fragment[splitSource] = part.vcpSig;
 
         if (splitResults.length === 1) {
             if (splitResults[0].role === baseRole) {
@@ -1583,7 +1585,29 @@ function process(messages, { ignoreList = [], switches = { system: true, assista
     return copyArrayMetadata(messages, newMessages);
 }
 
+// Caller owns the request transaction. Never put the source symbol on wire messages.
+function processProjected(view, editor, options = {}) {
+    const initial = view.messages.slice();
+    for (const [i, floor] of initial.entries()) {
+        if (i < (options.skipCount ?? 0)) continue;
+        const protection = protectToolContent(floor, options);
+        if (protection.skip) continue;
+        const output = protection.restore(processSingleMessage(protection.message, {...options,trackSource:true}));
+        const [one] = output;
+        if (output.length === 1 && one.role === floor.role && Array.isArray(one.content) &&
+            one.content.length === floor.content.length && one.content.every((p,j) => p.vcpSig === floor.content[j].vcpSig)) {
+            for (const [j,p] of one.content.entries()) if (p.type === 'text') floor.content[j].text = p.text;
+            continue;
+        }
+        editor.split(floor.vcpSig, output.map(fragment => ({role:fragment.role, content:
+            Array.isArray(fragment.content) ? fragment.content.map(p => ({source:p.vcpSig,...(p.type === 'text' ? {text:p.text} : {})})) :
+                [{source:fragment[splitSource],text:fragment.content}]})));
+    }
+    return view.messages;
+}
+
 module.exports = {
     process,
+    processProjected,
     _findEnvelopeRanges: findEnvelopeRanges
 };

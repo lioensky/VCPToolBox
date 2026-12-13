@@ -25,6 +25,7 @@ export interface TavernRule {
   target?: RuleTarget;
   depth?: number;
   content: RuleContent;
+  roleOverride?: { modelIncludes: string[]; role: RuleRole };
 }
 
 export interface TavernPreset {

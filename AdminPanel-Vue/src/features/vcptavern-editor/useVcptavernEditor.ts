@@ -233,6 +233,11 @@ export function useVcptavernEditor() {
         content: rule.content?.content || '',
       },
     }
+    const branch = rule.roleOverride
+    if (Array.isArray(branch?.modelIncludes) && ['system','assistant','user'].includes(branch.role)) {
+      const keys = branch.modelIncludes.filter(k => typeof k === 'string').map(k => k.trim()).filter(Boolean)
+      merged.roleOverride = { role: branch.role, modelIncludes: [...new Set(keys)] }
+    } else delete merged.roleOverride
     // Drop legacy ui field if present on old stored presets.
     delete (merged as unknown as Record<string, unknown>).ui
     if (merged.depth !== undefined) {
@@ -564,6 +569,7 @@ export function useVcptavernEditor() {
             delete normalized.target
           }
           if (normalized.type === 'embed') {
+            delete normalized.roleOverride
             normalized.content.role = 'system'
             if (normalized.target === 'all_user') {
               normalized.target = 'last_user'

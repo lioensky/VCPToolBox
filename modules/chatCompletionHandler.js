@@ -1061,11 +1061,12 @@ class ChatCompletionHandler {
 
       // --- VCPTavern 优先处理 ---
       // 在任何变量替换之前，首先运行 VCPTavern 来注入预设内容
+      const tavernRoles = require('./context/tavernRoles').createTavernRoles();
       let tavernProcessedMessages = originalBody.messages;
       if (pluginManager.messagePreprocessors.has('VCPTavern')) {
         if (DEBUG_MODE) console.log(`[Server] Calling priority message preprocessor: VCPTavern`);
         try {
-          tavernProcessedMessages = await pluginManager.executeMessagePreprocessor('VCPTavern', originalBody.messages, requestPreprocessorConfig);
+          tavernProcessedMessages = await pluginManager.executeMessagePreprocessor('VCPTavern', originalBody.messages, { ...requestPreprocessorConfig, registerTavernRole: tavernRoles.register });
         } catch (pluginError) {
           console.error(`[Server] Error in priority preprocessor VCPTavern:`, pluginError);
         }
@@ -1109,6 +1110,7 @@ class ChatCompletionHandler {
         }
       }
 
+      tavernRoles.resolve(tavernProcessedMessages, originalBody.model);
       // --- 纯文本模型强制翻译多模态 ---
       // 当语义路由 / ModelRedirect 解析后的真实后端模型命中
       // MultiModalForceTranslateModels 列表（不区分大小写、tag 子串匹配）时：

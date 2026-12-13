@@ -320,7 +320,7 @@ class VCPTavern {
     }
 
     // 作为 messagePreprocessor 的核心方法
-    async processMessages(messages, config) {
+    async processMessages(messages, config, editor) {
         if (!messages || messages.length === 0) return messages;
 
         const systemMessage = messages.find(m => m.role === 'system');
@@ -380,12 +380,28 @@ class VCPTavern {
         const globalCleanupRegex = new RegExp(`\\{\\{VCPTavern::${escapedPreset}(?:::[^}]*)?\\}\\}`, 'g');
 
         // 从 system message 中移除所有重复的同名占位符
-        systemMessage.content = this._updateTextInContent(systemMessage.content, (text) => text.replace(globalCleanupRegex, '').trim());
+        if (editor) {
+            for (const part of systemMessage.content) {
+                if (part.type !== 'text') continue;
+                const cleaned = part.text.replace(globalCleanupRegex, '');
+                if (cleaned !== part.text) part.text = cleaned.trim();
+            }
+        } else {
+            systemMessage.content = this._updateTextInContent(systemMessage.content, (text) => text.replace(globalCleanupRegex, '').trim());
+        }
 
         // 扫描所有其他消息，清除残留的同名占位符
         for (const msg of messages) {
             if (msg === systemMessage) continue;
             const originalContent = msg.content;
+            if (editor) {
+                for (const part of msg.content) {
+                    if (part.type !== 'text') continue;
+                    const cleaned = part.text.replace(globalCleanupRegex, '');
+                    if (cleaned !== part.text) part.text = cleaned.trim();
+                }
+                continue;
+            }
             msg.content = this._updateTextInContent(msg.content, (text) => {
                 const cleaned = text.replace(globalCleanupRegex, '');
                 return cleaned.trim();
@@ -521,7 +537,14 @@ class VCPTavern {
             return content;
         };
 
-        let newMessages = [...messages];
+        const newMessages = editor ? messages : [...messages];
+        let activeOverride;
+        const insert = (index, after, msg) => {
+            const inserted = editor ? editor[after ? 'insertAfter' : 'insertBefore'](newMessages[index].vcpSig, msg) : {...msg};
+            if (!editor) newMessages.splice(index + (after ? 1 : 0), 0, inserted);
+            const register = editor?.registerRole || config?.registerTavernRole;
+            if (typeof register === 'function') register(inserted, activeOverride);
+        };
 
         // 按照注入规则处理
         // 为了处理深度注入，我们先处理嵌入注入，再处理相对注入，最后处理深度注入
@@ -537,20 +560,25 @@ class VCPTavern {
             // 解析时间变量
             textToEmbed = resolveExtendedVariables(textToEmbed);
 
-            const embedFn = (content) => {
-                return this._updateTextInContent(content, (originalText) => {
+            const embedFn = (msg) => {
+                const update = (originalText) => {
                     if (rule.position === 'before') {
                         return textToEmbed.trim() + '\n\n' + originalText.trim();
                     } else { // after
                         return originalText.trim() + '\n\n' + textToEmbed.trim();
                     }
-                });
+                };
+                if (editor && !msg.content.some(p=>p.type==='text')) {
+                    editor.appendText(msg.vcpSig,update(''));
+                    return;
+                }
+                msg.content = this._updateTextInContent(msg.content,update);
             };
 
             if (rule.target === 'system') {
                 const systemMsg = newMessages.find(m => m.role === 'system');
                 if (systemMsg) {
-                    systemMsg.content = embedFn(systemMsg.content);
+                    embedFn(systemMsg);
                 }
             } else if (rule.target === 'last_user') {
                 let lastUserIndex = -1;
@@ -561,18 +589,19 @@ class VCPTavern {
                     }
                 }
                 if (lastUserIndex !== -1) {
-                    newMessages[lastUserIndex].content = embedFn(newMessages[lastUserIndex].content);
+                    embedFn(newMessages[lastUserIndex]);
                 }
             } else if (rule.target === 'first_user') {
                 const firstUserIndex = newMessages.findIndex(m => m.role === 'user');
                 if (firstUserIndex !== -1) {
-                    newMessages[firstUserIndex].content = embedFn(newMessages[firstUserIndex].content);
+                    embedFn(newMessages[firstUserIndex]);
                 }
             }
         }
 
         // 2. 相对注入
-        for (const rule of relativeRules) {
+                for (const rule of relativeRules) {
+            activeOverride = rule.roleOverride;
             // 即时解析时间变量（包含新变量），将当前时间"烤死"进注入内容
             let contentToInject = rule.content;
 
@@ -585,9 +614,9 @@ class VCPTavern {
                 const systemIndex = newMessages.findIndex(m => m.role === 'system');
                 if (systemIndex !== -1) {
                     if (rule.position === 'before') {
-                        newMessages.splice(systemIndex, 0, msgObj);
+                        insert(systemIndex, false, msgObj);
                     } else { // after
-                        newMessages.splice(systemIndex + 1, 0, msgObj);
+                        insert(systemIndex, true, msgObj);
                     }
                 }
             } else if (rule.target === 'last_user') {
@@ -600,9 +629,9 @@ class VCPTavern {
                 }
                 if (lastUserIndex !== -1) {
                     if (rule.position === 'after') {
-                        newMessages.splice(lastUserIndex + 1, 0, msgObj);
+                        insert(lastUserIndex, true, msgObj);
                     } else { // before
-                        newMessages.splice(lastUserIndex, 0, msgObj);
+                        insert(lastUserIndex, false, msgObj);
                     }
                 }
             } else if (rule.target === 'first_user') {
@@ -610,9 +639,9 @@ class VCPTavern {
                 const firstUserIndex = newMessages.findIndex(m => m.role === 'user');
                 if (firstUserIndex !== -1) {
                     if (rule.position === 'after') {
-                        newMessages.splice(firstUserIndex + 1, 0, msgObj);
+                        insert(firstUserIndex, true, msgObj);
                     } else { // before
-                        newMessages.splice(firstUserIndex, 0, msgObj);
+                        insert(firstUserIndex, false, msgObj);
                     }
                 }
             } else if (rule.target === 'all_user') {
@@ -631,17 +660,18 @@ class VCPTavern {
                     const clonedMsgObj = ensureMessageObject(clonedContent);
 
                     if (rule.position === 'after') {
-                        newMessages.splice(userIndex + 1, 0, clonedMsgObj);
+                        insert(userIndex, true, clonedMsgObj);
                     } else { // before
-                        newMessages.splice(userIndex, 0, clonedMsgObj);
+                        insert(userIndex, false, clonedMsgObj);
                     }
                 }
             }
         }
 
         // 3. 深度注入
-        for (const rule of depthRules) {
-            if (rule.depth > 0) {
+                for (const rule of depthRules) {
+            activeOverride = rule.roleOverride;
+            if (rule.depth > 0 && (!editor || Number.isInteger(rule.depth))) {
                 let contentToInject = rule.content;
                 contentToInject = resolveExtendedVariables(contentToInject);
 
@@ -649,11 +679,11 @@ class VCPTavern {
 
                 if (rule.depth < newMessages.length) {
                     const injectionIndex = newMessages.length - rule.depth;
-                    newMessages.splice(injectionIndex, 0, msgObj);
+                    insert(injectionIndex, false, msgObj);
                 } else {
                     const systemIndex = newMessages.findIndex(m => m.role === 'system');
                     if (systemIndex !== -1) {
-                        newMessages.splice(systemIndex + 1, 0, msgObj);
+                        insert(systemIndex, true, msgObj);
                     }
                 }
             }
@@ -740,7 +770,7 @@ const vcPTavernInstance = new VCPTavern();
 // 使得插件能被 Plugin.js 正确加载和初始化
 module.exports = {
     initialize: (config, dependencies) => vcPTavernInstance.initialize(config, dependencies),
-    processMessages: (messages, config) => vcPTavernInstance.processMessages(messages, config),
+    processMessages: (messages, config, editor) => vcPTavernInstance.processMessages(messages, config, editor),
     registerRoutes: (app, adminApiRouter, config, projectBasePath) => vcPTavernInstance.registerRoutes(app, adminApiRouter, config, projectBasePath),
     shutdown: () => vcPTavernInstance.shutdown(),
 };

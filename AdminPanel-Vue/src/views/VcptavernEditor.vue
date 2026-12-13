@@ -199,6 +199,26 @@
               </UiSelect>
             </UiField>
 
+            <template v-if="rule.type !== 'embed'">
+              <label class="full-width">
+                <input type="checkbox" :checked="!!rule.roleOverride"
+                  @change="rule.roleOverride = rule.roleOverride ? undefined : { role: 'system', modelIncludes: [] }" />
+                按模型覆盖角色（未命中沿用注入角色）
+              </label>
+              <template v-if="rule.roleOverride">
+                <UiField label="模型名包含任一项（逗号分隔，忽略大小写）">
+                  <UiInput :model-value="rule.roleOverride.modelIncludes.join(',')" placeholder="gemini-4,gpt-6"
+                    @update:model-value="rule.roleOverride.modelIncludes = String($event).split(/[,，]/)" />
+                </UiField>
+                <UiField label="命中角色">
+                  <UiSelect v-model="rule.roleOverride.role">
+                    <option value="system">system</option>
+                    <option value="user">user</option>
+                    <option value="assistant">assistant</option>
+                  </UiSelect>
+                </UiField>
+              </template>
+            </template>
             <UiField label="注入内容" class="full-width">
               <UiTextarea
                 v-model="rule.content.content"
