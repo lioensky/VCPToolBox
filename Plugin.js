@@ -1437,7 +1437,7 @@ class PluginManager extends EventEmitter {
 
         if (this.distributedRouter && typeof this.distributedRouter.prepareToolCall === 'function') {
             try {
-                const prepared = this.distributedRouter.prepareToolCall({
+                const prepared = !effectiveExecutionOptions.fromToolBridge && this.distributedRouter.prepareToolCall({
                     toolName,
                     toolArgs: pluginSpecificArgs,
                     requestIp,

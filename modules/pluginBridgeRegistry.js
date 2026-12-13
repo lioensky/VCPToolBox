@@ -309,6 +309,7 @@ function createDefaultExecutionBridgeRegistry() {
             const directContext = {
                 requestIp: context.requestIp,
                 sourceNode: context.sourceNode,
+                ...(context.executionOptions?.fromToolBridge === true ? { fromToolBridge: true } : {}),
                 pluginName: context.toolName
             };
 
