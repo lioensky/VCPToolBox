@@ -7,6 +7,7 @@ const crypto = require('crypto');
 
 // 需要在比对前剥离的标记（尾部 OneRing 标记、系统通知栏）
 // 群聊头 [xxx的发言]: 是真实上下文正文的一部分，必须参与 DB/snapshot/exact hash，不能在 normalize 中剥离。
+// 仅保留旧公开常量以兼容外部调用；内部使用下方单向扫描，不对消息执行此正则。
 const ONERING_TAIL_REGEX = /(?:\s*\[OneRing通知:[^\]]*\]\s*)+$/;
 const SYSTEM_NOTICE_REGEX = /\[系统通知\][\s\S]*?\[系统通知结束\]/g;
 const GROUPCHAT_HEAD_REGEX = /^\s*\[[^\]]{1,30}的发言\]\s*[:：]\s*/;
@@ -29,6 +30,18 @@ function stripVcpMultimodalInfoForHash(text) {
     return text.replace(VCP_MULTIMODAL_INFO_REGEX, '');
 }
 
+// 输入已折叠并 trim。每次只搜索上一个 ] 之后的片段；标记内容允许包含 [。
+function stripOneRingTail(text) {
+    let end = text.length;
+    while (end > 1 && text.charCodeAt(end - 1) === 93) {
+        const left = text.lastIndexOf(']', end - 2) + 1;
+        const offset = text.slice(left, end - 1).indexOf('[OneRing通知:');
+        if (offset < 0) break;
+        end = left + offset;
+        if (end > 0 && text.charCodeAt(end - 1) === 32) end--;
+    }
+    return text.slice(0, end);
+}
 /**
  * 归一化：只剥离 OneRing/服务端临时标记，保留真实上下文内容用于比对。
  * 群聊头 [xxx的发言]: 是 AI 实际看到的正文，也是区分说话者的关键信息，不能剥离。
@@ -39,10 +52,8 @@ function normalize(text) {
     let t = text;
     t = t.replace(SYSTEM_NOTICE_REGEX, '');
     t = stripVcpMultimodalInfoForHash(t);
-    t = t.replace(ONERING_TAIL_REGEX, '');
-    // 折叠多余空白
-    t = t.replace(/\s+/g, ' ').trim();
-    return t;
+    // 先折叠空白，再按尾标边界扫描；不改变归一化哈希的文本语义。
+    return stripOneRingTail(t.replace(/\s+/g, ' ').trim());
 }
 
 function normalizedHashFromKey(normalizedText) {

@@ -10,6 +10,12 @@ try { Database = require('better-sqlite3'); } catch (e) {console.error('[OneRing
 const DB_DIR = path.join(__dirname, 'data');
 const dbCache = new Map(); // agentName -> db instance
 
+// 只处理 OneRing 持久化副本，不改客户端原文、时间戳绑定或工具参数。
+const MAX_NORMAL_WHITESPACE = 4095;
+function compactAssistantWhitespace(content) {
+    if (typeof content !== 'string' || content.length <= MAX_NORMAL_WHITESPACE) return content;
+    return content.replace(/\s+/g, run => run.length > MAX_NORMAL_WHITESPACE ? '\n' : run);
+}
 function getDb(agentName, projectBasePath) {
     if (dbCache.has(agentName)) return dbCache.get(agentName);
     if (!Database) throw new Error('better-sqlite3 unavailable');
@@ -90,7 +96,8 @@ function insertMessage(agentName, { role, senderName, frontendSource, content, t
     const result = db.prepare(
         `INSERT INTO messages (agentName, role, senderName, frontendSource, content, timestamp, postContextHash)
          VALUES (?, ?, ?, ?, ?, ?, ?)`
-    ).run(agentName, role, senderName || null, frontendSource || null, content, timestamp, postContextHash || null);
+    ).run(agentName, role, senderName || null, frontendSource || null,
+        role === 'assistant' ? compactAssistantWhitespace(content) : content, timestamp, postContextHash || null);
 
     pruneAgentMessages(agentName, maxRecords, projectBasePath);
     return result;
@@ -107,6 +114,11 @@ function updateMessageContent(id, content) {
 
 function updateMessageById(agentName, id, content, projectBasePath) {
     const db = getDb(agentName, projectBasePath);
+    const compact = compactAssistantWhitespace(content);
+    if (compact !== content) {
+        const row = db.prepare('SELECT role FROM messages WHERE agentName=? AND id=?').get(agentName, id);
+        if (row?.role === 'assistant') content = compact;
+    }
     return db.prepare(`UPDATE messages SET content=? WHERE agentName=? AND id=?`).run(content, agentName, id);
 }
 

@@ -21,7 +21,7 @@ function findClientRawHashMatchVariant(text, sentHash) {
     const targetHash = normalizeClientSentHash(sentHash);
     if (!targetHash) return null;
 
-    const trimEndWhitespaceText = rawText.replace(/[\s\u00a0\u3000]+$/u, '');
+    const trimEndWhitespaceText = rawText.trimEnd();
     const trailingWhitespaceSuffixes = [
         ' ',
         '  ',
