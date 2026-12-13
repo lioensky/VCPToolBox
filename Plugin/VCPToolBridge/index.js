@@ -1,5 +1,5 @@
 // Plugin/VCPToolBridge/index.js
-const path = require('path');
+const { normalizeHumanToolRequest } = require('../../modules/humanToolRequest');
 
 class VCPToolBridge {
     constructor() {
@@ -8,7 +8,7 @@ class VCPToolBridge {
         this.config = {};
         this.debugMode = false;
         this.isHooked = false;
-        this.taskToClientMap = new Map(); // taskId -> serverId
+        this.taskToClientMap = new Map(); // taskId -> originating socket/request, or unresolved collision
     }
 
     /**
@@ -41,7 +41,7 @@ class VCPToolBridge {
             if (this.config.Bridge_Enabled === false) return;
             
             const taskId = data.job_id || data.taskId;
-            const serverId = this.taskToClientMap.get(taskId);
+            const serverId = this.taskToClientMap.get(taskId)?.serverId;
             
             if (serverId && this.wss) {
                 if (this.debugMode) console.log(`[VCPToolBridge] 📡 Forwarding ${type} for task ${taskId} to ${serverId}`);
@@ -63,14 +63,20 @@ class VCPToolBridge {
             if (this.config.Bridge_Enabled === false) return;
 
             const { taskId, data } = info;
-            const serverId = this.taskToClientMap.get(taskId);
+            const owner = this.taskToClientMap.get(taskId);
+            if (!owner) return;
+            if (owner.collisions) {
+                if (--owner.collisions === 0) this.taskToClientMap.delete(taskId);
+                return;
+            }
+            const { serverId } = owner;
 
             if (serverId && this.wss) {
                 if (this.debugMode) console.log(`[VCPToolBridge] ✅ Forwarding async result for task ${taskId} to ${serverId}`);
                 this.wss.sendMessageToClient(serverId.replace('dist-', ''), {
                     type: 'vcp_tool_result',
                     data: {
-                        requestId: taskId, // 对应 AIO 的请求 ID
+                        requestId: taskId, // 客户端用异步任务 ID 关联最终回执
                         status: 'success',
                         result: data
                     }
@@ -169,25 +175,41 @@ class VCPToolBridge {
     }
 
     /**
-     * 处理清单同步请求
+     * 清单同步和实际调用共用同一份本地插件筛选规则。
      */
+    canExport(name, plugin) {
+        if (!plugin || plugin.isDistributed || !plugin.capabilities?.invocationCommands?.length) return false;
+        const excluded = (this.config.Excluded_Tools || '').split(',').map(item => item.trim());
+        const keywords = (this.config.Excluded_Display_Keywords || '').split(',')
+            .map(item => item.trim().replace(/^["']|["']$/g, '')).filter(Boolean);
+        return !excluded.includes(name) && !keywords.some(keyword => plugin.displayName?.includes(keyword));
+    }
+
+    trackTask(taskId, serverId, requestId) {
+        if (typeof taskId !== 'string' || taskId.length > 256) throw new Error('无效的异步任务 ID');
+        const previous = this.taskToClientMap.get(taskId);
+        if (!previous) {
+            this.taskToClientMap.set(taskId, { serverId, requestId });
+            return;
+        }
+        // A callback only has a task ID. Fail both waiters and discard ambiguous callbacks.
+        const error = 'VCP 异步任务 ID 重复，无法确定结果归属';
+        this.taskToClientMap.set(taskId, { collisions: (previous.collisions || 1) + 1 });
+        if (previous.serverId) {
+            this.wss.sendMessageToClient(previous.serverId.replace('dist-', ''), {
+                type: 'vcp_tool_result', data: { requestId: previous.requestId, status: 'error', error }
+            });
+        }
+        throw new Error(error);
+    }
+
     async handleGetManifests(serverId, message, pluginManager) {
         const requestId = message.data?.requestId;
         if (this.debugMode) console.log(`[VCPToolBridge] 📤 Exporting manifests to server: ${serverId} (Req: ${requestId})`);
 
-        const excludedTools = (this.config.Excluded_Tools || "").split(',').map(t => t.trim()).filter(Boolean);
-        const excludedKeywords = (this.config.Excluded_Display_Keywords || "")
-            .split(',')
-            .map(t => t.trim().replace(/^["']|["']$/g, ''))
-            .filter(Boolean);
         const exportablePlugins = [];
-
         for (const [name, plugin] of pluginManager.plugins.entries()) {
-            if (excludedTools.includes(name)) continue;
-            if (plugin.isDistributed) continue;
-            if (plugin.displayName && excludedKeywords.some(kw => plugin.displayName.includes(kw))) continue;
-
-            if (plugin.capabilities && plugin.capabilities.invocationCommands && plugin.capabilities.invocationCommands.length > 0) {
+            if (this.canExport(name, plugin)) {
                 exportablePlugins.push({
                     name: plugin.name,
                     displayName: plugin.displayName || plugin.name,
@@ -205,6 +227,7 @@ class VCPToolBridge {
             data: {
                 requestId,
                 plugins: exportablePlugins,
+                features: ['functionCall'],
                 vcpVersion: '1.0.0'
             }
         });
@@ -214,17 +237,31 @@ class VCPToolBridge {
      * 处理远程执行请求
      */
     async handleExecuteTool(serverId, message, pluginManager) {
-        const { requestId, toolName, toolArgs } = message.data;
-        if (this.debugMode) console.log(`[VCPToolBridge] ⚡ Executing bridged tool: ${toolName} (Req: ${requestId})`);
-
+        const { requestId } = message.data;
         try {
-            const result = await pluginManager.processToolCall(toolName, toolArgs);
+            // Reuse HumanTool's single-call JSON syntax on the existing distributed channel.
+            let { toolName, toolArgs } = message.data;
+            if (Object.hasOwn(message.data, 'call')) {
+                if (Object.hasOwn(message.data, 'toolName') || Object.hasOwn(message.data, 'toolArgs')) {
+                    throw new Error('Ambiguous bridge call: use call or toolName/toolArgs.');
+                }
+                const parsed = normalizeHumanToolRequest(message.data.call, true);
+                if (parsed.error) throw new Error(parsed.error);
+                toolName = parsed.name;
+                toolArgs = parsed.args;
+            }
+            if (!this.canExport(toolName, pluginManager.plugins.get(toolName)) ||
+                toolName.includes('#') || Object.hasOwn(toolArgs || {}, '_target_device')) {
+                throw new Error('工具未开放本地桥接调用');
+            }
+            if (this.debugMode) console.log(`[VCPToolBridge] ⚡ Executing bridged tool: ${toolName} (Req: ${requestId})`);
+            const result = await pluginManager.processToolCall(toolName, toolArgs, null, null, { fromToolBridge: true });
 
             // 如果是异步任务（返回了 taskId），记录映射关系
             // 这样当 vcp_log 或 plugin_async_callback 事件触发时，我们知道发回给谁
             if (result && result.taskId) {
                 if (this.debugMode) console.log(`[VCPToolBridge] 📝 Registered async task mapping: ${result.taskId} -> ${serverId}`);
-                this.taskToClientMap.set(result.taskId, serverId);
+                this.trackTask(result.taskId, serverId, requestId);
             }
 
             this.wss.sendMessageToClient(serverId.replace('dist-', ''), {
