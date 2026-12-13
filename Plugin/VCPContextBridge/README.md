@@ -30,6 +30,12 @@
 
 按 `requestId` 匹配 `vcp_tool_result`。成功时使用 `data.result.messages` 作为下一次请求的完整消息列表。若本轮已展开环境宏，结果还会包含 `environmentResolved: true`。发送到外部模型前，请确认该渠道适合接收检索到的日记、预设和媒体。
 
+## 图片辅助召回
+
+启用 `ImageProcessor` 并配置 VCP 多模态转写模型后，在 `environment` 指定的 system 模板里直接写 `{{TransBase64+}}`。例如将上例的模板改为 `{{TransBase64+}} [[项目日记本::RiverMemo]]`。记忆指令也可以放在另一条系统通知中。`contextMacros` 在转写插件就绪时提供这个选项。
+
+桥接器在有记忆指令时，取最近一条真实用户消息中的内嵌 Base64 图片、音频或视频。缓存未命中时，媒体会发送给 VCP 配置的转写模型。成功后由 `ImageProcessor` 在本机 SQLite 缓存原始媒体和描述。RAG 用用户正文和描述查询，回答模型收到原消息及检索结果，原有媒体顺序和 `::Base64Memo` 追加内容均保留。转写全部失败时沿用普通检索。
+
 ## 参数与处理顺序
 
 | 参数 | 用法 |

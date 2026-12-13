@@ -245,6 +245,7 @@ test('the distributed manifest exposes macro suggestions from the loaded service
         {},
         {
             pluginManager: {
+                messagePreprocessors: new Map(),
                 getAllPlaceholderValues: () =>
                     new Map([
                         ['VCPWeatherInfo', 'sunny'],
@@ -270,4 +271,95 @@ test('the distributed manifest exposes macro suggestions from the loaded service
     const exported = reply.plugins.find((p) => p.name === 'VCPContextBridge');
     assert.ok(exported.capabilities.contextMacros.includes('VCPWeatherInfo'));
     assert.ok(!exported.capabilities.contextMacros.includes('Private'));
+    assert.ok(!exported.capabilities.contextMacros.includes('TransBase64+'));
+});
+
+function mediaFixture(translate, recall) {
+    const instance = Object.create(bridge);
+    const plugins = new Map([
+        ['ImageProcessor', { processMessages: translate }],
+        ['RAGDiaryPlugin', { processMessages: recall }]
+    ]);
+    instance.initialize({}, { pluginManager: {
+        messagePreprocessors: plugins,
+        getAllPlaceholderValues: () => new Map(),
+        getIndividualPluginDescriptions: () => new Map(),
+        executeMessagePreprocessor: (name, input, config) => plugins.get(name).processMessages(input, config)
+    } });
+    return instance;
+}
+
+const picture = data => ({ type: 'image_url', image_url: { url: `data:image/png;base64,${data}` } });
+const text = value => ({ type: 'text', text: value });
+const notification = { role: 'user', content: '[系统通知]\n[[公共日记本::Base64Memo]]\n[系统通知结束]' };
+const mediaRequest = (...content) => ({ command: 'ResolveContext', environment: [0], messages: [
+    { role: 'system', content: '{{TransBase64+}}' }, { role: 'user', content }, notification
+] });
+
+test('TransBase64+ enriches only retrieval, preserving interleaved originals and Base64Memo additions', async () => {
+    const images = [picture('AQID'), picture('BAUG')];
+    const added = [text('来源：日记'), picture('BwgJ')];
+    const request = mediaRequest(text('看这段代码'), images[0],
+        text('这是用户写的 asset_id: demo'), images[1]);
+    const saved = structuredClone(request);
+    const instance = mediaFixture(async input => {
+        assert.deepEqual(input, [{ role: 'user', content: images }]);
+        return [{ role: 'user', content: [text('媒体 1：猫语 C++')] }];
+    }, async input => {
+        const result = structuredClone(input);
+        const { sanitizedContent } = require('../modules/messageProcessor').findLastRealUserMessage(input, {
+            sanitize: require('../Plugin/RAGDiaryPlugin/TextSanitizer').sanitizeForEmbedding
+        });
+        assert.match(sanitizedContent, /看这段代码\s+这是用户写的 asset_id: demo\s+媒体 1：猫语 C\+\+/);
+        result[1].content.push(...added);
+        result[2].content = '检索到的记忆';
+        return result;
+    });
+    assert.ok(instance.listMacros().includes('TransBase64+'));
+    const result = await instance.processToolCall(request, { fromToolBridge: true });
+    assert.deepEqual(request, saved);
+    assert.deepEqual(result, { environmentResolved: true, messages: [
+        { role: 'system', content: '' }, { role: 'user', content: [...saved.messages[1].content, ...added] },
+        { role: 'user', content: '检索到的记忆' }
+    ] });
+});
+
+test('image-only input uses the latest turn; history, quoted markers and environment-only calls do not trigger transcription', async () => {
+    const sent = [];
+    const instance = mediaFixture(input => {
+        sent.push(...input[0].content);
+        return [{ role: 'user', content: [text('猫语 C++')] }];
+    }, input => structuredClone(input));
+    const run = req => instance.processToolCall(req, { fromToolBridge: true });
+    const request = mediaRequest(picture('BAUG'));
+    request.messages.splice(1, 0, { role: 'user', content: [picture('AQID')] }, { role: 'assistant', content: '好' });
+    const result = await run(request);
+    assert.deepEqual(result.messages.slice(1), request.messages.slice(1));
+    assert.deepEqual(sent, [picture('BAUG')]);
+    request.messages.splice(-1, 0, { role: 'user', content: '接着说' });
+    await run(request);
+    const quoted = mediaRequest(text('{{TransBase64+}}'), picture('AQID'));
+    quoted.messages[0].content = '环境';
+    assert.deepEqual((await run(quoted)).messages, quoted.messages);
+    const only = mediaRequest(text('例子：[[示例日记本]]'), picture('AQID'));
+    only.messages.pop();
+    await run(only);
+    assert.deepEqual(sent, [picture('BAUG')]);
+});
+
+test('translation fallback keeps the original query and cancellation stops before retrieval', async () => {
+    const request = mediaRequest(text('真实问题'), picture('AQID'));
+    const controller = new AbortController();
+    const queries = [];
+    let cancel = false;
+    const instance = mediaFixture((input, config) => {
+        assert.equal(config.signal, controller.signal);
+        if (cancel) controller.abort();
+        return input;
+    }, input => { queries.push(input[1]); return input; });
+    const ctx = { fromToolBridge: true, signal: controller.signal };
+    await instance.processToolCall(request, ctx);
+    cancel = true;
+    await assert.rejects(instance.processToolCall(request, ctx), { name: 'AbortError' });
+    assert.deepEqual(queries, [request.messages[1]]);
 });

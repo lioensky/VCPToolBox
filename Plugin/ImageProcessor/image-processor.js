@@ -104,6 +104,11 @@ function normalizeUrl(url) {
 }
 
 async function translateMediaAndCacheInternal(base64DataWithPrefix, mediaIndexForLabel, currentConfig) {
+    const { signal, forRecall } = currentConfig;
+    const formatDescription = description => forRecall
+        ? `媒体 ${mediaIndexForLabel + 1}：${description}`
+        : `[MULTIMODAL_DATA_${mediaIndexForLabel + 1}_Info: ${description}]`;
+    signal?.throwIfAborted();
     const fetch = await getFetch();
     const base64PrefixPattern = /^data:(image|audio|video)\/[^;]+;base64,/;
     const pureBase64Data = base64DataWithPrefix.replace(base64PrefixPattern, '');
@@ -116,7 +121,7 @@ async function translateMediaAndCacheInternal(base64DataWithPrefix, mediaIndexFo
         const cachedRow = db.prepare('SELECT description FROM multimodal_cache WHERE hash = ?').get(hash);
         if (cachedRow) {
             console.log(`[MultiModalProcessor] Cache hit (hash: ${hash}) for media ${mediaIndexForLabel + 1}.`);
-            return `[MULTIMODAL_DATA_${mediaIndexForLabel + 1}_Info: ${cachedRow.description}]`;
+            return formatDescription(cachedRow.description);
         }
     } catch (dbError) {
         console.error('[MultiModalProcessor] DB Query error:', dbError);
@@ -125,6 +130,7 @@ async function translateMediaAndCacheInternal(base64DataWithPrefix, mediaIndexFo
     console.log(`[MultiModalProcessor] Translating media ${mediaIndexForLabel + 1} (hash: ${hash})...`);
     if (!currentConfig.MultiModalModel || !currentConfig.MultiModalPrompt || !currentConfig.API_Key || !currentConfig.API_URL) {
         console.error('[MultiModalProcessor] Multimodal translation config incomplete.');
+        if (forRecall) return null;
         return `[MULTIMODAL_DATA_${mediaIndexForLabel + 1}_Info: 多模态数据转译服务配置不完整]`;
     }
 
@@ -134,6 +140,7 @@ async function translateMediaAndCacheInternal(base64DataWithPrefix, mediaIndexFo
     let lastError = null;
 
     while (attempt < maxRetries) {
+        signal?.throwIfAborted();
         attempt++;
         try {
             const payload = {
@@ -153,6 +160,7 @@ async function translateMediaAndCacheInternal(base64DataWithPrefix, mediaIndexFo
 
             const fetchResponse = await fetch(`${apiUrl}/v1/chat/completions`, {
                 method: 'POST',
+                signal,
                 headers: { 
                     'Content-Type': 'application/json', 
                     'Authorization': `Bearer ${currentConfig.API_Key}`,
@@ -185,13 +193,14 @@ async function translateMediaAndCacheInternal(base64DataWithPrefix, mediaIndexFo
                     console.error('[MultiModalProcessor] DB Save error:', dbSaveError);
                 }
 
-                return `[MULTIMODAL_DATA_${mediaIndexForLabel + 1}_Info: ${cleanedDescription}]`;
+                return formatDescription(cleanedDescription);
             } else if (description) {
                 lastError = new Error(`Description too short (length: ${description.length}, attempt ${attempt}).`);
             } else {
                 lastError = new Error(`No description found in API response (attempt ${attempt}).`);
             }
         } catch (error) {
+            signal?.throwIfAborted();
             lastError = error;
             console.error(`[MultiModalProcessor] Error translating media ${mediaIndexForLabel + 1} (attempt ${attempt}):`, error.message);
             
@@ -207,6 +216,7 @@ async function translateMediaAndCacheInternal(base64DataWithPrefix, mediaIndexFo
         if (attempt < maxRetries) await new Promise(resolve => setTimeout(resolve, 500));
     }
     console.error(`[MultiModalProcessor] Failed to translate media ${mediaIndexForLabel + 1} after ${maxRetries} attempts.`);
+    if (forRecall) return null;
     return `[MULTIMODAL_DATA_${mediaIndexForLabel + 1}_Info: 多模态数据转译失败: ${lastError ? lastError.message.substring(0, 100) : '未知错误'}]`;
 }
 
@@ -251,13 +261,22 @@ module.exports = {
                             translateMediaAndCacheInternal(base64Url, globalMediaIndexForLabel++, currentConfig)
                         );
                         const translatedTextsInChunk = await Promise.all(translationPromisesInChunk);
-                        allTranslatedMediaTexts.push(...translatedTextsInChunk);
+                        allTranslatedMediaTexts.push(...translatedTextsInChunk.filter(Boolean));
                     }
+                    // A failed translation is not a search query. Keep the original
+                    // media if none succeeded so the bridge can fall back to text.
+                    if (!allTranslatedMediaTexts.length) continue;
 
                     let userTextPart = contentWithoutMedia.find(p => p.type === 'text');
                     if (!userTextPart) {
                         userTextPart = { type: 'text', text: '' };
                         contentWithoutMedia.unshift(userTextPart);
+                    }
+                    // The chat preamble is boilerplate for a retrieval query.
+                    if (currentConfig.forRecall) {
+                        userTextPart.text = [userTextPart.text, ...allTranslatedMediaTexts].filter(Boolean).join('\n');
+                        msg.content = contentWithoutMedia;
+                        continue;
                     }
                     const insertPrompt = currentConfig.MediaInsertPrompt || "[多模态数据信息已提取:]";
                     userTextPart.text = (userTextPart.text ? userTextPart.text.trim() + '\n' : '') +

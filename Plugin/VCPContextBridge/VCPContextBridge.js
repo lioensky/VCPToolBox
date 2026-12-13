@@ -14,6 +14,60 @@ const TOOL_GUIDES = new Set(['VarJEVTool', 'VarCommand1Support', 'VarToolList',
 const allowVariable = name => !TOOL_GUIDES.has(name) && /^(?:Tar|Var)[\w\u3040-\u9fff]+$/.test(name);
 const MEMORY = /\[\[[^\]]*(?:日记本|知识库|VCP元思考|AIMemo=True|VCPTimeLine)[^\]]*\]\]|<<[^>]*日记本[^>]*>>|《《[^》]*(?:日记本|知识库)[^》]*》》|\{\{[^}]*日记本[^}]*\}\}/;
 
+const TRANSCRIBE = '{{TransBase64+}}';
+function mediaProcessor(manager) {
+    return ['MultiModalProcessor', 'ImageProcessor'].find(name =>
+        typeof manager.messagePreprocessors.get(name)?.processMessages === 'function');
+}
+
+function hasMemoryDirective(message) {
+    if (message.role !== 'user' && message.role !== 'system') return false;
+    const text = processor.extractTextFromMessageContent(message.content);
+    return (message.role === 'system' || processor.isBetaSystemUserText(text) ||
+        processor.isSystemNotificationText(text)) && MEMORY.test(text);
+}
+
+function inlineMedia(part) {
+    return part?.type === 'image_url' && /^data:(image|audio|video)\/[^;]+;base64,/.test(part.image_url?.url);
+}
+
+async function retrieveWithMedia(manager, messages, signal) {
+    const retrieve = input => manager.executeMessagePreprocessor('RAGDiaryPlugin', input, { signal });
+    const name = mediaProcessor(manager);
+    if (!name) return retrieve(messages);
+
+    // The native selector skips textless turns. Give media-only turns a local
+    // stand-in for selection, never for embedding or delivery to the client.
+    const candidates = messages.map(m => m.role === 'user' && Array.isArray(m.content) &&
+        m.content.some(inlineMedia) && !processor.extractTextFromMessageContent(m.content)
+        ? { ...m, content: 'media' } : m);
+    const { index } = processor.findLastRealUserMessage(candidates);
+    const original = messages[index]?.content;
+    if (!Array.isArray(original)) return retrieve(messages);
+    const media = original.filter(inlineMedia);
+    if (!media.length) return retrieve(messages);
+
+    // Only send this turn's inline media to the existing translator/cache.
+    const [translated] = await manager.executeMessagePreprocessor(name,
+        [{ role: 'user', content: media }], { signal, forRecall: true });
+    signal?.throwIfAborted();
+    const description = processor.extractTextFromMessageContent(translated.content);
+    if (!description) return retrieve(messages);
+
+    const text = processor.extractTextFromMessageContent(original);
+    const query = [text, description].filter(Boolean).join('\n');
+    const input = messages.slice();
+    input[index] = { ...messages[index], content: [{ type: 'text', text: query }] };
+    const result = await retrieve(input);
+    // RAG leaves a real user query in place and may append retrieved attachments.
+    const content = result[index].content;
+    if (!Array.isArray(content) || content[0]?.text !== query) {
+        throw new Error('RAG 返回的媒体查询消息格式异常');
+    }
+    result[index] = { ...result[index], content: [...original, ...content.slice(1)] };
+    return result;
+}
+
 function validateRequest(args) {
     if (!args || args.command !== 'ResolveContext') throw new Error('VCPContextBridge 只支持 ResolveContext');
     if (!Array.isArray(args.messages) || args.messages.some(message =>
@@ -46,8 +100,14 @@ async function prepareEnvironment(args, manager, signal) {
         promptOnly: true, allowVariable, deferStaticPluginPlaceholders: true,
         renderStaticValue(value) { return `${prefix}${deferred.push(String(value)) - 1}__`; }
     };
+    let transcribe = false;
     const expand = async text => {
         signal?.throwIfAborted();
+        // Only explicit environment templates may opt into forwarding media.
+        if (text.includes(TRANSCRIBE)) {
+            transcribe = true;
+            text = text.replaceAll(TRANSCRIBE, '');
+        }
         const rendered = await processor.replaceAgentVariables(text, args.model || '', 'system', context);
         const prompt = rendered.replace(/\{\{([^{}]+)\}\}/g, (raw, key) =>
             TOOL_GUIDES.has(key) || (tools.has(key) && !values.has(key)) ? '' : raw);
@@ -73,7 +133,7 @@ async function prepareEnvironment(args, manager, signal) {
     const marker = new RegExp(`${prefix}(\\d+)__`, 'g');
     const restore = text => text.replace(marker, (_, index) => deferred[index]);
     return {
-        messages,
+        messages, transcribe,
         finish(processed) {
             if (deferred.length) for (const i of selected) {
                 const message = processed[i];
@@ -95,6 +155,7 @@ class VCPContextBridge {
     listMacros() {
         const manager = this.pluginManager;
         return ['Date', 'Time', 'Today', 'Festival', 'SarPromptAll',
+            ...(mediaProcessor(manager) ? ['TransBase64+'] : []),
             ...staticValues(manager).keys(), ...(manager.cachedEmojiLists?.keys() || [])];
     }
 
@@ -110,11 +171,13 @@ class VCPContextBridge {
         }
         let messages = environment?.messages || args.messages;
         signal?.throwIfAborted();
-        if (!environment || messages.some(m => MEMORY.test(processor.extractTextFromMessageContent(m.content)))) {
+        if (!environment || messages.some(hasMemoryDirective)) {
             if (typeof manager?.messagePreprocessors.get('RAGDiaryPlugin')?.processMessages !== 'function') {
                 throw new Error('RAGDiaryPlugin 尚未就绪');
             }
-            messages = await manager.executeMessagePreprocessor('RAGDiaryPlugin', messages, { signal });
+            messages = environment?.transcribe
+                ? await retrieveWithMedia(manager, messages, signal)
+                : await manager.executeMessagePreprocessor('RAGDiaryPlugin', messages, { signal });
         }
         signal?.throwIfAborted();
         return environment ? environment.finish(messages) : { messages };
