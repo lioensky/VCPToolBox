@@ -15,8 +15,6 @@
   },
   "capabilities": {},
   "configSchema": {
-    "API_URL": "string",
-    "API_Key": "string",
     "MultiModalModel": "string",
     "MultiModalPrompt": "string",
     "MultiModalModelOutputMaxTokens": "integer",

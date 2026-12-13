@@ -3,6 +3,7 @@ const fs = require('fs').promises;
 const path = require('path');
 const crypto = require('crypto');
 const Database = require('better-sqlite3');
+const trust = require('../../modules/trustRuntime');
 
 // 多模态配置真相源（JSON 优先 > config.env），支持热更新
 let multiModalConfigStore = null;
@@ -18,7 +19,7 @@ let fetchInstance = null; // Cache fetch instance
 
 /**
  * 将 plugin manifest 解析得到的 config（基于 ENV）与 multimodal-config.json 真相源合并。
- * 真相源的字段会覆盖同名 ENV 字段；其它字段（API_URL/API_Key/DebugMode 等）保持不变。
+ * 真相源的字段会覆盖同名 ENV 字段；上游地址和密钥由宿主信任库统一提供。
  */
 function mergeWithJsonStore(baseConfig) {
     if (!multiModalConfigStore) return baseConfig;
@@ -123,12 +124,13 @@ async function translateMediaAndCacheInternal(base64DataWithPrefix, mediaIndexFo
     }
 
     console.log(`[MultiModalProcessor] Translating media ${mediaIndexForLabel + 1} (hash: ${hash})...`);
-    if (!currentConfig.MultiModalModel || !currentConfig.MultiModalPrompt || !currentConfig.API_Key || !currentConfig.API_URL) {
+    const { apiUrl, apiKey } = trust.upstream();
+    if (!currentConfig.MultiModalModel || !currentConfig.MultiModalPrompt || !apiKey || !apiUrl) {
         console.error('[MultiModalProcessor] Multimodal translation config incomplete.');
         return `[MULTIMODAL_DATA_${mediaIndexForLabel + 1}_Info: 多模态数据转译服务配置不完整]`;
     }
 
-    const apiUrl = normalizeUrl(currentConfig.API_URL);
+    const endpoint = `${normalizeUrl(apiUrl).replace(/\/+$/, '')}/v1/chat/completions`;
     const maxRetries = 3;
     let attempt = 0;
     let lastError = null;
@@ -151,11 +153,11 @@ async function translateMediaAndCacheInternal(base64DataWithPrefix, mediaIndexFo
                 payload.extra_body = { thinking_config: { thinking_budget: currentConfig.MultiModalModelThinkingBudget } };
             }
 
-            const fetchResponse = await fetch(`${apiUrl}/v1/chat/completions`, {
+            const fetchResponse = await fetch(endpoint, {
                 method: 'POST',
                 headers: { 
                     'Content-Type': 'application/json', 
-                    'Authorization': `Bearer ${currentConfig.API_Key}`,
+                    'Authorization': `Bearer ${apiKey}`,
                     // Optimization: Disable keep-alive for the first failed attempt if it's a socket error
                     'Connection': attempt > 1 ? 'keep-alive' : 'close' 
                 },

@@ -16,16 +16,13 @@
 
 ## 配置
 
-此插件需要在其配置中设置以下字段 (参考 [`plugin-manifest.json`](Plugin/ImageProcessor/plugin-manifest.json)):
+实时转写与手动重新识别共用 VCP 宿主信任库中的上游地址和认证信息。模型和提示词在 VCP 管理面板的多模态配置中设置，保存到 `multimodal-config.json` 后热更新。已经缓存的图片继续复用原描述。
 
-*   **`API_URL`**: (必需) 多模态模型的 API 端点 URL。
-*   **`API_Key`**: (必需) 用于 API 认证的密钥。
-*   **`ImageModel`**: (必需) 要使用的多模态模型名称。
-*   **`ImagePrompt`**: (必需) 发送给模型以指导图像描述生成的提示文本。
-*   `ImageModelOutputMaxTokens`: (可选) 限制模型输出描述的最大 token 数。
-*   `ImageModelThinkingBudget`: (可选) 某些模型可能支持的思考预算参数。
-*   `ImageModelAsynchronousLimit`: (可选) 并行处理图像的数量限制（默认为 1）。
-*   `ImageInsertPrompt`: (可选) 在所有提取的图像信息前添加的文本，例如 `"[图像信息已提取:]"`。
+*   `MultiModalModel`：支持图片输入的上游模型 ID。
+*   `MultiModalPrompt`：指导模型描述图片的提示词。
+*   `MultiModalModelOutputMaxTokens`、`MultiModalModelThinkingBudget`：输出上限和思考预算。
+*   `MultiModalModelAsynchronousLimit`：并行转写数量。
+*   `MediaInsertPrompt`：普通聊天中插入媒体描述时的引导语。
 *   `DebugMode`: (可选) 设为 `true` 以启用详细的调试日志输出。
 
 ## 缓存文件
@@ -59,7 +56,7 @@
 
 3.  **[`reidentify_image.js`](Plugin/ImageProcessor/reidentify_image.js)**
     *   **功能**: 一个 Node.js 脚本，用于根据缓存条目的 ID 重新调用 API 获取图像描述，并更新缓存文件。
-    *   **依赖**: 需要安装 `node-fetch` 和 `dotenv` (`npm install node-fetch dotenv`)。还需要在**项目根目录**下有一个包含 API 密钥等信息的 `config.env` 文件。
+    *   **依赖**: 需要安装 `node-fetch` 和 `dotenv` (`npm install node-fetch dotenv`)。运行时使用宿主的上游配置。
     *   **使用**: 在插件目录下运行 `node reidentify_image.js <缓存条目ID>`，例如 `node reidentify_image.js unique-uuid-string`。
     *   **注意**: 此脚本会**直接修改并覆盖**原始的 [`image_cache.json`](Plugin/ImageProcessor/image_cache.json) 文件。
 
