@@ -364,6 +364,7 @@ test('buildInjection exposes brief list, relevant full descriptions, and explici
   const pluginManager = makePluginManager([
     makeManifest('SearchTool', 'Search the web and lookup public references.'),
     makeManifest('ScholarSearch', 'Academic web search for papers and citations.'),
+    { ...makeManifest('PrivateSearch', 'Internal search'), agentCallable: false },
     makeManifest('FileTool', 'Read and inspect local code files.')
   ]);
   const registry = new DynamicToolRegistry();
@@ -398,6 +399,11 @@ test('buildInjection exposes brief list, relevant full descriptions, and explici
     pluginManager
   });
   assert.match(forcedTool, /FULL:FileTool/);
+  const internal = await registry.buildInjection({
+    messages: [{ role: 'assistant', content: '[[VCPDynamicTools:tool=PrivateSearch]]' }],
+    pluginManager
+  });
+  assert.doesNotMatch(internal, /PrivateSearch/);
 
   const naturalTool = await registry.buildInjection({
     messages: [{ role: 'assistant', content: 'Please expand full details for FileTool.' }],

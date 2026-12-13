@@ -511,6 +511,8 @@ function buildTemporaryToolsSystemPrompt(injectToolsRaw) {
 
         for (const toolName of toolNames) {
             const plugin = pluginManager.getPlugin(toolName);
+            const target = plugin || (toolName.startsWith('VCP') && pluginManager.getPlugin(toolName.slice(3)));
+            if (target?.agentCallable === false) continue;
             // 兼容两种命名：工具名可能已经带 VCP 前缀（如 "VCPForum"），也可能不带（如 "Forum"）
             const placeholderKey = toolName.startsWith('VCP') ? toolName : `VCP${toolName}`;
             const description = descriptionsMap && (descriptionsMap.get(placeholderKey) || descriptionsMap.get(`VCP${toolName}`));
@@ -525,6 +527,7 @@ function buildTemporaryToolsSystemPrompt(injectToolsRaw) {
             }
         }
 
+        if (!sections.length) return '';
         return [
             '[临时工具组注入]',
             '以下工具仅在本次通讯/委托中临时提供给你使用，不代表你的长期固定工具集。',

@@ -86,6 +86,7 @@ module.exports = function(options) {
     function collectAllTools() {
         const tools = [];
         for (const [pluginName, manifest] of pluginManager.plugins.entries()) {
+            if (manifest.agentCallable === false) continue;
             if (manifest.capabilities && manifest.capabilities.invocationCommands) {
                 manifest.capabilities.invocationCommands.forEach(cmd => {
                     const name = cmd.commandIdentifier || pluginName;

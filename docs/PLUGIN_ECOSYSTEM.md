@@ -427,6 +427,7 @@ module.exports = {
 | `configSchema` | object | 可选 | 配置项定义 |
 | `capabilities` | object | 可选 | 能力声明 |
 | `dependencies` | object | 可选 | 外部依赖声明 |
+| `agentCallable` | boolean | 可选 | 默认 `true`。设为 `false` 时，插件保留在管理面板和 `VCPToolBridge` 清单中，退出模型工具提示词、动态发现和 JEV 路由，模型直接调用和定时调用均被拒绝。 |
 | `requiresAdmin` | boolean | 可选 | 是否需要管理员授权 |
 | `hasApiRoutes` | boolean | 可选 | 是否注册 API 路由 |
 | `refreshIntervalCron` | string | static 必需 | 刷新周期（cron 表达式） |

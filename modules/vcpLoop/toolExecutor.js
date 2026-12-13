@@ -231,6 +231,11 @@ class ToolExecutor {
       return this._createErrorResult(name, 'JEV 虚拟调用必须先由工具循环展开。');
     }
 
+    // 在注入对话或写入定时任务之前检查模型调用权限。
+    if (this.pluginManager.getPlugin(name, args)?.agentCallable === false) {
+      return this._createErrorResult(name, `插件 "${name}" 未开放模型调用`);
+    }
+
     // === river 上下文注入 ===
     // river 协议允许 AI 在工具调用时携带对话上下文，支持四种模式：
     //   full     — 原始多模态消息（含图片等），完整深拷贝
