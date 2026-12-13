@@ -1435,7 +1435,13 @@ class PluginManager extends EventEmitter {
         const pluginSpecificArgs = { ...toolArgs };
         let plugin = this.plugins.get(toolName);
 
-        if (this.distributedRouter && typeof this.distributedRouter.prepareToolCall === 'function') {
+        // A bound chat selects its manifest before approval.
+        const target = effectiveExecutionOptions.pinnedServerId;
+        if (target === 'local') {
+            if (plugin?.isDistributed) plugin = null;
+        } else if (target) {
+            plugin = this.webSocketServer.getDistributedToolManifests(target)?.get(toolName);
+        } else if (this.distributedRouter && typeof this.distributedRouter.prepareToolCall === 'function') {
             try {
                 const prepared = this.distributedRouter.prepareToolCall({
                     toolName,
@@ -1463,7 +1469,9 @@ class PluginManager extends EventEmitter {
         }
 
         if (!plugin) {
-            const notFoundError = new Error(`[PluginManager] Plugin "${effectiveToolName}" not found for tool call.`);
+            const notFoundError = new Error(target
+                ? `目标节点已断开或未开放工具 ${effectiveToolName}，请重新连接后重试。`
+                : `[PluginManager] Plugin "${effectiveToolName}" not found for tool call.`);
             toolCallRecordStore.finishRecord(managedToolCallRecord, {
                 success: false,
                 result: { plugin_execution_error: notFoundError.message },
@@ -2314,6 +2322,7 @@ class PluginManager extends EventEmitter {
         this.buildVCPDescription();
         this._scheduleJevRegistryRebuild('distributed_register');
         this.emit('tools_changed', { reason: 'distributed_register', serverId });
+        return acceptedTools;
     }
 
     recordDistributedServerIpReport(serverId, ipData = {}) {

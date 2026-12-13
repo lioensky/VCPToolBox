@@ -92,7 +92,8 @@ async function executeTimedContact(task, filePath) {
         // 定时调用上下文统一通过 __vcp_timed_call 传递给目标工具。
         // 不再对 AgentAssistant 做 prompt 特判，避免不同工具出现不一致的定时语义。
         console.log(`[TaskScheduler] 正在执行任务 ${task.taskId}: 调用插件 '${tool_name}'...`);
-        const result = await pluginManager.processToolCall(tool_name, toolArgs, null, 'scheduler');
+        const result = await pluginManager.processToolCall(tool_name, toolArgs, null, 'scheduler',
+            task.pinnedServerId ? { pinnedServerId: task.pinnedServerId } : {});
         
         console.log(`[TaskScheduler] 任务 ${task.taskId} (${tool_name}) 已处理。`);
         
