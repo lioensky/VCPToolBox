@@ -71,6 +71,15 @@ const waitingControlClients = new Map(); // 新增：存储等待页面更新的
 const VCP_ASYNC_RESULTS_DIR = path.join(__dirname, 'VCPAsyncResults');
 const DEFAULT_TIMEZONE = process.env.DEFAULT_TIMEZONE || 'Asia/Shanghai';
 
+function normalizeNodeMetadata(value) {
+    if (!value || typeof value !== 'object' || typeof value.appVersion !== 'string' ||
+        !/^[a-zA-Z0-9._+-]{1,128}$/.test(value.appVersion)) return null;
+    const appMode = value.appMode === 'development' || value.appMode === 'release'
+        ? value.appMode
+        : undefined;
+    return { appVersion: value.appVersion, ...(appMode ? { appMode } : {}) };
+}
+
 function formatDateTimeForConfiguredTimezone(date = new Date()) {
     try {
         const parts = new Intl.DateTimeFormat('zh-CN', {
@@ -836,9 +845,11 @@ async function handleDistributedServerMessage(serverId, message) {
                 serverEntry.capabilities = message.data.capabilities && typeof message.data.capabilities === 'object'
                     ? { ...message.data.capabilities }
                     : {};
+                serverEntry.nodeMetadata = normalizeNodeMetadata(message.data.nodeMetadata);
                 serverEntry.lastSeenAt = formatDateTimeForConfiguredTimezone();
                 distributedServers.set(serverId, serverEntry);
-                writeLog(`Registered ${externalTools.length} external tools from server ${serverId}${serverEntry.serverName ? ` (${serverEntry.serverName})` : ''}.`);
+                const build = serverEntry.nodeMetadata;
+                writeLog(`Registered ${externalTools.length} external tools from server ${serverId}${serverEntry.serverName ? ` (${serverEntry.serverName})` : ''}${build ? ` [${build.appMode || 'unknown'} ${build.appVersion}]` : ''}.`);
             }
             break;
        case 'report_ip':
@@ -1013,7 +1024,7 @@ function rejectPendingToolRequestsForServer(serverId) {
     }
 }
 
-async function executeDistributedTool(serverIdOrName, toolName, toolArgs, timeout) {
+async function executeDistributedTool(serverIdOrName, toolName, toolArgs, timeout, onDispatch) {
     // 优先从插件 manifest 获取超时设置
     const plugin = pluginManager.getPlugin(toolName);
     const defaultTimeout = plugin?.communication?.timeout || 180000;
@@ -1038,6 +1049,12 @@ async function executeDistributedTool(serverIdOrName, toolName, toolArgs, timeou
     }
 
     const requestId = generateClientId();
+    const target = {
+        serverId: targetServerId,
+        serverName: typeof server.serverName === 'string' ? server.serverName.slice(0, 256) : null,
+        requestId,
+        ...server.nodeMetadata
+    };
     const payload = {
         type: 'execute_tool',
         data: {
@@ -1067,12 +1084,14 @@ async function executeDistributedTool(serverIdOrName, toolName, toolArgs, timeou
 
         try {
             server.ws.send(JSON.stringify(payload));
-            writeLog(`Sent tool execution request ${requestId} for ${toolName} to server ${serverIdOrName}.`);
         } catch (error) {
             clearTimeout(pending.timeout);
             pendingToolRequests.delete(requestId);
             reject(error);
+            return;
         }
+        onDispatch?.(target);
+        writeLog(`Sent tool execution request ${requestId} for ${toolName} to server ${target.serverId}.`);
     });
 }
 

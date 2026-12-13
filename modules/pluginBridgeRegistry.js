@@ -247,7 +247,9 @@ function createDefaultExecutionBridgeRegistry() {
             const result = await context.webSocketServer.executeDistributedTool(
                 targetServerId,
                 context.toolName,
-                toolArgs
+                toolArgs,
+                undefined,
+                context.onDistributedDispatch
             );
             return { result };
         }

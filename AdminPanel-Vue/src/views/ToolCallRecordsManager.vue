@@ -334,6 +334,21 @@
                   <dt>来源</dt>
                   <dd>{{ selectedRecord.requestIp || '-' }} / {{ selectedRecord.sourceNode || '-' }}</dd>
                 </div>
+                <template v-if="selectedRecord.distributedTarget">
+                  <div>
+                    <dt>执行节点</dt>
+                    <dd>{{ selectedRecord.distributedTarget.serverName || selectedRecord.distributedTarget.serverId }}</dd>
+                  </div>
+                  <div v-if="selectedRecord.distributedTarget.appVersion">
+                    <dt>节点版本</dt>
+                    <dd>
+                      {{ selectedRecord.distributedTarget.appVersion }}
+                      <template v-if="selectedRecord.distributedTarget.appMode">
+                        · {{ selectedRecord.distributedTarget.appMode === 'development' ? '开发版' : '正式版' }}
+                      </template>
+                    </dd>
+                  </div>
+                </template>
                 <div>
                   <dt>时间</dt>
                   <dd>{{ formatDateTime(selectedRecord.startedAt) }} → {{ formatDateTime(selectedRecord.finishedAt) }}</dd>

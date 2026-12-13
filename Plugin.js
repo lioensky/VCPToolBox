@@ -1637,6 +1637,9 @@ class PluginManager extends EventEmitter {
                     sourceNode,
                     executionOptions: effectiveExecutionOptions,
                     distributedRouter: this.distributedRouter,
+                    onDistributedDispatch: target => toolCallRecordStore.recordDistributedTarget(
+                        managedToolCallRecord || executionOptions?.toolCallRecordHandle, target
+                    ),
                     webSocketServer: this.webSocketServer,
                     debugMode: this.debugMode,
                     debugLog: (...args) => {

@@ -224,6 +224,7 @@ function generateClientId() {
 {
     type: 'register_tools',
     data: {
+        nodeMetadata: { appVersion: '0.8.0-alpha.1', appMode: 'development' },
         tools: [
             {
                 name: 'video_generator',
@@ -234,6 +235,8 @@ function generateClientId() {
     }
 }
 ```
+
+`nodeMetadata` 是可选的节点自报信息，`appMode` 可用 `development` 或 `release`。服务端在派发时将实际目标的节点 ID、节点名、分布式请求 ID 和当时的版本信息写入已开启的工具调用记录。管理面板的调用记录详情和管理 API 的 `GET /tool-call-records/:id` 可读取该快照。工具定义、提示词、工具回执和模型可调用的记录查询保持原有字段。
 
 **服务端处理**:
 
