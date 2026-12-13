@@ -554,7 +554,7 @@ class JevThirdPartyRegistry {
         const entries = new Map();
         for (const item of items) {
             const manifest = item?.manifest;
-            if (!manifest || manifest.jev === undefined) continue;
+            if (!manifest || manifest.agentCallable === false || manifest.jev === undefined) continue;
             // 只有显式 enabled:true 才进入注册表；未声明或 false 的插件不参与 JEV。
             if (!isPlainObject(manifest.jev) || manifest.jev.enabled !== true) continue;
             if (typeof manifest.name === 'string' && entries.has(manifest.name)) continue;

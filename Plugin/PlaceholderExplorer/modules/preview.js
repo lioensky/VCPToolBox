@@ -19,6 +19,7 @@ async function buildPluginDescriptions(pluginRoot) {
     if (!(await pathExists(manifestPath))) continue;
     try {
       const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8"));
+      if (manifest?.agentCallable === false) continue;
       const commands = manifest?.capabilities?.invocationCommands;
       if (!manifest.name || !Array.isArray(commands) || commands.length === 0)
         continue;

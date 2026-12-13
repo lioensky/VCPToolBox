@@ -761,7 +761,7 @@ class DynamicToolRegistry {
         const records = [];
 
         for (const manifest of pluginManager.plugins.values()) {
-            if (!manifest || !manifest.name) continue;
+            if (!manifest?.name || manifest.agentCallable === false) continue;
             const commands = asArray(manifest.capabilities?.invocationCommands);
             if (commands.length === 0) continue;
 

@@ -212,6 +212,7 @@ class VCPToolBridge {
             if (this.canExport(name, plugin)) {
                 exportablePlugins.push({
                     name: plugin.name,
+                    ...(plugin.agentCallable === false ? { agentCallable: false } : {}),
                     displayName: plugin.displayName || plugin.name,
                     description: plugin.description || "",
                     version: plugin.version || "1.0.0",

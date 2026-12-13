@@ -1164,6 +1164,7 @@ class PluginManager extends EventEmitter {
         let overallLog = ['[PluginManager] Building individual VCP descriptions:'];
 
         for (const plugin of this.plugins.values()) {
+            if (plugin.agentCallable === false) continue;
             if (plugin.capabilities && plugin.capabilities.invocationCommands && plugin.capabilities.invocationCommands.length > 0) {
                 let pluginSpecificDescriptions = [];
                 plugin.capabilities.invocationCommands.forEach(cmd => {
@@ -1470,6 +1471,13 @@ class PluginManager extends EventEmitter {
                 error: notFoundError
             });
             throw notFoundError;
+        }
+
+        // 路由可能改选分布式实例；定时任务执行时清单也可能已更新。
+        if (plugin.agentCallable === false && (sourceNode === 'post' || sourceNode === 'scheduler')) {
+            const error = new Error(`插件 "${effectiveToolName}" 未开放模型调用`);
+            toolCallRecordStore.finishRecord(managedToolCallRecord, { success: false, error });
+            throw error;
         }
 
         const maidNameFromArgs = toolArgs && toolArgs.maid ? toolArgs.maid : null;
@@ -2516,7 +2524,8 @@ class PluginManager extends EventEmitter {
             communicationProtocol: manifest.communication?.protocol || null,
             commandCount: commands.length,
             commands: commands.map(cmd => cmd.identifier),
-            placeholder: commands.length > 0 ? `{{${placeholderKey}}}` : null,
+            agentCallable: manifest.agentCallable !== false,
+            placeholder: commands.length > 0 && manifest.agentCallable !== false ? `{{${placeholderKey}}}` : null,
             basePath: manifest.basePath || null,
             manifestFile: extra.manifestFile || (enabled ? manifestFileName : `${manifestFileName}.block`),
             folderName: extra.folderName || null
@@ -2911,6 +2920,7 @@ class PluginManager extends EventEmitter {
                 description: freshManifest.description || '',
                 version: freshManifest.version,
                 author: freshManifest.author,
+                agentCallable: freshManifest.agentCallable,
                 capabilities: mergedCapabilities,
                 // jev 声明是纯提示词素材，不影响运行实例，可随元数据热更新。
                 jev: freshManifest.jev

@@ -41,6 +41,7 @@ async function scanPluginManifests(pluginRoot, options = {}) {
                 }
             }
 
+            if (manifest?.agentCallable === false) continue;
             const commands = manifest?.capabilities?.invocationCommands;
             if (manifest.name && Array.isArray(commands) && commands.length > 0) {
                 const placeholder = normalizePlaceholder(`VCP${manifest.name}`);
