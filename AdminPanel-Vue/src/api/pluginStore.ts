@@ -20,6 +20,14 @@ export interface PluginStoreItem {
   installed?: boolean
   installedVersion?: string
   updateAvailable?: boolean
+  /** 商店版本低于本机版本（重装会降级） */
+  downgrade?: boolean
+  /** 生命周期（可选，来自清单或 registry） */
+  deprecated?: boolean
+  deprecatedReason?: string
+  replacedBy?: string
+  disabledByDefault?: boolean
+  updatedAt?: string
   downloadUrl?: string
   sourceId?: string
   sourceName?: string
@@ -57,6 +65,7 @@ export interface InstallFromPayload {
   githubUrl?: string
   downloadUrl?: string
   force?: boolean
+  allowDowngrade?: boolean
 }
 
 export const pluginStoreApi = {

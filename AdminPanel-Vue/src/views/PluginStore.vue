@@ -277,6 +277,15 @@
                     </p>
 
                     <div class="plugin-status-pills">
+                      <UiBadge v-if="plugin.deprecated" variant="warning" :title="plugin.deprecatedReason || ''">
+                        已废弃{{ plugin.replacedBy ? `，改用 ${plugin.replacedBy}` : '' }}
+                      </UiBadge>
+                      <UiBadge v-if="plugin.disabledByDefault" variant="outline">
+                        需配置后启用
+                      </UiBadge>
+                      <UiBadge v-if="plugin.downgrade" variant="outline">
+                        商店版本较旧
+                      </UiBadge>
                       <UiBadge v-if="plugin.sourceName" variant="secondary">
                         <template #leading>
                           <span class="material-symbols-outlined">lan</span>
@@ -688,7 +697,7 @@ const isDragging = ref(false)
 // Install state: installingKey tracks which action is in flight so we can
 // show per-plugin progress instead of locking the whole UI.
 type InstallPayload =
-  | { kind: 'card'; sourceId?: string; pluginName?: string; downloadUrl?: string; force?: boolean; key: string }
+  | { kind: 'card'; sourceId?: string; pluginName?: string; downloadUrl?: string; force?: boolean; allowDowngrade?: boolean; key: string }
   | { kind: 'github'; githubUrl: string; key: string }
   | { kind: 'upload'; key: string }
 
@@ -1089,13 +1098,14 @@ async function removeSource(s: PluginSource) {
   }
 }
 
-async function installFromCard(plugin: PluginStoreItem, force = false) {
+async function installFromCard(plugin: PluginStoreItem, force = false, allowDowngrade = false) {
   const payload: InstallPayload = {
     kind: 'card',
     sourceId: plugin.sourceId,
     pluginName: plugin.name,
     downloadUrl: plugin.downloadUrl,
     force,
+    allowDowngrade,
     key: pluginKey(plugin),
   }
   lastInstall.value = payload
@@ -1105,6 +1115,7 @@ async function installFromCard(plugin: PluginStoreItem, force = false) {
       pluginName: payload.pluginName,
       downloadUrl: payload.downloadUrl,
       force: payload.force,
+      allowDowngrade: payload.allowDowngrade,
     }),
     payload.key,
   )
@@ -1115,15 +1126,18 @@ async function updateFromCard(plugin: PluginStoreItem) {
 }
 
 async function reinstallFromCard(plugin: PluginStoreItem) {
+  const name = plugin.displayName || plugin.name
   const confirmed = await askConfirm({
-    title: '覆盖重装插件',
-    message: `将覆盖当前已安装版本「${plugin.displayName || plugin.name}」，是否继续？`,
-    confirmText: '覆盖安装',
+    title: plugin.downgrade ? '降级安装插件' : '覆盖重装插件',
+    message: plugin.downgrade
+      ? `商店版本 ${plugin.version} 低于本机 ${plugin.installedVersion}，重装会把「${name}」降级（旧目录会备份到 Plugin/.backup/）。确定降级？`
+      : `将覆盖当前已安装版本「${name}」，是否继续？`,
+    confirmText: plugin.downgrade ? '确定降级' : '覆盖安装',
     cancelText: '取消',
     danger: true,
   })
   if (!confirmed) return
-  await installFromCard(plugin, true)
+  await installFromCard(plugin, true, !!plugin.downgrade)
 }
 
 async function uninstallFromCard(plugin: PluginStoreItem) {
