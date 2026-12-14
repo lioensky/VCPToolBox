@@ -509,6 +509,24 @@ function compareComparableVersion(a, b) {
     return 0;
 }
 
+// 生命周期字段（可选）：清单或 registry 条目里有就原样带给前端，用来标“已废弃 / 被替代 / 需配置后启用”
+function pickLifecycleFields(src) {
+    const out = {};
+    if (!src || typeof src !== 'object') return out;
+    if (src.deprecated === true) out.deprecated = true;
+    if (out.deprecated && typeof src.deprecatedReason === 'string' && src.deprecatedReason.trim()) {
+        out.deprecatedReason = src.deprecatedReason.trim().slice(0, 300);
+    }
+    if (typeof src.replacedBy === 'string' && /^[A-Za-z0-9._-]{1,100}$/.test(src.replacedBy.trim())) {
+        out.replacedBy = src.replacedBy.trim();
+    }
+    if (src.disabledByDefault === true) out.disabledByDefault = true;
+    if (typeof src.updatedAt === 'string' && !Number.isNaN(Date.parse(src.updatedAt))) {
+        out.updatedAt = src.updatedAt.trim();
+    }
+    return out;
+}
+
 function isRemoteVersionNewer(remoteVersion, installedVersion) {
     const compared = compareComparableVersion(remoteVersion, installedVersion);
     return compared !== null && compared > 0;
@@ -520,6 +538,7 @@ function toPluginItemFromManifest(manifest, source, parsed, branch, pluginSubpat
         ? manifest.name.trim()
         : path.posix.basename(normalizeRelativePath(pluginSubpath) || parsed.repo);
     return {
+        ...pickLifecycleFields(manifest),
         name,
         displayName: (typeof manifest.displayName === 'string' && manifest.displayName.trim())
             ? manifest.displayName.trim()
@@ -575,6 +594,7 @@ function toPluginItemFromRegistryEntry(name, entry, source, parsed, branch, sour
         }),
         sourceId: source.id,
         sourceName: source.name,
+        ...pickLifecycleFields(entry),
     };
 
     if (hasDownloadUrl) {
@@ -811,7 +831,15 @@ function runNpmInstall(cwd, task) {
     });
 }
 
-async function installFromDir(sourceDir, task, { force = false, pluginManager } = {}) {
+async function readInstalledVersion(target) {
+    for (const name of [MANIFEST_NAME, `${MANIFEST_NAME}.block`]) {
+        const m = await readJsonSafe(path.join(target, name), null);
+        if (m && typeof m.version === 'string' && m.version.trim()) return m.version.trim();
+    }
+    return '';
+}
+
+async function installFromDir(sourceDir, task, { force = false, allowDowngrade = false, pluginManager } = {}) {
     const root = await findManifestRoot(sourceDir);
     if (!root) throw new Error('未找到 plugin-manifest.json，无法识别插件');
     const manifest = JSON.parse(await fsp.readFile(path.join(root, MANIFEST_NAME), 'utf-8'));
@@ -826,6 +854,14 @@ async function installFromDir(sourceDir, task, { force = false, pluginManager } 
         if (!force) {
             const err = new Error(`插件目录 ${safeName} 已存在`);
             err.code = 'EEXIST';
+            throw err;
+        }
+        // 防降级：商店版本低于本机已装版本（例如内置插件比商店新）时不覆盖，除非明确 allowDowngrade
+        const installedVersion = await readInstalledVersion(target);
+        const cmp = compareComparableVersion(String(manifest.version || ''), installedVersion);
+        if (!allowDowngrade && cmp !== null && cmp < 0) {
+            const err = new Error(`拒绝降级：本机 ${safeName} 是 ${installedVersion}，要安装的是 ${manifest.version}。确需降级：在插件商店该插件卡片上点“重装”并确认降级`);
+            err.code = 'EDOWNGRADE';
             throw err;
         }
         await ensureDir(BACKUP_DIR);
@@ -1053,6 +1089,8 @@ module.exports = function (options) {
                         }
                         if (p.installed && p.version && local?.version) {
                             p.updateAvailable = isRemoteVersionNewer(p.version, local.version);
+                            const cmp = compareComparableVersion(p.version, local.version);
+                            if (cmp !== null && cmp < 0) p.downgrade = true;  // 商店版本比本机旧：重装 = 降级
                         } else {
                             p.updateAvailable = false;
                         }
@@ -1076,7 +1114,7 @@ module.exports = function (options) {
     // Install (from source / github URL)
     // ---------------------------------------------------------------------
     router.post('/plugin-store/install', async (req, res) => {
-        const { sourceId, pluginName, githubUrl, downloadUrl, force } = req.body || {};
+        const { sourceId, pluginName, githubUrl, downloadUrl, force, allowDowngrade } = req.body || {};
         const task = createTask();
 
         // Respond early so client can subscribe to logs
@@ -1089,7 +1127,7 @@ module.exports = function (options) {
                 if (githubUrl) {
                     const parsed = parseGithubUrl(githubUrl);
                     if (!parsed) throw new Error('无效的 GitHub URL');
-                    await installFromGithub(parsed, task, { force, pluginManager });
+                    await installFromGithub(parsed, task, { force, allowDowngrade: allowDowngrade === true, pluginManager });
                 } else if (downloadUrl) {
                     const archiveNameHint = archiveNameHintFromUrl(downloadUrl);
                     const archivePath = path.join(TMP_DIR, `dl-${Date.now()}`);
@@ -1097,7 +1135,7 @@ module.exports = function (options) {
                     pushLog(task, `[download] ${downloadUrl}`);
                     await downloadToFile(downloadUrl, archivePath);
                     try {
-                        await installFromArchive(archivePath, task, { force, pluginManager }, archiveNameHint);
+                        await installFromArchive(archivePath, task, { force, allowDowngrade: allowDowngrade === true, pluginManager }, archiveNameHint);
                     } finally {
                         await fsp.rm(archivePath, { force: true }).catch(() => {});
                     }
@@ -1109,7 +1147,7 @@ module.exports = function (options) {
                     const target = plugins.find(p => p.name === pluginName);
                     if (!target) throw new Error(`源中未找到插件 ${pluginName}`);
                     if (target.github) {
-                        await installFromGithub(target.github, task, { force, pluginManager });
+                        await installFromGithub(target.github, task, { force, allowDowngrade: allowDowngrade === true, pluginManager });
                     } else if (target.downloadUrl) {
                         const archiveNameHint = archiveNameHintFromUrl(target.downloadUrl);
                         const archivePath = path.join(TMP_DIR, `dl-${Date.now()}`);
@@ -1117,7 +1155,7 @@ module.exports = function (options) {
                         pushLog(task, `[download] ${target.downloadUrl}`);
                         await downloadToFile(target.downloadUrl, archivePath);
                         try {
-                            await installFromArchive(archivePath, task, { force, pluginManager }, archiveNameHint);
+                            await installFromArchive(archivePath, task, { force, allowDowngrade: allowDowngrade === true, pluginManager }, archiveNameHint);
                         } finally {
                             await fsp.rm(archivePath, { force: true }).catch(() => {});
                         }
@@ -1187,6 +1225,7 @@ module.exports = function (options) {
     router.post('/plugin-store/upload', upload.array('files'), async (req, res) => {
         const files = req.files || [];
         const force = req.body.force === 'true' || req.body.force === true;
+        const allowDowngrade = req.body.allowDowngrade === 'true' || req.body.allowDowngrade === true;
         const relPaths = (() => {
             const v = req.body.relPaths;
             if (!v) return [];
@@ -1204,7 +1243,7 @@ module.exports = function (options) {
 
                 // Case 1: single archive
                 if (files.length === 1 && isSupportedArchiveName(files[0].originalname)) {
-                    await installFromArchive(files[0].path, task, { force, pluginManager }, files[0].originalname);
+                    await installFromArchive(files[0].path, task, { force, allowDowngrade: allowDowngrade === true, pluginManager }, files[0].originalname);
                 } else {
                     if (files.length === 1) {
                         const rel = String(relPaths[0] || files[0].originalname || '');
@@ -1228,7 +1267,7 @@ module.exports = function (options) {
                                 await fsp.rm(f.path, { force: true });
                             });
                         }
-                        await installFromDir(workDir, task, { force, pluginManager });
+                        await installFromDir(workDir, task, { force, allowDowngrade: allowDowngrade === true, pluginManager });
                     } finally {
                         await fsp.rm(workDir, { recursive: true, force: true }).catch(() => {});
                     }
