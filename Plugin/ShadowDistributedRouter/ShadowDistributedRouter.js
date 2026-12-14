@@ -84,6 +84,10 @@ function extractIpsFromPayload(ipData) {
     return ips;
 }
 
+// Keep accepted manifests across module reloads, scoped to the live WSS object.
+const CACHE_KEY = Symbol.for('VCP.ShadowDistributedRouter.accepted.v1');
+const connectionCaches = globalThis[CACHE_KEY] ??= new WeakMap();
+
 class ShadowDistributedRouter {
     constructor(options = {}) {
         this.aliasesPath = options.aliasesPath || path.join(__dirname, 'device-aliases.json');
@@ -91,6 +95,8 @@ class ShadowDistributedRouter {
         this.webSocketServer = null;
 
         this.toolInstances = new Map();
+        this.serverToolNames = new Map();
+        this.connectionKeys = new Map();
         this.serverInfoRegistry = new Map();
         this.devices = [];
         this._aliasesMtimeMs = 0;
@@ -214,9 +220,95 @@ class ShadowDistributedRouter {
         }
     }
 
+    _connectionCache() {
+        const wss = this.webSocketServer || this.pluginManager?.webSocketServer;
+        if (!wss || !['object', 'function'].includes(typeof wss)) return null;
+        if (!connectionCaches.has(wss)) connectionCaches.set(wss, new Map());
+        return connectionCaches.get(wss);
+    }
+
+    _connectionKey(entry) {
+        if (!entry?.serverId || !entry.clientId) return null;
+        return JSON.stringify([entry.serverId, entry.clientId, entry.connectedAt || null]);
+    }
+
+    _normalizeToolNames(tools) {
+        const names = new Set();
+        for (const item of Array.isArray(tools) ? tools : []) {
+            const name = typeof item === 'string' ? item : item?.name;
+            if (typeof name === 'string' && name.trim()) names.add(name.trim());
+        }
+        return names;
+    }
+
+    _dropConnection(serverId) {
+        this._connectionCache()?.delete(serverId);
+        this.connectionKeys.delete(serverId);
+        this.serverToolNames.delete(serverId);
+        this.serverInfoRegistry.delete(serverId);
+        for (const [name, pool] of this.toolInstances) {
+            pool.delete(serverId);
+            if (!pool.size) this.toolInstances.delete(name);
+        }
+    }
+
     _syncFromWebSocketServer(persist = true) {
         this._reloadAliasesIfChanged();
         const wss = this.webSocketServer || this.pluginManager?.webSocketServer;
+        if (typeof wss?.getDistributedServerSnapshot === 'function') {
+            let rows;
+            try { rows = wss.getDistributedServerSnapshot(); }
+            catch { return; }
+            if (!Array.isArray(rows)) return;
+            const live = new Map();
+            for (const entry of rows) {
+                if (!entry?.serverId || entry.connected !== true) continue;
+                live.set(entry.serverId, entry);
+            }
+            const cache = this._connectionCache();
+            const known = new Set([
+                ...this.serverInfoRegistry.keys(),
+                ...this.connectionKeys.keys(),
+                ...cache.keys()
+            ]);
+            for (const sid of known) {
+                if (!live.has(sid)) this._dropConnection(sid);
+            }
+            for (const [sid, entry] of live) {
+                const key = this._connectionKey(entry);
+                const previous = this.connectionKeys.get(sid);
+                const saved = cache.get(sid);
+                if ((previous && previous !== key) || (saved && saved.key !== key)) {
+                    this._dropConnection(sid);
+                }
+                if (key) this.connectionKeys.set(sid, key);
+                const serverName = String(entry.serverName || '').trim() || null;
+                const ips = extractIpsFromPayload(entry);
+                this._upsertServerInfo(sid, {serverName, ips, persist});
+                const names = this._normalizeToolNames(entry.tools);
+                this.serverToolNames.set(sid, names);
+                const accepted = cache.get(sid);
+                if (key && accepted?.key === key) {
+                    const restore = [];
+                    for (const [name, manifest] of accepted.manifests) {
+                        if (names.has(name)) restore.push(manifest);
+                    }
+                    this._ingestServerToolManifests(sid, restore, serverName);
+                }
+            }
+            if (this.pluginManager?.plugins instanceof Map) {
+                for (const manifest of this.pluginManager.plugins.values()) {
+                    if (!manifest?.isDistributed || !manifest.serverId || !manifest.name) continue;
+                    const sid = manifest.serverId;
+                    if (!live.has(sid)) continue;
+                    if (!this.serverToolNames.get(sid)?.has(manifest.name)) continue;
+                    if (!manifest.pluginType || !manifest.entryPoint) continue;
+                    if (cache.has(sid) && !cache.get(sid).manifests.has(manifest.name)) continue;
+                    this._ingestServerToolManifests(sid, [manifest], live.get(sid).serverName);
+                }
+            }
+            return;
+        }
         if (wss) {
             try {
                 let servers = [];
@@ -387,6 +479,20 @@ class ShadowDistributedRouter {
     _getOnlineServerMap() {
         const online = new Map();
         const wss = this.webSocketServer || this.pluginManager?.webSocketServer;
+        if (typeof wss?.getDistributedServerSnapshot === 'function') {
+            try {
+                const rows = wss.getDistributedServerSnapshot();
+                if (!Array.isArray(rows)) return online;
+                for (const entry of rows) {
+                    if (entry?.serverId && entry.connected === true) {
+                        online.set(entry.serverId, entry);
+                    }
+                }
+            } catch {
+                // An unavailable snapshot must not promote stale records to online.
+            }
+            return online;
+        }
         if (wss) {
             try {
                 let servers = [];
@@ -442,7 +548,7 @@ class ShadowDistributedRouter {
         const isAllowedOnline = sid => {
             if (!sid) return false;
             if (candidateServerIds && !candidateServerIds.has(sid)) return false;
-            return onlineServers.has(sid) || (candidateServerIds ? candidateServerIds.has(sid) : false);
+            return onlineServers.has(sid);
         };
 
         for (const device of this.devices) {
@@ -513,6 +619,48 @@ class ShadowDistributedRouter {
         return labels.join('、');
     }
 
+    _explicitInstance(alias, toolName) {
+        const normalize = value => String(value || '').trim().toLowerCase();
+        const needle = normalize(alias);
+        const online = this._getOnlineServerMap();
+        const bindings = this.devices.filter(d =>
+            [d.serverName, ...(d.friendlyNames || [])].some(n => normalize(n) === needle));
+        if (bindings.length && bindings.every(d => d.enabled === false)) {
+            throw new Error(`设备别名“${alias}”已停用。`);
+        }
+        const allowed = bindings.filter(d => d.enabled !== false);
+        const targets = new Set();
+        for (const [sid, info] of online) {
+            const name = normalize(info.serverName || this.serverInfoRegistry.get(sid)?.serverName);
+            if (normalize(sid) === needle || name === needle ||
+                allowed.some(d => normalize(d.serverName) === name)) {
+                targets.add(sid);
+            }
+        }
+        if (targets.size > 1) throw new Error(`设备别名“${alias}”存在歧义，请指定唯一设备。`);
+        if (!targets.size) {
+            if (allowed.length) throw new Error(`设备“${alias}”当前离线或连接状态不可用。`);
+            throw new Error(`未找到设备别名“${alias}”。`);
+        }
+        const [sid] = targets;
+        const entry = online.get(sid);
+        const record = this.toolInstances.get(toolName)?.get(sid);
+        const key = this._connectionKey(entry);
+        if (key && this.connectionKeys.get(sid) !== key) {
+            throw new Error(`设备“${alias}”连接已变更，请等待重新注册。`);
+        }
+        if (key && Array.isArray(entry.tools) && !this._normalizeToolNames(entry.tools).has(toolName)) {
+            throw new Error(`设备“${alias}”在线，但未声明插件 ${toolName}。`);
+        }
+        if (!record?.manifest || record.manifest.serverId !== sid || record.manifest.isDistributed !== true) {
+            if (this.serverToolNames.get(sid)?.has(toolName)) {
+                throw new Error(`设备“${alias}”已声明 ${toolName}，但完整实例尚未恢复，请重新注册该设备插件。`);
+            }
+            throw new Error(`设备“${alias}”在线，但未注册插件 ${toolName}。`);
+        }
+        return record;
+    }
+
     getActiveManifest(toolName) {
         const instances = this.toolInstances.get(toolName);
         if (!instances || instances.size === 0) return null;
@@ -526,19 +674,11 @@ class ShadowDistributedRouter {
     resolvePlugin(rawName, localPluginsMap = null) {
         this._syncFromWebSocketServer(false);
         const { baseToolName, explicitAlias } = this.parseToolCallTarget(rawName);
-        const instances = this.toolInstances.get(baseToolName);
-        const hasRemote = Boolean(instances && instances.size > 0);
         const localPlugin = localPluginsMap instanceof Map ? localPluginsMap.get(baseToolName) : null;
 
         if (explicitAlias) {
-            if (!hasRemote) {
-                return localPlugin || undefined;
-            }
-            const targetServerId = this._matchAliasToServerId(explicitAlias, new Set(instances.keys()));
-            if (targetServerId && instances.has(targetServerId)) {
-                return instances.get(targetServerId).manifest;
-            }
-            return this.getActiveManifest(baseToolName) || localPlugin || undefined;
+            try { return this._explicitInstance(explicitAlias, baseToolName).manifest; }
+            catch { return undefined; }
         }
 
         if (localPlugin) return localPlugin;
@@ -567,27 +707,19 @@ class ShadowDistributedRouter {
         const instances = this.toolInstances.get(baseToolName);
         const hasRemoteInstances = Boolean(instances && instances.size > 0);
 
-        if (!hasRemoteInstances) {
+        if (explicitAlias) {
+            const record = this._explicitInstance(explicitAlias, baseToolName);
             return {
                 toolName: baseToolName,
-                plugin: primaryPlugin || null,
+                plugin: record.manifest,
                 executionOptions: effectiveOptions
             };
         }
 
-        const candidateServerIds = new Set(instances.keys());
-
-        if (explicitAlias) {
-            const matchedServerId = this._matchAliasToServerId(explicitAlias, candidateServerIds);
-            if (!matchedServerId) {
-                throw new Error(
-                    `设备别名“${explicitAlias}”不存在或当前无可匹配在线设备。当前在线设备：${this._formatOnlineDevicesLabel()}`
-                );
-            }
-            const remoteRecord = instances.get(matchedServerId);
+        if (!hasRemoteInstances) {
             return {
                 toolName: baseToolName,
-                plugin: remoteRecord ? remoteRecord.manifest : primaryPlugin,
+                plugin: primaryPlugin || null,
                 executionOptions: effectiveOptions
             };
         }
@@ -639,11 +771,7 @@ class ShadowDistributedRouter {
         const candidateServerIds = instances && instances.size > 0 ? new Set(instances.keys()) : null;
 
         if (explicitAlias) {
-            const byAlias = this._matchAliasToServerId(explicitAlias, candidateServerIds);
-            if (byAlias) return byAlias;
-            throw new Error(
-                `设备别名“${explicitAlias}”不存在或当前无可匹配在线设备。当前在线设备：${this._formatOnlineDevicesLabel()}`
-            );
+            return this._explicitInstance(explicitAlias, baseToolName).serverId;
         }
 
         if (sourceServerName) {
@@ -729,7 +857,26 @@ class ShadowDistributedRouter {
             persist: true
         });
 
+        const key = this._connectionKey(wssEntry);
+        const cache = this._connectionCache();
+        const verified = new Map();
         for (const manifest of acceptedTools) {
+            if (!manifest?.name || !manifest.pluginType || !manifest.entryPoint) continue;
+            if (manifest.serverId && manifest.serverId !== serverId) continue;
+            verified.set(manifest.name, {
+                ...manifest, isDistributed: true, serverId
+            });
+        }
+        if (key && cache && wssEntry.connected === true) {
+            this.connectionKeys.set(serverId, key);
+            cache.set(serverId, {key, manifests: verified});
+            for (const [name, pool] of this.toolInstances) {
+                if (!verified.has(name)) pool.delete(serverId);
+                if (!pool.size) this.toolInstances.delete(name);
+            }
+        }
+        this.serverToolNames.set(serverId, new Set(verified.keys()));
+        for (const manifest of verified.values()) {
             if (!manifest || !manifest.name) continue;
             let instances = this.toolInstances.get(manifest.name);
             if (!instances) {
@@ -769,6 +916,9 @@ class ShadowDistributedRouter {
     onUnregisterServerTools(serverId) {
         const failoverTools = new Map();
         if (!serverId) return { failoverTools };
+        this._connectionCache()?.delete(serverId);
+        this.connectionKeys.delete(serverId);
+        this.serverToolNames.delete(serverId);
 
         for (const [toolName, instances] of this.toolInstances.entries()) {
             if (!instances.has(serverId)) continue;
