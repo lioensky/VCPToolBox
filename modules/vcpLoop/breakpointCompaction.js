@@ -365,10 +365,11 @@ function checkpointResult({ content, toolCalls, finishReason }) {
 }
 
 // 卡住按“多久没收到数据”判断（idleMs），总时限（timeoutMs）只兜底。
-// 失败时记下收到了多少字，分得清是卡住还是写得慢。按“停止”仍和这条回复一起取消。
+// 失败时记下收到了多少字，分得清是卡住还是写得慢。
+// 存档是旁路的异步请求，不跟这条回复的“停止”或打断一起取消：写完了下一句照样接着用。
 async function sendCheckpoint(upstream, body, { timeoutMs, idleMs = timeoutMs }, fetchCheckpoint, now = Date.now) {
     const timeout = new AbortController();
-    const signal = upstream.signal ? AbortSignal.any([upstream.signal, timeout.signal]) : timeout.signal;
+    const signal = timeout.signal;
     const startedAt = now();
     const progress = { chars: 0, firstByteMs: null, stalled: false };
     const timer = setTimeout(() => timeout.abort(), timeoutMs);
@@ -405,8 +406,7 @@ async function sendCheckpoint(upstream, body, { timeoutMs, idleMs = timeoutMs },
         signal.throwIfAborted();
         return { ...output, result: checkpointResult(output), chars: progress.chars, firstByteMs: progress.firstByteMs };
     } catch {
-        return fail(upstream.signal?.aborted ? 'aborted' : !timeout.signal.aborted ? 'network'
-            : progress.stalled ? 'stalled' : 'timeout');
+        return fail(!timeout.signal.aborted ? 'network' : progress.stalled ? 'stalled' : 'timeout');
     } finally {
         clearTimeout(timer);
         clearTimeout(idle);
@@ -414,7 +414,7 @@ async function sendCheckpoint(upstream, body, { timeoutMs, idleMs = timeoutMs },
 }
 
 // 哪些失败值得马上用同一份请求再试一次：卡住、超时、断网、限流、服务端错误，以及模型这次没写出存档（随机，重试常能成）。
-// 其他 4xx（如 400 请求太大）原样再发还是一样，不重试；按了停止也不重试。
+// 其他 4xx（如 400 请求太大）原样再发还是一样，不重试。
 function retryable(result) {
     return ['stalled', 'timeout', 'network', 'empty', 'no_checkpoint', 'tool_calls', 'http_429'].includes(result)
         || /^http_5\d\d$/.test(result);
@@ -570,7 +570,7 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
         let output = { result: 'aborted' };
         const attemptResults = [];
         const attemptChars = [];
-        for (let index = 0; index < 2 && !target.signal?.aborted; index++) {
+        for (let index = 0; index < 2; index++) {
             output = await sendCheckpoint(target, serialized, config, fetchCheckpoint, now);
             attemptResults.push(output.result);
             attemptChars.push(output.chars ?? 0);
@@ -686,6 +686,14 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
             const at = anchorIndex(incomingMessages, anchor);
             return at < 0 ? [] : [{ anchor, prefix: prefixKey(incoming.slice(0, at)), prefixLen: at }];
         });
+    }
+
+    // 主回复等存档时，按“停止”就不等了（存档本身照样写完，留给下一句）。
+    function untilStopped(promise) {
+        const signal = upstream?.signal;
+        if (!signal) return promise;
+        if (signal.aborted) return Promise.resolve();
+        return Promise.race([promise, new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))]);
     }
 
     function launch(k, B, sent, jobB, contracts = []) {
@@ -881,7 +889,7 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
             let changed = false;
             if (pending && used >= W) {
                 const startedAt = now();
-                await pending;
+                await untilStopped(pending);
                 emit('wait', { k: 0, used, H, W, waitedMs: now() - startedAt, ready: ready !== null });
             }
             if (ready) {
@@ -902,7 +910,7 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
             launch(0, messages.length, { body, loopCount: messages.length }, messages.length, anchorAt(0, messages, messages.length));
             if (used >= W) {
                 const startedAt = now();
-                await pending;
+                await untilStopped(pending);
                 emit('wait', { k: 0, used, H, W, waitedMs: now() - startedAt, ready: ready !== null });
                 if (ready && applySplice(messages, 0, used)) changed = true;
             }
@@ -921,7 +929,7 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
             const used = lastRound ? lastRound.prompt + lastRound.completion : null;
             if (pending && used !== null && used >= config.W) {
                 const startedAt = now();
-                await pending;
+                await untilStopped(pending);
                 emit('wait', { k, used, H: config.H, W: config.W, waitedMs: now() - startedAt, ready: ready !== null });
             }
             return applySplice(messages, k, used);

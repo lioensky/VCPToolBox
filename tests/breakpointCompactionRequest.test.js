@@ -203,19 +203,34 @@ test('失败分类：没有存档块、HTTP 错误', async () => {
     }
 });
 
-test('按“停止”时存档请求一起中止，不重试；超时记 timeout', async () => {
+test('按“停止”不取消在跑的存档，写完照常记下；等存档的主回复按停止马上不等；超时记 timeout', async () => {
     let count = 0;
     const hang = async (_url, init) => {
         count++;
         return new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason)));
     };
-    const stopped = setup({ fetch: hang });
+    let release;
+    const stopped = setup({ fetch: (_url, init) => {
+        count++;
+        return new Promise((resolve, reject) => {
+            release = () => resolve(okStream());
+            init.signal.addEventListener('abort', () => reject(init.signal.reason));
+        });
+    }, env: { LoopCompaction: 'on', LoopCompactionWaitLine: '20000' } });
     runRound(stopped.loop);
     await new Promise(r => setTimeout(r, 20));
+    // 过等待线、主回复在等存档时按停止：马上不等
+    stopped.loop.noteSent({ round: 2, sentCount: 4, loopCount: 4, body: sentBody() });
+    stopped.loop.noteUsage({ prompt_tokens: 25000, completion_tokens: 10 });
+    const waiting = stopped.loop.spliceAt([]);
     stopped.controller.abort();
+    await waiting;
+    assert.equal(stopped.rows.some(r => r.type === 'checkpoint'), false); // 存档还在写
+    release();
     await settle(stopped.rows);
-    assert.equal(stopped.rows.find(r => r.type === 'checkpoint').result, 'aborted');
+    assert.equal(stopped.rows.find(r => r.type === 'checkpoint').result, 'success');
     assert.equal(count, 1);
+    count = 0;
 
     const slow = setup({ fetch: hang, env: { LoopCompactionTimeoutMs: '30' } });
     runRound(slow.loop);
