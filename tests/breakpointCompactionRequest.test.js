@@ -114,7 +114,7 @@ test('成功时存档写文件，记录用户原话是否原样保留', async ()
     assert.match(fs.readFileSync(file, 'utf8'), /context_checkpoint/);
 });
 
-test('返回工具调用记为失败、重试一次后放弃，本条回复不再发起，也绝不执行', async () => {
+test('返回工具调用记为失败、马上重试一次；下一个过线的断点再发一次，失败满两次后本条回复不再发起，也绝不执行', async () => {
     let count = 0;
     const fetch = async () => {
         count++;
@@ -132,10 +132,62 @@ test('返回工具调用记为失败、重试一次后放弃，本条回复不�
     assert.equal(count, 2);
     // 模块里没有任何工具执行入口：只读输出、分类
     assert.equal(/toolExecutor|processToolCall|executeAll/.test(fs.readFileSync(require.resolve('../modules/vcpLoop/breakpointCompaction'), 'utf8')), false);
-    loop.noteSent({ round: 4, sentCount: 8, loopCount: 8, body: sentBody() });
+    // 第一次失败后，下一个过线的断点拿新的消息重发
+    loop.noteSent({ round: 2, sentCount: 4, loopCount: 4, body: sentBody() });
     loop.noteUsage({ prompt_tokens: 19000, completion_tokens: 10 });
+    assert.equal(loop.atBreakpoint({ kind: 'tool', gateBusy: false }).decision, 'would_start');
+    for (let i = 0; i < 200 && rows.filter(r => r.type === 'checkpoint').length < 2; i++) await new Promise(r => setTimeout(r, 5));
+    assert.equal(count, 4);
+    // 失败满两次：不再发
+    loop.noteSent({ round: 3, sentCount: 6, loopCount: 6, body: sentBody() });
+    loop.noteUsage({ prompt_tokens: 20000, completion_tokens: 10 });
     assert.equal(loop.atBreakpoint({ kind: 'tool', gateBusy: false }).decision, 'skipped_checkpoint_failure');
+    assert.equal(count, 4);
+});
+
+test('流在中途卡住（一段时间没数据）记 stalled 并重试，记下收到了多少字；写得慢但一直有数据的不截断', async () => {
+    const encoder = new TextEncoder();
+    const chunk = text => encoder.encode('data: ' + JSON.stringify({ choices: [{ index: 0, delta: { content: text }, finish_reason: null }] }) + '\n\n');
+    let count = 0;
+    // 先给一段，然后不再有数据
+    const stalls = async (_url, init) => {
+        count++;
+        const body = new ReadableStream({
+            start(controller) {
+                controller.enqueue(chunk('<context_checkpoint>写了一半'));
+                init.signal.addEventListener('abort', () => controller.error(init.signal.reason));
+            },
+        });
+        return new Response(body, { status: 200 });
+    };
+    const stalled = setup({ fetch: stalls, env: { LoopCompactionIdleMs: '40', LoopCompactionTimeoutMs: '5000' } });
+    runRound(stalled.loop);
+    await settle(stalled.rows);
+    const row = stalled.rows.find(r => r.type === 'checkpoint');
+    assert.deepEqual(row.attemptResults, ['stalled', 'stalled']);
+    assert.deepEqual(row.attemptChars, [24, 24]);
+    assert.equal(typeof row.firstByteMs, 'number');
     assert.equal(count, 2);
+
+    // 每 20 毫秒来一点，总共 200 毫秒，超过空闲时限 60 毫秒的几倍：照样写完
+    const slowButSteady = async () => {
+        const parts = ['<context_checkpoint>\n', '### 1. 目标\n', '- 继续\n', ...Array(6).fill('…'), '\n</context_checkpoint>'];
+        const body = new ReadableStream({
+            async start(controller) {
+                for (const part of parts) {
+                    await new Promise(r => setTimeout(r, 20));
+                    controller.enqueue(chunk(part));
+                }
+                controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+                controller.close();
+            },
+        });
+        return new Response(body, { status: 200 });
+    };
+    const steady = setup({ fetch: slowButSteady, env: { LoopCompactionIdleMs: '60', LoopCompactionTimeoutMs: '5000' } });
+    runRound(steady.loop);
+    await settle(steady.rows);
+    assert.equal(steady.rows.find(r => r.type === 'checkpoint').result, 'success');
 });
 
 test('失败分类：没有存档块、HTTP 错误', async () => {

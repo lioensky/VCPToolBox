@@ -263,6 +263,60 @@ test('回复先于存档结束：下一句进来接过在路上的存档，回�
     assert.ok(fs.existsSync(path.join(t.root, 'loop-compaction', 'carry', carryKey('A1') + '.json'))); // 回来后也记下了
 });
 
+test('最新的存档还在路上：先拼上更早的现成记录；在路上那份失败了也不发完整历史', async () => {
+    const gate = deferred();
+    let n = 0;
+    const t = setup({ fetch: () => (++n === 1 ? Promise.resolve(archiveStream())
+        : gate.promise.then(() => new Response('busy', { status: 500 }))) });
+    const raw = history();
+    const first = await compactedReply(t, raw, { anchors: ['A1', 'A2'] });
+    const raw2 = [...raw, first, { role: 'user', content: '接着做' }];
+    const second = await compactedReply(t, raw2, { anchors: ['B1', 'B2'], tail: '第二条完毕。', wait: false });
+
+    const raw3 = [...raw2, second, { role: 'user', content: '第三句' }];
+    const loop = t.make();
+    loop.noteRequestIn(raw3);
+    const messages = structuredClone(raw3);
+    assert.equal(loop.carryInto(messages), true);
+    assert.ok(messages[1].content.startsWith(ARCHIVE_PREFIX));
+    assert.ok(messages.length < raw3.length);
+    const carries = t.rows.filter(row => row.type === 'carry');
+    assert.equal(carries.at(-2).anchor, 'A1');
+    assert.equal(carries.at(-2).fallbackFor, 'B1');
+    assert.equal(carries.at(-1).anchor, 'B1');
+    assert.equal(carries.at(-1).pending, true);
+
+    gate.resolve();
+    await settle(t.rows, 'checkpoint', 2);
+    await loop.atRequestStart({ body: { model: 'm', messages }, messages });
+    assert.ok(messages[1].content.startsWith(ARCHIVE_PREFIX)); // B1 那份失败了，A1 的拼接还在
+    assert.deepEqual(messages.at(-1), { role: 'user', content: '第三句' });
+});
+
+test('接过来的存档失败了：这一句马上自己重发，不停在“等待”，回来后拼上', async () => {
+    const gate = deferred();
+    let n = 0;
+    const t = setup({ fetch: () => (++n <= 2 ? gate.promise.then(() => new Response('busy', { status: 500 }))
+        : Promise.resolve(archiveStream())) });
+    const raw = history();
+    const stored = await compactedReply(t, raw, { wait: false });
+
+    const loop = t.make();
+    const raw2 = [...raw, stored, { role: 'user', content: '下一句' }];
+    loop.noteRequestIn(raw2);
+    const messages = structuredClone(raw2);
+    assert.equal(loop.carryInto(messages), false); // 没有更早的记录可退，只能先等在路上的
+    gate.resolve();
+    // 用量过等待线：先等接过来的那份（失败），再自己发一份、等它回来拼上
+    const big = { model: 'm', messages: [{ role: 'user', content: '字'.repeat(60000) }] };
+    assert.equal(await loop.atRequestStart({ body: big, messages }), true);
+    assert.equal(n, 3);
+    const starts = t.rows.filter(row => row.type === 'breakpoint' && row.kind === 'request_in');
+    assert.equal(starts.at(-1).decision, 'would_start');
+    assert.ok(messages[1].content.startsWith(ARCHIVE_PREFIX));
+    assert.deepEqual(messages.at(-1), { role: 'user', content: '下一句' });
+});
+
 test('新的一句是断点：过压缩线和首轮一起发存档，契约点取历史里最后一个批次；过等待线先等存档拼好再发', async () => {
     const t = setup();
     const raw = [SYSTEM, { role: 'user', content: '读文件' },
