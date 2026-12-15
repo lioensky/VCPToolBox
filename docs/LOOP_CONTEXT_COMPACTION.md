@@ -79,3 +79,12 @@
 - 观测模式不写存档正文；主动模式会把存档正文写入磁盘，接续记录也保存存档内容，可能包含对话、工具结果和工作区信息。请限制目录访问，并按部署要求管理日志和归档。七天清理随相关写入执行，不是独立定时清理；每日 JSONL 不参与该清理。
 
 目录解析见 [`logDir()`](../modules/vcpLoop/breakpointCompaction.js:257)。
+
+## 流式响应中的上下文统计
+
+以下字段均在 SSE 的 JSON 顶层，客户端可忽略。非流式响应不变。
+
+- `vcp_input_audit: { items, truncated? }`：每次主模型派发在首个含 `usage` 对象的转发帧上附带一次，没有用量帧则不附带。统计对象为本次投影后的请求，不是历次请求的累计量。最多 200 项、16 KiB，省略时 `truncated: true`。
+- `items` 按 `kind` 区分。`system`、`message`、`archive` 和其他可计量文本 `other` 汇总 `count`、`chars`、`tokensEstimate`。工具结果 `tool` 分段提供 `chars`、`tokensEstimate` 和可用的 `name`，图片 `image` 在可识别时提供 `width`、`height`。明细用 `source` 标注消息序号，有本次工具循环来源时附 `round`（从 1 开始）。未识别的内容块只记 `other` 和 `source`。不返回原文、图片地址或数据。
+- `vcp_checkpoint: { tokensBefore, tokensAfter, triggerTokens, waitTokens, tokenParts }`：存档拼接实际生效后，在读取对应上游响应时发送空 `delta` 通知。前两项为拼接前后的消息估算，后两项为当前压缩线和等待线。`tokenParts` 将拼接后消息分为系统前缀 `system`、存档 `archive`、保留的原文及提示 `retained`、切点后消息 `tail`。这些估算不替代上游 `usage`。
+- 同一进程记住最近 4096 个已写出通知的存档，复用时仍重建请求，不重复通知。重启或记录淘汰后可能再次通知。仅生成、未拼接的存档不会产生通知。

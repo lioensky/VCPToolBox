@@ -1570,6 +1570,7 @@ class ChatCompletionHandler {
         ...this.config,
         handoffGate,
         loopCompaction,
+        initialRequestBody: finalUpstreamBody,
         touchRequestActivity,
         pluginManager: toolScope || pluginManager,
         toolExecutor: toolScope ? Object.assign(Object.create(this.toolExecutor), { pluginManager: toolScope }) : this.toolExecutor,

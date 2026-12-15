@@ -107,7 +107,7 @@ function projectBatchWrapperText(text, role) {
 const DISPLAY_NAME_ROLES = new Set(['system', 'developer', 'user', 'assistant']);
 
 /** Request-only projection. Preserve native tool/function names and internal history. */
-function projectToolBatchForUpstream(body) {
+function projectToolBatchForUpstream(body, receipts) {
     if (!body || !Array.isArray(body.messages)) return body;
     const projected = guardMarkdownDataImagesForUpstream(projectBatchWrappersForUpstream(body));
     let changed = false;
@@ -120,7 +120,11 @@ function projectToolBatchForUpstream(body) {
         changed = true;
         return outboundMessage;
     });
-    return projectNativeToolResultMedia(changed ? { ...projected, messages } : projected);
+    if (receipts) messages.forEach((message, i) => {
+        const original = body.messages[i];
+        if (message && message !== original && receipts.has(original)) receipts.set(message, receipts.get(original));
+    });
+    return projectNativeToolResultMedia(changed ? { ...projected, messages } : projected, receipts);
 }
 
 function projectBatchWrappersForUpstream(body) {

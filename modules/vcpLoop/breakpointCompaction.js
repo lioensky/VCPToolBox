@@ -24,6 +24,9 @@ const CARRY_SCAN_LIMIT = 64; // 每句最多往前看这么多个批次
 const BATCH_END_PATTERN = /<<<\[VCP_TOOL_BATCH_END:([^\]\r\n]+)\]>>>/g;
 // 还在路上的存档，按契约点记下，下一句进来可以接着等；只在内存里，后台重启就丢（下一句重新压缩）。
 const carryJobs = new Map();
+// 同一份存档可能通过批次和原生调用两种契约接续。只去重通知，不跳过拼接。
+const notified = new Set();
+const MAX_NOTICES = 4096;
 
 function carryKey(anchor) {
     return createHash('sha256').update(String(anchor)).digest('hex').slice(0, 32);
@@ -502,6 +505,7 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
     // 跨回复接着用
     let incoming = null; // Chat 发来的非 system 消息指纹
     let incomingMessages = null; // 同上，消息本身：找契约点在 Chat 历史里的位置
+    let pendingNotice = null;
     let carryMatch = null; // 对得上的契约点：这一句可以接着用
     let lastBatch = null; // 这条回复最近一次发给 Chat 的工具批次 { anchor, k }
     let blocks = new Set(); // 这一句的伪系统块指纹（isRequestBlock）
@@ -544,14 +548,14 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
                 console.warn('[BreakpointCompaction] 写入存档或清理过期文件失败:', error.message);
             }
             if (splices && headFingerprints && Number.isInteger(sent.loopCount)) {
-                ready = { k, B: job.B, sentB: B, content, headFingerprints };
+                ready = { noticeId: job.noticeId, k, B: job.B, sentB: B, content, headFingerprints };
             }
             if (job) {
-                job.result = { k, sentB: B, content }; // 回复结束后才回来的存档，由下一句接着用
+                job.result = { noticeId: job.noticeId, k, sentB: B, content }; // 回复结束后才回来的存档，由下一句接着用
                 for (const { anchor, prefix, prefixLen } of job.contracts ?? []) {
                     try {
                         carryWrite(env, carryKey(anchor), {
-                            anchor, prefix, prefixLen, k, content, time: now(), requestId: id,
+                            anchor, prefix, prefixLen, k, content, noticeId: job.noticeId, time: now(), requestId: id,
                         }, now());
                     } catch (error) {
                         console.warn('[BreakpointCompaction] 写入接续记录失败:', error.message);
@@ -643,7 +647,7 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
     }
 
     function launch(k, B, sent, jobB, contracts = []) {
-        const job = { B: jobB, contracts };
+        const job = { B: jobB, contracts, noticeId: randomUUID() };
         inflight = job;
         for (const { anchor } of contracts) carryJobs.set(anchor, job);
         pending = startCheckpoint({ k, B, sent, upstream, observedModel: model, headFingerprints: headAtStart, job })
@@ -696,10 +700,34 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
         const summary = { round: k, replaced: countBefore - kept, kept, tokensBefore, tokensAfter };
         emit('splice', { k, checkpointK: checkpoint.k, B: checkpoint.B, sentB: checkpoint.sentB, countBefore,
             countAfter: messages.length, usedBefore: used, tokensBefore, tokensAfter, quoteKept: result.quoteKept });
+        const n = checkpoint.headFingerprints.length;
+        const estimate = messages => estimateBodyTokens({ messages });
+        pendingNotice = {
+            key: checkpoint.noticeId ?? createHash('sha256').update(checkpoint.content).digest('hex'),
+            payload: {
+                tokensBefore, tokensAfter, triggerTokens: config.H, waitTokens: config.W,
+                tokenParts: {
+                    system: estimate(result.prefix.slice(0, n)),
+                    archive: estimate(result.prefix.slice(n, n + 1)),
+                    retained: estimate(result.prefix.slice(n + 1)),
+                    tail: tokensAfter - estimate(result.prefix),
+                },
+            },
+        };
         return summary;
     }
 
     return {
+        sendNoticeOnce(writeNotice) {
+            if (!pendingNotice) return;
+            const { key, payload } = pendingNotice;
+            if (!notified.has(key)) {
+                writeNotice(payload);
+                notified.add(key);
+                if (notified.size > MAX_NOTICES) notified.delete(notified.values().next().value);
+            }
+            pendingNotice = null;
+        },
         bindUpstream(target) {
             if (requestsCheckpoints) upstream = target;
         },
@@ -759,9 +787,9 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
             const headFingerprints = leadingSystems(messages).map(fingerprint);
             const countBefore = messages.length;
             const tokensBefore = estimateBodyTokens({ messages });
-            const done = record ?? (waiting?.result ? { k: waiting.result.k, content: waiting.result.content } : null);
+            const done = record ?? waiting?.result;
             if (done) {
-                ready = { k: done.k ?? 0, anchor, sentB: null, content: done.content, headFingerprints };
+                ready = { noticeId: done.noticeId, k: done.k ?? 0, anchor, sentB: null, content: done.content, headFingerprints };
                 if (!applySplice(messages, 0, null)) return false;
                 emit('carry', { anchor, countBefore, countAfter: messages.length, tokensBefore,
                     tokensAfter: estimateBodyTokens({ messages }) });
@@ -774,7 +802,7 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
             state = { ...state, pendingSince: 0 };
             pending = source.promise.then(() => {
                 const result = source.result;
-                if (result) ready = { k: result.k, anchor, sentB: result.sentB, content: result.content, headFingerprints };
+                if (result) ready = { noticeId: result.noticeId, k: result.k, anchor, sentB: result.sentB, content: result.content, headFingerprints };
             }).finally(() => { pending = null; if (inflight === adopted) inflight = null; });
             adopted.promise = pending;
             emit('carry', { anchor, countBefore, countAfter: countBefore, tokensBefore, tokensAfter: tokensBefore, pending: true });

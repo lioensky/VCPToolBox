@@ -14,7 +14,7 @@ function normalizeToolImage(url, detail) {
  * Chat's tool role carries text only. Lift images after the entire contiguous
  * assistant/tool exchange, never between results or into the conversation history.
  */
-function projectNativeToolResultMedia(body) {
+function projectNativeToolResultMedia(body, receipts) {
     const messages = body?.messages;
     if (!Array.isArray(messages)) return body;
     const projected = [];
@@ -62,10 +62,17 @@ function projectNativeToolResultMedia(body) {
             const notice = images.length
                 ? `[${label}: ${images.length} image(s) attached after the tool batch.]`
                 : `[${label}: no supported image payload.]`;
-            projected.push({ ...result, content: [...text.map(part => part.text), notice].join('\n') });
+            const copy = { ...result, content: [...text.map(part => part.text), notice].join('\n') };
+            if (receipts?.has(result)) receipts.set(copy, receipts.get(result));
+            projected.push(copy);
             if (images.length) media.push({ type: 'text', text: `${label} — image attachment(s):` }, ...images);
         }
-        if (media.length) projected.push({ role: 'user', content: media });
+        if (media.length) {
+            const attachment = { role: 'user', content: media };
+            const receipt = receipts?.get(results[0]);
+            if (receipt) receipts.set(attachment, { round: receipt.round, groups: [] });
+            projected.push(attachment);
+        }
         index = end - 1;
     }
 
