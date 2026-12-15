@@ -20,7 +20,6 @@ const warned = new Set();
 // 之后的消息照 Chat 发来的保留。不需要会话 ID，后台重启也接得上；在契约点之后编辑、删除、重新生成都不影响它，
 // 在它之前改过就往前找更早的契约点，都找不到就照 Chat 的完整历史发，到线了重新压缩。
 const CARRY_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
-const CARRY_SCAN_LIMIT = 64; // 每句最多往前看这么多个批次
 const BATCH_END_PATTERN = /<<<\[VCP_TOOL_BATCH_END:([^\]\r\n]+)\]>>>/g;
 // 还在路上的存档，按契约点记下，下一句进来可以接着等；只在内存里，后台重启就丢（下一句重新压缩）。
 const carryJobs = new Map();
@@ -70,6 +69,15 @@ function anchorIndex(messages, anchor) {
 
 function carryFile(env, key) {
     return path.join(logDir(env), 'carry', key + '.json');
+}
+
+function carryKeys(env) {
+    try {
+        return new Set(fs.readdirSync(path.join(logDir(env), 'carry'))
+            .filter(name => name.endsWith('.json')).map(name => name.slice(0, -5)));
+    } catch {
+        return new Set();
+    }
 }
 
 function carryRead(env, key, now) {
@@ -882,12 +890,16 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
             incoming = others.map(fingerprint);
             incomingMessages = others;
             // 从后往前找契约点（批次结束标记、原生调用 id）：第一个有记录（或存档还在路上）、它之前的历史也没改过的就是。
-            let scanned = 0;
-            for (let i = others.length - 1; i >= 0 && scanned < CARRY_SCAN_LIMIT; i--) {
+            // 往前看到底：一条回复可有几十轮工具，几条回复都没过压缩线时，最近的记录可能在上百个契约点之前。
+            // 先列出记录目录，没有记录的契约点不读文件。
+            const stored = carryKeys(env);
+            for (let i = others.length - 1; i >= 0; i--) {
                 const anchors = messageAnchors(others[i]);
-                for (let j = anchors.length - 1; j >= 0 && scanned < CARRY_SCAN_LIMIT; j--, scanned++) {
+                for (let j = anchors.length - 1; j >= 0; j--) {
                     const anchor = anchors[j];
-                    const record = carryRead(env, carryKey(anchor), now());
+                    const key = carryKey(anchor);
+                    if (!stored.has(key) && !carryJobs.has(anchor)) continue;
+                    const record = carryRead(env, key, now());
                     const waiting = record ? null : carryJobs.get(anchor);
                     if (!record && !waiting) continue;
                     let reason = null;

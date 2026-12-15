@@ -355,3 +355,19 @@ test('原生调用：契约点所在回复之前的历史改过，不接', async
     assert.equal(loop.carryInto(structuredClone(raw2)), false);
     assert.equal(t.rows.findLast(row => row.type === 'carry_skipped').reason, 'history_changed');
 });
+
+test('契约点之后又有几条长回复（上百个批次）：照样找到那条记录接上', async () => {
+    const t = setup();
+    const raw = history();
+    const stored = await compactedReply(t, raw);
+    const many = Array.from({ length: 120 }, (_, i) => `第 ${i} 轮。${batch('L' + i)}`).join('');
+    const later = [...raw, stored,
+        { role: 'user', content: '接着做' }, { role: 'assistant', content: many },
+        { role: 'user', content: '再接着' }];
+    const loop = t.make();
+    loop.noteRequestIn(later);
+    const messages = structuredClone(later);
+    assert.equal(loop.carryInto(messages), true);
+    assert.equal(t.rows.find(row => row.type === 'carry').anchor, 'A1');
+    assert.deepEqual(messages.slice(-3), later.slice(-3));
+});
