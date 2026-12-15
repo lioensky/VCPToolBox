@@ -321,3 +321,64 @@ test('explicit user abort after complete tool tail never executes tools', async 
   assert.equal(s.stats.fetched, 0);
   assert.equal(result.completed, false);
 });
+
+const malformedResponseWithReasoning =
+  frame({ reasoning_content: '正在分析上下文并准备组织回复' }) +
+  frame({}, 'stop', 'MALFORMED_RESPONSE') +
+  'data: [DONE]\n\n';
+
+test('MALFORMED_RESPONSE with reasoning recovers once on same live connection', async () => {
+  let count = 0;
+  const s = setup(async (_url, options) => {
+    count++;
+    assert.equal(s.res.writableEnded, false);
+    assert.doesNotMatch(s.res.output, /MALFORMED_RESPONSE|\[DONE\]|"finish_reason":"stop"/);
+    const body = JSON.parse(options.body);
+    assert.equal(body.messages.at(-1).role, 'user');
+    assert.match(body.messages.at(-1).content, /你的上一个回复.*格式异常/);
+    return response(success('已从格式异常恢复'));
+  }, {
+    reasoningToContentEnabled: true,
+    reasoningToContentTag: 'think',
+    reasoningToContentModels: ['hydrogen']
+  });
+  const result = await s.handler.handle({}, s.res, response(malformedResponseWithReasoning));
+  assert.equal(count, 1);
+  assert.equal(result.completed, true);
+  assert.equal(result.aiText, '已从格式异常恢复');
+  assert.match(s.res.output, /<\/think>\\n/);
+  assert.match(s.res.output, /已从格式异常恢复/);
+  assert.doesNotMatch(s.res.output, /\[上游空回/);
+  assert.equal((s.res.output.match(/data: \[DONE\]/g) || []).length, 1);
+});
+
+test('second consecutive MALFORMED_RESPONSE reports explicit error and does not retry twice', async () => {
+  let count = 0;
+  const s = setup(async () => {
+    count++;
+    return response(malformedResponseWithReasoning);
+  });
+  const result = await s.handler.handle({}, s.res, response(malformedResponseWithReasoning));
+  assert.equal(count, 1);
+  assert.equal(result.completed, false);
+  assert.equal(result.aiText, '');
+  assert.match(s.res.output, /\[ERROR\] 上游生成失败：MALFORMED_RESPONSE/);
+  assert.doesNotMatch(s.res.output, /\[上游空回/);
+  assert.equal((s.res.output.match(/data: \[DONE\]/g) || []).length, 1);
+});
+
+test('hydrogen content_filter with reasoning still does not trigger semantic recovery', async () => {
+  let count = 0;
+  const s = setup(async () => {
+    count++;
+    return response(success('should not retry'));
+  });
+  const cfWithReasoning =
+    frame({ reasoning_content: '思考了若干字' }) +
+    frame({}, 'content_filter') +
+    'data: [DONE]\n\n';
+  const result = await s.handler.handle({}, s.res, response(cfWithReasoning));
+  assert.equal(count, 0);
+  assert.equal(result.completed, false);
+  assert.doesNotMatch(s.res.output, /\[ERROR\] 上游生成失败/);
+});
