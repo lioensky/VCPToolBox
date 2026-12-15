@@ -153,6 +153,8 @@ preprocessor_order.json
 tag-processor-config.env
 # 多模态识别 JSON 真相源（首启自动生成；私密提示词不应入库）
 multimodal-config.json
+# 模型提示词注入/替换 JSON 真相源（首启从 config.env 自动迁移生成；私密规则不应入库）
+sarprompt.json
 
 # ===== 运行时数据 / 缓存 =====
 *.sqlite
