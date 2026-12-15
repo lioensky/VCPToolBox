@@ -85,6 +85,22 @@ test('流式工具循环：过压缩线发存档，过等待线等存档拼好�
     const outcome = await new StreamHandler(ctx).handle({}, res, reply('CALL', 16000));
     assert.equal(outcome.completed, true);
     assert.equal(outbound.length, 2);
+    const frames = writes.join('').split('\n').filter(line => /^data: \{/.test(line)).map(line => JSON.parse(line.slice(6)));
+    const audits = frames.filter(frame => frame.vcp_input_audit);
+    assert.deepEqual(audits.map(frame => frame.usage.prompt_tokens), [16000, 21000, 6000]);
+    const tools = audits.map(frame => frame.vcp_input_audit.items.filter(item => item.kind === 'tool'));
+    assert.deepEqual(tools.map(items => items.map(item => item.round)), [[], [1], [1, 2]]);
+    assert.ok(tools.flat().every(item => item.name === 'Demo'));
+    assert.ok(audits[2].vcp_input_audit.items.some(item => item.kind === 'archive'));
+    const checkpoints = frames.filter(frame => frame.vcp_checkpoint);
+    assert.equal(checkpoints.length, 1);
+    const { tokensBefore, tokensAfter, triggerTokens, waitTokens, tokenParts } = checkpoints[0].vcp_checkpoint;
+    assert.ok(tokensBefore > tokensAfter);
+    assert.deepEqual([triggerTokens, waitTokens], [15000, 20000]);
+    assert.deepEqual(Object.keys(tokenParts).sort(), ['archive', 'retained', 'system', 'tail']);
+    assert.equal(Object.values(tokenParts).reduce((a, b) => a + b), tokensAfter);
+    assert.deepEqual(checkpoints[0].choices[0].delta, {});
+    assert.doesNotMatch(writes.join(''), /context_checkpoint|先前的问题/);
 
     // 存档请求 = 第 1 轮实际发出的请求体 + 末尾一句存档指令（同一份前缀，命中缓存）
     assert.equal(archiveCalls.length, 1);

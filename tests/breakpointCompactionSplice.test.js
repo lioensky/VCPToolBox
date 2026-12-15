@@ -236,6 +236,7 @@ test('存档比换掉的部分还长时放弃拼接（no_gain）', async () => {
     assert.equal(await loop.spliceAt(messages), null);
     assert.deepEqual(messages, before);
     assert.equal(rows.find(row => row.type === 'splice_skipped').reason, 'no_gain');
+    loop.sendNoticeOnce(() => assert.fail('未拼接不应发通知'));
 });
 
 test('on 以外的模式没有 spliceAt 效果', async () => {

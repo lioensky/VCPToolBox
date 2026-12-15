@@ -119,6 +119,17 @@ test('存档按工具批次记下；下一句把契约点及之前换成存档�
     const carry = t.rows.find(row => row.type === 'carry');
     assert.equal(carry.anchor, 'A1');
     assert.ok(carry.tokensAfter < carry.tokensBefore);
+    const notices = [];
+    assert.throws(() => loop.sendNoticeOnce(() => { throw new Error('closed'); }), /closed/);
+    loop.sendNoticeOnce(payload => notices.push(payload));
+    const next = t.make();
+    next.noteRequestIn(raw2);
+    const rebuilt = structuredClone(raw2);
+    assert.equal(next.carryInto(rebuilt), true);
+    assert.deepEqual(rebuilt, messages);
+    next.sendNoticeOnce(payload => notices.push(payload));
+    assert.equal(notices.length, 1);
+    assert.equal(notices[0].tokensAfter, carry.tokensAfter);
 });
 
 test('不只紧接的下一句：中间又聊了几句、上一条回复之后改过或重新生成过，契约点还在就接得上', async () => {
