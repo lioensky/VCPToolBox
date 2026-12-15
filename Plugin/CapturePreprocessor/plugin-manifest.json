@@ -3,7 +3,7 @@
   "name": "CapturePreprocessor",
   "version": "1.1.0",
   "displayName": "捕获预处理器",
-  "description": "预消息处理器: 检测 {{VCPScreenShot}}, {{VCPScreenShotMini}}, {{VCPScreenShot:窗口标题}}, {{VCPScreenShotMini:窗口标题}}, {{VCPScreenShot:28182346}}, {{VCPScreenShot:[很长的标题带空格和标点]}}, {{VCPWindowList}}, {{VCPProcessList}} 和 {{VCPCameraCapture(N)}} 占位符。通过 /v1/human/tool 透明调用分布式 ScreenPilot，将截图或当前窗口状态注入为即时上下文；VCPWindowList 与 VCPProcessList 均调用 QueryWindows，同轮自动去重，返回可枚举窗口及其关联进程、HWND和标题（不包含无窗口后台进程）。冒号后的纯数字截图目标会按 hwnd 精确定位，方括号目标用于兼容带空格、冒号、逗号等标点的长窗口标题。",
+  "description": "预消息处理器：检测 {{VCPScreenShot}}、{{VCPScreenShotMini}}、{{VCPScreenShot:窗口标题}}、{{VCPScreenShotMini:窗口标题}}、{{VCPScreenShot:28182346}}、{{VCPScreenShot:[很长的标题带空格和标点]}}、{{VCPWindowList}} 和 {{VCPProcessList}}。通过后端内部调度调用分布式 ScreenPilot，将截图或窗口状态注入上下文。VCPWindowList 与 VCPProcessList 均调用 QueryWindows，同轮去重，仅返回可枚举窗口及关联进程、HWND 和标题。纯数字目标按 HWND 定位，方括号目标兼容带标点的长窗口标题。",
   "author": "VCPToolBox",
   "pluginType": "messagePreprocessor",
   "entryPoint": {
