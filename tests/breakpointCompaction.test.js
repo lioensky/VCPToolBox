@@ -20,10 +20,10 @@ function observe({ env = {}, requestId = 'r1', write, now } = {}) {
 
 test('解析默认值和绝对 token 数，每个非法配置项只告警一次', t => {
     const warnings = t.mock.method(console, 'warn', () => {});
-    assert.deepEqual(parseConfig({}), { mode: 'off', H: 150000, W: 400000, maxPerReply: 3, maxOutputTokens: 16000, timeoutMs: 300000 });
+    assert.deepEqual(parseConfig({}), { mode: 'off', H: 150000, W: 400000, maxPerReply: 3, maxOutputTokens: 16000, timeoutMs: 900000, idleMs: 120000, maxFailures: 2 });
     assert.deepEqual(parseConfig({
         LoopCompaction: 'observe', LoopCompactionHardLine: '300001', LoopCompactionMaxPerReply: '7',
-    }), { mode: 'observe', H: 300001, W: 450001, maxPerReply: 7, maxOutputTokens: 16000, timeoutMs: 300000 });
+    }), { mode: 'observe', H: 300001, W: 450001, maxPerReply: 7, maxOutputTokens: 16000, timeoutMs: 900000, idleMs: 120000, maxFailures: 2 });
     // 压缩线本身就是开始存档的线，没有单独的预备线
     assert.equal(parseConfig({ LoopCompactionHardLine: '12000', LoopCompactionPreLine: '5000' }).H, 12000);
     assert.equal(parseConfig({ LoopCompaction: 'request' }).mode, 'request');
@@ -33,7 +33,7 @@ test('解析默认值和绝对 token 数，每个非法配置项只告警一次'
         LoopCompaction: 'enforce', LoopCompactionHardLine: '1e5', LoopCompactionMaxPerReply: '21',
     };
     for (let index = 0; index < 2; index++) {
-        assert.deepEqual(parseConfig(bad), { mode: 'off', H: 150000, W: 400000, maxPerReply: 3, maxOutputTokens: 16000, timeoutMs: 300000 });
+        assert.deepEqual(parseConfig(bad), { mode: 'off', H: 150000, W: 400000, maxPerReply: 3, maxOutputTokens: 16000, timeoutMs: 900000, idleMs: 120000, maxFailures: 2 });
     }
     assert.equal(warnings.mock.callCount(), 3);
 });
@@ -41,7 +41,7 @@ test('解析默认值和绝对 token 数，每个非法配置项只告警一次'
 test('Chat 设置随请求带来的开关和压缩线优先于 config.env，不认的值照 config.env', () => {
     const env = { LoopCompaction: 'observe', LoopCompactionHardLine: '300000' };
     assert.deepEqual(parseConfig(env, { mode: 'on', hardLine: 120000 }),
-        { mode: 'on', H: 120000, W: 400000, maxPerReply: 3, maxOutputTokens: 16000, timeoutMs: 300000, fromChat: { mode: 'on', H: 120000 } });
+        { mode: 'on', H: 120000, W: 400000, maxPerReply: 3, maxOutputTokens: 16000, timeoutMs: 900000, idleMs: 120000, maxFailures: 2, fromChat: { mode: 'on', H: 120000 } });
     // 等待线：默认 40 万和压缩线 1.5 倍取大；Chat 填了用 Chat 的，但不低于压缩线
     assert.equal(parseConfig({}, { mode: 'on', hardLine: 300000 }).W, 450000);
     assert.equal(parseConfig({}, { mode: 'on', hardLine: 150000, waitLine: 200000 }).W, 200000);

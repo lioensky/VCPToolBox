@@ -20,7 +20,6 @@ const warned = new Set();
 // 之后的消息照 Chat 发来的保留。不需要会话 ID，后台重启也接得上；在契约点之后编辑、删除、重新生成都不影响它，
 // 在它之前改过就往前找更早的契约点，都找不到就照 Chat 的完整历史发，到线了重新压缩。
 const CARRY_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
-const CARRY_SCAN_LIMIT = 64; // 每句最多往前看这么多个批次
 const BATCH_END_PATTERN = /<<<\[VCP_TOOL_BATCH_END:([^\]\r\n]+)\]>>>/g;
 // 还在路上的存档，按契约点记下，下一句进来可以接着等；只在内存里，后台重启就丢（下一句重新压缩）。
 const carryJobs = new Map();
@@ -70,6 +69,15 @@ function anchorIndex(messages, anchor) {
 
 function carryFile(env, key) {
     return path.join(logDir(env), 'carry', key + '.json');
+}
+
+function carryKeys(env) {
+    try {
+        return new Set(fs.readdirSync(path.join(logDir(env), 'carry'))
+            .filter(name => name.endsWith('.json')).map(name => name.slice(0, -5)));
+    } catch {
+        return new Set();
+    }
 }
 
 function carryRead(env, key, now) {
@@ -184,8 +192,12 @@ function parseConfig(env = process.env, override = null, prompt = null) {
     const W = Math.max(H, prompt?.waitLine ?? chat?.waitLine ?? envW);
     const maxPerReply = integer(env, 'LoopCompactionMaxPerReply', 3, 1, 20);
     const maxOutputTokens = integer(env, 'LoopCompactionMaxOutputTokens', 16000, 1, Number.MAX_SAFE_INTEGER);
-    const timeoutMs = integer(env, 'LoopCompactionTimeoutMs', 300000, 1, 2_147_483_647);
-    const config = { mode, H, W, maxPerReply, maxOutputTokens, timeoutMs };
+    // 存档要写一万多 token，实测成功的中位 167 秒、最长 278 秒，300 秒总时限会把还在写的截掉。
+    // 改成“多久没收到数据”判断卡住，总时限只兜底。
+    const timeoutMs = integer(env, 'LoopCompactionTimeoutMs', 900000, 1, 2_147_483_647);
+    const idleMs = integer(env, 'LoopCompactionIdleMs', 120000, 1, 2_147_483_647);
+    const maxFailures = integer(env, 'LoopCompactionMaxFailures', 2, 1, 20);
+    const config = { mode, H, W, maxPerReply, maxOutputTokens, timeoutMs, idleMs, maxFailures };
     if (chat) config.fromChat = { ...(chat.mode ? { mode: chat.mode } : {}), ...(chat.hardLine ? { H: chat.hardLine } : {}),
         ...(chat.waitLine ? { W: chat.waitLine } : {}) };
     if (prompt) config.fromPrompt = { mode: prompt.mode, ...(prompt.hardLine ? { H: prompt.hardLine } : {}),
@@ -289,7 +301,7 @@ function usageFields(usage) {
     };
 }
 
-async function readCheckpointStream(body) {
+async function readCheckpointStream(body, progress = {}) {
     const decoder = new TextDecoder();
     const text = [];
     const toolCalls = [];
@@ -312,7 +324,10 @@ async function readCheckpointStream(body) {
         if (chunk.usage) usage = chunk.usage;
         for (const choice of chunk.choices ?? []) {
             const { delta, finish_reason } = choice;
-            if (typeof delta?.content === 'string') text.push(delta.content);
+            if (typeof delta?.content === 'string') {
+                text.push(delta.content);
+                progress.chars = (progress.chars ?? 0) + delta.content.length;
+            }
             if (Array.isArray(delta?.tool_calls)) toolCalls.push(...delta.tool_calls);
             if (finish_reason) finishReason = finish_reason;
         }
@@ -328,6 +343,7 @@ async function readCheckpointStream(body) {
     }
 
     for await (const chunk of body ?? []) {
+        progress.onData?.();
         buffer += decoder.decode(chunk, { stream: true });
         if (readLines()) return { content: text.join(''), toolCalls, usage, finishReason };
     }
@@ -348,11 +364,26 @@ function checkpointResult({ content, toolCalls, finishReason }) {
     return checkpoint?.[1].trim() ? 'success' : 'no_checkpoint';
 }
 
-async function sendCheckpoint(upstream, body, timeoutMs, fetchCheckpoint) {
+// 卡住按“多久没收到数据”判断（idleMs），总时限（timeoutMs）只兜底。
+// 失败时记下收到了多少字，分得清是卡住还是写得慢。
+// 存档是旁路的异步请求，不跟这条回复的“停止”或打断一起取消：写完了下一句照样接着用。
+async function sendCheckpoint(upstream, body, { timeoutMs, idleMs = timeoutMs }, fetchCheckpoint, now = Date.now) {
     const timeout = new AbortController();
-    const signals = upstream.signal ? [upstream.signal, timeout.signal] : [timeout.signal];
-    const signal = AbortSignal.any(signals);
+    const signal = timeout.signal;
+    const startedAt = now();
+    const progress = { chars: 0, firstByteMs: null, stalled: false };
     const timer = setTimeout(() => timeout.abort(), timeoutMs);
+    let idle = null;
+    const armIdle = () => {
+        clearTimeout(idle);
+        idle = setTimeout(() => { progress.stalled = true; timeout.abort(); }, idleMs);
+    };
+    progress.onData = () => {
+        if (progress.firstByteMs === null) progress.firstByteMs = now() - startedAt;
+        armIdle();
+    };
+    armIdle();
+    const fail = result => ({ result, chars: progress.chars, firstByteMs: progress.firstByteMs });
 
     try {
         signal.throwIfAborted();
@@ -368,17 +399,25 @@ async function sendCheckpoint(upstream, body, timeoutMs, fetchCheckpoint) {
         if (!response.ok) {
             await response.body?.cancel().catch(() => {});
             signal.throwIfAborted();
-            return { result: 'http_' + response.status };
+            return fail('http_' + response.status);
         }
 
-        const output = await readCheckpointStream(response.body);
+        const output = await readCheckpointStream(response.body, progress);
         signal.throwIfAborted();
-        return { ...output, result: checkpointResult(output) };
+        return { ...output, result: checkpointResult(output), chars: progress.chars, firstByteMs: progress.firstByteMs };
     } catch {
-        return { result: upstream.signal?.aborted ? 'aborted' : timeout.signal.aborted ? 'timeout' : 'network' };
+        return fail(!timeout.signal.aborted ? 'network' : progress.stalled ? 'stalled' : 'timeout');
     } finally {
         clearTimeout(timer);
+        clearTimeout(idle);
     }
+}
+
+// 哪些失败值得马上用同一份请求再试一次：卡住、超时、断网、限流、服务端错误，以及模型这次没写出存档（随机，重试常能成）。
+// 其他 4xx（如 400 请求太大）原样再发还是一样，不重试。
+function retryable(result) {
+    return ['stalled', 'timeout', 'network', 'empty', 'no_checkpoint', 'tool_calls', 'http_429'].includes(result)
+        || /^http_5\d\d$/.test(result);
 }
 
 async function writeCheckpoint(content, id, k, env, now) {
@@ -496,7 +535,7 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
     let upstream;
     let lastSent;
     let pending = null;
-    let checkpointFailed = false;
+    let failures = 0; // 这条回复里失败了几次存档：到上限前，下一个过线的断点再发一次
     let userQuote = '';
     let ready = null; // 回来了、还没拼接的存档
     let inflight = null; // 在路上的存档的切点；中途发生拼接时跟着平移
@@ -530,10 +569,12 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
 
         let output = { result: 'aborted' };
         const attemptResults = [];
-        for (let index = 0; index < 2 && !target.signal?.aborted; index++) {
-            output = await sendCheckpoint(target, serialized, config.timeoutMs, fetchCheckpoint);
+        const attemptChars = [];
+        for (let index = 0; index < 2; index++) {
+            output = await sendCheckpoint(target, serialized, config, fetchCheckpoint, now);
             attemptResults.push(output.result);
-            if (output.result === 'success' || output.result === 'aborted') break;
+            attemptChars.push(output.chars ?? 0);
+            if (output.result === 'success' || !retryable(output.result)) break;
         }
         const elapsedMs = now() - startedAt;
         const { result, content, usage } = output;
@@ -565,9 +606,10 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
         }
         if (job) job.done = true;
 
-        if (!success) checkpointFailed = true;
+        if (!success) failures++;
         emit('checkpoint', {
-            k, B, model: observedModel, upstreamModel: body.model ?? null, elapsedMs, result, attemptResults, saved,
+            k, B, model: observedModel, upstreamModel: body.model ?? null, elapsedMs, result, attemptResults, attemptChars,
+            firstByteMs: output.firstByteMs ?? null, saved,
             prompt, cached, completion,
             reasoning: tokens(usage?.completion_tokens_details?.reasoning_tokens)
                 ?? tokens(usage?.output_tokens_details?.reasoning_tokens) ?? tokens(usage?.reasoning_tokens),
@@ -646,19 +688,29 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
         });
     }
 
+    // 主回复等存档时，按“停止”就不等了（存档本身照样写完，留给下一句）。
+    function untilStopped(promise) {
+        const signal = upstream?.signal;
+        if (!signal) return promise;
+        if (signal.aborted) return Promise.resolve();
+        return Promise.race([promise, new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))]);
+    }
+
     function launch(k, B, sent, jobB, contracts = []) {
         const job = { B: jobB, contracts, noticeId: randomUUID() };
         inflight = job;
         for (const { anchor } of contracts) carryJobs.set(anchor, job);
         pending = startCheckpoint({ k, B, sent, upstream, observedModel: model, headFingerprints: headAtStart, job })
             .catch(error => {
-                checkpointFailed = true;
+                failures++;
                 console.warn('[BreakpointCompaction] 存档处理失败:', error.message);
             })
             .finally(() => {
                 pending = null;
                 if (inflight === job) inflight = null;
                 for (const { anchor } of job.contracts) if (carryJobs.get(anchor) === job) carryJobs.delete(anchor);
+                // 失败了不算“在路上”，也不占这条回复的次数：下一个过线的断点拿新的消息重发
+                if (!job.result) state = { ...state, pendingSince: null };
             });
         job.promise = pending;
     }
@@ -750,7 +802,7 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
             });
             let decision = candidate;
             const shouldRequest = requestsCheckpoints && candidate.decision === 'would_start';
-            if (shouldRequest && checkpointFailed) {
+            if (shouldRequest && failures >= config.maxFailures) {
                 decision = { decision: 'skipped_checkpoint_failure' };
             } else if (shouldRequest && splices && ready) {
                 // 这个断点马上要拼接回来的存档，此时再发存档会把拼接前的整段又压一遍，拼完几乎没收益。
@@ -777,7 +829,7 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
                 blocks = new Set(messages.filter(message => isRequestBlock(message, chat)).map(fingerprint));
             }
             if (!carryMatch) return false;
-            const { anchor, record, waiting } = carryMatch;
+            const { anchor, record, waiting, fallback } = carryMatch;
             carryMatch = null;
             const check = cutAtAnchor(messages, anchor);
             if (check.reason) {
@@ -796,6 +848,17 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
                 return true;
             }
             // 存档还在路上（上一条回复先结束了）：接过来接着等，回来后在首轮或下一个断点按契约点拼上。
+            // 有更早的现成记录就先拼上它，在路上那份失败了也不会发完整历史。
+            let fellBack = false;
+            if (fallback && !cutAtAnchor(messages, fallback.anchor).reason) {
+                const old = fallback.record;
+                ready = { noticeId: old.noticeId, k: old.k ?? 0, anchor: fallback.anchor, sentB: null, content: old.content, headFingerprints };
+                if (applySplice(messages, 0, null)) {
+                    fellBack = true;
+                    emit('carry', { anchor: fallback.anchor, countBefore, countAfter: messages.length, tokensBefore,
+                        tokensAfter: estimateBodyTokens({ messages }), fallbackFor: anchor });
+                }
+            }
             const source = waiting;
             const adopted = { anchor, source };
             inflight = adopted;
@@ -803,10 +866,16 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
             pending = source.promise.then(() => {
                 const result = source.result;
                 if (result) ready = { noticeId: result.noticeId, k: result.k, anchor, sentB: result.sentB, content: result.content, headFingerprints };
-            }).finally(() => { pending = null; if (inflight === adopted) inflight = null; });
+            }).finally(() => {
+                pending = null;
+                if (inflight === adopted) inflight = null;
+                // 接过来的存档失败了：这一句自己重新发，不停在“等待”
+                if (!source.result) { failures++; state = { ...state, pendingSince: null }; }
+            });
             adopted.promise = pending;
-            emit('carry', { anchor, countBefore, countAfter: countBefore, tokensBefore, tokensAfter: tokensBefore, pending: true });
-            return false;
+            emit('carry', { anchor, countBefore, countAfter: messages.length, tokensBefore,
+                tokensAfter: fellBack ? estimateBodyTokens({ messages }) : tokensBefore, pending: true });
+            return fellBack;
         },
         // 新的一句也是断点：发首轮之前按用量判断。过压缩线就和首轮一起发存档（同一份请求加一句指令，命中缓存）；
         // 过等待线就先等存档回来、拼好再发。有现成的存档直接拼，不用等。返回 true 表示 messages 改了，调用方要重建首轮请求。
@@ -820,7 +889,7 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
             let changed = false;
             if (pending && used >= W) {
                 const startedAt = now();
-                await pending;
+                await untilStopped(pending);
                 emit('wait', { k: 0, used, H, W, waitedMs: now() - startedAt, ready: ready !== null });
             }
             if (ready) {
@@ -832,7 +901,7 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
                 used, k: 0, sentCount: messages.length, gateBusy: false, H, W, maxPerReply, state,
             });
             let decision = candidate;
-            if (candidate.decision === 'would_start' && checkpointFailed) decision = { decision: 'skipped_checkpoint_failure' };
+            if (candidate.decision === 'would_start' && failures >= config.maxFailures) decision = { decision: 'skipped_checkpoint_failure' };
             else if (candidate.decision === 'would_start' && !upstream) decision = { decision: 'skipped_upstream' };
             else state = nextState;
             emit('breakpoint', { kind: 'request_in', k: 0, used, H, W, maxPerReply, completed: state.completed, gateBusy: false,
@@ -841,7 +910,7 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
             launch(0, messages.length, { body, loopCount: messages.length }, messages.length, anchorAt(0, messages, messages.length));
             if (used >= W) {
                 const startedAt = now();
-                await pending;
+                await untilStopped(pending);
                 emit('wait', { k: 0, used, H, W, waitedMs: now() - startedAt, ready: ready !== null });
                 if (ready && applySplice(messages, 0, used)) changed = true;
             }
@@ -860,7 +929,7 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
             const used = lastRound ? lastRound.prompt + lastRound.completion : null;
             if (pending && used !== null && used >= config.W) {
                 const startedAt = now();
-                await pending;
+                await untilStopped(pending);
                 emit('wait', { k, used, H: config.H, W: config.W, waitedMs: now() - startedAt, ready: ready !== null });
             }
             return applySplice(messages, k, used);
@@ -882,12 +951,16 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
             incoming = others.map(fingerprint);
             incomingMessages = others;
             // 从后往前找契约点（批次结束标记、原生调用 id）：第一个有记录（或存档还在路上）、它之前的历史也没改过的就是。
-            let scanned = 0;
-            for (let i = others.length - 1; i >= 0 && scanned < CARRY_SCAN_LIMIT; i--) {
+            // 往前看到底：一条回复可有几十轮工具，几条回复都没过压缩线时，最近的记录可能在上百个契约点之前。
+            // 先列出记录目录，没有记录的契约点不读文件。
+            const stored = carryKeys(env);
+            for (let i = others.length - 1; i >= 0; i--) {
                 const anchors = messageAnchors(others[i]);
-                for (let j = anchors.length - 1; j >= 0 && scanned < CARRY_SCAN_LIMIT; j--, scanned++) {
+                for (let j = anchors.length - 1; j >= 0; j--) {
                     const anchor = anchors[j];
-                    const record = carryRead(env, carryKey(anchor), now());
+                    const key = carryKey(anchor);
+                    if (!stored.has(key) && !carryJobs.has(anchor)) continue;
+                    const record = carryRead(env, key, now());
                     const waiting = record ? null : carryJobs.get(anchor);
                     if (!record && !waiting) continue;
                     let reason = null;
@@ -902,8 +975,15 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
                         if (reason === 'chat_checkpoint') return;
                         continue;
                     }
+                    if (carryMatch) {
+                        // 已有一个还在路上的存档：这里只找更早的现成记录当退路
+                        if (record) { carryMatch.fallback = { anchor, record }; return; }
+                        continue;
+                    }
                     carryMatch = { anchor, record, waiting };
-                    return;
+                    // 最新的存档还在路上时，接着往前找一条现成记录先拼上：
+                    // 只等在路上的那份，它失败了就只能按完整历史发，长话题会超出模型窗口。
+                    if (record) return;
                 }
             }
         },
