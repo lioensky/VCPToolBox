@@ -34,6 +34,7 @@ from hashlib import md5
 import urllib.parse
 import subprocess
 import shutil
+import tempfile
 # --- Logging Setup ---
 # Log to stderr to avoid interfering with stdout communication
 # Use a custom handler to ensure UTF-8 output even on Windows
@@ -81,6 +82,10 @@ NAV_API_URL = "https://api.bilibili.com/x/web-interface/nav"
 PBP_API_URL = "https://bvc.bilivideo.com/pbp/data"
 VIEW_API_URL = "https://api.bilibili.com/x/web-interface/view"
 SUMMARY_API_URL = "https://api.bilibili.com/x/web-interface/view/conclusion/get"
+# --- B 站课堂（cheese / pugv）---
+CHEESE_SEASON_API_URL = "https://api.bilibili.com/pugv/view/web/season"
+CHEESE_PLAYURL_API_URL = "https://api.bilibili.com/pugv/player/web/playurl"
+CHEESE_PLAY_BASE_URL = "https://www.bilibili.com/cheese/play/"
 
 # --- WBI Signing Logic ---
 
@@ -400,7 +405,8 @@ def valid_video_id(value) -> str | None:
 
 def fetch_video_info(bvid: str, page: int, headers: dict) -> dict:
     """Try pagelist after any View failure, preserving both causes on failure."""
-    info = {'aid': None, 'cid': None, 'title': None, 'author': None}
+    info = {'aid': None, 'cid': None, 'title': None, 'author': None,
+            'duration': None, 'tname': None, 'desc': None, 'pic': None}
     failures = []
     try:
         payload = request_video_api(VIEW_API_URL, bvid, headers)
@@ -411,6 +417,10 @@ def fetch_video_info(bvid: str, page: int, headers: dict) -> dict:
         info['title'] = data.get('title')
         owner = data.get('owner')
         info['author'] = owner.get('name') if isinstance(owner, dict) else None
+        info['duration'] = data.get('duration')
+        info['tname'] = data.get('tname')
+        info['desc'] = data.get('desc')
+        info['pic'] = data.get('pic')
         # The top-level CID belongs to P1; select the requested page explicitly.
         if page > 1:
             pages = data.get('pages')
@@ -436,6 +446,9 @@ def fetch_video_info(bvid: str, page: int, headers: dict) -> dict:
         index = page - 1 if 0 < page <= len(pages) else 0
         selected = pages[index]
         info['cid'] = valid_video_id(selected.get('cid')) if isinstance(selected, dict) else None
+        if isinstance(selected, dict):
+            info['duration'] = selected.get('duration') or info.get('duration')
+            info['title'] = info.get('title') or selected.get('part')
         if not info['cid']:
             raise VideoInfoError(f"响应缺少有效CID（P{page}）")
         logging.info(f"Found CID via pagelist fallback: {info['cid']} (page {page})")
@@ -471,6 +484,790 @@ def extract_bvid(video_input: str) -> str | None:
     bvid, _ = extract_bvid_and_page(video_input)
     return bvid
 
+# --- ASR 语音转写兜底（四级字幕源：CC → AI字幕 → AI总结 → ASR）---
+# 仅当 need_subs 为真、站方三级字幕源全部为空时才会走到这里。
+# 凭据只从插件/全局 config.env 或环境变量读取，绝不写入日志、回执或源码。
+ASR_DEFAULT_API_URL = 'https://api.moark.com/v1/audio/transcriptions'
+ASR_DEFAULT_MODEL = 'SenseVoiceSmall'
+ASR_CACHE_DIRNAME = '.asr_cache'
+# 整体预算：下载 + 转码 + ASR 请求必须在预算内收口，避免撞穿插件 60s 同步超时。
+ASR_TOTAL_BUDGET_SEC = 45.0
+ASR_DASH_PHASE_BUDGET_SEC = 12.0
+# durl 回退流是音画合一的 MP4（14:18 样本约 26 MB），单连接受 CDN 限速会拖到 30s+；
+# 大于阈值时改用 Range 分片并发下载，实测 26 MB 可从 32s 降到 22s。
+ASR_PARALLEL_MIN_BYTES = 4 * 1024 * 1024
+ASR_PARALLEL_WORKERS = 6
+ASR_CONNECT_TIMEOUT = 4.0
+ASR_READ_TIMEOUT = 10.0
+ASR_FFMPEG_TIMEOUT = 15.0
+ASR_API_TIMEOUT = 30.0
+ASR_MAX_SEGMENT_CHARS = 80
+
+# --- 课堂（pugv）拉流专项参数 ---
+# pugv playurl 只接受 fnval=16（DASH）；fnval=1/0/platform=html5 实测均返回 -400 not dash，
+# 所以课堂不跑 durl 回退，只在 DASH 音频候选上做「海外节点 → 国内 UPOS 镜像」的 host 替换。
+CHEESE_DASH_PHASE_BUDGET_SEC = 20.0
+CHEESE_CDN_MIRROR_HOSTS = (
+    'upos-sz-mirrorcos.bilivideo.com',
+    'upos-sz-mirrorali.bilivideo.com',
+    'upos-sz-mirrorhw.bilivideo.com',
+    'upos-sz-mirror08c.bilivideo.com',
+)
+# 超长课时保护：单次同步调用只有 60s，长音频下载+转码+上传+转写很容易撞线。
+# 超过该时长直接跳过单次 ASR 并给出人话提示，避免整单卡死。
+CHEESE_ASR_SINGLE_SHOT_MAX_SEC = 2100
+# 无 videoshot 雪碧图时，短课时才允许走视频流抽帧；长课时降级为封面+提示。
+CHEESE_STREAM_FRAME_MAX_SEC = 600
+
+# SenseVoice 偶发的控制标签（<|HAPPY|> 等）与情绪/事件 emoji（😊 🎼 等）。
+_ASR_SPECIAL_TOKEN_RE = re.compile(r'<\|[^|>]*\|>')
+_ASR_EMOJI_RE = re.compile(
+    '[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\uFE0F\u200D\u20E3]'
+)
+
+
+def _get_asr_config() -> tuple:
+    """读取 ASR 兜底配置：插件本地 config.env > 环境变量 > 全局 config.env > 默认值。"""
+    api_url = (get_config_priority('ASR_API_URL', ['ASR_API_URL'], ASR_DEFAULT_API_URL) or '').strip()
+    api_key = (get_config_priority('ASR_API_KEY', ['ASR_API_KEY'], '') or '').strip()
+    model = (get_config_priority('ASR_MODEL', ['ASR_MODEL'], ASR_DEFAULT_MODEL) or '').strip()
+    return (api_url or ASR_DEFAULT_API_URL, api_key, model or ASR_DEFAULT_MODEL)
+
+
+def _redact_asr_secret(text, secret: str) -> str:
+    """把密钥从任意日志/异常文本里抹掉（双保险：调用方本就不打印密钥）。"""
+    value = str(text)
+    if secret:
+        value = value.replace(secret, '***')
+    return value
+
+
+def _asr_clean_text(text) -> str:
+    """清洗 SenseVoice 控制标签与情绪/事件 emoji，保留正文与标点。"""
+    if not isinstance(text, str):
+        return ''
+    cleaned = text.replace('\r\n', '\n').replace('\r', '\n').replace('\u00a0', ' ')
+    cleaned = _ASR_SPECIAL_TOKEN_RE.sub(' ', cleaned)
+    cleaned = _ASR_EMOJI_RE.sub('', cleaned)
+    cleaned = re.sub(r'[ \t]+', ' ', cleaned)
+    cleaned = re.sub(r' *\n *', '\n', cleaned)
+    cleaned = re.sub(r'\n{2,}', '\n', cleaned)
+    return cleaned.strip()
+
+
+def _asr_join_text(left: str, right: str) -> str:
+    if not left:
+        return right
+    if not right:
+        return left
+    cjk = '\u4e00-\u9fff\u3400-\u4dbf'
+    if re.match(f'[{cjk}]', left[-1]) and re.match(f'[{cjk}]', right[0]):
+        return left + right
+    return left + ' ' + right
+
+
+def _split_asr_text_to_segments(text, duration, max_chars: int = ASR_MAX_SEGMENT_CHARS) -> list:
+    """把无时间戳的 ASR 全文切成带估算时间戳的分段，兼容现有截断与 sub_range 续读。
+
+    时间戳按字符数在视频时长内等比分配（ASR 接口只回文本时，这是保证续读可用的
+    最轻量方案；真实时间戳若由接口给出则不会被本函数使用）。
+    """
+    cleaned = _asr_clean_text(text)
+    if not cleaned:
+        return []
+    pieces = [p.strip() for p in re.split(r'(?<=[.!?。！？;；])\s*|\n+', cleaned) if p and p.strip()]
+    if not pieces:
+        pieces = [cleaned]
+
+    chunks = []
+    buf = ''
+    for piece in pieces:
+        if len(piece) > max_chars:
+            if buf:
+                chunks.append(buf)
+                buf = ''
+            remainder = piece
+            while len(remainder) > max_chars:
+                window = remainder[:max_chars]
+                cut = max(window.rfind(sep) for sep in (' ', ',', '，', '、', ';', '；'))
+                if cut < max_chars // 2:
+                    cut = max_chars
+                chunks.append(remainder[:cut].strip())
+                remainder = remainder[cut:].strip()
+            if remainder:
+                buf = remainder
+            continue
+        if buf and len(buf) + 1 + len(piece) > max_chars:
+            chunks.append(buf)
+            buf = piece
+        else:
+            buf = _asr_join_text(buf, piece)
+    if buf:
+        chunks.append(buf)
+    chunks = [chunk for chunk in chunks if chunk]
+    if not chunks:
+        return []
+
+    try:
+        total_duration = float(duration)
+    except (TypeError, ValueError):
+        total_duration = 0.0
+    if total_duration <= 0:
+        total_duration = max(1.0, len(cleaned) / 5.0)
+
+    total_chars = sum(len(chunk) for chunk in chunks) or 1
+    segments = []
+    consumed = 0
+    for index, chunk in enumerate(chunks):
+        start = total_duration * consumed / total_chars
+        consumed += len(chunk)
+        end = total_duration if index == len(chunks) - 1 else total_duration * consumed / total_chars
+        if end < start:
+            end = start
+        segments.append({
+            'from': round(start, 2),
+            'to': round(end, 2),
+            'content': chunk,
+        })
+    return segments
+
+
+def _asr_cache_dir() -> str:
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), ASR_CACHE_DIRNAME)
+
+
+def _asr_cache_path(bvid: str, cid: str) -> str:
+    def _safe(value) -> str:
+        return re.sub(r'[^A-Za-z0-9_-]', '_', str(value or 'unknown'))[:80]
+
+    return os.path.join(_asr_cache_dir(), f'{_safe(bvid)}_{_safe(cid)}.json')
+
+
+def _read_asr_cache(bvid: str, cid: str, model: str) -> dict | None:
+    """按 bvid+cid 读取本地转写缓存；模型变更视为未命中，避免回执标注与实际不符。"""
+    path = _asr_cache_path(bvid, cid)
+    try:
+        with open(path, 'r', encoding='utf-8') as fh:
+            data = json.load(fh)
+    except FileNotFoundError:
+        return None
+    except Exception as exc:
+        logging.warning(f"ASR cache read failed for {bvid}/{cid}: {exc}")
+        return None
+    if not isinstance(data, dict) or data.get('model') != model:
+        return None
+    segments = data.get('segments')
+    if not isinstance(segments, list) or not segments:
+        return None
+    return data
+
+
+def _write_asr_cache(bvid: str, cid: str, model: str, segments: list,
+                     text: str, duration) -> None:
+    path = _asr_cache_path(bvid, cid)
+    tmp_path = f'{path}.tmp.{os.getpid()}'
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        payload = {
+            'bvid': bvid,
+            'cid': cid,
+            'model': model,
+            'duration': duration,
+            'text': text,
+            'segments': segments,
+            'created_at': int(time.time()),
+        }
+        with open(tmp_path, 'w', encoding='utf-8') as fh:
+            json.dump(payload, fh, ensure_ascii=False)
+        try:
+            os.chmod(tmp_path, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp_path, path)
+    except Exception as exc:
+        logging.warning(f"ASR cache write failed for {bvid}/{cid}: {exc}")
+        try:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+        except OSError:
+            pass
+
+
+def _asr_playurl_data(bvid: str, cid: str, headers: dict, extra_params: dict) -> dict:
+    """带 WBI 签名的 playurl 请求（wbi 端点优先，旧端点回退）。"""
+    params = {'bvid': bvid, 'cid': cid}
+    params.update(extra_params)
+    try:
+        img_key, sub_key = getWbiKeys(headers)
+        if img_key and sub_key:
+            params = encWbi(dict(params), img_key, sub_key)
+    except Exception as exc:
+        logging.warning(f"ASR playurl WBI signing skipped: {exc}")
+
+    api_host = ''.join(('https', '://', 'api.', 'bilibili.', 'com'))
+    for path_part in ('/x/player/wbi/playurl', '/x/player/playurl'):
+        endpoint = api_host + path_part
+        try:
+            resp = requests.get(endpoint, params=params, headers=headers, timeout=12)
+            payload = resp.json()
+            if payload.get('code') == 0:
+                return payload.get('data') or {}
+            logging.warning(f"ASR playurl {path_part} code={payload.get('code')} msg={payload.get('message')}")
+        except Exception as exc:
+            logging.warning(f"ASR playurl {path_part} failed: {exc}")
+    return {}
+
+
+def _asr_stream_urls(item: dict) -> list:
+    """取出一个流条目的主地址与全部 backupUrl，保序去重。"""
+    urls = []
+    if not isinstance(item, dict):
+        return urls
+    for key in ('baseUrl', 'base_url', 'url'):
+        value = item.get(key)
+        if isinstance(value, str) and value and value not in urls:
+            urls.append(value)
+    for key in ('backupUrl', 'backup_url'):
+        value = item.get(key)
+        if isinstance(value, list):
+            for entry in value:
+                if isinstance(entry, str) and entry and entry not in urls:
+                    urls.append(entry)
+    return urls
+
+
+def _cdn_mirror_urls(url: str) -> list:
+    """把海外 CDN 节点（cosov / akam）展开为「原节点 + 国内 UPOS 镜像」候选。
+
+    实测课堂 DASH 音频会落到 upos-sz-mirrorcosov.bilivideo.com（567）或
+    upos-hz-mirrorakam.akamaized.net（403）。B 站签名不绑定 host，保持路径与
+    签名 query 不变、只换 host 即可回退到 upos-sz-mirrorcos / ali / hw / 08c。
+    非 B 站 CDN 域名原样返回，避免无意义请求。
+    """
+    if not isinstance(url, str) or '://' not in url:
+        return [url]
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except Exception:
+        return [url]
+    host = (parts.hostname or '').lower()
+    if not host:
+        return [url]
+    if not (host.endswith('.bilivideo.com') or host.endswith('.akamaized.net') or host.startswith('upos-')):
+        return [url]
+    label = host.split('.')[0]
+    # cosov / aliov 这类带 ov 的节点与 akamaized 是海外节点，优先试国内镜像。
+    overseas = ('ov' in label) or ('akamaized' in host)
+    mirrors = [m for m in CHEESE_CDN_MIRROR_HOSTS if m != host]
+    ordered = (mirrors + [host]) if overseas else ([host] + mirrors)
+    candidates = []
+    for new_host in ordered:
+        if host in parts.netloc:
+            new_netloc = parts.netloc.replace(host, new_host, 1)
+        else:
+            new_netloc = new_host
+        candidate = urllib.parse.urlunsplit(
+            (parts.scheme, new_netloc, parts.path, parts.query, parts.fragment))
+        if candidate not in candidates:
+            candidates.append(candidate)
+    return candidates
+
+
+def _dash_audio_candidates(data: dict) -> list:
+    """DASH 音频候选：最低码率音频优先，带全部 backupUrl 与国内镜像回退。"""
+    audios = ((data or {}).get('dash') or {}).get('audio') or []
+    if not isinstance(audios, list):
+        return []
+
+    def _bandwidth(item):
+        try:
+            return int(item.get('bandwidth') or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    ordered = sorted([item for item in audios if isinstance(item, dict)], key=_bandwidth)
+    urls = []
+    for item in ordered:
+        for url in _asr_stream_urls(item):
+            for candidate in _cdn_mirror_urls(url):
+                if candidate not in urls:
+                    urls.append(candidate)
+    return urls
+
+
+def _durl_segments(data: dict) -> list:
+    """durl 分段列表：[{'urls': [主地址, backup...], 'size': 字节数}]。"""
+    segments = []
+    for item in ((data or {}).get('durl') or []):
+        urls = []
+        for url in _asr_stream_urls(item):
+            for candidate in _cdn_mirror_urls(url):
+                if candidate not in urls:
+                    urls.append(candidate)
+        if not urls:
+            continue
+        try:
+            size = int(item.get('size') or 0)
+        except (TypeError, ValueError):
+            size = 0
+        segments.append({'urls': urls, 'size': size})
+    return segments
+
+
+def _asr_cdn_headers(headers: dict) -> dict:
+    """CDN 拉流只用干净三头：UA / Referer / Accept，绝不携带 Cookie、Origin。"""
+    user_agent = (headers or {}).get('User-Agent') or 'Mozilla/5.0'
+    return {
+        'User-Agent': user_agent,
+        'Referer': 'https://www.bilibili.com/',
+        'Accept': '*/*',
+    }
+
+
+def _safe_url_for_log(url) -> str:
+    try:
+        parsed = urllib.parse.urlsplit(str(url))
+        return f'{parsed.scheme}://{parsed.netloc}{parsed.path}'
+    except Exception:
+        return '<url>'
+
+
+def _range_probe(url: str, headers: dict, deadline: float) -> bool:
+    """探测 CDN 是否支持 Range（仅拉 1 字节，避免不支持时并发拉回多份整文件）。"""
+    remaining = deadline - time.monotonic()
+    if remaining <= 1.0:
+        return False
+    timeout = (max(0.5, min(ASR_CONNECT_TIMEOUT, remaining)),
+               max(1.0, min(8.0, remaining)))
+    try:
+        with requests.get(url, headers={**headers, 'Range': 'bytes=0-0'},
+                          stream=True, timeout=timeout) as resp:
+            return getattr(resp, 'status_code', 0) == 206 and bool(resp.headers.get('Content-Range'))
+    except Exception:
+        return False
+
+
+def _download_url_ranges(url: str, out_path: str, headers: dict, deadline: float,
+                         total_size: int) -> bool:
+    """大文件分片并发下载（每个分片仍只用干净三头 + Range）。"""
+    if total_size <= 0 or not _range_probe(url, headers, deadline):
+        return False
+    workers = min(ASR_PARALLEL_WORKERS, max(2, total_size // (1024 * 1024)), total_size)
+    workers = max(1, workers)
+    chunk_size = total_size // workers
+    ranges = []
+    for index in range(workers):
+        start = index * chunk_size
+        end = total_size - 1 if index == workers - 1 else (index + 1) * chunk_size - 1
+        ranges.append((index, start, end))
+    try:
+        with open(out_path, 'wb') as fh:
+            fh.truncate(total_size)
+    except Exception as exc:
+        logging.warning(f"ASR range download preallocate failed: {exc}")
+        return False
+
+    def _fetch_part(part):
+        index, start, end = part
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.5:
+            raise TimeoutError('ASR range download exceeded total budget')
+        read_timeout = max(1.0, min(ASR_READ_TIMEOUT, remaining))
+        connect_timeout = max(0.5, min(ASR_CONNECT_TIMEOUT, read_timeout))
+        req_headers = dict(headers)
+        req_headers['Range'] = f'bytes={start}-{end}'
+        with requests.get(url, headers=req_headers, stream=True,
+                          timeout=(connect_timeout, read_timeout)) as resp:
+            status = getattr(resp, 'status_code', 0)
+            if status != 206:
+                raise RuntimeError(f'unexpected range status {status}')
+            content_range = resp.headers.get('Content-Range') or ''
+            match = re.match(r'bytes (\d+)-(\d+)/(\d+|\*)', content_range)
+            if match and int(match.group(1)) != start:
+                raise RuntimeError('range start mismatch')
+            expected = end - start + 1
+            written = 0
+            with open(out_path, 'r+b') as fh:
+                fh.seek(start)
+                for chunk in resp.iter_content(chunk_size=128 * 1024):
+                    if not chunk:
+                        continue
+                    fh.write(chunk)
+                    written += len(chunk)
+                    if written > expected:
+                        raise RuntimeError('range overflow')
+                    if time.monotonic() > deadline:
+                        raise TimeoutError('ASR range download exceeded total budget')
+            if written != expected:
+                raise RuntimeError(f'short range {written}/{expected}')
+        return index
+
+    try:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = [pool.submit(_fetch_part, part) for part in ranges]
+            for future in futures:
+                future.result()
+        logging.info(f"ASR audio downloaded via {workers} range workers: "
+                     f"{total_size / 1024 / 1024:.2f} MB from {_safe_url_for_log(url)}")
+        return True
+    except Exception as exc:
+        logging.warning(f"ASR range download failed from {_safe_url_for_log(url)}: {exc}")
+        try:
+            if os.path.exists(out_path):
+                os.remove(out_path)
+        except OSError:
+            pass
+        return False
+
+
+def _looks_like_error_body(head: bytes) -> bool:
+    """CDN 有时 206 也回 JSON/HTML 错误体（Content-Type 还可能是 application/json）。
+    只看首个数据块开头，避免把真正的二进制音频误判。"""
+    if not head:
+        return False
+    sample = head[:64].lstrip().lower()
+    return sample.startswith((b'{', b'[', b'<', b'<?xml'))
+
+
+def _download_url_to_file(url: str, out_path: str, headers: dict, deadline: float,
+                          total_size: int = 0) -> bool:
+    if total_size >= ASR_PARALLEL_MIN_BYTES:
+        if _download_url_ranges(url, out_path, headers, deadline, total_size):
+            return True
+    remaining = deadline - time.monotonic()
+    if remaining <= 0.5:
+        logging.info('ASR audio download skipped: budget exhausted')
+        return False
+    read_timeout = max(1.0, min(ASR_READ_TIMEOUT, remaining))
+    connect_timeout = max(0.5, min(ASR_CONNECT_TIMEOUT, read_timeout))
+    try:
+        with requests.get(url, headers=headers, stream=True,
+                          timeout=(connect_timeout, read_timeout)) as resp:
+            status = getattr(resp, 'status_code', 0)
+            if status != 200:
+                logging.warning(f"ASR audio download failed ({status}) from {_safe_url_for_log(url)}")
+                return False
+            content_type = (resp.headers.get('Content-Type') or '').lower()
+            if 'text/html' in content_type:
+                logging.warning(f"ASR audio download returned HTML from {_safe_url_for_log(url)}")
+                return False
+            total = 0
+            first_chunk = True
+            with open(out_path, 'wb') as fh:
+                for chunk in resp.iter_content(chunk_size=64 * 1024):
+                    if not chunk:
+                        continue
+                    if first_chunk:
+                        first_chunk = False
+                        if _looks_like_error_body(chunk):
+                            logging.warning(f"ASR audio download returned error body from {_safe_url_for_log(url)}")
+                            return False
+                    fh.write(chunk)
+                    total += len(chunk)
+                    if time.monotonic() > deadline:
+                        raise TimeoutError('ASR audio download exceeded total budget')
+            if total <= 0:
+                logging.warning(f"ASR audio download empty from {_safe_url_for_log(url)}")
+                return False
+            logging.info(f"ASR audio downloaded: {total / 1024 / 1024:.2f} MB from {_safe_url_for_log(url)}")
+            return True
+    except Exception as exc:
+        logging.warning(f"ASR audio download failed from {_safe_url_for_log(url)}: {exc}")
+        return False
+
+
+def _download_first_candidate(urls: list, work_dir: str, prefix: str,
+                              headers: dict, deadline: float,
+                              total_size: int = 0) -> str | None:
+    for index, url in enumerate(urls):
+        if time.monotonic() >= deadline - 0.5:
+            break
+        out_path = os.path.join(work_dir, f'{prefix}_{index}.bin')
+        if _download_url_to_file(url, out_path, headers, deadline, total_size=total_size):
+            return out_path
+        try:
+            if os.path.exists(out_path):
+                os.remove(out_path)
+        except OSError:
+            pass
+    return None
+
+
+def _fetch_audio_files(get_playurl_data, headers: dict, work_dir: str, deadline: float,
+                       dash_phase_budget: float = ASR_DASH_PHASE_BUDGET_SEC,
+                       durl_fallback: bool = True) -> list | None:
+    """通用拉音：DASH 最低码率音频（含全部 backupUrl + 国内镜像）优先。
+
+    durl_fallback=True 时在 DASH 全失败后回退 fnval=1,qn=16（普通 BV）；
+    课堂 pugv 只接受 fnval=16，传 durl_fallback=False 不再发注定 -400 的请求。
+    """
+    cdn_headers = _asr_cdn_headers(headers)
+
+    dash_data = get_playurl_data({'fnval': 16, 'fourk': 0, 'qn': 64})
+    dash_urls = _dash_audio_candidates(dash_data)
+    if dash_urls:
+        dash_deadline = min(deadline, time.monotonic() + dash_phase_budget)
+        path = _download_first_candidate(dash_urls, work_dir, 'dash', cdn_headers, dash_deadline)
+        if path:
+            return [path]
+        if durl_fallback:
+            logging.info('ASR DASH audio candidates all failed; falling back to fnval=1 durl.')
+        else:
+            logging.warning('ASR DASH audio candidates all failed (durl fallback disabled).')
+    else:
+        if durl_fallback:
+            logging.info('ASR DASH audio unavailable; trying fnval=1 durl.')
+        else:
+            logging.warning('ASR DASH audio unavailable (durl fallback disabled).')
+
+    if not durl_fallback:
+        return None
+
+    durl_data = get_playurl_data({'fnval': 1, 'qn': 16, 'fourk': 0})
+    segments = _durl_segments(durl_data)
+    if not segments:
+        logging.warning('ASR durl fallback returned no audio stream.')
+        return None
+    files = []
+    for index, segment in enumerate(segments):
+        path = _download_first_candidate(segment['urls'], work_dir, f'durl{index}',
+                                         cdn_headers, deadline, total_size=segment.get('size') or 0)
+        if not path:
+            logging.warning(f'ASR durl segment {index} download failed.')
+            return None
+        files.append(path)
+    return files
+
+
+def _fetch_bilibili_audio_files(bvid: str, cid: str, headers: dict,
+                                work_dir: str, deadline: float) -> list | None:
+    """普通 BV 拉音：DASH 最低码率音频（含全部 backupUrl）优先 → fnval=1,qn=16 durl 自动回退。"""
+    return _fetch_audio_files(
+        lambda extra: _asr_playurl_data(bvid, cid, headers, extra),
+        headers, work_dir, deadline,
+    )
+
+
+def _cheese_playurl_data(aid, cid, ep_id, headers: dict, extra_params: dict) -> dict:
+    """课堂 playurl：pugv 接口只接受 fnval=16（DASH），无需 WBI 签名。"""
+    params = {'avid': aid, 'cid': cid, 'ep_id': ep_id, 'fnval': 16, 'fourk': 0}
+    params.update(extra_params or {})
+    try:
+        resp = requests.get(CHEESE_PLAYURL_API_URL, params=params, headers=headers, timeout=15)
+        payload = resp.json()
+        if payload.get('code') == 0:
+            return payload.get('data') or {}
+        logging.warning(f"Cheese playurl code={payload.get('code')} msg={payload.get('message')}")
+    except Exception as exc:
+        logging.warning(f"Cheese playurl failed: {type(exc).__name__}")
+    return {}
+
+
+def _fetch_cheese_audio_files(aid, cid, ep_id, headers: dict,
+                              work_dir: str, deadline: float) -> list | None:
+    """课堂拉音：DASH 最低码率音频 + 国内 UPOS 镜像优先；
+
+    pugv 的 fnval=1/0 均返回 -400 not dash，所以不再发单独的 durl 请求；
+    但实测未购试看课时（status=3）在 fnval=16 响应里会直接给 durl，
+    因此这里只消费同一响应里的 durl，作为试看课时的兼容分支。
+    """
+    cdn_headers = _asr_cdn_headers(headers)
+    data = _cheese_playurl_data(aid, cid, ep_id, headers, {'fnval': 16, 'fourk': 0, 'qn': 64})
+    dash_urls = _dash_audio_candidates(data)
+    if dash_urls:
+        dash_deadline = min(deadline, time.monotonic() + CHEESE_DASH_PHASE_BUDGET_SEC)
+        path = _download_first_candidate(dash_urls, work_dir, 'dash', cdn_headers, dash_deadline)
+        if path:
+            return [path]
+        logging.info('Cheese DASH audio candidates all failed; trying durl from same playurl response.')
+    else:
+        logging.info('Cheese DASH audio unavailable; trying durl from same playurl response.')
+
+    segments = _durl_segments(data)
+    if not segments:
+        logging.warning('Cheese playurl returned neither DASH audio nor durl (pugv may require purchase).')
+        return None
+    files = []
+    for index, segment in enumerate(segments):
+        path = _download_first_candidate(segment['urls'], work_dir, f'durl{index}',
+                                         cdn_headers, deadline, total_size=segment.get('size') or 0)
+        if not path:
+            logging.warning(f'Cheese durl segment {index} download failed.')
+            return None
+        files.append(path)
+    return files
+
+
+def _transcode_audio_to_mp3(files: list, out_path: str, work_dir: str, deadline: float) -> bool:
+    """ffmpeg 转 16kHz 单声道 32k MP3，转写完成后由调用方清理临时目录。"""
+    ffmpeg = get_ffmpeg_path()
+    if ffmpeg == 'ffmpeg' and not shutil.which('ffmpeg'):
+        logging.warning('ffmpeg not found; ASR fallback skipped.')
+        return False
+    remaining = deadline - time.monotonic()
+    if remaining <= 1.0:
+        logging.warning('ASR ffmpeg transcode skipped: budget exhausted')
+        return False
+
+    cmd = [ffmpeg, '-y', '-loglevel', 'error']
+    if len(files) > 1:
+        concat_path = os.path.join(work_dir, 'concat.txt')
+        with open(concat_path, 'w', encoding='utf-8') as fh:
+            for path in files:
+                safe_path = path.replace("'", "'\\''")
+                fh.write(f"file '{safe_path}'\n")
+        cmd += ['-f', 'concat', '-safe', '0', '-i', concat_path]
+    else:
+        cmd += ['-i', files[0]]
+    cmd += ['-vn', '-ac', '1', '-ar', '16000', '-b:a', '32k', out_path]
+
+    timeout = max(1.0, min(ASR_FFMPEG_TIMEOUT, remaining))
+    try:
+        kwargs = {'capture_output': True, 'timeout': timeout}
+        if os.name == 'nt':
+            kwargs['creationflags'] = 0x08000000
+        result = subprocess.run(cmd, **kwargs)
+        if result.returncode == 0 and os.path.exists(out_path) and os.path.getsize(out_path) > 0:
+            logging.info(f'ASR audio transcoded: {os.path.getsize(out_path) / 1024:.0f} KB (16kHz mono 32kbps MP3)')
+            return True
+        stderr = (result.stderr or b'').decode('utf-8', errors='ignore')[:300]
+        logging.warning(f'ASR ffmpeg transcode failed (rc={result.returncode}): {stderr}')
+    except subprocess.TimeoutExpired:
+        logging.warning(f'ASR ffmpeg transcode timed out after {timeout:.1f}s')
+    except Exception as exc:
+        logging.warning(f'ASR ffmpeg transcode error: {exc}')
+    return False
+
+
+def _extract_asr_text(payload) -> str:
+    if isinstance(payload, str):
+        return payload
+    if isinstance(payload, dict):
+        for key in ('text', 'transcription', 'result'):
+            value = payload.get(key)
+            if isinstance(value, str) and value.strip():
+                return value
+        nested = payload.get('data')
+        if isinstance(nested, dict):
+            return _extract_asr_text(nested)
+    return ''
+
+
+def _request_asr_transcription(mp3_path: str, api_url: str, api_key: str,
+                               model: str, deadline: float) -> str:
+    remaining = deadline - time.monotonic()
+    if remaining <= 1.0:
+        logging.warning('ASR request skipped: budget exhausted')
+        return ''
+    timeout = max(1.0, min(ASR_API_TIMEOUT, remaining))
+    connect_timeout = max(0.5, min(ASR_CONNECT_TIMEOUT, timeout))
+    headers = {'Authorization': f'Bearer {api_key}', 'Accept': 'application/json'}
+    try:
+        with open(mp3_path, 'rb') as fh:
+            files = {'file': ('audio.mp3', fh, 'audio/mpeg')}
+            data = {'model': model}
+            resp = requests.post(api_url, headers=headers, files=files, data=data,
+                                 timeout=(connect_timeout, timeout))
+        status = getattr(resp, 'status_code', 0)
+        if status != 200:
+            body = _redact_asr_secret(getattr(resp, 'text', '')[:300], api_key)
+            logging.warning(f'ASR API failed (HTTP {status}): {body}')
+            return ''
+        try:
+            payload = resp.json()
+        except Exception:
+            payload = getattr(resp, 'text', '')
+        text = _extract_asr_text(payload)
+        if not text.strip():
+            logging.warning('ASR API returned empty text.')
+            return ''
+        return text
+    except Exception as exc:
+        logging.warning(f'ASR request failed: {_redact_asr_secret(str(exc), api_key)}')
+        return ''
+
+
+def _transcribe_audio_core(cache_key: str, cid: str, headers: dict, duration,
+                           fetch_files, budget_sec: float = ASR_TOTAL_BUDGET_SEC,
+                           max_duration=None) -> dict | None:
+    """ASR 通用核心：缓存 → 时长闸门 → 拉音 → 转码 → ASR → 清洗/分段/落盘。
+
+    缓存键固定为 cache_key + cid：普通 BV 传 bvid，课堂传 ep_<ep_id>。
+    任何环节失败都返回 None；超长课时返回 {'skipped': True, 'reason': 'too_long'}。
+    """
+    api_url, api_key, model = _get_asr_config()
+    cached = _read_asr_cache(cache_key, cid, model)
+    if cached:
+        logging.info(f"ASR cache hit for {cache_key}/{cid} (model={model}, segments={len(cached.get('segments') or [])}).")
+        return {
+            'segments': cached.get('segments') or [],
+            'model': model,
+            'text': cached.get('text', ''),
+            'cached': True,
+        }
+    if max_duration and isinstance(duration, (int, float)) and duration > max_duration:
+        logging.info(f"ASR skipped for {cache_key}/{cid}: duration {duration}s exceeds single-shot cap {max_duration}s.")
+        return {
+            'segments': [], 'model': model, 'text': '', 'cached': False,
+            'skipped': True, 'reason': 'too_long',
+            'duration': duration, 'max_duration': max_duration,
+        }
+    if not api_key:
+        logging.info('ASR fallback skipped: ASR_API_KEY is not configured.')
+        return None
+
+    deadline = time.monotonic() + budget_sec
+    work_dir = tempfile.mkdtemp(prefix='bili_asr_')
+    try:
+        files = fetch_files(work_dir, deadline)
+        if not files:
+            logging.warning('ASR fallback aborted: no downloadable audio.')
+            return None
+        mp3_path = os.path.join(work_dir, 'audio.mp3')
+        if not _transcode_audio_to_mp3(files, mp3_path, work_dir, deadline):
+            return None
+        raw_text = _request_asr_transcription(mp3_path, api_url, api_key, model, deadline)
+        if not raw_text:
+            return None
+        cleaned_text = _asr_clean_text(raw_text)
+        segments = _split_asr_text_to_segments(cleaned_text, duration)
+        if not segments:
+            logging.warning('ASR fallback aborted: cleaned transcript is empty.')
+            return None
+        _write_asr_cache(cache_key, cid, model, segments, cleaned_text, duration)
+        logging.info(f'ASR fallback succeeded for {cache_key}/{cid}: {len(cleaned_text)} chars, '
+                     f'{len(segments)} segments (model={model}).')
+        return {'segments': segments, 'model': model, 'text': cleaned_text, 'cached': False}
+    except Exception as exc:
+        logging.warning(f'ASR fallback failed for {cache_key}/{cid}: {_redact_asr_secret(str(exc), api_key)}')
+        return None
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)
+
+
+def transcribe_bilibili_audio_asr(bvid: str, cid: str, headers: dict,
+                                   duration=None) -> dict | None:
+    """普通 BV 的第四级字幕兜底：本地缓存 → 拉音 → 转码 → Moark ASR → 清洗/分段/落盘。
+
+    返回 {'segments', 'model', 'text', 'cached'}；任何环节失败都返回 None，由上层
+    优雅降级为「未获取到字幕内容」，绝不抛出到插件主流程。
+    """
+    return _transcribe_audio_core(
+        bvid, cid, headers, duration,
+        lambda work_dir, deadline: _fetch_bilibili_audio_files(bvid, cid, headers, work_dir, deadline),
+    )
+
+
+def transcribe_cheese_audio_asr(ep_id, aid, cid, headers: dict, duration=None) -> dict | None:
+    """课堂单节课时的 ASR 兜底：缓存按 ep_<ep_id>_<cid> 落盘，超长课时走时长闸门。"""
+    cache_key = f'ep_{ep_id}'
+    return _transcribe_audio_core(
+        cache_key, cid, headers, duration,
+        lambda work_dir, deadline: _fetch_cheese_audio_files(aid, cid, ep_id, headers, work_dir, deadline),
+        max_duration=CHEESE_ASR_SINGLE_SHOT_MAX_SEC,
+    )
+
+
 def get_subtitle_json_string(bvid: str, user_cookie: str | None, lang_code: str | None = None, target_cid: str | None = None) -> str:
     """
     Fetches subtitle JSON for a given BVID, allowing language selection.
@@ -494,6 +1291,8 @@ def get_subtitle_json_string(bvid: str, user_cookie: str | None, lang_code: str 
         headers['Cookie'] = user_cookie
 
     aid, cid = None, None
+    duration = None
+    sessdata_expired = False
     subtitles_from_apis = [] # List of subtitle objects from various APIs
 
     wbi_keys_cached = None
@@ -512,6 +1311,7 @@ def get_subtitle_json_string(bvid: str, user_cookie: str | None, lang_code: str 
             data = view_data.get('data', {})
             aid = str(data.get('aid'))
             cid = str(data.get('cid'))
+            duration = data.get('duration')
             view_subs = data.get('subtitle', {}).get('list', [])
             if view_subs:
                 subtitles_from_apis.extend(view_subs)
@@ -541,7 +1341,7 @@ def get_subtitle_json_string(bvid: str, user_cookie: str | None, lang_code: str 
 
     if not cid:
         logging.error("Could not obtain CID, cannot proceed with subtitle fetching.")
-        return json.dumps({"body":[]})
+        return json.dumps({"body": [], "_source": "none", "_reason": "no_cid"})
 
     # --- Step 3: Get Subtitles from Player WBI API ---
     try:
@@ -618,12 +1418,15 @@ def get_subtitle_json_string(bvid: str, user_cookie: str | None, lang_code: str 
             }
             resp = requests.get(subtitle_url, headers=static_headers, timeout=15)
             if resp.ok:
+                source_tag = 'bilibili_ai_subtitle' if str(selected_lan or '').startswith('ai') else 'bilibili_cc'
                 try:
                     json_data = resp.json()
-                    if 'body' in json_data:
-                        return resp.text
+                    if isinstance(json_data, dict) and 'body' in json_data:
+                        json_data['_source'] = source_tag
+                        json_data['_lang'] = selected_lan
+                        return json.dumps(json_data, ensure_ascii=False)
                 except Exception as json_e:
-                    logging.warning(f"Failed to parse subtitle JSON from URL, trying raw text: {json_e}")
+                    logging.warning(f"Failed to parse subtitle JSON from URL, returning raw text: {json_e}")
                     return resp.text
         except Exception as e:
             logging.error(f"Error fetching subtitle content: {e}")
@@ -664,11 +1467,12 @@ def get_subtitle_json_string(bvid: str, user_cookie: str | None, lang_code: str 
                                 'to': item.get('end_timestamp', 0),
                                 'content': item.get('content', '')
                             })
-                        return json.dumps({"body": standard_body}, ensure_ascii=False)
+                        return json.dumps({"body": standard_body, "_source": "bilibili_ai_summary"}, ensure_ascii=False)
                 logging.warning("Step 5: AI Summary API returned success but subtitle list is empty.")
         elif sum_code == -101:
             logging.warning("Step 5: AI Summary API returned -101 (account not logged in). SESSDATA credential required for AI transcript.")
-            return json.dumps({"body": [], "_error": "SESSDATA_EXPIRED"})
+            # 不直接返回：继续尝试第四级 ASR 兜底；若 ASR 也不可用，再回原错误。
+            sessdata_expired = True
         elif sum_code == -403:
             logging.error("Step 5: AI Summary API returned -403 (访问权限不足). WBI signing may be invalid or cookie is missing/expired.")
         else:
@@ -676,22 +1480,161 @@ def get_subtitle_json_string(bvid: str, user_cookie: str | None, lang_code: str 
     except Exception as e:
         logging.warning(f"Step 5: Error fetching via AI Summary API: {e}")
 
-    logging.info("No subtitles found across all sources.")
-    return json.dumps({"body":[]})
+    # --- Step 6: 第四级兜底 —— 无字幕视频的 ASR 语音转写 ---
+    try:
+        asr_result = transcribe_bilibili_audio_asr(bvid, cid, headers, duration)
+    except Exception as asr_exc:
+        logging.warning(f"Step 6: ASR fallback raised: {asr_exc}")
+        asr_result = None
+    if asr_result:
+        logging.info("Step 6: ASR fallback supplied transcript.")
+        return json.dumps({
+            "body": asr_result["segments"],
+            "_source": "asr_sensevoice",
+            "_model": asr_result["model"],
+        }, ensure_ascii=False)
+    if sessdata_expired:
+        logging.warning("Step 6: ASR fallback unavailable; returning SESSDATA_EXPIRED.")
+        return json.dumps({"body": [], "_error": "SESSDATA_EXPIRED", "_source": "none"})
+    logging.info("No subtitles found across all sources (including ASR fallback).")
+    return json.dumps({"body": [], "_source": "none"})
+
+
+# --- 短链通用解析（v2.4.4）---
+# B 站短链家族域名标识：旧版 b23（b23.tv / b23.ws 等）与新版 bili2233（bili2233.cn 等），
+# 以及 bilibili.com 自身。只有待请求 host 命中其一才允许发起重定向探测（安全闸门，防 SSRF）。
+# 判定口径：注册域主干（倒数第二段）以 b23 / bili 开头，覆盖 b23.tv、b23.ws、
+# bili2233.cn、bili22.cn、bili33.cn、bilibili.com 等全部家族，且天然排除
+# b23.tv.evil.com、notbilibili.com 这类伪造域名。
+BILIBILI_URL_HOST_PREFIXES = ('b23', 'bili')
+# 短链尾部常见的标点/引号/括号噪声，抠链时统一裁掉。
+SHORT_URL_TRAILING_CHARS = '.,;:!?)]}>"\'' + '。，、；：！？）】」》' + '“”‘’…'
+# 短链候选：B 站域名家族标识 + 域名后缀 + 可选路径片段（路径只吃 URL 安全字符，
+# 这样夹在前后中文文案里也能准确断开）。
+SHORT_URL_PATTERN = re.compile(
+    r'(?:https?://)?[A-Za-z0-9._-]*(?:b23|bili2233|bilibili)[A-Za-z0-9._-]*\.[A-Za-z]{2,}'
+    r'(?:/[A-Za-z0-9\-._~:/?#\[\]@!$&\'()*+,;=%]*)?',
+    re.IGNORECASE,
+)
+
+
+def _is_bilibili_family_host(host: str) -> bool:
+    """host 是否命中 B 站生态域名特征（b23 / bili2233 / bilibili 等家族）。"""
+    host = (host or '').strip().lower().rstrip('.')
+    if not host:
+        return False
+    labels = [label for label in host.split('.') if label]
+    if len(labels) < 2:
+        return False
+    return any(labels[-2].startswith(prefix) for prefix in BILIBILI_URL_HOST_PREFIXES)
+
+
+CHEESE_SS_PATTERN = re.compile(r'cheese/play/ss(\d+)', re.IGNORECASE)
+CHEESE_EP_PATTERN = re.compile(r'cheese/play/ep(\d+)', re.IGNORECASE)
+CHEESE_SS_SHORTHAND = re.compile(r'^ss(\d+)$', re.IGNORECASE)
+CHEESE_EP_SHORTHAND = re.compile(r'^ep(\d+)$', re.IGNORECASE)
+
+
+def extract_cheese_ref(text) -> 'tuple[str | None, str | None]':
+    """从任意文本中提取 B 站课堂引用，返回 ('season'|'episode'|None, id|None)。
+
+    兼容：
+      - 完整/移动端/分享落点链接：.../cheese/play/ss7344、.../cheese/play/ep279605
+      - 直接简写：ss7344、ep279605
+      - 短链重定向到第三方搜索页时，查询参数里嵌的 m.bilibili.com/cheese/play/ss7344
+        （先 unquote 再匹配）
+    """
+    if not text:
+        return (None, None)
+    raw = str(text).strip()
+    if not raw:
+        return (None, None)
+    m = CHEESE_SS_SHORTHAND.fullmatch(raw)
+    if m:
+        return ('season', m.group(1))
+    m = CHEESE_EP_SHORTHAND.fullmatch(raw)
+    if m:
+        return ('episode', m.group(1))
+    candidates = [raw]
+    try:
+        unquoted = urllib.parse.unquote(raw)
+        if unquoted != raw:
+            candidates.append(unquoted)
+    except Exception:
+        pass
+    for value in candidates:
+        m = CHEESE_SS_PATTERN.search(value)
+        if m:
+            return ('season', m.group(1))
+        m = CHEESE_EP_PATTERN.search(value)
+        if m:
+            return ('episode', m.group(1))
+    return (None, None)
+
+
+def _has_direct_video_id(text: str) -> bool:
+    """输入本身已含 BV / av / 课堂 ss|ep（裸号、长链、av 号）时，无需任何网络请求。"""
+    if extract_cheese_ref(text)[0]:
+        return True
+    if extract_bvid_and_page(text)[0]:
+        return True
+    if re.search(r'(?:^|[/=])av(\d+)(?=$|[/?&#])', text, re.IGNORECASE):
+        return True
+    return bool(re.fullmatch(r'\d+', text.strip()))
+
+
+def extract_short_url_candidate(text: str) -> 'str | None':
+    """从可能夹带前后文案的长文本中抠出 B 站短链（不写死单一域名）。"""
+    match = SHORT_URL_PATTERN.search(text)
+    if not match:
+        return None
+    candidate = match.group(0).rstrip(SHORT_URL_TRAILING_CHARS)
+    return candidate or None
+
+
+def _looks_like_url_or_short_path(text: str) -> bool:
+    """http(s) 链接形态，或裸域名/短链路径形态（无协议头时后续补 https）。"""
+    if re.match(r'^https?://\S+$', text, re.IGNORECASE):
+        return True
+    return bool(re.fullmatch(r'[A-Za-z0-9._-]+\.[A-Za-z]{2,}(?:/\S*)?', text))
 
 
 def resolve_short_url(url: str) -> str:
-    """Resolves b23.tv short URLs into canonical https://www.bilibili.com/video/BV... URLs."""
+    """按重定向落点把 B 站短链（b23 / bili2233 等家族）解析为规范 BV 长链。
+
+    入口判定不再依赖单一域名白名单：
+      1. 已能直接提取 BV / av（裸号、含 BV 的长链、av 号）→ 原样返回，零网络开销。
+      2. 否则从文本中抠出短链候选（或输入本身即链接 / 裸域名形态），无协议头时补 https。
+      3. 安全闸门：仅当待请求 host 命中 B 站域名家族特征才发起请求，第三方链接原样返回。
+      4. 跟随重定向后按落点 URL 通用提取 BV 号与 p=N；若落点是课堂
+         cheese/play/ss|ep（含第三方搜索页查询参数里嵌的课堂链接）则转规范课堂链接；
+         落点无可用标识则原样返回落点。
+    """
     text = str(url or '').strip()
-    if 'b23.tv' not in text.lower():
+    if not text:
         return url
 
-    target_url = text
-    short_match = re.search(r'(?:https?://)?[^\s]*b23\.tv/[^\s]+', text, re.IGNORECASE)
-    if short_match:
-        target_url = short_match.group(0).rstrip('.,;!?)>]】」》"\'')
+    # 1) 已含 BV / av / 课堂 ss|ep：直接原样返回，不做任何网络请求。
+    if _has_direct_video_id(text):
+        return url
+
+    # 2) 抠短链候选：优先从夹带文案的文本中提取，否则接受链接 / 裸域名形态。
+    target_url = extract_short_url_candidate(text)
+    if not target_url:
+        if not _looks_like_url_or_short_path(text):
+            return url
+        target_url = text
     if not re.match(r'^https?://', target_url, re.IGNORECASE):
         target_url = 'https://' + target_url
+
+    # 3) 安全闸门：只请求 B 站生态域名，第三方链接一律原样返回。
+    try:
+        target_host = urllib.parse.urlsplit(target_url).hostname or ''
+    except ValueError:
+        target_host = ''
+    if not _is_bilibili_family_host(target_host):
+        logging.debug(f"Skip short URL resolution for non-bilibili host: {target_host or target_url}")
+        return url
 
     try:
         short_headers = {
@@ -701,6 +1644,17 @@ def resolve_short_url(url: str) -> str:
         with requests.get(target_url, headers=short_headers, allow_redirects=True, timeout=10, stream=True) as resp:
             resolved = resp.url
         logging.info(f"Resolved short URL {target_url} to {resolved}")
+
+        # 课堂落点：b23.tv/TWueDXs → m.bilibili.com/cheese/play/ss7344（也可能落在
+        # 第三方搜索页，查询参数里嵌着课堂链接，extract_cheese_ref 会 unquote 后识别）。
+        cheese_ref = extract_cheese_ref(resolved)
+        if cheese_ref[0]:
+            kind, cheese_id = cheese_ref
+            prefix = 'ss' if kind == 'season' else 'ep'
+            canonical = f"{CHEESE_PLAY_BASE_URL}{prefix}{cheese_id}"
+            if canonical != resolved:
+                logging.info(f"Converted short URL target to {canonical}")
+            return canonical
 
         bv_match = (
             re.search(r'bilibili\.com/(?:[^/?#]+/)*video/(BV[a-zA-Z0-9]+)', resolved, re.IGNORECASE)
@@ -727,13 +1681,16 @@ DANMAKU_MERGE_WINDOW = 30
 
 class DanmakuResult(list):
     """Keep the existing list contract while carrying collection/coverage information."""
-    def __init__(self, lines, summary, *, total_segments, completed_segments, warnings):
+    def __init__(self, lines, summary, *, total_segments, completed_segments, warnings,
+                 timestamps=None):
         super().__init__(lines)
         self.summary = summary
         self.total_segments = total_segments
         self.completed_segments = completed_segments
         self.coverage_complete = total_segments > 0 and completed_segments == total_segments
         self.warnings = tuple(warnings)
+        # v2.4.1：去重合并前的原始弹幕时间戳（保留重复以反映真实爆发密度）。
+        self.timestamps = tuple(timestamps or ())
 
 
 def _protobuf_fields(data):
@@ -968,6 +1925,12 @@ def fetch_danmaku(cid: str, num: int, headers: dict, *, bvid: str | None = None)
             warnings.append('旧接口补充获取失败')
 
     groups = _merge_danmaku(entries)
+    # v2.4.1：保留去重合并前的原始时间戳（仅有效数值时间），供轨 1 计算弹幕时间密度。
+    raw_timestamps = sorted(
+        float(entry['time']) for entry in entries
+        if isinstance(entry.get('time'), (int, float))
+        and math.isfinite(float(entry['time'])) and float(entry['time']) >= 0
+    )
     selected = random.sample(groups, num) if len(groups) > num else groups
     selected = sorted(selected, key=lambda g: (g['start'] is None, g['start'] or 0))
     lines = []
@@ -982,7 +1945,7 @@ def fetch_danmaku(cid: str, num: int, headers: dict, *, bvid: str | None = None)
     if warnings:
         summary += '\n提示：' + '；'.join(warnings) + '。'
     return DanmakuResult(lines, summary, total_segments=total, completed_segments=completed,
-                         warnings=warnings)
+                         warnings=warnings, timestamps=raw_timestamps)
 
 def fetch_comments(aid: str, num: int, headers: dict) -> list:
     """Fetches hot comments for a given aid."""
@@ -1028,95 +1991,153 @@ def fetch_videoshot(bvid: str, aid: str, cid: str, headers: dict) -> dict:
         logging.error(f"Error fetching videoshot: {e}")
     return {}
     
-def get_video_stream_url(bvid: str, cid: str, headers: dict) -> tuple:
-    """通过 playurl API 获取视频流地址（取最高画质）"""
+def get_dash_streams(bvid: str, cid: str, headers: dict, quality: str = 'scan') -> tuple:
+    """一次 playurl 请求同时取视频流与最低码率音频流，绝不硬拉 4K。
+
+    返回 (video_url, width, height, audio_url)。
+    """
+    params = {'bvid': bvid, 'cid': cid, 'fnval': 16, 'fourk': 0,
+              'qn': 80 if quality == 'hd' else 64}
     try:
-        params = {
-            'bvid': bvid,
-            'cid': cid,
-            'fnval': 16,
-            'qn': 127,
-            'fourk': 1
-        }
-        resp = requests.get(
-            "https://api.bilibili.com/x/player/playurl",
-            params=params,
-            headers=headers,
-            timeout=10
-        )
-        data = resp.json()
-        if data.get('code') == 0:
-            dash = data.get('data', {}).get('dash', {})
-            videos = dash.get('video', [])
-            if videos:
-                best = sorted(
-                    videos,
-                    key=lambda v: v.get('bandwidth', 0),
-                    reverse=True
-                )[0]
-                url = best.get('baseUrl') or best.get('base_url')
-                w = best.get('width', 0)
-                h = best.get('height', 0)
-                logging.info(f"Best stream: {w}x{h}, bw={best.get('bandwidth')}")
-                return url, w, h
-    except Exception as e:
-        logging.error(f"Error getting video stream URL: {e}")
-    return None, 0, 0
+        img_key, sub_key = getWbiKeys(headers)
+        if img_key and sub_key:
+            params = encWbi(dict(params), img_key, sub_key)
+    except Exception as exc:
+        logging.warning(f"WBI signing for playurl skipped: {exc}")
+
+    api_host = ''.join(('https', '://', 'api.', 'bilibili.', 'com'))
+    data = None
+    for path_part in ('/x/player/wbi/playurl', '/x/player/playurl'):
+        endpoint = api_host + path_part
+        try:
+            resp = requests.get(endpoint, params=params, headers=headers, timeout=12)
+            payload = resp.json()
+            if payload.get('code') == 0:
+                data = payload.get('data') or {}
+                break
+            logging.warning(f"playurl {endpoint} code={payload.get('code')} msg={payload.get('message')}")
+        except Exception as exc:
+            logging.warning(f"playurl {endpoint} failed: {exc}")
+    if not data:
+        return None, 0, 0, None
+
+    dash = data.get('dash') or {}
+    videos = dash.get('video') or []
+    audios = dash.get('audio') or []
+    audio_url = None
+    if audios:
+        best_a = min(audios, key=lambda a: a.get('bandwidth') or 0)
+        audio_url = best_a.get('baseUrl') or best_a.get('base_url')
+
+    if not videos:
+        durl = data.get('durl') or []
+        if durl and durl[0].get('url'):
+            return durl[0]['url'], int(data.get('width') or 0), int(data.get('height') or 0), None
+        return None, 0, 0, audio_url
+
+    def _h(v):
+        try:
+            return int(v.get('height') or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    if quality == 'hd':
+        pool = [v for v in videos if 0 < _h(v) <= 1080] or videos
+        best = max(pool, key=lambda v: (_h(v), v.get('bandwidth') or 0))
+    else:
+        pool = [v for v in videos if 240 <= _h(v) <= 480]
+        if not pool:
+            pool = [v for v in videos if _h(v) <= 720]
+        if not pool:
+            pool = videos
+        best = min(pool, key=lambda v: (abs(_h(v) - 360), v.get('bandwidth') or 0))
+
+    url = best.get('baseUrl') or best.get('base_url')
+    width = int(best.get('width') or 0)
+    height = _h(best)
+    logging.info(f"playurl[{quality}] -> {width}x{height} bw={best.get('bandwidth')} audio={bool(audio_url)}")
+    return url, width, height, audio_url
 
 
-def fetch_hd_snapshot(bvid: str, cid: str, timestamp: float, img_dir: str, headers: dict) -> str | None:
-    """用 ffmpeg 从视频流中抽取指定时间点的高清帧"""
+def get_video_stream_url(bvid: str, cid: str, headers: dict, quality: str = 'scan') -> tuple:
+    """兼容旧签名：返回 (video_url, width, height)。"""
+    url, width, height, _ = get_dash_streams(bvid, cid, headers, quality=quality)
+    return url, width, height
+
+
+def extract_stream_frame(stream_url: str, timestamp: float, out_path: str, headers: dict,
+                         timeout: int = 30) -> str | None:
+    """从指定流地址抽单帧。调用方负责复用 stream_url，避免重复打 playurl。"""
     ffmpeg_cmd = get_ffmpeg_path()
     if ffmpeg_cmd == 'ffmpeg' and not shutil.which('ffmpeg'):
-        logging.warning("ffmpeg not found, cannot fetch HD snapshot")
+        logging.warning("ffmpeg not found, cannot extract frame")
         return None
-
-    stream_url, w, h = get_video_stream_url(bvid, cid, headers)
-    if not stream_url:
-        logging.warning("Failed to get video stream URL")
-        return None
-
-    out_path = os.path.join(
-        img_dir,
-        f"hd_snapshot_{bvid}_{int(timestamp)}s.jpg"
-    )
-    referer = f"https://www.bilibili.com/video/{bvid}/"
+    referer = headers.get('Referer', 'https://www.bilibili.com/')
     user_agent = headers.get('User-Agent', 'Mozilla/5.0')
-
     cmd = [
-        ffmpeg_cmd, '-y',
+        ffmpeg_cmd, '-y', '-loglevel', 'error',
         '-headers', f"Referer: {referer}\r\nUser-Agent: {user_agent}\r\n",
-        '-ss', str(timestamp),
+        '-ss', str(max(0.0, float(timestamp))),
         '-i', stream_url,
         '-frames:v', '1',
         '-q:v', '2',
         out_path
     ]
-
     try:
-        kwargs = {
-            'capture_output': True,
-            'timeout': 30
-        }
+        kwargs = {'capture_output': True, 'timeout': timeout}
         if os.name == 'nt':
-            kwargs['creationflags'] = 0x08000000 # subprocess.CREATE_NO_WINDOW
+            kwargs['creationflags'] = 0x08000000  # CREATE_NO_WINDOW
         result = subprocess.run(cmd, **kwargs)
-        if result.returncode == 0 and os.path.exists(out_path):
-            size = os.path.getsize(out_path)
-            logging.info(f"HD snapshot saved: {out_path} ({w}x{h}, {size}B)")
+        if result.returncode == 0 and os.path.exists(out_path) and os.path.getsize(out_path) > 0:
             return out_path
-        else:
-            stderr = result.stderr.decode('utf-8', errors='ignore')[:300]
-            logging.error(f"ffmpeg failed (rc={result.returncode}): {stderr}")
+        stderr = (result.stderr or b'').decode('utf-8', errors='ignore')[:300]
+        logging.error(f"ffmpeg frame extract failed (rc={result.returncode}): {stderr}")
     except subprocess.TimeoutExpired:
-        logging.error("ffmpeg timed out after 30s")
+        logging.error(f"ffmpeg frame extract timed out after {timeout}s")
     except Exception as e:
-        logging.error(f"Error running ffmpeg: {e}")
+        logging.error(f"Error running ffmpeg frame extract: {e}")
     return None
 
 
+def fetch_hd_snapshot(bvid: str, cid: str, timestamp: float, img_dir: str, headers: dict,
+                      stream_url: str | None = None) -> str | None:
+    """兼容旧调用：单帧抽帧。stream_url 可由调用方复用，避免重复打 playurl。"""
+    if not stream_url:
+        stream_url, _, _ = get_video_stream_url(bvid, cid, headers, quality='hd')
+    if not stream_url:
+        logging.warning("Failed to get video stream URL")
+        return None
+    out_path = os.path.join(img_dir, f"hd_snapshot_{bvid}_{int(timestamp)}s.jpg")
+    return extract_stream_frame(stream_url, timestamp, out_path, headers, timeout=30)
+
+
+class PbpResult(str):
+    """字符串子类：对外文本回执保持完全兼容，额外携带 pbp 原始热度曲线。
+
+    events 为 events.default 原始序列，step_sec 为采样步长（秒）；
+    peaks 为已解析的峰值秒数。轨 1 消费 events/step_sec，普通调用仍按字符串使用。
+    """
+    def __new__(cls, text, *, events=(), step_sec=1.0, peaks=()):
+        obj = super().__new__(cls, text)
+        cleaned = []
+        for value in events or ():
+            try:
+                number = float(value)
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(number):
+                cleaned.append(max(0.0, number))
+        obj.events = tuple(cleaned)
+        try:
+            obj.step_sec = float(step_sec)
+        except (TypeError, ValueError):
+            obj.step_sec = 1.0
+        obj.peaks = tuple(float(p) for p in (peaks or ()))
+        return obj
+
+
 def fetch_pbp(cid: str, aid: str = None, bvid: str = None) -> str:
-    """获取高能进度条数据并返回弹幕最集中的时间点"""
+    """获取高能进度条数据并返回弹幕最集中的时间点（v2.4.1 起附带原始曲线）。"""
     try:
         logging.info(f"Fetching PBP data for CID: {cid}")
         params = {'cid': cid}
@@ -1134,11 +2155,11 @@ def fetch_pbp(cid: str, aid: str = None, bvid: str = None) -> str:
         # 检查是否为有效数据（排除空壳响应）
         if not data or not data.get('events') or not data.get('events', {}).get('default'):
             logging.info("PBP data is empty or invalid, skipping.")
-            return ""
+            return PbpResult("")
 
         if data.get('events', {}).get('default'):
             events = data['events']['default']
-            step = data.get('step_sec', 1)
+            step = data.get('step_sec', 1) or 1
             
             # 找出局部峰值并排序
             peaks = []
@@ -1157,13 +2178,17 @@ def fetch_pbp(cid: str, aid: str = None, bvid: str = None) -> str:
                 # 按时间排序回原序
                 peaks = sorted(peaks, key=lambda x: x[0])
             
+            text = ""
             if peaks:
                 points_str = ", ".join([f"{p[0]}s({int(p[1])})" for p in peaks])
-                return f"\n【高能时刻(秒/热度)】: {points_str}"
-        return ""
+                text = f"\n【高能时刻(秒/热度)】: {points_str}"
+            return PbpResult(text, events=events, step_sec=step,
+                             peaks=[p[0] for p in peaks])
+        return PbpResult("")
     except Exception as e:
         logging.error(f"Error fetching PBP: {e}")
-        return ""
+        return PbpResult("")
+
 
 def sanitize_filename(name: str, max_length: int = 80) -> str:
     """
@@ -1198,8 +2223,14 @@ def sanitize_filename(name: str, max_length: int = 80) -> str:
 
     return safe_name.rstrip(' .') or 'untitled'
 
-def get_accessible_url(local_path: str) -> str:
-    """Constructs an accessible URL for the image server."""
+def get_accessible_url(local_path: str, include_key: bool = False) -> str:
+    """Constructs an accessible URL for the image server.
+
+    凭据防线（硬约束）：本函数**永不**生成带图床密钥的 /pw=<Image_Key>/ 链接。
+    include_key 参数仅为向后兼容保留，传 True 也只得不得密钥的路径：
+    VCP 宿主的 Plugin.js::_sanitizeToolResultForAi 会把含受保护凭据的整包
+    工具回执直接拦成 error，而图片本身已走 Base64 image_url 直送模型。
+    """
     var_http_url = get_config_priority('VarHttpUrl', ['VAR_HTTP_URL', 'VarHttpUrl'], 'http://localhost')
     var_https_url = get_config_priority('VarHttpsUrl', ['VAR_HTTPS_URL', 'VarHttpsUrl'], '')
     use_public_url = str(get_config_priority('USE_PUBLIC_URL', ['USE_PUBLIC_URL'], 'false')).strip().lower() in ('true', '1')
@@ -1227,11 +2258,8 @@ def get_accessible_url(local_path: str) -> str:
             rel_path = os.path.relpath(norm_local, norm_base).replace('\\', '/')
             # URL 路径必须按 UTF-8 百分号编码；仅保留目录分隔符。
             encoded_rel_path = urllib.parse.quote(rel_path, safe='/')
-            encoded_image_key = urllib.parse.quote(str(image_key), safe='')
-
-            if use_public_url:
-                return f"{public_base}/pw={encoded_image_key}/images/{encoded_rel_path}"
-            return f"{base_url}:{server_port}/pw={encoded_image_key}/images/{encoded_rel_path}"
+            # 只返回不含密钥的相对路径（include_key 已废弃，绝不拼回 /pw=）
+            return f"/images/{encoded_rel_path}"
         except Exception as e:
             logging.error(f"Error calculating relative path for URL: {e}")
 
@@ -1240,21 +2268,659 @@ def get_accessible_url(local_path: str) -> str:
     prefix = "file://" if file_path.startswith('/') else "file:///"
     return prefix + urllib.parse.quote(file_path, safe='/:')
 
-def process_bilibili_enhanced(video_input: str, lang_code: str | None = None, danmaku_num: int = 0, comment_num: int = 0, snapshot_at_times: list | None = None, need_subs: bool | None = None, need_pbp: bool | None = None, hd_snapshot: bool = False) -> str:
-    """
-    Enhanced version of process_bilibili_url that handles short URLs, fetches danmaku/comments, snapshots, and PBP.
-    Returns a dictionary suitable for VCP multimodal output.
-    """
-    # 时间点截图默认仅取画面；调用者可显式开启字幕和高能进度条。
-    if need_subs is None:
-        need_subs = not bool(snapshot_at_times)
-    if need_pbp is None:
-        need_pbp = not bool(snapshot_at_times)
 
-    # 1. Resolve short URL
-    resolved_url = resolve_short_url(video_input)
-    
-    # 2. Normalize legacy av identifiers before using the existing BV-based pipeline.
+# ---------- 视觉取样工具（统一入口：cover / points / range / overview） ----------
+
+_TIME_RE = re.compile(r'^\d+(?:\.\d+)?$')
+_HMS_RE = re.compile(r'^(?:(\d+):)?(\d{1,2}):(\d{1,2}(?:\.\d+)?)$')
+_GRID_FONT_CANDIDATES = (
+    '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',
+    '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
+    '/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf',
+    '/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf',
+    'C:/Windows/Fonts/arialbd.ttf',
+    'C:/Windows/Fonts/arial.ttf',
+)
+GRID_MAX_WIDTH = 1280
+GRID_MIN_SPAN_FOR_SHEET = 15.0
+SUBTITLE_TEXT_LIMIT = 15000
+AUTO_OVERVIEW_MAX_DURATION = 300  # 无雪碧图时默认自动走轨 2 的安全时长上限（秒）
+
+
+def parse_time_token(token) -> float | None:
+    """把 "10" / "1:30" / "01:02:03.5" 解析成秒；失败返回 None。"""
+    text = str(token or '').strip()
+    if not text:
+        return None
+    if _TIME_RE.match(text):
+        try:
+            return float(text)
+        except ValueError:
+            return None
+    m = _HMS_RE.match(text)
+    if not m:
+        return None
+    try:
+        return int(m.group(1) or 0) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
+    except ValueError:
+        return None
+
+
+def format_timecode(seconds) -> str:
+    try:
+        total = int(max(0.0, float(seconds)))
+    except (TypeError, ValueError):
+        return '??:??'
+    h, rem = divmod(total, 3600)
+    m, s = divmod(rem, 60)
+    return f'{h:02d}:{m:02d}:{s:02d}' if h else f'{m:02d}:{s:02d}'
+
+
+def parse_snapshot_spec(raw) -> dict:
+    """解析 snapshots 参数，返回 {mode, points?, start?, end?}。
+
+    mode: cover | overview | range | points | None
+    """
+    if isinstance(raw, (list, tuple)):
+        tokens = [str(x).strip() for x in raw if str(x).strip()]
+    else:
+        tokens = [s.strip() for s in str(raw or '').split(',') if s.strip()]
+    if not tokens:
+        return {'mode': None}
+    lowered = [t.lower() for t in tokens]
+    if any(t in ('none', 'off', 'false', '无') for t in lowered):
+        return {'mode': 'none'}
+    if any(t in ('cover', '封面') for t in lowered):
+        return {'mode': 'cover'}
+    if any(t in ('all', 'overview', 'full', '全片') for t in lowered):
+        return {'mode': 'overview'}
+    for t in tokens:
+        if t.startswith('-'):
+            continue
+        m = re.match(r'^(.+?)\s*[-~]\s*(.+)$', t)
+        if not m:
+            continue
+        a = parse_time_token(m.group(1))
+        b = parse_time_token(m.group(2))
+        if a is not None and b is not None and b > a:
+            return {'mode': 'range', 'start': a, 'end': b}
+    points = [p for p in (parse_time_token(t) for t in tokens) if p is not None]
+    if points:
+        return {'mode': 'points', 'points': points}
+    return {'mode': None}
+
+
+def resolve_image_dir(bvid: str, video_title: str | None = None) -> str:
+    """统一解析图片落盘目录，带回退，防止路径逃逸。"""
+    project_base_path = get_config_priority('PROJECT_BASE_PATH', ['PROJECT_BASE_PATH'])
+    if not project_base_path:
+        script_dir = os.path.dirname(os.path.abspath(__file__))
+        project_base_path = os.path.abspath(os.path.join(script_dir, '..', '..'))
+    bilibili_root = os.path.abspath(os.path.join(project_base_path, 'image', 'bilibili'))
+    safe_directory = sanitize_filename(bvid, max_length=64)
+    img_dir = os.path.abspath(os.path.join(bilibili_root, safe_directory))
+    try:
+        if os.path.commonpath([img_dir, bilibili_root]) != bilibili_root:
+            raise ValueError('escaped root')
+    except Exception:
+        logging.error(f'Rejected unsafe snapshot directory for {video_title!r}')
+        img_dir = os.path.join(bilibili_root, bvid)
+    try:
+        os.makedirs(img_dir, exist_ok=True)
+    except Exception as exc:
+        logging.error(f'Error creating image directory {img_dir}: {exc}')
+        img_dir = os.path.join(project_base_path, 'image', 'bilibili', bvid)
+        os.makedirs(img_dir, exist_ok=True)
+    return img_dir
+
+
+def _load_grid_font(size: int):
+    from PIL import ImageFont
+    for path in _GRID_FONT_CANDIDATES:
+        try:
+            if os.path.isfile(path):
+                return ImageFont.truetype(path, size)
+        except Exception:
+            continue
+    try:
+        return ImageFont.load_default()
+    except Exception:
+        return None
+
+
+def compose_timeline_grid(frames, out_path: str, max_width: int = GRID_MAX_WIDTH) -> tuple | None:
+    """把 [(秒, 图片路径)] 拼成带 rXcY 与时间码角标的等宽网格图。"""
+    from PIL import ImageDraw
+    usable = [(t, p) for t, p in frames if p and os.path.isfile(p) and os.path.getsize(p) > 0]
+    if not usable:
+        return None
+    n = len(usable)
+    columns = 4 if n >= 9 else 3 if n >= 5 else 2 if n >= 3 else 1
+    columns = max(1, min(columns, n))
+    rows = math.ceil(n / columns)
+    gap = 6
+    cell_w = max(120, (max_width - gap * (columns + 1)) // columns)
+    try:
+        with Image.open(usable[0][1]) as probe:
+            pw, ph = probe.size
+        ratio = (ph / pw) if pw else 0.5625
+    except Exception:
+        ratio = 0.5625
+    cell_h = max(60, int(cell_w * ratio))
+    label_h = max(18, cell_w // 14)
+    total_w = gap + columns * (cell_w + gap)
+    total_h = gap + rows * (cell_h + label_h + gap)
+    canvas = Image.new('RGB', (total_w, total_h), (18, 18, 20))
+    draw = ImageDraw.Draw(canvas)
+    font = _load_grid_font(max(11, label_h - 5))
+    for idx, (ts, frame_path) in enumerate(usable):
+        row, col = divmod(idx, columns)
+        x = gap + col * (cell_w + gap)
+        y = gap + row * (cell_h + label_h + gap)
+        try:
+            with Image.open(frame_path) as im:
+                im = im.convert('RGB')
+                im.thumbnail((cell_w, cell_h))
+                canvas.paste(im, (x + (cell_w - im.width) // 2, y + (cell_h - im.height) // 2))
+        except Exception as exc:
+            logging.warning(f'grid cell load failed for {frame_path}: {exc}')
+        label = f'r{row + 1}c{col + 1} [{format_timecode(ts)}]'
+        try:
+            draw.text((x + 2, y + cell_h + 2), label, fill=(236, 236, 242), font=font)
+        except Exception:
+            pass
+    if canvas.width > max_width:
+        scale = max_width / canvas.width
+        canvas = canvas.resize((max_width, max(1, int(canvas.height * scale))), Image.LANCZOS)
+    canvas.save(out_path, 'JPEG', quality=86)
+    return canvas.size
+
+
+def sample_stream_batch(stream_url: str, start: float, end: float, count: int,
+                        img_dir: str, bvid: str, headers: dict,
+                        tag: str = 'grid', timeout: int = 60) -> list:
+    """单次 ffmpeg 调用批量抽帧：一次连接完成全部取样，彻底规避 CDN 逐帧限流。"""
+    if not stream_url or count < 1 or end <= start:
+        return []
+    ffmpeg_cmd = get_ffmpeg_path()
+    if ffmpeg_cmd == 'ffmpeg' and not shutil.which('ffmpeg'):
+        logging.warning('ffmpeg not found, cannot batch sample')
+        return []
+    os.makedirs(img_dir, exist_ok=True)
+
+    span = float(end) - float(start)
+    fps = max(count / span, 0.01)
+    prefix = os.path.join(img_dir, f'{tag}_{bvid}_{int(time.time() * 1000)}')
+    referer = headers.get('Referer', 'https://www.bilibili.com/')
+    user_agent = headers.get('User-Agent', 'Mozilla/5.0')
+    cmd = [
+        ffmpeg_cmd, '-y', '-loglevel', 'error',
+        '-headers', f"Referer: {referer}\r\nUser-Agent: {user_agent}\r\n",
+        '-ss', str(max(0.0, float(start))),
+        '-t', str(span),
+        '-i', stream_url,
+        '-vf', f'fps={fps:.6f}',
+        '-frames:v', str(int(count)),
+        '-q:v', '2',
+        f'{prefix}_%03d.jpg',
+    ]
+    try:
+        kwargs = {'capture_output': True, 'timeout': timeout}
+        if os.name == 'nt':
+            kwargs['creationflags'] = 0x08000000
+        result = subprocess.run(cmd, **kwargs)
+        if result.returncode != 0:
+            stderr = (result.stderr or b'').decode('utf-8', errors='ignore')[:300]
+            logging.warning(f'batch sample rc={result.returncode}: {stderr}')
+            return []
+    except subprocess.TimeoutExpired:
+        logging.warning(f'batch sample timed out after {timeout}s')
+        return []
+    except Exception as exc:
+        logging.warning(f'batch sample error: {exc}')
+        return []
+
+    produced = sorted(f for f in os.listdir(img_dir)
+                      if f.startswith(os.path.basename(prefix)) and f.endswith('.jpg'))
+    frames = []
+    for idx, name in enumerate(produced):
+        full = os.path.join(img_dir, name)
+        if not os.path.isfile(full) or os.path.getsize(full) <= 0:
+            continue
+        ts = round(float(start) + idx * span / max(1, count), 3)
+        frames.append((ts, full))
+    if not frames:
+        logging.warning('batch sample produced no frames')
+    return frames
+
+
+def sample_stream_frames(stream_url: str, times, img_dir: str, bvid: str, headers: dict,
+                         tag: str = 'grid', workers: int = 4, timeout: int = 25) -> list:
+    """并发从同一条流里抽多帧，共享 stream_url 避免重复打 playurl。"""
+    if not stream_url or not times:
+        return []
+    os.makedirs(img_dir, exist_ok=True)
+
+    def _one(ts):
+        out = os.path.join(img_dir, f'{tag}_{bvid}_{int(round(float(ts) * 1000))}ms.jpg')
+        if os.path.isfile(out) and os.path.getsize(out) > 0:
+            return float(ts), out
+        return float(ts), extract_stream_frame(stream_url, float(ts), out, headers, timeout=timeout)
+
+    collected = []
+    missing = []
+    try:
+        with ThreadPoolExecutor(max_workers=max(1, min(workers, len(times)))) as ex:
+            for ts, frame_path in ex.map(_one, list(times)):
+                if frame_path:
+                    collected.append((ts, frame_path))
+                else:
+                    missing.append(ts)
+    except Exception as exc:
+        logging.warning(f'sample_stream_frames failed: {exc}')
+
+    # B 站 CDN 会对同 IP 短时高频 range 请求返回 403，失败项串行退避重试一轮。
+    if missing:
+        logging.warning(f'frame retry for {len(missing)} item(s) after failure')
+        for ts in missing:
+            time.sleep(0.35)
+            out = os.path.join(img_dir, f'{tag}_{bvid}_{int(round(float(ts) * 1000))}ms.jpg')
+            frame_path = extract_stream_frame(stream_url, float(ts), out, headers, timeout=timeout)
+            if frame_path:
+                collected.append((ts, frame_path))
+
+    collected.sort(key=lambda x: x[0])
+    return collected
+
+
+def slice_videoshot(shot_data: dict, times, img_dir: str, bvid: str, tag: str = 'sheet') -> list:
+    """按时间点从 B 站 videoshot 雪碧图裁切，返回实际命中时间与路径。"""
+    index_list = (shot_data or {}).get('index') or []
+    image_urls = (shot_data or {}).get('image') or []
+    if not index_list or not image_urls or not times:
+        return []
+    x_len = max(1, int(shot_data.get('img_x_len') or 10))
+    y_len = max(1, int(shot_data.get('img_y_len') or 10))
+    x_size = max(1, int(shot_data.get('img_x_size') or 160))
+    y_size = max(1, int(shot_data.get('img_y_size') or 90))
+    per_sheet = max(1, x_len * y_len)
+    os.makedirs(img_dir, exist_ok=True)
+    sheet_cache = {}
+    out = []
+    used_idx = set()
+    for target in times:
+        best_i, best_d = 0, float('inf')
+        for i, ts in enumerate(index_list):
+            if i in used_idx:
+                continue  # 雪碧图索引粒度粗，避免多格撞同一张预览帧
+            try:
+                d = abs(float(ts) - float(target))
+            except (TypeError, ValueError):
+                continue
+            if d < best_d:
+                best_d, best_i = d, i
+        try:
+            actual = float(index_list[best_i])
+        except (TypeError, ValueError, IndexError):
+            continue
+        used_idx.add(best_i)
+        sheet_idx, pos = divmod(best_i, per_sheet)
+        if sheet_idx >= len(image_urls):
+            continue
+        row, col = divmod(pos, x_len)
+        url = image_urls[sheet_idx]
+        if url.startswith('//'):
+            url = 'https:' + url
+        if sheet_idx not in sheet_cache:
+            try:
+                resp = requests.get(url, timeout=15)
+                resp.raise_for_status()
+                sheet_cache[sheet_idx] = Image.open(io.BytesIO(resp.content)).convert('RGB')
+            except Exception as exc:
+                logging.warning(f'videoshot sheet {sheet_idx} download failed: {exc}')
+                continue
+        sheet = sheet_cache[sheet_idx]
+        box = (col * x_size, row * y_size, (col + 1) * x_size, (row + 1) * y_size)
+        if box[2] > sheet.width or box[3] > sheet.height:
+            continue
+        frame_path = os.path.join(img_dir, f'{tag}_{bvid}_{int(round(actual))}s.jpg')
+        try:
+            sheet.crop(box).save(frame_path, 'JPEG', quality=88)
+        except Exception as exc:
+            logging.warning(f'videoshot crop save failed: {exc}')
+            continue
+        out.append((actual, frame_path))
+    out.sort(key=lambda x: x[0])
+    return out
+
+
+_VISION_ENGINE_CACHE = None
+_VISION_ENGINE_TRIED = False
+
+
+def _get_vision_engine():
+    global _VISION_ENGINE_CACHE, _VISION_ENGINE_TRIED
+    if not _VISION_ENGINE_TRIED:
+        _VISION_ENGINE_TRIED = True
+        try:
+            script_dir = os.path.dirname(os.path.abspath(__file__))
+            if script_dir not in sys.path:
+                sys.path.insert(0, script_dir)
+            import vision_engine as ve
+            _VISION_ENGINE_CACHE = ve
+        except Exception as exc:
+            logging.warning(f"vision_engine unavailable, falling back to uniform grid: {exc}")
+            _VISION_ENGINE_CACHE = None
+    return _VISION_ENGINE_CACHE
+
+
+def _parse_pbp_peaks(pbp_text) -> list:
+    """从 PbpResult 结构化属性或纯文本回执中解析峰值秒数（保持旧文本兼容）。"""
+    structured = getattr(pbp_text, 'peaks', None)
+    if structured:
+        return [float(p) for p in structured]
+    if not pbp_text:
+        return []
+    return [float(m.group(1)) for m in re.finditer(r'(\d+(?:\.\d+)?)s\(', str(pbp_text))]
+
+
+def slice_videoshot_smart(shot_data: dict, start: float, end: float, target: int,
+                          img_dir: str, bvid: str, pbp_peaks: list | None = None,
+                          pbp_curve: list | tuple | None = None, pbp_step: float | None = None,
+                          danmaku_times: list | tuple | None = None,
+                          tag: str = 'smart_sheet') -> dict | None:
+    """全量扫描区间内雪碧图，剔除黑屏/低方差废帧并按视觉差异择优。"""
+    ve = _get_vision_engine()
+    if ve is None:
+        return None
+    index_list = (shot_data or {}).get('index') or []
+    image_urls = (shot_data or {}).get('image') or []
+    if not index_list or not image_urls:
+        return None
+    x_len = max(1, int(shot_data.get('img_x_len') or 10))
+    y_len = max(1, int(shot_data.get('img_y_len') or 10))
+    x_size = max(1, int(shot_data.get('img_x_size') or 160))
+    y_size = max(1, int(shot_data.get('img_y_size') or 90))
+    per_sheet = max(1, x_len * y_len)
+
+    cand_indices = []
+    for i, ts in enumerate(index_list):
+        try:
+            t_val = float(ts)
+        except (TypeError, ValueError):
+            continue
+        if start - 1.0 <= t_val <= end + 1.0:
+            cand_indices.append((i, t_val))
+    if not cand_indices:
+        return None
+
+    sheet_cache = {}
+    candidates = []
+    for idx, t_val in cand_indices:
+        sheet_idx, pos = divmod(idx, per_sheet)
+        if sheet_idx >= len(image_urls):
+            continue
+        if sheet_idx not in sheet_cache:
+            url = image_urls[sheet_idx]
+            if url.startswith('//'):
+                url = ''.join(('https', ':')) + url
+            try:
+                resp = requests.get(url, timeout=15)
+                resp.raise_for_status()
+                sheet_cache[sheet_idx] = Image.open(io.BytesIO(resp.content)).convert('RGB')
+            except Exception as exc:
+                logging.warning(f'videoshot sheet {sheet_idx} download failed: {exc}')
+                sheet_cache[sheet_idx] = None
+        sheet = sheet_cache.get(sheet_idx)
+        if sheet is None:
+            continue
+        row, col = divmod(pos, x_len)
+        box = (col * x_size, row * y_size, (col + 1) * x_size, (row + 1) * y_size)
+        if box[2] > sheet.width or box[3] > sheet.height:
+            continue
+        candidates.append((t_val, sheet.crop(box)))
+
+    if not candidates:
+        return None
+
+    res = ve.select_smart_sprites(
+        candidates, target=target, pbp_peaks=pbp_peaks, duration=end - start,
+        pbp_curve=pbp_curve, pbp_step=pbp_step, danmaku_times=danmaku_times,
+    )
+    os.makedirs(img_dir, exist_ok=True)
+    frames = []
+    for t_val, im in res.get('selected') or []:
+        frame_path = os.path.join(img_dir, f'{tag}_{bvid}_{int(round(t_val))}s.jpg')
+        try:
+            im.save(frame_path, 'JPEG', quality=88)
+            frames.append((t_val, frame_path))
+        except Exception as exc:
+            logging.warning(f'smart sprite save failed: {exc}')
+    if not frames:
+        return None
+    frames.sort(key=lambda x: x[0])
+    return {
+        'frames': frames,
+        'dense_spans': res.get('dense_spans') or [],
+        'zoom_cells': res.get('zoom_cells') or [],
+        'max_gap': res.get('max_gap'),
+        'dropped_waste': res.get('dropped_waste', 0),
+    }
+
+
+def fetch_cover_image(pic_url: str, img_dir: str, bvid: str, headers: dict) -> str | None:
+    text = str(pic_url or '').strip()
+    if not text:
+        return None
+    if text.startswith('//'):
+        text = 'https:' + text
+    elif not text.startswith('http'):
+        text = 'https://' + text.lstrip('/')
+    out = os.path.join(img_dir, f'cover_{bvid}.jpg')
+    try:
+        resp = requests.get(text, headers={
+            'User-Agent': headers.get('User-Agent', 'Mozilla/5.0'),
+            'Referer': 'https://www.bilibili.com/',
+        }, timeout=15)
+        resp.raise_for_status()
+        with open(out, 'wb') as fh:
+            fh.write(resp.content)
+        return out if os.path.getsize(out) > 0 else None
+    except Exception as exc:
+        logging.warning(f'cover download failed: {exc}')
+        return None
+
+
+def plan_range_times(start: float, end: float, target: int = 9) -> list:
+    span = max(0.5, float(end) - float(start))
+    if target < 2:
+        return [round(float(start), 3)]
+    step = span / (target - 1)
+    return [round(float(start) + i * step, 3) for i in range(target)]
+
+
+def build_visual_bundle(spec: dict, *, bvid, aid, cid, headers, shot_data, duration,
+                        hd_snapshot: bool, video_info: dict, img_dir: str,
+                        pbp_text: str = '', danmaku_times: list | tuple | None = None) -> dict:
+    """统一视觉取样。返回 {frames, mode, note, resolution}。"""
+    mode = spec.get('mode')
+    frames = []
+    note = ''
+    resolution = ''
+    if mode == 'cover':
+        path = fetch_cover_image(video_info.get('pic'), img_dir, bvid, headers)
+        if path:
+            frames = [(0.0, path)]
+            note = '已获取视频封面原图'
+        else:
+            note = '封面获取失败'
+        return {'frames': frames, 'mode': 'cover', 'note': note, 'resolution': resolution}
+
+    total = float(duration) if isinstance(duration, (int, float)) and duration else 0.0
+    if mode == 'points':
+        points = list(spec.get('points') or [])
+        if hd_snapshot or not (shot_data and shot_data.get('image')):
+            stream, w, h = get_video_stream_url(bvid, cid, headers, quality='hd')
+            resolution = f'{w}x{h}' if w and h else ''
+            if stream:
+                frames = sample_stream_frames(stream, points, img_dir, bvid, headers, tag='hd_snapshot')
+            if not frames:
+                logging.warning('HD frame batch failed, refreshing stream once')
+                time.sleep(0.6)
+                stream2, w2, h2 = get_video_stream_url(bvid, cid, headers, quality='hd')
+                resolution = f'{w2}x{h2}' if w2 and h2 else resolution
+                if stream2:
+                    frames = sample_stream_frames(stream2, points, img_dir, bvid, headers, tag='hd_retry')
+            if not frames and shot_data and shot_data.get('image'):
+                frames = slice_videoshot(shot_data, points, img_dir, bvid)
+                note = '视频流抽帧失败（疑似 CDN 限流），已回退 B站雪碧图；如需高清请稍后重试'
+        else:
+            frames = slice_videoshot(shot_data, points, img_dir, bvid)
+            if not frames:
+                stream, w, h = get_video_stream_url(bvid, cid, headers, quality='hd')
+                resolution = f'{w}x{h}' if w and h else ''
+                if stream:
+                    frames = sample_stream_frames(stream, points, img_dir, bvid, headers, tag='hd_snapshot')
+                    note = '雪碧图裁切失败，已回退视频流抽帧'
+        return {'frames': frames, 'mode': 'points', 'note': note, 'resolution': resolution}
+
+    if mode == 'overview':
+        start, end = 0.0, total
+    elif mode == 'range':
+        start, end = float(spec.get('start') or 0.0), float(spec.get('end') or 0.0)
+    else:
+        return {'frames': [], 'mode': None, 'note': '', 'resolution': ''}
+
+    if end <= start:
+        end = max(start + 1.0, total or start + 1.0)
+    if total:
+        end = min(end, total)
+    span = max(0.5, end - start)
+
+    has_sheet = bool(shot_data and shot_data.get('image'))
+    is_landscape_sheet = int((shot_data or {}).get('img_x_size') or 160) >= int((shot_data or {}).get('img_y_size') or 90)
+    max_grid_cells = 16 if (is_landscape_sheet and span >= 60.0) else 12
+    target = max(4, min(max_grid_cells, int(round(span / 1.5)) + 1))
+    times = plan_range_times(start, end, target)
+
+    # 双轨路由：
+    # - 轨 1（雪碧图智能筛帧）：长视频 (>60s) 总览且非 hd_snapshot，0 视频流带宽秒出
+    # - 轨 2（双核智能分镜）：短片 (<=60s)、短区间 (<=90s)、显式 hd_snapshot 或无雪碧图
+    use_smart_stream = (not has_sheet) or hd_snapshot or (span <= 60.0) or (mode == 'range' and span <= 90.0)
+    ve = _get_vision_engine()
+
+    if not use_smart_stream and has_sheet:
+        pbp_peaks = _parse_pbp_peaks(pbp_text)
+        pbp_curve = getattr(pbp_text, 'events', None)
+        pbp_step = getattr(pbp_text, 'step_sec', None)
+        smart_sp = slice_videoshot_smart(
+            shot_data, start, end, target, img_dir, bvid, pbp_peaks=pbp_peaks,
+            pbp_curve=pbp_curve, pbp_step=pbp_step, danmaku_times=danmaku_times,
+        )
+        if smart_sp and smart_sp.get('frames'):
+            return {
+                'frames': smart_sp['frames'],
+                'mode': mode,
+                'note': '数据源：B站 videoshot 智能筛帧（AKS 递归判定二分 + Max-Gap 兜底，适合看结构，不适合读小字）',
+                'resolution': '',
+                'precomposed': False,
+                'smart_meta': smart_sp,
+            }
+        frames = slice_videoshot(shot_data, times, img_dir, bvid)
+        if frames:
+            note = '数据源：B站 videoshot 雪碧图（预览帧，适合看结构，不适合读小字）'
+            return {'frames': frames, 'mode': mode, 'note': note, 'resolution': ''}
+
+    # 轨 2：DASH 视频流双核智能分镜
+    stream, w, h, audio_url = get_dash_streams(bvid, cid, headers, quality='scan')
+    resolution = f'{w}x{h}' if w and h else ''
+    if stream and ve is not None:
+        max_cells = 16 if (w >= h and span >= 20.0) else 12
+        smart_res = None
+        try:
+            smart_res = ve.build_smart_storyboard_from_stream(
+                stream, start, end, img_dir, bvid,
+                headers=headers, ffmpeg_cmd=get_ffmpeg_path(),
+                audio_url=audio_url, max_cells=max_cells,
+                src_width=w, src_height=h or 360,
+            )
+        except Exception as exc:
+            logging.warning(f'smart storyboard failed, retrying or falling back: {exc}')
+        if not smart_res:
+            time.sleep(0.5)
+            stream2, w2, h2, audio2 = get_dash_streams(bvid, cid, headers, quality='scan')
+            if stream2:
+                stream, w, h, audio_url = stream2, w2, h2, audio2
+                resolution = f'{w}x{h}' if w and h else resolution
+                try:
+                    smart_res = ve.build_smart_storyboard_from_stream(
+                        stream, start, end, img_dir, bvid,
+                        headers=headers, ffmpeg_cmd=get_ffmpeg_path(),
+                        audio_url=audio_url, max_cells=max_cells,
+                        src_width=w, src_height=h or 360,
+                    )
+                except Exception as exc:
+                    logging.warning(f'smart storyboard retry failed: {exc}')
+        if smart_res and smart_res.get('sheet_path'):
+            return {
+                'frames': [(start, smart_res['sheet_path'])],
+                'mode': mode,
+                'note': '数据源：DASH 视频流双核智能分镜（HSV+运动补偿+5类跳变过滤+保序DP装箱）',
+                'resolution': resolution,
+                'precomposed': True,
+                'smart_meta': smart_res,
+            }
+
+    # 兜底：单次 ffmpeg 批量等距抽帧 -> 逐帧抽帧 -> 雪碧图
+    if not frames and stream:
+        frames = sample_stream_batch(stream, start, end, len(times), img_dir, bvid, headers, tag='grid')
+        if not frames:
+            frames = sample_stream_frames(stream, times, img_dir, bvid, headers, tag='grid_single')
+        if frames:
+            note = '数据源：DASH 视频流等距抽帧（智能分镜回退）'
+    if not frames and has_sheet:
+        frames = slice_videoshot(shot_data, times, img_dir, bvid)
+        if frames:
+            note = '数据源：B站 videoshot 雪碧图（流抽帧失败回退）'
+    return {'frames': frames, 'mode': mode, 'note': note, 'resolution': resolution}
+
+
+def process_bilibili_enhanced(video_input: str, lang_code: str | None = None, danmaku_num: int = 0,
+                              comment_num: int = 0, snapshot_at_times: list | None = None,
+                              need_subs: bool | None = None, need_pbp: bool | None = None,
+                              hd_snapshot: bool = False, sub_range: str | None = None):
+    """视频内容获取主入口。
+
+    snapshots 语义（统一视觉取样，零模式爆炸）：
+      "cover"            → 高清封面
+      "all" / "overview" → 全片分镜网格（1 张图，带时间码）
+      "45-49" / "0-300"  → 指定区间分镜网格
+      "10,60,120"        → 单点抽帧（HD 走 1080P 流，否则优先雪碧图）
+
+    B 站课堂：url 为 `ss<season_id>` / `ep<ep_id>`、cheese 链接或指向课堂的短链时，
+    自动进入课堂模式（课程季目录 / 单节课时拉流与 ASR）。
+    """
+    spec = parse_snapshot_spec(snapshot_at_times)
+    is_secondary_visual = spec.get('mode') in ('points', 'range', 'cover')
+    if need_subs is None:
+        need_subs = not is_secondary_visual
+    if need_pbp is None:
+        need_pbp = not is_secondary_visual
+
+    # 课堂入口：直接 ss/ep 或 cheese 链接，或短链重定向后的课堂落点。
+    resolved_url = video_input
+    cheese_ref = extract_cheese_ref(video_input)
+    if not cheese_ref[0]:
+        resolved_url = resolve_short_url(video_input)
+        cheese_ref = extract_cheese_ref(resolved_url)
+    if cheese_ref[0]:
+        return process_cheese_enhanced(
+            cheese_ref[0], cheese_ref[1], lang_code=lang_code, danmaku_num=danmaku_num,
+            comment_num=comment_num, snapshot_at_times=snapshot_at_times,
+            need_subs=need_subs, need_pbp=need_pbp, hd_snapshot=hd_snapshot,
+            sub_range=sub_range,
+        )
+
     resolved_url, page = resolve_video_input(resolved_url)
     bvid, _ = extract_bvid_and_page(resolved_url)
     logging.info(f"Extracted BVID: {bvid}, Page: {page}")
@@ -1267,27 +2933,18 @@ def process_bilibili_enhanced(video_input: str, lang_code: str | None = None, da
     if user_cookie:
         headers['Cookie'] = user_cookie
 
-    # 3. Get Video Info (AID, CID, Title, Author)
     video_info = fetch_video_info(bvid, page, headers)
     aid, cid = video_info['aid'], video_info['cid']
-    video_title, video_author = video_info['title'], video_info['author']
+    video_title = video_info.get('title')
+    video_author = video_info.get('author')
+    duration = video_info.get('duration')
 
-    # 4. Concurrent fetching
     results = {}
     with ThreadPoolExecutor(max_workers=4) as executor:
-        # Fetch subtitles using the original function (passed the resolved long URL) if needed
-        future_subs = executor.submit(process_bilibili_url, resolved_url, lang_code) if need_subs else None
-        
-        # Fetch danmaku if requested
+        future_subs = executor.submit(process_bilibili_url, resolved_url, lang_code, sub_range) if need_subs else None
         future_danmaku = executor.submit(fetch_danmaku, cid, danmaku_num, headers, bvid=bvid) if cid and danmaku_num > 0 else None
-        
-        # Fetch comments if requested
         future_comments = executor.submit(fetch_comments, aid, comment_num, headers) if aid and comment_num > 0 else None
-        
-        # Fetch videoshot metadata
         future_shot = executor.submit(fetch_videoshot, bvid, aid, cid, headers) if aid and cid else None
-        
-        # Fetch PBP (High Energy Bar)
         future_pbp = executor.submit(fetch_pbp, cid, aid, bvid) if cid and need_pbp else None
 
         results['subs'] = future_subs.result() if future_subs else ""
@@ -1296,199 +2953,200 @@ def process_bilibili_enhanced(video_input: str, lang_code: str | None = None, da
         results['shot'] = future_shot.result() if future_shot else {}
         results['pbp'] = future_pbp.result() if future_pbp else ""
 
-    # 5. Process snapshots if requested
+    subs_text = results.get('subs') or ''
+    subs_missing = (not subs_text) or ('（未获取到字幕内容）' in subs_text) or ('【字幕获取失败】' in subs_text)
+    has_sheet = bool((results.get('shot') or {}).get('image'))
+    auto_overview = False
+    if spec.get('mode') is None:
+        short_video = isinstance(duration, (int, float)) and 0 < duration <= AUTO_OVERVIEW_MAX_DURATION
+        # 默认音画同出：有雪碧图时轨 1 零流带宽秒出，不受时长限制；
+        # 仅极少数无雪碧图且超 5 分钟的视频回退纯文本，避免整片拉流撞 60s 同步超时。
+        if has_sheet or short_video or (not duration and need_subs and subs_missing):
+            spec = {'mode': 'overview'}
+            auto_overview = True
+
+    wants_visual = spec.get('mode') not in (None, 'none')
     images_to_add = []
     snapshot_text = ""
-    if results['shot'] and results['shot'].get('image'):
-        shot_data = results['shot']
-        index_list = shot_data.get('index', [])
-        image_urls = shot_data.get('image', [])
-        
-        if snapshot_at_times:
-            # Prepare image directory in PROJECT_BASE_PATH
-            project_base_path = os.environ.get('PROJECT_BASE_PATH', os.getcwd())
-            
-            # 公开图片 URL 使用纯 ASCII 的 BV 号目录，避免中文标题经过百分号编码后
-            # 形成超长 URL，减少模型上下文开销和复述 URL 时的出错概率。
-            safe_directory = sanitize_filename(bvid, max_length=64)
+    vision_head_lines = []
+    if wants_visual:
+        img_dir = resolve_image_dir(bvid, video_title)
+        bundle = build_visual_bundle(
+            spec, bvid=bvid, aid=aid, cid=cid, headers=headers,
+            shot_data=results['shot'], duration=duration,
+            hd_snapshot=hd_snapshot, video_info=video_info, img_dir=img_dir,
+            pbp_text=results.get('pbp') or '',
+            danmaku_times=getattr(results.get('danmaku'), 'timestamps', ()),
+        )
+        raw_frames = bundle.get('frames') or []
+        mode = bundle.get('mode')
+        note = bundle.get('note') or ''
+        resolution = bundle.get('resolution') or ''
+        precomposed = bool(bundle.get('precomposed'))
+        smart_meta = bundle.get('smart_meta') or {}
+        frames = raw_frames
 
-            # 纵深防御：即使未来清洗规则被修改，最终路径也不得逃逸 bilibili 根目录。
-            bilibili_root = os.path.abspath(
-                os.path.join(project_base_path, "image", "bilibili")
-            )
-            img_dir = os.path.abspath(os.path.join(bilibili_root, safe_directory))
-            if os.path.commonpath([img_dir, bilibili_root]) != bilibili_root:
-                logging.error(
-                    f"Rejected unsafe snapshot directory derived from title: {video_title!r}"
-                )
-                img_dir = os.path.join(bilibili_root, bvid)
+        def _append_smart_lines(base_text: str) -> str:
+            if smart_meta.get('waste_frames') is not None:
+                # 轨 2（v2.4.2）：抗水印黑屏/白屏废帧，同段前移替换 + 整段剔除
+                parts = []
+                if smart_meta.get('dropped_waste'):
+                    parts.append(f"已跳过 {smart_meta['dropped_waste']} 帧黑屏/水印尾帧")
+                if smart_meta.get('waste_replaced'):
+                    parts.append(f"同段前移替换 {smart_meta['waste_replaced']} 帧")
+                if parts:
+                    base_text += "\n废帧剔除：" + "，".join(parts)
+            elif smart_meta.get('dropped_waste'):
+                base_text += f"\n废帧剔除：已自动跳过 {smart_meta['dropped_waste']} 张黑屏/低方差废帧"
+            lay = smart_meta.get('layout') or {}
+            if lay.get('last_row_fill') is not None:
+                base_text += (f"\n布局：末行填充率 {lay['last_row_fill'] * 100:.0f}%，"
+                              f"整图填充率 {lay.get('fill', 0.0) * 100:.0f}%")
+            if smart_meta.get('max_gap') is not None:
+                base_text += f"\n最长未采样空档：{smart_meta['max_gap']}s"
+            if smart_meta.get('text_motion'):
+                tm = smart_meta['text_motion']
+                base_text += f"\n【PPT/文字运动】0 cuts，检测到 {tm.get('events', 0)} 处局部文字变动"
+            if smart_meta.get('audio_note'):
+                base_text += f"\n【底部音频包络】{smart_meta['audio_note']}"
+            if smart_meta.get('zoom_cells'):
+                base_text += f"\n【建议单点精看】{', '.join(smart_meta['zoom_cells'])}（缩放较大且含细小文字/细节）"
+            dense = smart_meta.get('dense_spans') or []
+            if dense:
+                span_strs = [f"{format_timecode(a)}-{format_timecode(b)} (snapshots=\"{int(a)}-{int(b)}\")" for a, b in dense]
+                base_text += "\n【视觉变化密集段】" + "；".join(span_strs)
+            return base_text
 
+        if raw_frames and precomposed:
+            sz = smart_meta.get('size') or (0, 0)
+            cells_n = smart_meta.get('cells', 0)
+            cuts_n = smart_meta.get('cuts_count', 0)
+            snapshot_text = f"\n\n【视频智能分镜】共 {cells_n} 格（切点 {cuts_n} 处），尺寸 {sz[0]}x{sz[1]}，格内标注 #序号 与 [MM:SS]。"
+            if note:
+                snapshot_text += f"\n{note}"
+            if resolution:
+                snapshot_text += f"\n扫描流分辨率：{resolution}"
+            snapshot_text = _append_smart_lines(snapshot_text)
+        elif raw_frames and mode in ('overview', 'range'):
+            grid_path = os.path.join(img_dir, f'grid_{bvid}_{int(time.time())}.jpg')
             try:
-                if not os.path.exists(img_dir):
-                    os.makedirs(img_dir)
-            except Exception as e:
-                logging.error(f"Error creating image directory {img_dir}: {e}")
-                # Fallback to a simpler path
-                img_dir = os.path.join(os.getcwd(), "image", "bilibili")
-                if not os.path.exists(img_dir):
-                    os.makedirs(img_dir)
-            
-            # Cache for sprite sheets
-            sheet_cache = {}
-            
-            snapshot_text = "\n\n【请求的视频快照】\n"
-            for t in snapshot_at_times:
-                try:
-                    t_val = float(t)
-                    img_path = None
+                size = compose_timeline_grid(raw_frames, grid_path)
+            except Exception as exc:
+                logging.error(f"grid compose failed: {exc}")
+                size = None
+            if size:
+                frames = [(raw_frames[0][0], grid_path)]
+                snapshot_text = f"\n\n【视频分镜网格】共 {len(raw_frames)} 格，尺寸 {size[0]}x{size[1]}，格内标注 r行c列 与 [MM:SS]。"
+                if note:
+                    snapshot_text += f"\n{note}"
+                if resolution:
+                    snapshot_text += f"\n抽帧分辨率：{resolution}"
+                    try:
+                        if int(resolution.split('x')[1]) <= 480:
+                            snapshot_text += "（未配置 SESSDATA 时 B 站只给 480P，小字可能糊，可改用 snapshots=\"单点秒数\" 走 1080P 精看）"
+                    except (IndexError, ValueError):
+                        pass
+                snapshot_text = _append_smart_lines(snapshot_text)
+        if frames and not snapshot_text:
+            snapshot_text = f"\n\n【视频快照】共 {len(frames)} 张。"
+            if note:
+                snapshot_text += f"\n{note}"
+            if resolution:
+                snapshot_text += f"\n抽帧分辨率：{resolution}"
+        for ts, frame_path in frames:
+            try:
+                import base64
+                with open(frame_path, 'rb') as fh:
+                    b64_url = 'data:image/jpeg;base64,' + base64.b64encode(fh.read()).decode('ascii')
+                images_to_add.append({
+                    'type': 'image_url',
+                    'image_url': {'url': b64_url},
+                    '_snapshot_time': ts,
+                })
+            except Exception as exc:
+                logging.error(f"snapshot packaging failed for {frame_path}: {exc}")
+        if not frames and not snapshot_text:
+            snapshot_text = "\n\n【视频快照】未能取到画面帧（可能被风控或流地址失效）。"
+        # 回执头用的骨架摘要：空档 / 高密段 / 建议 zoom 格
+        if smart_meta.get('max_gap') is not None:
+            vision_head_lines.append(f"最长未采样空档：{smart_meta['max_gap']}s")
+        dense_head = smart_meta.get('dense_spans') or []
+        if dense_head:
+            spans = [f"{format_timecode(a)}-{format_timecode(b)}" for a, b in dense_head[:2]]
+            vision_head_lines.append("视觉变化高密段：" + "、".join(spans))
+        zoom_head = smart_meta.get('zoom_cells') or []
+        if zoom_head:
+            vision_head_lines.append("建议 zoom 格：" + "、".join(zoom_head[:4]))
+    else:
+        shot = results['shot'] or {}
+        index_list = shot.get('index') or []
+        if index_list and spec.get('mode') != 'none':
+            try:
+                cover_span = float(index_list[-1])
+            except (TypeError, ValueError):
+                cover_span = 0.0
+            snapshot_text = (f"\n\n【视频快照信息】\nB站已提供 {len(index_list)} 张预览帧，覆盖约 {cover_span:.0f}s。"
+                             f"需要画面时传 snapshots=\"all\"（全片分镜网格）、\"45-49\"（区间）或 \"10,60\"（单点精看）。")
 
-                    # 优先尝试 ffmpeg 高清抽帧
-                    if hd_snapshot and cid:
-                        img_path = fetch_hd_snapshot(bvid, cid, t_val, img_dir, headers)
-
-                    # 降级到雪碧图裁切
-                    if not img_path and shot_data and shot_data.get('image'):
-                        # Find closest index
-                        closest_idx = 0
-                        min_diff = float('inf')
-                        for i, timestamp in enumerate(index_list):
-                            diff = abs(timestamp - t_val)
-                            if diff < min_diff:
-                                min_diff = diff
-                                closest_idx = i
-
-                        actual_timestamp = index_list[closest_idx]
-
-                        # Calculate sprite sheet and position
-                        img_x_len = shot_data.get('img_x_len', 10)
-                        img_y_len = shot_data.get('img_y_len', 10)
-                        img_x_size = shot_data.get('img_x_size', 160)
-                        img_y_size = shot_data.get('img_y_size', 90)
-                        per_sheet = img_x_len * img_y_len
-
-                        sheet_idx = closest_idx // per_sheet
-                        pos_in_sheet = closest_idx % per_sheet
-                        row = pos_in_sheet // img_x_len
-                        col = pos_in_sheet % img_x_len
-
-                        if sheet_idx < len(image_urls):
-                            img_url = image_urls[sheet_idx]
-                            if img_url.startswith('//'):
-                                img_url = 'https:' + img_url
-
-                            if sheet_idx not in sheet_cache:
-                                logging.info(f"Downloading sprite sheet: {img_url}")
-                                img_resp = requests.get(img_url, timeout=15)
-                                sheet_cache[sheet_idx] = Image.open(io.BytesIO(img_resp.content))
-
-                            sheet_img = sheet_cache[sheet_idx]
-                            left = col * img_x_size
-                            top = row * img_y_size
-                            right = left + img_x_size
-                            bottom = top + img_y_size
-
-                            cropped_img = sheet_img.crop((left, top, right, bottom))
-
-                            img_filename = f"snapshot_{bvid}_{actual_timestamp}s.jpg"
-                            img_path = os.path.join(img_dir, img_filename)
-                            cropped_img.save(img_path, "JPEG")
-
-                    if img_path:
-                        accessible_url = get_accessible_url(img_path)
-                        # 核心健壮性设计：将小体积快照编码为内联 Base64 Data URI，
-                        # 彻底消除下游 API 网关（如 New-API/One-API）因将 localhost:6005 判定为非法内网端口而触发的 SSRF 500 报错，
-                        # 同时使公网远端大模型真正具备免网络穿透的视觉读图能力。
-                        b64_url = accessible_url
-                        try:
-                            import base64
-                            with open(img_path, "rb") as f_img:
-                                b64_data = base64.b64encode(f_img.read()).decode('ascii')
-                                b64_url = f"data:image/jpeg;base64,{b64_data}"
-                        except Exception as b64_err:
-                            logging.warning(f"Failed to encode snapshot to base64: {b64_err}")
-
-                        images_to_add.append({
-                            "type": "image_url",
-                            "image_url": {"url": b64_url},
-                            "_snapshot_time": t_val,
-                            "_display_url": accessible_url
-                        })
-                        mode_label = "HD" if hd_snapshot and "hd_snapshot" in os.path.basename(img_path) else "雪碧图"
-                        snapshot_text += f"- 时间点 {t_val}s 的快照已保存 [{mode_label}]: {os.path.basename(img_path)}\n"
-                    else:
-                        snapshot_text += f"- 时间点 {t_val}s 的快照获取失败\n"
-
-                except Exception as e:
-                    logging.error(f"Error processing snapshot time {t}: {e}")
-                    snapshot_text += f"- 时间点 {t}s 处理出错: {e}\n"
-        else:
-            # Provide info about available snapshots
-            if index_list:
-                duration = index_list[-1]
-                count = len(index_list)
-                snapshot_text = f"\n\n【视频快照信息】\n该视频共有 {count} 张快照，覆盖时长约 {duration}s。您可以指定时间点来获取对应的快照拼版图。"
-
-    # 6. Combine outputs
     text_parts = []
-    
-    # Prepend Video Metadata
     metadata = []
+    if bvid:
+        metadata.append(f"视频BV号：{bvid}" + (f"（分P：P{page}）" if page > 1 else ""))
     if video_title:
         metadata.append(f"视频标题：{video_title}")
     if video_author:
         metadata.append(f"视频作者：{video_author}")
+    if duration:
+        metadata.append(f"视频时长：{format_timecode(duration)}（{duration}s）")
+    if video_info.get('tname'):
+        metadata.append(f"视频分区：{video_info['tname']}")
+    if video_info.get('desc'):
+        desc_text = str(video_info['desc']).strip().replace('\r', ' ')
+        if desc_text:
+            metadata.append(f"视频简介：{desc_text[:300]}")
     if metadata:
         text_parts.append("【视频信息】\n" + "\n".join(metadata))
+    # 回执头：视觉采样骨架摘要（最长未采样空档 / 视觉高密段 / 建议 zoom 格）
+    if vision_head_lines:
+        text_parts.append("\n【视觉采样概览】\n" + "\n".join(vision_head_lines))
 
     if need_subs:
         if results['subs']:
             text_parts.append("\n【字幕内容】\n" + results['subs'])
         else:
-            text_parts.append("\n（未获取到字幕内容）")
-    
+            text_parts.append("\n【字幕内容】\n（未获取到字幕；如需画面信息请传 snapshots=\"all\" 或具体时间点）")
+
     if results['danmaku'] or getattr(results['danmaku'], 'summary', ''):
         summary = getattr(results['danmaku'], 'summary', '')
         text_parts.append("\n\n【弹幕（去重合并后随机采样）】\n"
                           + (summary + '\n' if summary else '') + "\n".join(results['danmaku']))
-    
+
     if results['comments']:
         text_parts.append("\n\n【热门评论】\n" + "\n".join(results['comments']))
-    
+
     if results['pbp']:
         text_parts.append(results['pbp'])
 
     if snapshot_text:
         text_parts.append(snapshot_text)
-        
+
     full_text = "\n".join(text_parts).strip()
-    
+
     if not images_to_add:
         return {"content": [{"type": "text", "text": full_text}]}
 
-    # 可分享的链接留在正文；内联图片只进入独立的 OpenAI image_url 内容块。
-    # 不允许在展示 URL 缺失时回退到 data URI，否则 Base64 会进入正文。
-    full_text += "\n\n【快照使用提示】\n以下快照已作为多模态图片提供，你可以直接结合画面理解视频。若你认为其中有有趣或精彩的画面，可在回复中酌情分享，不必逐张展示。"
-    for img_obj in images_to_add:
-        display_url = img_obj["_display_url"]
-        snapshot_time = img_obj["_snapshot_time"]
-        time_label = f"{snapshot_time:g}s" if isinstance(snapshot_time, (int, float)) else "未知时间"
-        full_text += f'\n- {time_label}: <img src="{display_url}" width="400" alt="Bilibili Snapshot">'
-
-    # 图片数据每次调用最多 10 张；保留所有可分享链接，不把 Base64 拼到文本里。
+    full_text += "\n\n【快照使用提示】\n以下快照已作为多模态图片提供，可直接结合画面理解视频；需要更清晰的小字或细节时，用 snapshots 传对应秒数做 1080P 单点精看。"
     MAX_MULTIMODAL_IMAGES = 10
     if len(images_to_add) > MAX_MULTIMODAL_IMAGES:
         logging.info(f"Multimodal images capped to top {MAX_MULTIMODAL_IMAGES} to prevent context overflow.")
     capped_images = images_to_add[:MAX_MULTIMODAL_IMAGES]
-
     return {
         "content": [
             {"type": "text", "text": full_text},
-            *[
-                {"type": "image_url", "image_url": img["image_url"]}
-                for img in capped_images
-            ]
+            *[{"type": "image_url", "image_url": img["image_url"]} for img in capped_images],
         ]
     }
+
 
 def search_bilibili(keyword: str, search_type: str = "video", page: int = 1) -> dict:
     """
@@ -1618,20 +3276,30 @@ def get_up_videos(mid: str, pn: int = 1, ps: int = 30) -> dict:
 
 # --- Main execution for VCP Synchronous Plugin ---
 
-def process_bilibili_url(video_input: str, lang_code: str | None = None) -> str:
-    """
-    Processes a Bilibili URL or BV ID to fetch and return subtitle text.
-    Reads cookie from BILIBILI_COOKIE environment variable.
-    Accepts a language code for subtitle selection.
-    Returns plain text subtitle content or an empty string on failure.
-    """
-    user_cookie = build_bilibili_cookie()
+_SOURCE_LABELS = {
+    'bilibili_cc': 'B站CC字幕',
+    'bilibili_ai_subtitle': 'B站AI字幕',
+    'bilibili_ai_summary': 'B站AI总结转写',
+    'asr_sensevoice': 'ASR语音转写',
+    'none': '无',
+}
 
+
+def _format_seconds(seconds) -> str:
+    try:
+        return f"{float(seconds):.2f}"
+    except (TypeError, ValueError):
+        return '0.00'
+
+
+def process_bilibili_url(video_input: str, lang_code: str | None = None,
+                         sub_range: str | None = None) -> str:
+    """取字幕正文，带出身标注、区间续读与无状态截断。"""
+    user_cookie = build_bilibili_cookie()
     if user_cookie:
         logging.info("Using cookie from BILIBILI_COOKIE environment variable.")
     if lang_code:
-        logging.info(f"Subtitle language preference passed as argument: {lang_code}")
-
+        logging.info(f"Subtitle language preference: {lang_code}")
 
     bvid, page = extract_bvid_and_page(video_input)
     if not bvid:
@@ -1649,37 +3317,697 @@ def process_bilibili_url(video_input: str, lang_code: str | None = None) -> str:
         target_cid = get_cid_for_page(bvid, page, _h)
 
     try:
-        subtitle_json_string = get_subtitle_json_string(bvid, user_cookie, lang_code, target_cid=target_cid)
+        raw = get_subtitle_json_string(bvid, user_cookie, lang_code, target_cid=target_cid)
+    except Exception as exc:
+        logging.exception(f"Error fetching subtitles for {video_input}: {exc}")
+        return ""
 
-        # Process the subtitle JSON string to extract plain text
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        logging.error(f"Subtitle payload not JSON for {bvid}")
+        return raw[:2000] if raw else ""
+
+    if not isinstance(data, dict):
+        return ""
+    if data.get('_error') == 'SESSDATA_EXPIRED':
+        return ("【字幕获取失败】B站登录凭证未配置或已失效（-101）。"
+                "请在 config.env 或环境变量中配置有效的 BILIBILI_COOKIE（需包含 SESSDATA）。")
+
+    body = data.get('body') if isinstance(data.get('body'), list) else []
+    source = data.get('_source') or 'none'
+    label = _SOURCE_LABELS.get(source, source)
+    if source == 'asr_sensevoice':
+        # 回执明示实际使用的 ASR 模型；模型名来自配置，不含任何凭据。
+        label = f"ASR语音转写（{data.get('_model') or ASR_DEFAULT_MODEL}）"
+
+    # 区间过滤（sub_range="90-180" 或 "120-"，单位秒）
+    range_start = range_end = None
+    if sub_range:
+        m = re.match(r'^\s*(\d+(?:\.\d+)?)?\s*[-~]\s*(\d+(?:\.\d+)?)?\s*$', str(sub_range))
+        if m:
+            range_start = float(m.group(1)) if m.group(1) else None
+            range_end = float(m.group(2)) if m.group(2) else None
+    if range_start is not None or range_end is not None:
+        filtered = []
+        for item in body:
+            if not isinstance(item, dict):
+                continue
+            try:
+                t_from = float(item.get('from', 0) or 0)
+            except (TypeError, ValueError):
+                continue
+            if range_start is not None and t_from < range_start:
+                continue
+            if range_end is not None and t_from > range_end:
+                continue
+            filtered.append(item)
+        body = filtered
+
+    if not body:
+        hint = ''
+        if range_start is not None or range_end is not None:
+            hint = f'（区间 {sub_range} 内无台词；可换区间或去掉 sub_range 取全文）'
+        return f"【字幕来源：{label}】\n（未获取到字幕内容）{hint}"
+
+    lines = [f"[{_format_seconds(it.get('from', 0))}] {it.get('content', '')}"
+             for it in body if isinstance(it, dict)]
+    text = "\n".join(lines).strip()
+
+    header = f"【字幕来源：{label}｜共 {len(lines)} 句｜末句时间 {_format_seconds(body[-1].get('from', 0))}s】"
+    if len(text) > SUBTITLE_TEXT_LIMIT:
+        cut_at = text.rfind('\n', 0, SUBTITLE_TEXT_LIMIT)
+        if cut_at < SUBTITLE_TEXT_LIMIT // 2:
+            cut_at = SUBTITLE_TEXT_LIMIT
+        last_line = text[:cut_at].rsplit('\n', 1)[-1]
+        tail_ts = last_line[1:last_line.find(']')] if last_line.startswith('[') and ']' in last_line else '?'
+        text = text[:cut_at].rstrip()
+        header += (f"\n【已截断至 {tail_ts}s，全文超 {SUBTITLE_TEXT_LIMIT} 字；"
+                   f"续读请传 sub_range=\"{tail_ts}-{_format_seconds(body[-1].get('from', 0))}\"】")
+    return header + "\n" + text
+
+
+# --- B 站课堂（cheese / pugv）---
+
+class CheeseError(RuntimeError):
+    """B 站课堂接口/解析失败（消息不含 Cookie 与密钥）。"""
+
+
+def _cheese_headers(cookie: str | None = None) -> dict:
+    headers = {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+                      '(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        'Referer': 'https://www.bilibili.com/cheese/',
+        'Accept': 'application/json, text/plain, */*',
+    }
+    if cookie:
+        headers['Cookie'] = cookie
+    return headers
+
+
+def _cheese_get_json(url: str, params: dict, headers: dict, timeout: int = 15) -> dict:
+    try:
+        resp = requests.get(url, params=params, headers=headers, timeout=timeout)
+    except requests.RequestException as exc:
+        raise CheeseError(f"请求 B 站课堂接口失败（{type(exc).__name__}）") from exc
+    if resp.status_code != 200:
+        raise CheeseError(f"B 站课堂接口返回 HTTP {resp.status_code}")
+    try:
+        payload = resp.json()
+    except ValueError as exc:
+        raise CheeseError("B 站课堂接口返回了无效 JSON") from exc
+    if not isinstance(payload, dict):
+        raise CheeseError("B 站课堂接口响应结构异常")
+    code = payload.get('code')
+    if code != 0:
+        msg = str(payload.get('message') or '未知错误').replace('\r', ' ').replace('\n', ' ')[:120]
+        raise CheeseError(f"B 站课堂接口错误（code={code}）：{msg}")
+    data = payload.get('data')
+    if not isinstance(data, dict):
+        raise CheeseError("B 站课堂接口响应缺少 data")
+    return data
+
+
+def fetch_cheese_season(season_id=None, ep_id=None, headers: dict | None = None) -> dict:
+    """拉取课堂课程季信息：season_id 或 ep_id 二选一。"""
+    if headers is None:
+        headers = _cheese_headers(build_bilibili_cookie())
+    if season_id:
+        params = {'season_id': str(season_id)}
+        label = f'season_id={season_id}'
+    elif ep_id:
+        params = {'ep_id': str(ep_id)}
+        label = f'ep_id={ep_id}'
+    else:
+        raise CheeseError("缺少 season_id 或 ep_id")
+    logging.info(f"Fetching cheese season via {label}")
+    return _cheese_get_json(CHEESE_SEASON_API_URL, params, headers)
+
+
+def _cheese_user_purchased(user_status) -> bool:
+    """是否已购买：现网实测未购时 is_expired=false、user_expiry_content 仍为“长期有效”，
+    真正能区分的是 payed；因此只看 payed（并排除已过期）。"""
+    if not isinstance(user_status, dict):
+        return False
+    payed = user_status.get('payed')
+    try:
+        purchased = int(payed or 0) > 0
+    except (TypeError, ValueError):
+        purchased = bool(payed)
+    return purchased and not bool(user_status.get('is_expired'))
+
+
+def _cheese_episode_is_trial(ep) -> bool:
+    """未购时：status=1 整集试看，status=3 限时试看，status=2 正片需购。"""
+    if not isinstance(ep, dict):
+        return False
+    try:
+        status = int(ep.get('status') or 0)
+    except (TypeError, ValueError):
+        status = 0
+    if status in (1, 3):
+        return True
+    return bool(str(ep.get('preview_toast') or '').strip())
+
+
+def _cheese_episode_access(ep, user_status) -> tuple:
+    """返回 (是否可访问, 状态标签)。试看标记优先保留，便于目录区分试看与正片。"""
+    trial = _cheese_episode_is_trial(ep)
+    if trial:
+        return True, '试看'
+    if _cheese_user_purchased(user_status):
+        return True, '已购'
+    return False, '需购'
+
+
+def _cheese_progress_text(user_status) -> str:
+    progress = user_status.get('progress') if isinstance(user_status, dict) else None
+    if not isinstance(progress, dict) or not progress.get('last_ep_id'):
+        return '暂无观看记录'
+    ep_id = progress.get('last_ep_id')
+    title = str(progress.get('last_ep_index') or '').strip()
+    try:
+        last_time = int(progress.get('last_time') or 0)
+    except (TypeError, ValueError):
+        last_time = 0
+    title_part = f'《{title}》' if title else ''
+    return f'ep{ep_id}{title_part} 已看 {format_timecode(last_time)}（{last_time}s）'
+
+
+def _format_cheese_season(data: dict) -> str:
+    episodes = [e for e in (data.get('episodes') or []) if isinstance(e, dict)]
+    up_info = data.get('up_info') if isinstance(data.get('up_info'), dict) else {}
+    user_status = data.get('user_status') if isinstance(data.get('user_status'), dict) else {}
+    purchased = _cheese_user_purchased(user_status)
+    title = str(data.get('title') or '未知课程').strip()
+    subtitle = str(data.get('subtitle') or '').strip()
+    uname = str(up_info.get('uname') or '未知 UP 主').strip()
+    mid = up_info.get('mid')
+
+    lines = ['【课程信息】', f'课程标题：{title}']
+    if subtitle:
+        lines.append(f'副标题：{subtitle}')
+    lines.append(f'UP 主：{uname}（MID: {mid if mid is not None else "未知"}）')
+    count_note = ''
+    ep_count = data.get('ep_count')
+    if ep_count and str(ep_count) != str(len(episodes)):
+        count_note = f'（课程页标注 {ep_count} 节）'
+    lines.append(f'总课时数：{len(episodes)} 节{count_note}')
+    status_bits = ['已购买' if purchased else '未购买']
+    if user_status.get('is_expired'):
+        status_bits.append('已过期')
+    expiry = str(user_status.get('user_expiry_content') or '').strip()
+    if expiry:
+        status_bits.append(f'有效期：{expiry}')
+    lines.append('购买状态：' + '，'.join(status_bits))
+    lines.append(f'观看进度：{_cheese_progress_text(user_status)}')
+    cover = str(data.get('cover') or '').strip()
+    if cover:
+        lines.append(f'课程封面：{cover}')
+    release_status = str(data.get('release_status') or '').strip()
+    if release_status:
+        lines.append(f'更新状态：{release_status}')
+
+    lines.append('')
+    lines.append('【课时目录】')
+    lines.append(f'共 {len(episodes)} 节（序号 | ep_id | 时长 | 状态 | 标题）')
+    lines.append('状态说明：试看=该课时可试看；需购=未购不可看；已购=已购买可看')
+    for idx, ep in enumerate(episodes, 1):
+        ep_id = ep.get('id')
         try:
-            subtitle_data = json.loads(subtitle_json_string)
-            if isinstance(subtitle_data, dict) and 'body' in subtitle_data and isinstance(subtitle_data['body'], list):
-                # Check for login credential expiration error
-                if '_error' in subtitle_data and subtitle_data['_error'] == 'SESSDATA_EXPIRED':
-                    error_msg = "【字幕获取失败】B站登录凭证未配置或已失效（-101）。请在 config.env 或环境变量中配置有效的 BILIBILI_COOKIE（需包含 SESSDATA）。"
-                    logging.warning(error_msg)
-                    return error_msg
-                # Extract content with timestamp
-                lines = [f"[{item.get('from', 0):.2f}] {item.get('content', '')}" for item in subtitle_data['body'] if isinstance(item, dict)]
-                processed_text = "\n".join(lines).strip()
-                logging.info(f"Successfully processed subtitle text for BVID {bvid}. Length: {len(processed_text)}")
-                if processed_text:
-                    processed_text += "\n\n——以上内容来自Bilibili视频字幕（CC/AI生成），可能存在谐音或错别字，请自行甄别"
-                return processed_text
-            else:
-                logging.warning(f"Subtitle JSON for BVID {bvid} has unexpected structure or is missing 'body'. Raw: {subtitle_json_string[:100]}...")
-                return "" # Return empty string if structure is wrong
-        except json.JSONDecodeError:
-            logging.error(f"Failed to decode subtitle JSON for BVID {bvid}. Raw: {subtitle_json_string[:100]}...")
-            return "" # Return empty string on decode error
-        except Exception as parse_e:
-             logging.exception(f"Unexpected error processing subtitle JSON for BVID {bvid}: {parse_e}")
-             return "" # Return empty string on other processing errors
+            seq = int(ep.get('index') or idx)
+        except (TypeError, ValueError):
+            seq = idx
+        try:
+            dur = int(ep.get('duration') or 0)
+        except (TypeError, ValueError):
+            dur = 0
+        label = _cheese_episode_access(ep, user_status)[1]
+        ep_title = str(ep.get('title') or '无标题').replace('\r', ' ').replace('\n', ' ').strip()
+        lines.append(f'- {seq:03d} | ep{ep_id} | {format_timecode(dur)} | {label} | {ep_title}')
 
-    except Exception as e:
-        logging.exception(f"Error processing Bilibili URL {video_input}: {e}")
-        return "" # Return empty string on any other error during the process
+    lines.append('')
+    lines.append('【调用指引】')
+    lines.append('- 拉取单节课时：把 `ep<ep_id>`（例如 `ep279596`）作为 url 传入 BilibiliFetch；'
+                 '也可传完整链接 https://www.bilibili.com/cheese/play/ep<ep_id>')
+    lines.append('- 单节课时默认返回课程上下文 + 站方字幕；站方无字幕时自动走 SenseVoiceSmall ASR 语音转写，'
+                 '缓存按 ep_<ep_id>_<cid> 落盘')
+    lines.append('- 视觉采样：传 snapshots="all" / "0-300" / "10,60" / "cover"；'
+                 '课堂无雪碧图时会自动降级并给出提示')
+    lines.append('- 弹幕、评论与高能进度条不适用于课堂，课堂模式会忽略这些参数')
+    return '\n'.join(lines)
+
+
+def _pick_cheese_subtitle(subtitles, lang_code: str | None = None) -> tuple:
+    mapping = {}
+    for sub in subtitles or []:
+        if not isinstance(sub, dict):
+            continue
+        lan = sub.get('lan')
+        url = sub.get('subtitle_url')
+        if lan and url:
+            if str(url).startswith('//'):
+                url = 'https:' + str(url)
+            mapping[lan] = url
+    if not mapping:
+        return (None, None)
+    ai_lans = [lan for lan in mapping if str(lan).startswith('ai')]
+    if lang_code and lang_code in mapping:
+        selected = lang_code
+    elif lang_code and str(lang_code).startswith('ai') and ai_lans:
+        selected = ai_lans[0]
+    elif 'ai-zh' in mapping:
+        selected = 'ai-zh'
+    elif ai_lans:
+        selected = ai_lans[0]
+    elif 'zh-CN' in mapping:
+        selected = 'zh-CN'
+    elif 'zh-Hans' in mapping:
+        selected = 'zh-Hans'
+    else:
+        selected = next(iter(mapping))
+    return (selected, mapping[selected])
+
+
+def _cheese_official_subtitles(aid, cid, headers: dict, lang_code: str | None = None):
+    """优先查站方字幕：/x/player/wbi/v2 实测只需 aid+cid，付费课堂通常 0 条。"""
+    try:
+        params = {'aid': aid, 'cid': cid}
+        resp = requests.get(PLAYER_WBI_API_URL, params=params, headers=headers, timeout=12)
+        payload = resp.json()
+        if not isinstance(payload, dict) or payload.get('code') != 0:
+            logging.info('Cheese official subtitle check: no usable response.')
+            return None
+        subs = (((payload.get('data') or {}).get('subtitle') or {}).get('subtitles') or [])
+        if not subs:
+            logging.info('Cheese official subtitle check: 0 subtitles.')
+            return None
+        lan, url = _pick_cheese_subtitle(subs, lang_code)
+        if not url:
+            return None
+        static_headers = {
+            'User-Agent': headers.get('User-Agent', 'Mozilla/5.0'),
+            'Accept': 'application/json, text/plain, */*',
+        }
+        sub_resp = requests.get(url, headers=static_headers, timeout=12)
+        if not getattr(sub_resp, 'ok', False):
+            return None
+        sub_payload = sub_resp.json()
+        body = sub_payload.get('body') if isinstance(sub_payload, dict) else None
+        if not isinstance(body, list) or not body:
+            return None
+        source = 'bilibili_ai_subtitle' if str(lan).startswith('ai') else 'bilibili_cc'
+        return {'body': body, '_source': source, '_lang': lan}
+    except Exception as exc:
+        logging.warning(f"Cheese official subtitle check failed: {type(exc).__name__}")
+        return None
+
+
+def _format_cheese_subtitle(body, label: str, sub_range: str | None = None) -> str:
+    range_start = range_end = None
+    if sub_range:
+        m = re.match(r'^\s*(\d+(?:\.\d+)?)?\s*[-~]\s*(\d+(?:\.\d+)?)?\s*$', str(sub_range))
+        if m:
+            range_start = float(m.group(1)) if m.group(1) else None
+            range_end = float(m.group(2)) if m.group(2) else None
+    filtered = []
+    for item in body or []:
+        if not isinstance(item, dict):
+            continue
+        try:
+            t_from = float(item.get('from', 0) or 0)
+        except (TypeError, ValueError):
+            continue
+        if range_start is not None and t_from < range_start:
+            continue
+        if range_end is not None and t_from > range_end:
+            continue
+        filtered.append(item)
+    if not filtered:
+        hint = ''
+        if range_start is not None or range_end is not None:
+            hint = f'（区间 {sub_range} 内无台词；可换区间或去掉 sub_range 取全文）'
+        return f'【字幕来源：{label}】\n（未获取到字幕内容）{hint}'
+
+    lines = [f"[{_format_seconds(it.get('from', 0))}] {it.get('content', '')}" for it in filtered]
+    text = '\n'.join(lines).strip()
+    header = f"【字幕来源：{label}｜共 {len(lines)} 句｜末句时间 {_format_seconds(filtered[-1].get('from', 0))}s】"
+    if len(text) > SUBTITLE_TEXT_LIMIT:
+        cut_at = text.rfind('\n', 0, SUBTITLE_TEXT_LIMIT)
+        if cut_at < SUBTITLE_TEXT_LIMIT // 2:
+            cut_at = SUBTITLE_TEXT_LIMIT
+        last_line = text[:cut_at].rsplit('\n', 1)[-1]
+        tail_ts = last_line[1:last_line.find(']')] if last_line.startswith('[') and ']' in last_line else '?'
+        text = text[:cut_at].rstrip()
+        header += (f"\n【已截断至 {tail_ts}s，全文超 {SUBTITLE_TEXT_LIMIT} 字；"
+                   f"续读请传 sub_range=\"{tail_ts}-{_format_seconds(filtered[-1].get('from', 0))}\"】")
+    return header + '\n' + text
+
+
+def _cheese_video_stream(aid, cid, ep_id, headers: dict, quality: str = 'scan') -> tuple:
+    """课堂视频流（供无雪碧图时的流抽帧使用）：不硬拉 4K。"""
+    data = _cheese_playurl_data(aid, cid, ep_id, headers, {
+        'fnval': 16, 'fourk': 0, 'qn': 80 if quality == 'hd' else 64})
+    dash = data.get('dash') or {}
+    videos = [v for v in (dash.get('video') or []) if isinstance(v, dict)]
+    if not videos:
+        durl = data.get('durl') or []
+        if durl and isinstance(durl[0], dict):
+            url = durl[0].get('url') or (durl[0].get('backup_url') or [None])[0]
+            if url:
+                return url, int(data.get('width') or 0), int(data.get('height') or 0)
+        return None, 0, 0
+
+    def _h(v):
+        try:
+            return int(v.get('height') or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    if quality == 'hd':
+        pool = [v for v in videos if 0 < _h(v) <= 1080] or videos
+        best = max(pool, key=lambda v: (_h(v), v.get('bandwidth') or 0))
+    else:
+        pool = [v for v in videos if 240 <= _h(v) <= 480]
+        if not pool:
+            pool = [v for v in videos if _h(v) <= 720]
+        if not pool:
+            pool = videos
+        best = min(pool, key=lambda v: (abs(_h(v) - 360), v.get('bandwidth') or 0))
+    url = best.get('baseUrl') or best.get('base_url')
+    return url, int(best.get('width') or 0), _h(best)
+
+
+def _build_cheese_visual_bundle(spec: dict, *, ep_id, aid, cid, headers: dict, shot_data: dict,
+                                duration, cover_url: str, img_dir: str,
+                                hd_snapshot: bool = False) -> dict:
+    """课堂视觉采样：有 videoshot 走既有雪碧图链路；无雪碧图时短课时流抽帧，否则降级封面。"""
+    mode = spec.get('mode')
+    frames = []
+    note = ''
+    resolution = ''
+    precomposed = False
+    if mode == 'cover':
+        path = fetch_cover_image(cover_url, img_dir, f'ep_{ep_id}', headers)
+        if path:
+            frames = [(0.0, path)]
+            note = '已获取课程封面原图'
+        else:
+            note = '封面获取失败'
+        return {'frames': frames, 'mode': 'cover', 'note': note, 'resolution': resolution,
+                'precomposed': True}
+    if mode not in ('overview', 'range', 'points'):
+        return {'frames': [], 'mode': None, 'note': '', 'resolution': ''}
+
+    has_sheet = bool(shot_data and shot_data.get('image'))
+    if has_sheet:
+        # 课堂 videoshot 可用：直接走雪碧图，不再调 /x/player/playurl（课堂 bvid 不存在，
+        # 旧链路会白跑两次 400 并拖慢十几秒）。
+        total = float(duration) if isinstance(duration, (int, float)) and duration else 0.0
+        if mode == 'points':
+            times = [float(t) for t in (spec.get('points') or [])]
+            frames = slice_videoshot(shot_data, times, img_dir, f'ep_{ep_id}')
+            note = '数据源：B站 videoshot 雪碧图（预览帧，适合看结构，不适合读小字）'
+            return {'frames': frames, 'mode': mode, 'note': note, 'resolution': ''}
+        start = 0.0 if mode == 'overview' else float(spec.get('start') or 0.0)
+        end = total if mode == 'overview' else float(spec.get('end') or 0.0)
+        if end <= start:
+            end = max(start + 1.0, total or start + 1.0)
+        if total:
+            end = min(end, total)
+        span = max(0.5, end - start)
+        target = max(4, min(16, int(round(span / 1.5)) + 1))
+        if span > 60.0 and not hd_snapshot:
+            try:
+                smart = slice_videoshot_smart(shot_data, start, end, target, img_dir, f'ep_{ep_id}')
+            except Exception as exc:
+                logging.warning(f'cheese smart videoshot failed: {type(exc).__name__}')
+                smart = None
+            if smart and smart.get('frames'):
+                return {
+                    'frames': smart['frames'], 'mode': mode,
+                    'note': '数据源：B站 videoshot 智能筛帧（AKS 递归判定二分 + Max-Gap 兜底，'
+                            '适合看结构，不适合读小字）',
+                    'smart_meta': smart,
+                }
+        times = plan_range_times(start, end, target)
+        frames = slice_videoshot(shot_data, times, img_dir, f'ep_{ep_id}')
+        note = '数据源：B站 videoshot 雪碧图（预览帧，适合看结构，不适合读小字）'
+        return {'frames': frames, 'mode': mode, 'note': note, 'resolution': ''}
+
+    total = float(duration) if isinstance(duration, (int, float)) and duration else 0.0
+    if mode == 'range':
+        try:
+            span = float(spec.get('end') or 0.0) - float(spec.get('start') or 0.0)
+        except (TypeError, ValueError):
+            span = 0.0
+        short_enough = 0 < span <= CHEESE_STREAM_FRAME_MAX_SEC
+    else:
+        short_enough = (not total) or total <= CHEESE_STREAM_FRAME_MAX_SEC
+
+    if short_enough:
+        stream, w, h = _cheese_video_stream(aid, cid, ep_id, headers,
+                                            quality='hd' if hd_snapshot else 'scan')
+        resolution = f'{w}x{h}' if w and h else ''
+        if stream:
+            if mode == 'points':
+                times = [float(t) for t in (spec.get('points') or [])]
+                frames = sample_stream_frames(stream, times, img_dir, f'ep_{ep_id}', headers,
+                                              tag='cheese_snapshot')
+                note = '课堂无 videoshot 雪碧图，已回退 pugv 视频流单点抽帧'
+            else:
+                start = 0.0 if mode == 'overview' else float(spec.get('start') or 0.0)
+                end = total if mode == 'overview' else float(spec.get('end') or 0.0)
+                if end <= start:
+                    end = max(start + 1.0, total or start + 1.0)
+                span = max(0.5, end - start)
+                target = max(4, min(16, int(round(span / 1.5)) + 1))
+                times = plan_range_times(start, end, target)
+                frames = sample_stream_batch(stream, start, end, len(times), img_dir,
+                                             f'ep_{ep_id}', headers, tag='cheese_grid')
+                if not frames:
+                    frames = sample_stream_frames(stream, times, img_dir, f'ep_{ep_id}', headers,
+                                                  tag='cheese_grid_single')
+                if frames:
+                    grid_path = os.path.join(img_dir, f'grid_ep_{ep_id}_{int(time.time())}.jpg')
+                    try:
+                        size = compose_timeline_grid(frames, grid_path)
+                    except Exception as exc:
+                        logging.error(f'cheese grid compose failed: {type(exc).__name__}')
+                        size = None
+                    if size:
+                        frames = [(frames[0][0], grid_path)]
+                        precomposed = True
+                        note = (f'课堂无 videoshot 雪碧图，已回退 pugv 视频流等距抽帧'
+                                f'（{size[0]}x{size[1]}）')
+                    else:
+                        note = '课堂无 videoshot 雪碧图，已回退 pugv 视频流抽帧（网格合成失败，逐帧返回）'
+                else:
+                    note = '课堂无 videoshot 雪碧图，pugv 视频流抽帧失败'
+
+    if not frames:
+        path = fetch_cover_image(cover_url, img_dir, f'ep_{ep_id}', headers)
+        if path:
+            frames = [(0.0, path)]
+        precomposed = True
+        if short_enough:
+            note = '课堂未提供 videoshot 雪碧图，pugv 视频流抽帧也未成功，已降级返回封面/提示。'
+        else:
+            note = (f"课堂未提供 videoshot 雪碧图，且课时时长 {format_timecode(total) if total else '未知'} "
+                    f"超过短课时流抽帧安全上限（{format_timecode(CHEESE_STREAM_FRAME_MAX_SEC)}），"
+                    '已降级返回封面。可传 snapshots="cover" 或较短区间重试。')
+    return {'frames': frames, 'mode': mode, 'note': note, 'resolution': resolution,
+            'precomposed': precomposed}
+
+
+def process_cheese_enhanced(kind: str, identifier: str, lang_code: str | None = None,
+                            danmaku_num: int = 0, comment_num: int = 0,
+                            snapshot_at_times: list | None = None, need_subs: bool | None = None,
+                            need_pbp: bool | None = None, hd_snapshot: bool = False,
+                            sub_range: str | None = None):
+    """B 站课堂入口：kind='season' → 课程信息+完整目录；kind='episode' → 单节课时。"""
+    spec = parse_snapshot_spec(snapshot_at_times)
+    is_secondary_visual = spec.get('mode') in ('points', 'range', 'cover')
+    if need_subs is None:
+        need_subs = not is_secondary_visual
+    if need_pbp is None:
+        need_pbp = not is_secondary_visual
+
+    cookie = build_bilibili_cookie()
+    headers = _cheese_headers(cookie)
+
+    if kind == 'season':
+        data = fetch_cheese_season(season_id=identifier, headers=headers)
+        return {'content': [{'type': 'text', 'text': _format_cheese_season(data)}]}
+
+    data = fetch_cheese_season(ep_id=identifier, headers=headers)
+    episodes = [e for e in (data.get('episodes') or []) if isinstance(e, dict)]
+    target = next((ep for ep in episodes if str(ep.get('id')) == str(identifier)), None)
+    course_title = str(data.get('title') or '未知课程').strip()
+    if target is None:
+        return {'content': [{'type': 'text', 'text': (
+            '【课堂课时未找到】\n'
+            f'课程：{course_title}\n'
+            f'未能在该课程的课时列表中定位 ep{identifier}。'
+            f'请传 `ss{data.get("season_id") or ""}` 查看完整课时目录，再用目录里的 ep_id 调用。')}]}
+
+    user_status = data.get('user_status') if isinstance(data.get('user_status'), dict) else {}
+    purchased = _cheese_user_purchased(user_status)
+    trial = _cheese_episode_is_trial(target)
+    ep_title = str(target.get('title') or '无标题').replace('\r', ' ').replace('\n', ' ').strip()
+    try:
+        duration = int(target.get('duration') or 0)
+    except (TypeError, ValueError):
+        duration = 0
+    aid = target.get('aid')
+    cid = target.get('cid')
+    cover = str(target.get('cover') or data.get('cover') or '').strip()
+
+    if not (purchased or trial):
+        season_id = data.get('season_id') or ''
+        text = (
+            '【课堂课时需购买】\n'
+            f'课程：{course_title}\n'
+            f'课时：ep{identifier}《{ep_title}》（{format_timecode(duration)}）\n'
+            '状态：当前账号未购买该课程，且该课时不是试看课时，无法拉取音视频与字幕。\n'
+            f'建议：请在 B 站购买课程后重试；或先传 `ss{season_id}` 查看完整课时目录，'
+            '挑选标注「试看」的课时。')
+        return {'content': [{'type': 'text', 'text': text}]}
+
+    if not aid or not cid:
+        return {'content': [{'type': 'text', 'text': (
+            '【课堂课时信息缺失】\n'
+            f'课程：{course_title}\n'
+            f'课时：ep{identifier} 缺少 aid/cid，无法拉流。')}]}
+
+    # 视觉可用性探测（videoshot 只传 aid+cid 即可；bvid 传空不影响）。
+    shot_data = {}
+    if spec.get('mode') != 'none':
+        try:
+            shot_data = fetch_videoshot('', aid, cid, headers) or {}
+        except Exception as exc:
+            logging.warning(f'Cheese videoshot probe failed: {type(exc).__name__}')
+            shot_data = {}
+    has_sheet = bool(shot_data.get('image'))
+
+    subs_text = ''
+    if need_subs:
+        official = _cheese_official_subtitles(aid, cid, headers, lang_code)
+        if official:
+            label = _SOURCE_LABELS.get(official.get('_source') or 'none',
+                                       official.get('_source') or '无')
+            subs_text = _format_cheese_subtitle(official.get('body') or [], label, sub_range)
+        else:
+            asr_result = transcribe_cheese_audio_asr(identifier, aid, cid, headers, duration)
+            if asr_result and asr_result.get('skipped'):
+                subs_text = (
+                    '【字幕来源：无】\n'
+                    f'（站方无字幕；本课时时长 {format_timecode(duration)}，超过单次同步转写安全上限 '
+                    f'{format_timecode(CHEESE_ASR_SINGLE_SHOT_MAX_SEC)}，本次已跳过 ASR 以防整单超过 60s 同步超时）\n'
+                    '降级建议：优先在 B 站客户端查看；或传 snapshots 取画面辅助理解。'
+                    '如需分段转写，可在本地切分音频后处理。')
+            elif asr_result:
+                label = f"ASR语音转写（{asr_result.get('model') or ASR_DEFAULT_MODEL}）"
+                subs_text = _format_cheese_subtitle(asr_result.get('segments') or [], label, sub_range)
+                if asr_result.get('cached'):
+                    subs_text += '\n（命中本地 ASR 缓存，未重复拉音/转写）'
+            else:
+                subs_text = (
+                    '【字幕来源：无】\n'
+                    f'（站方无字幕，ASR 语音转写未成功：可能未配置 ASR_API_KEY、网络/接口超时或转写失败；'
+                    f'本课时时长 {format_timecode(duration)}）\n'
+                    '可稍后重试，或传 snapshots 取画面辅助理解。')
+
+    up_info = data.get('up_info') if isinstance(data.get('up_info'), dict) else {}
+    info_lines = [
+        '【课程信息】',
+        f'课程标题：{course_title}',
+        f'UP 主：{str(up_info.get("uname") or "未知 UP 主")}（MID: {str(up_info.get("mid") or "未知")}）',
+        f'课时标题：{ep_title}',
+        f'课时 ID：ep{identifier}',
+        f'AID：{aid}',
+        f'CID：{cid}',
+        f'课时序号：第 {target.get("index") or "?"} 节 / 共 {len(episodes)} 节',
+        f'时长：{format_timecode(duration)}（{duration}s）',
+        f'购买状态：{"已购买" if purchased else "未购买"}'
+        + ('；当前课时可试看' if (not purchased and trial) else ''),
+    ]
+    if cover:
+        info_lines.append(f'封面：{cover}')
+    if spec.get('mode') != 'none':
+        if has_sheet:
+            try:
+                preview_count = len(shot_data.get('index') or [])
+            except Exception:
+                preview_count = 0
+            info_lines.append(f'画面采样：videoshot 雪碧图可用（{preview_count} 帧预览），'
+                              '可传 snapshots="all" / "0-300" / "10,60"')
+        else:
+            info_lines.append('画面采样：videoshot 雪碧图不可用；传 snapshots 时会自动降级'
+                              '（短课时走流抽帧，否则返回封面/提示）')
+
+    images_to_add = []
+    snapshot_text = ''
+    if spec.get('mode') not in (None, 'none'):
+        img_dir = resolve_image_dir(f'ep_{identifier}', ep_title)
+        bundle = _build_cheese_visual_bundle(
+            spec, ep_id=identifier, aid=aid, cid=cid, headers=headers, shot_data=shot_data,
+            duration=duration, cover_url=cover, img_dir=img_dir, hd_snapshot=hd_snapshot)
+        frames = bundle.get('frames') or []
+        note = bundle.get('note') or ''
+        resolution = bundle.get('resolution') or ''
+        mode = bundle.get('mode')
+        precomposed = bool(bundle.get('precomposed'))
+        if frames and not precomposed and mode in ('overview', 'range'):
+            grid_path = os.path.join(img_dir, f'grid_ep_{identifier}_{int(time.time())}.jpg')
+            try:
+                size = compose_timeline_grid(frames, grid_path)
+            except Exception as exc:
+                logging.error(f'cheese grid compose failed: {type(exc).__name__}')
+                size = None
+            if size:
+                frames = [(frames[0][0], grid_path)]
+                note = (note + '；' if note else '') + f'已合成分镜网格 {size[0]}x{size[1]}'
+        if frames:
+            snapshot_text = f'\n\n【课堂画面采样】共 {len(frames)} 张。'
+            if note:
+                snapshot_text += f'\n{note}'
+            if resolution:
+                snapshot_text += f'\n抽帧分辨率：{resolution}'
+            for _ts, frame_path in frames:
+                try:
+                    import base64
+                    with open(frame_path, 'rb') as fh:
+                        b64_url = 'data:image/jpeg;base64,' + base64.b64encode(fh.read()).decode('ascii')
+                    images_to_add.append({'type': 'image_url', 'image_url': {'url': b64_url}})
+                except Exception as exc:
+                    logging.error(f'cheese snapshot packaging failed: {type(exc).__name__}')
+        else:
+            snapshot_text = '\n\n【课堂画面采样】未取到画面帧。'
+            if note:
+                snapshot_text += f'\n{note}'
+
+    text_parts = ['\n'.join(info_lines)]
+    if need_subs:
+        text_parts.append('\n【字幕内容】\n' + subs_text)
+    if snapshot_text:
+        text_parts.append(snapshot_text)
+    if danmaku_num or comment_num:
+        text_parts.append('\n【提示】课堂模式不提供弹幕/评论数据，已忽略对应参数。')
+    full_text = '\n'.join(text_parts).strip()
+
+    if not images_to_add:
+        return {'content': [{'type': 'text', 'text': full_text}]}
+    full_text += ('\n\n【快照使用提示】\n以上课堂画面采样已作为多模态图片提供；'
+                  '需要更清晰的小字时，可用 snapshots 传对应秒数重试。')
+    MAX_MULTIMODAL_IMAGES = 10
+    capped_images = images_to_add[:MAX_MULTIMODAL_IMAGES]
+    return {
+        'content': [
+            {'type': 'text', 'text': full_text},
+            *[{'type': 'image_url', 'image_url': img['image_url']} for img in capped_images],
+        ]
+    }
 
 
 def handle_single_request(data: dict):
@@ -1735,18 +4063,22 @@ def handle_single_request(data: dict):
         if not url:
             raise ValueError("Missing required argument: url")
 
-        # Robust boolean parsing
-        need_subs = data.get('need_subs', not bool(snapshot_at_times))
-        if isinstance(need_subs, str):
-            need_subs = need_subs.strip().lower() not in ('false', '0', 'no', 'off', '')
+        # Robust boolean parsing（未显式传参时传 None，由主入口按 snapshots 粒度决定）
+        raw_need_subs = data.get('need_subs')
+        if raw_need_subs is None or (isinstance(raw_need_subs, str) and not raw_need_subs.strip()):
+            need_subs = None
+        elif isinstance(raw_need_subs, str):
+            need_subs = raw_need_subs.strip().lower() not in ('false', '0', 'no', 'off')
         else:
-            need_subs = bool(need_subs)
+            need_subs = bool(raw_need_subs)
 
-        need_pbp = data.get('need_pbp', not bool(snapshot_at_times))
-        if isinstance(need_pbp, str):
-            need_pbp = need_pbp.strip().lower() not in ('false', '0', 'no', 'off', '')
+        raw_need_pbp = data.get('need_pbp')
+        if raw_need_pbp is None or (isinstance(raw_need_pbp, str) and not raw_need_pbp.strip()):
+            need_pbp = None
+        elif isinstance(raw_need_pbp, str):
+            need_pbp = raw_need_pbp.strip().lower() not in ('false', '0', 'no', 'off')
         else:
-            need_pbp = bool(need_pbp)
+            need_pbp = bool(raw_need_pbp)
             
         hd_snapshot = data.get('hd_snapshot', False)
         if isinstance(hd_snapshot, str):
@@ -1754,7 +4086,11 @@ def handle_single_request(data: dict):
         else:
             hd_snapshot = bool(hd_snapshot)
 
-        return process_bilibili_enhanced(url, lang_code=lang, danmaku_num=danmaku_num, comment_num=comment_num, snapshot_at_times=snapshot_at_times, need_subs=need_subs, need_pbp=need_pbp, hd_snapshot=hd_snapshot)
+        sub_range = data.get('sub_range')
+        if sub_range is not None:
+            sub_range = str(sub_range).strip() or None
+
+        return process_bilibili_enhanced(url, lang_code=lang, danmaku_num=danmaku_num, comment_num=comment_num, snapshot_at_times=snapshot_at_times, need_subs=need_subs, need_pbp=need_pbp, hd_snapshot=hd_snapshot, sub_range=sub_range)
 
 if __name__ == "__main__":
     input_data_raw = sys.stdin.read()
@@ -1812,6 +4148,8 @@ if __name__ == "__main__":
     except (json.JSONDecodeError, ValueError) as e:
         output = {"status": "error", "error": f"Input Error: {e}"}
     except VideoInfoError as e:
+        output = {"status": "error", "error": str(e)}
+    except CheeseError as e:
         output = {"status": "error", "error": str(e)}
     except Exception as e:
         logging.exception("An unexpected error occurred during plugin execution.")
