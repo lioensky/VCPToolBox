@@ -180,6 +180,7 @@ function scanJevStructure(raw) {
         i++;
     }
 
+    withoutSlots = withoutSlots.replace(/｛\s*(查询指令|指令查询)\s*｝/g, '{$1}');
     let withoutCategories = '';
     i = 0;
     while (i < withoutSlots.length) {
@@ -297,6 +298,12 @@ class JevToolCallExp {
             actionText
         } = scanned;
 
+        if (categories.some(label => ['查询指令', '指令查询'].includes(label))) {
+            if (categories.length !== 1 || backtickTools.length !== 1 || quotedTools.length !== 1 || primary.length || rawConstraints.length) {
+                throw new Error('请使用 {查询指令} `插件名`，一次查询一个插件。');
+            }
+            return { ...scanned, raw, categoryKey: 'tool_query' };
+        }
         const imageUrls = [];
         const semanticConstraints = [];
         for (const value of rawConstraints) {
@@ -464,6 +471,21 @@ class JevToolCallExp {
         return [toolKey, tool.plugin, ...(tool.aliases || [])];
     }
 
+    queryToolNames(input, plugins) {
+        if (plugins.has(input)) return [input];
+        const key = normalizeAlias(input);
+        if (!key) return [];
+        const names = [...plugins.keys()].filter(name => normalizeAlias(name) === key);
+        if (names.length) return names;
+        const matches = new Set();
+        for (const category of Object.values(this.config.categories || {})) {
+            for (const [id, tool] of Object.entries(category.tools || {})) {
+                if (plugins.has(tool.plugin) && this._toolAliases(id, tool).some(alias => normalizeAlias(alias) === key)) matches.add(tool.plugin);
+            }
+        }
+        return [...matches];
+    }
+
     _resolveRequestedTools(parsed, category) {
         const selected = [];
         const addTool = toolKey => {
@@ -509,8 +531,9 @@ class JevToolCallExp {
         if (parsed.thirdParty) {
             return this._planThirdParty(parsed, inheritedCall || {});
         }
-        const category = this.config.categories[parsed.categoryKey];
-        let toolKeys = this._resolveRequestedTools(parsed, category);
+        const query = parsed.categoryKey === 'tool_query';
+        const category = query ? { tools: { query: { plugin: 'ToolQuery' } } } : this.config.categories[parsed.categoryKey];
+        let toolKeys = query ? ['query'] : this._resolveRequestedTools(parsed, category);
 
         // 兼容历史上直接传 args 的调用方式，同时允许 ToolExecutor 传入完整
         // 虚拟调用，以继承 archery、ink、river、vref 等调用级元数据。
@@ -536,7 +559,9 @@ class JevToolCallExp {
             if (!tool) throw new Error(`JEV 配置缺少工具 "${toolKey}"。`);
 
             let args;
-            if (parsed.categoryKey === 'web_search') {
+            if (query) {
+                args = { targetTool: parsed.backtickTools[0] };
+            } else if (parsed.categoryKey === 'web_search') {
                 args = await this._buildWebSearchArgs(toolKey, tool, parsed);
             } else if (parsed.categoryKey === 'image_generation') {
                 args = await this._buildImageArgs(toolKey, tool, parsed);

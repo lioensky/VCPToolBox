@@ -1,0 +1,15 @@
+{
+  "name": "ToolQuery",
+  "displayName": "插件指令查询",
+  "version": "1.0.0",
+  "author": "VCP",
+  "description": "按需查看已注册插件的原始指令，不执行目标。",
+  "pluginType": "hybridservice",
+  "entryPoint": { "script": "index.js" },
+  "communication": { "protocol": "direct" },
+  "capabilities": { "invocationCommands": [{
+    "commandIdentifier": "ToolQuery",
+    "description": "targetTool：插件正式名称或 JEV 工具别名。返回命令、说明与示例，无需 command。",
+    "example": "{\"tool_name\":\"ToolQuery\",\"targetTool\":\"BilibiliFetch\"}"
+  }] }
+}
