@@ -7,8 +7,16 @@ const { tavily } = require('@tavily/core');
 
 // --- 1. 初始化与配置加载 ---
 const configPath = path.resolve(__dirname, './config.env');
+const tavilyPluginConfigPath = path.resolve(__dirname, '../TavilySearch/config.env');
 const rootConfigPath = path.resolve(__dirname, '../../config.env');
 const manifestPath = path.resolve(__dirname, './plugin-manifest.json');
+
+let tavilySearchEngine = null;
+try {
+    tavilySearchEngine = require('../TavilySearch/TavilySearch.js');
+} catch {
+    tavilySearchEngine = null;
+}
 
 dotenv.config({ path: configPath, quiet: true });
 
@@ -461,23 +469,159 @@ const pickRandomKey = (keyStr) => {
     return keyStr.trim();
 };
 
+const TAVILY_SHARED_CONFIG_KEYS = [
+    'TAVILY_PROXY',
+    'TAVILY_HTTPS_PROXY',
+    'TAVILY_HTTP_PROXY',
+    'TAVILY_USE_SYSTEM_PROXY',
+    'TAVILY_API_BASE_URL',
+    'TAVILY_TIMEOUT_MS',
+    'TAVILY_PROXY_TIMEOUT_MS',
+    'TAVILY_MAX_RETRIES',
+];
+
+const isPlaceholderTavilyKey = (val) => {
+    const trimmed = String(val || '').trim();
+    if (!trimmed) return true;
+    return trimmed === 'tvly-YourTavilyKeyHere' || /^YOUR_TAVILY_KEY/i.test(trimmed);
+};
+
+const readEnvFileAsync = async (filePath) => {
+    if (!filePath) return {};
+    try {
+        const content = await fs.readFile(filePath, 'utf8');
+        return dotenv.parse(content);
+    } catch (e) {
+        if (e.code !== 'ENOENT') {
+            log(`读取配置文件失败 (${filePath}): ${e.message}`);
+        }
+        return {};
+    }
+};
+
 /**
- * 直接调用 Tavily SDK 执行单次搜索
+ * 解析 Tavily 模式生效配置：
+ * TavilyKey 优先级（非空且非占位符）：
+ *   1. VSearch 插件目录 Plugin/VSearch/config.env
+ *   2. TavilySearch 插件目录 Plugin/TavilySearch/config.env
+ *   3. 后端根目录 VCPToolBox/config.env
+ *   4. process.env.TavilyKey（无磁盘文件兜底）
+ * 其余 TAVILY_* 代理与容错参数同步按上述三层目录合并。
  */
-const callTavilySearch = async (query, tavilyKeyStr) => {
-    const apiKey = pickRandomKey(tavilyKeyStr);
-    if (!apiKey) {
-        throw new Error('TavilyKey 未配置，请在根目录 config.env 中设置 TavilyKey。');
+const resolveTavilyRuntimeConfig = async (options = {}) => {
+    const vPath = options.vsearchConfigPath ?? configPath;
+    const tPath = options.tavilyPluginConfigPath ?? tavilyPluginConfigPath;
+    const rPath = options.rootConfigPath ?? rootConfigPath;
+    const baseEnv = options.env ?? process.env;
+
+    const [vEnv, tEnv, rEnv] = await Promise.all([
+        readEnvFileAsync(vPath),
+        readEnvFileAsync(tPath),
+        readEnvFileAsync(rPath),
+    ]);
+
+    let tavilyKey = '';
+    let keySource = 'none';
+    const candidates = [
+        ['VSearch/config.env', vEnv.TavilyKey],
+        ['TavilySearch/config.env', tEnv.TavilyKey],
+        ['root/config.env', rEnv.TavilyKey],
+        ['process.env', baseEnv.TavilyKey],
+    ];
+    for (const [source, val] of candidates) {
+        if (!isPlaceholderTavilyKey(val)) {
+            tavilyKey = String(val).trim();
+            keySource = source;
+            break;
+        }
     }
 
-    const tvly = tavily({ apiKey });
-    const response = await tvly.search(query, {
-        search_depth: 'advanced',
-        topic: 'general',
-        max_results: 10,
-        include_answer: false,
-        include_images: false,
-    });
+    const mergedEnv = { ...baseEnv, TavilyKey: tavilyKey };
+    for (const key of TAVILY_SHARED_CONFIG_KEYS) {
+        const picks = [vEnv[key], tEnv[key], rEnv[key], baseEnv[key]];
+        for (const val of picks) {
+            if (val !== undefined && val !== null && String(val).trim() !== '') {
+                mergedEnv[key] = String(val).trim();
+                break;
+            }
+        }
+    }
+
+    return { tavilyKey, keySource, env: mergedEnv };
+};
+
+/**
+ * 执行单次 Tavily 搜索（优先复用 TavilySearch 韧性引擎：原生 fetch + 代理回退直连 + 断流重试 + 多 Key 洗牌轮换）
+ */
+const callTavilySearch = async (query, tavilyKeyStr, tavilyConfigEnv = {}, runtimeOverrides = {}) => {
+    const keys = tavilySearchEngine?.parseApiKeys
+        ? tavilySearchEngine.parseApiKeys(tavilyKeyStr)
+        : (tavilyKeyStr ? String(tavilyKeyStr).split(',').map(k => k.trim()).filter(Boolean) : []);
+
+    if (keys.length === 0) {
+        throw new Error('TavilyKey 未配置，请在 Plugin/VSearch/config.env、Plugin/TavilySearch/config.env 或根目录 config.env 中设置 TavilyKey。');
+    }
+
+    let response;
+    if (tavilySearchEngine && typeof tavilySearchEngine.searchSingleQueryWithResilience === 'function') {
+        const baseUrl = (tavilyConfigEnv.TAVILY_API_BASE_URL || tavilySearchEngine.DEFAULT_API_BASE_URL || 'https://api.tavily.com').replace(/\/+$/, '');
+        const endpoint = `${baseUrl}/search`;
+        const proxyUrl = tavilySearchEngine.resolveProxyUrl ? tavilySearchEngine.resolveProxyUrl(tavilyConfigEnv) : '';
+        const createdDispatcher = runtimeOverrides.dispatcher !== undefined
+            ? null
+            : (tavilySearchEngine.createProxyDispatcher ? tavilySearchEngine.createProxyDispatcher(proxyUrl) : null);
+        const dispatcher = runtimeOverrides.dispatcher !== undefined ? runtimeOverrides.dispatcher : createdDispatcher;
+
+        const directTimeoutMs = runtimeOverrides.directTimeoutMs
+            ?? (tavilySearchEngine.parseBoundedIntEnv
+                ? tavilySearchEngine.parseBoundedIntEnv(tavilyConfigEnv.TAVILY_TIMEOUT_MS, 45000, 1000, 170000)
+                : 45000);
+        const proxyTimeoutMs = runtimeOverrides.proxyTimeoutMs
+            ?? (tavilySearchEngine.parseBoundedIntEnv
+                ? tavilySearchEngine.parseBoundedIntEnv(tavilyConfigEnv.TAVILY_PROXY_TIMEOUT_MS, 20000, 1000, 120000)
+                : 20000);
+        const maxRetries = runtimeOverrides.maxRetries
+            ?? (tavilySearchEngine.parseBoundedIntEnv
+                ? tavilySearchEngine.parseBoundedIntEnv(tavilyConfigEnv.TAVILY_MAX_RETRIES, 2, 0, 5)
+                : 2);
+
+        try {
+            response = await tavilySearchEngine.searchSingleQueryWithResilience(
+                query,
+                {
+                    search_depth: 'advanced',
+                    topic: 'general',
+                    max_results: 10,
+                    include_images: false,
+                    include_image_descriptions: false,
+                },
+                {
+                    endpoint,
+                    keys,
+                    dispatcher,
+                    directTimeoutMs,
+                    proxyTimeoutMs,
+                    maxRetries,
+                    retryBaseDelayMs: runtimeOverrides.retryBaseDelayMs ?? tavilySearchEngine.DEFAULT_RETRY_BASE_DELAY_MS ?? 400,
+                    fetchImpl: runtimeOverrides.fetchImpl || fetch,
+                }
+            );
+        } finally {
+            if (createdDispatcher && typeof createdDispatcher.close === 'function') {
+                await createdDispatcher.close().catch(() => {});
+            }
+        }
+    } else {
+        const apiKey = pickRandomKey(tavilyKeyStr);
+        const tvly = tavily({ apiKey });
+        response = await tvly.search(query, {
+            search_depth: 'advanced',
+            topic: 'general',
+            max_results: 10,
+            include_answer: false,
+            include_images: false,
+        });
+    }
 
     // 转换为 Markdown 格式
     let markdown = '';
@@ -495,22 +639,26 @@ const callTavilySearch = async (query, tavilyKeyStr) => {
 };
 
 /**
- * Tavily 模式 (直接调用 Tavily SDK 并发搜索 + 单次整体总结)
+ * Tavily 模式 (并发搜索 + 单次整体总结)
  */
-const callTavilyMode = async (topic, keywordList, tavilyKeyStr) => {
+const callTavilyMode = async (topic, keywordList, tavilyKeyStr, tavilyConfigEnv = {}) => {
     // === 阶段1: 并发搜索 ===
     let combinedResults = '';
+    const keysForSanitize = tavilySearchEngine?.parseApiKeys ? tavilySearchEngine.parseApiKeys(tavilyKeyStr) : [];
     try {
-        log(`[Tavily] 阶段1/2: 正在并发获取 ${keywordList.length} 个关键词的搜索结果 (直接调用 Tavily API)...`);
+        log(`[Tavily] 阶段1/2: 正在并发获取 ${keywordList.length} 个关键词的搜索结果 (Tavily API)...`);
 
         const searchPromises = keywordList.map(async (kw) => {
             try {
-                const result = await callTavilySearch(kw, tavilyKeyStr);
+                const result = await callTavilySearch(kw, tavilyKeyStr, tavilyConfigEnv);
                 log(`[Tavily] 关键词 "${kw}" 搜索成功`);
                 return `### 关键词: ${kw}\n${result}`;
             } catch (e) {
-                log(`[Tavily] 关键词 "${kw}" 搜索失败: ${e.message}`);
-                return `### 关键词: ${kw}\n[搜索失败]: ${e.message}\n`;
+                const safeErr = tavilySearchEngine?.sanitizeErrorText
+                    ? tavilySearchEngine.sanitizeErrorText(e.message, keysForSanitize)
+                    : e.message;
+                log(`[Tavily] 关键词 "${kw}" 搜索失败: ${safeErr}`);
+                return `### 关键词: ${kw}\n[搜索失败]: ${safeErr}\n`;
             }
         });
 
@@ -711,19 +859,16 @@ async function main(request) {
     }
 
     if (SearchMode === 'tavily') {
-        // Tavily 模式：直接调用 Tavily SDK 并发搜索 + 单次总结
-        let tavilyKeyStr = '';
-        try {
-            const rootEnvContent = await fs.readFile(rootConfigPath, 'utf8');
-            const rootEnv = dotenv.parse(rootEnvContent);
-            tavilyKeyStr = rootEnv.TavilyKey || '';
-        } catch (e) {
-            log(`读取根目录配置失败: ${e.message}`);
+        // Tavily 模式：按 VSearch/config.env > TavilySearch/config.env > 后端根目录 config.env 解析配置
+        const tavilyCfg = await resolveTavilyRuntimeConfig();
+        if (!tavilyCfg.tavilyKey) {
+            return sendResponse({
+                status: "error",
+                error: "Tavily 模式未找到有效 TavilyKey，请在 Plugin/VSearch/config.env、Plugin/TavilySearch/config.env 或后端根目录 config.env 中配置 TavilyKey。"
+            });
         }
-        if (!tavilyKeyStr) {
-            return sendResponse({ status: "error", error: "Tavily 模式需要在根目录 config.env 中配置 TavilyKey。" });
-        }
-        const result = await callTavilyMode(SearchTopic, keywordList, tavilyKeyStr);
+        log(`[Tavily] 已从 ${tavilyCfg.keySource} 加载 TavilyKey`);
+        const result = await callTavilyMode(SearchTopic, keywordList, tavilyCfg.tavilyKey, tavilyCfg.env);
         const reportText = `## VSearch 检索报告 [模式: Tavily]\n\n**研究主题**: ${SearchTopic}\n\n${result}`;
         return sendResponse({ status: "success", result: buildAiFriendlyResult(reportText) });
     }
@@ -791,17 +936,27 @@ async function main(request) {
 }
 
 // 插件入口 (stdio)
-let inputData = '';
-process.stdin.on('data', chunk => { inputData += chunk; });
-process.stdin.on('end', () => {
-    try {
-        if (!inputData) {
-            throw new Error("未从 stdin 接收到任何数据。");
+if (require.main === module) {
+    let inputData = '';
+    process.stdin.on('data', chunk => { inputData += chunk; });
+    process.stdin.on('end', () => {
+        try {
+            if (!inputData) {
+                throw new Error("未从 stdin 接收到任何数据。");
+            }
+            const request = JSON.parse(inputData);
+            main(request);
+        } catch (e) {
+            log(`解析输入JSON时出错: ${e.message}`);
+            sendResponse({ status: "error", error: "无法解析来自主服务的输入参数。" });
         }
-        const request = JSON.parse(inputData);
-        main(request);
-    } catch (e) {
-        log(`解析输入JSON时出错: ${e.message}`);
-        sendResponse({ status: "error", error: "无法解析来自主服务的输入参数。" });
-    }
-});
+    });
+}
+
+module.exports = {
+    pickRandomKey,
+    isPlaceholderTavilyKey,
+    resolveTavilyRuntimeConfig,
+    callTavilySearch,
+    callTavilyMode,
+};

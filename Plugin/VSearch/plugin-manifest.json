@@ -33,7 +33,7 @@
     },
     "TavilyKey": {
       "type": "string",
-      "description": "Tavily API Key（仅Tavily模式需要，也支持从根目录config.env读取）。"
+      "description": "Tavily API Key（仅Tavily模式需要，支持逗号分隔多Key轮换；留空时按 Plugin/TavilySearch/config.env > 后端根目录 config.env 自动回退读取）。"
     },
     "TavilyModel": {
       "type": "string",
