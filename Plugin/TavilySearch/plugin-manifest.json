@@ -2,7 +2,7 @@
   "manifestVersion": "1.0.0",
   "name": "TavilySearch",
   "displayName": "Tavily 搜索插件",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "使用 Tavily API 进行高级网络搜索。AI可以指定搜索查询、主题、最大结果数，并可选择包含原始内容、图片链接及描述，以及设定搜索时间范围。支持使用 | 分隔多个关键词进行并发搜索，所有结果同时返回。",
   "author": "Roo",
   "pluginType": "synchronous",
@@ -12,10 +12,46 @@
   },
   "communication": {
     "protocol": "stdio",
-    "timeout": 30000
+    "timeout": 180000
   },
   "configSchema": {
-    "TavilyKey": "string"
+    "TavilyKey": {
+      "type": "string",
+      "description": "Tavily API Key，支持英文逗号分隔多个 Key 做随机负载均衡与鉴权/限流自动轮换。留空时自动回退继承后端根目录 config.env 中的 TavilyKey。"
+    },
+    "TAVILY_PROXY": {
+      "type": "string",
+      "description": "可选显式 HTTP(S) 代理地址（如 http://127.0.0.1:7890）。留空默认直连；代理断流或超时将自动平稳回退直连。"
+    },
+    "TAVILY_USE_SYSTEM_PROXY": {
+      "type": "boolean",
+      "description": "当 TAVILY_PROXY 留空时，是否允许继承系统环境变量 HTTP_PROXY/HTTPS_PROXY（默认 false，推荐保持关闭以避免代理抖动）。"
+    },
+    "TAVILY_API_BASE_URL": {
+      "type": "string",
+      "description": "可选自定义 Tavily API 基础地址（支持反代镜像），默认 https://api.tavily.com。"
+    },
+    "TAVILY_TIMEOUT_MS": {
+      "type": "integer",
+      "description": "直连单次请求超时毫秒数（范围 1000-170000，默认 45000）。"
+    },
+    "TAVILY_PROXY_TIMEOUT_MS": {
+      "type": "integer",
+      "description": "代理通道单次请求超时毫秒数（范围 1000-120000，默认 20000），超时将自动回退直连。"
+    },
+    "TAVILY_MAX_RETRIES": {
+      "type": "integer",
+      "description": "直连瞬时故障（断流/超时/429/5xx）最大重试次数（范围 0-5，默认 2；设为 0 关闭重试）。"
+    }
+  },
+  "configSchemaDescriptions": {
+    "TavilyKey": "Tavily API Key（支持逗号分隔多 Key 轮换；留空自动继承根目录 config.env 中的 TavilyKey）",
+    "TAVILY_PROXY": "可选显式 HTTP(S) 代理地址（如 http://127.0.0.1:7890；留空默认直连，代理异常自动回退直连）",
+    "TAVILY_USE_SYSTEM_PROXY": "TAVILY_PROXY 留空时是否允许继承系统 HTTP_PROXY/HTTPS_PROXY（默认 false）",
+    "TAVILY_API_BASE_URL": "可选自定义 Tavily API 基础地址（默认 https://api.tavily.com）",
+    "TAVILY_TIMEOUT_MS": "直连单次请求超时毫秒数（1000-170000，默认 45000）",
+    "TAVILY_PROXY_TIMEOUT_MS": "代理通道单次请求超时毫秒数（1000-120000，默认 20000）",
+    "TAVILY_MAX_RETRIES": "瞬时故障最大重试次数（0-5，默认 2）"
   },
   "capabilities": {
     "invocationCommands": [
