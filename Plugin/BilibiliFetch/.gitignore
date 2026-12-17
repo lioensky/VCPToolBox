@@ -1,0 +1,7 @@
+# 本地密钥与运行时产物：绝不入库
+config.env
+config.env.local
+.cookies_cache
+.asr_cache/
+__pycache__/
+*.pyc
