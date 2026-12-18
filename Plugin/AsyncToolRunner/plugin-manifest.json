@@ -1,0 +1,34 @@
+{
+  "manifestVersion": "1.0.0",
+  "name": "AsyncToolRunner",
+  "displayName": "后台运行工具",
+  "version": "1.0.0",
+  "description": "让任意工具在后台运行并立刻返回，完成后按异步插件的回调方式写入 VCPAsyncResults 并推送通知，占位符 {{VCP_ASYNC_RESULT::AsyncToolRunner::id}} 自动替换为结果。",
+  "author": "CI-IISATO",
+  "pluginType": "hybridservice",
+  "entryPoint": {
+    "type": "nodejs",
+    "script": "AsyncToolRunner.js"
+  },
+  "communication": {
+    "protocol": "direct",
+    "timeout": 15000
+  },
+  "webSocketPush": {
+    "enabled": true,
+    "messageType": "plugin_callback_notification",
+    "targetClientType": "VCPLog"
+  },
+  "configSchema": {
+    "ASYNC_TOOL_RUNNER_MAX_RUNNING": "integer"
+  },
+  "capabilities": {
+    "invocationCommands": [
+      {
+        "commandIdentifier": "Run",
+        "description": "把耗时的工具放到后台运行，立刻返回，不占用本轮回复。适合要几分钟以上的调用：画图、生成视频、长时间运行的命令。\n调用后立刻返回任务 ID 和一个异步结果占位符；把占位符原文写进回复，工具完成后结果会自动填入，期间无需轮询。\n被运行工具的审批、权限和调用记录照常生效。服务重启或插件重载时仍在运行的任务会中断，结果记为失败。\n\n参数：\n- tool（必需）：要在后台运行的工具名。\n- tool_command（可选）：该工具自己的 command。\n- 其余参数原样传给该工具，写法与直接调用它时相同。\n\n调用格式:\n<<<[TOOL_REQUEST]>>>\nmaid:「始」Nova「末」,\ntool_name:「始」AsyncToolRunner「末」,\ncommand:「始」Run「末」,\ntool:「始」ComfyUIGen「末」,\ntool_command:「始」ComfyUIGenerateImage「末」,\nprompt:「始」一只在窗边晒太阳的橘猫「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "example": "<<<[TOOL_REQUEST]>>>\nmaid:「始」Nova「末」,\ntool_name:「始」AsyncToolRunner「末」,\ncommand:「始」Run「末」,\ntool:「始」ComfyUIGen「末」,\ntool_command:「始」ComfyUIGenerateImage「末」,\nprompt:「始」一只在窗边晒太阳的橘猫「末」\n<<<[END_TOOL_REQUEST]>>>"
+      }
+    ]
+  }
+}
