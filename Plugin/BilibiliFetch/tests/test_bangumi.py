@@ -21,14 +21,14 @@ def response_for(result, code=0):
 class TestBangumi(unittest.TestCase):
     def test_exact_episode_from_season_or_section(self):
         distractor = {'id': 29261, 'bvid': 'BV1J5yAziEPh'}
-        target = {'id': 29262, 'bvid': BV}
+        target = {'id': 29262, 'bvid': BV, 'cid': 2945598}
         for result in ({'episodes': [distractor, target]},
                        {'episodes': [distractor], 'section': [{'episodes': [target]}]}):
             with self.subTest(result=result), patch.object(bf.requests, 'get', return_value=response_for(result)) as get:
                 url = EP_URL + '?p=3&bvid=BV1J5yAziEPh'
                 self.assertEqual(bf.resolve_short_url(url), url)
                 get.assert_not_called()
-                self.assertEqual(bf.resolve_video_input(url), (CANONICAL, 1))
+                self.assertEqual(bf.resolve_bangumi_episode('29262'), target)
                 get.assert_called_once_with(bf.BANGUMI_SEASON_API_URL, params={'ep_id': '29262'},
                                             headers={'User-Agent': 'Mozilla/5.0'}, timeout=10,
                                             allow_redirects=False)
@@ -37,7 +37,7 @@ class TestBangumi(unittest.TestCase):
         # 只跑到普通视频元数据入口，不取音视频；跟踪参数不能抢走番剧目标。
         landing = EP_URL + '?target=cheese/play/ep279605&bvid=BV1J5yAziEPh'
         for url in (landing, SHORT_B23):
-            api = response_for({'episodes': [{'id': '29262', 'bvid': BV}]})
+            api = response_for({'episodes': [{'id': '29262', 'bvid': BV, 'cid': 2945598}]})
             responses = [api] if url == landing else [FakeResponse(landing), api]
             with (self.subTest(url=url),
                   patch.object(bf.requests, 'get', side_effect=responses) as get,
@@ -47,7 +47,8 @@ class TestBangumi(unittest.TestCase):
                     bf.handle_single_request({'url': url})
                 self.assertEqual([call.args[0] for call in get.call_args_list],
                                  ([SHORT_B23] if url == SHORT_B23 else []) + [bf.BANGUMI_SEASON_API_URL])
-                self.assertEqual(fetch.call_args.args[:2], (BV, 1))
+                self.assertEqual(fetch.call_args.args[0], BV)
+                self.assertEqual(fetch.call_args.kwargs['expected_cid'], '2945598')
 
     def test_errors_never_pick_another_episode(self):
         cases = (
@@ -60,7 +61,44 @@ class TestBangumi(unittest.TestCase):
         for response, message in cases:
             with self.subTest(message=message), patch.object(bf.requests, 'get', return_value=response):
                 with self.assertRaisesRegex(bf.VideoInfoError, message):
-                    bf.resolve_video_input(EP_URL)
+                    bf.resolve_bangumi_episode('29262')
+
+    def test_shared_bv_does_not_use_collection_duration_or_first_cid(self):
+        bvid = 'BV1dW411Z7Wr'
+        parts = [{'cid': 92890087, 'page': 1, 'duration': 1471},
+                 {'cid': 92890099, 'page': 2, 'duration': 1440}]
+        view = {'data': {'aid': 30696957, 'cid': 92890087, 'duration': 74892,
+                         'title': '【合集】酷妹当家', 'pages': parts}}
+        for ep_id, part in zip(('272786', '272790'), parts):
+            url = f'https://www.bilibili.com/bangumi/play/ep{ep_id}'
+            episode = {'id': int(ep_id), 'bvid': bvid, 'aid': 30696957,
+                       'cid': part['cid'], 'duration': part['duration'] * 1000}
+            with (self.subTest(ep_id=ep_id),
+                  patch.object(bf.requests, 'get', return_value=response_for({'episodes': [episode]})),
+                  patch.object(bf, 'request_video_api', return_value=view),
+                  patch.object(bf, 'build_bilibili_cookie', return_value=''),
+                  patch.object(bf, 'process_bilibili_url', return_value='') as subs,
+                  patch.object(bf, 'fetch_videoshot', return_value={}) as shot,
+                  patch.object(bf, 'build_visual_bundle', return_value={}) as visual):
+                result = bf.handle_single_request({'url': url, 'snapshots': 'all', 'need_pbp': False})
+                text = result['content'][0]['text']
+                cid = str(part['cid'])
+                duration = part['duration']
+                self.assertIn(f'番剧单集：ep{ep_id}（P{part["page"]}）', text)
+                self.assertIn(f'（{duration}s）', text)
+                self.assertNotIn('74892', text)
+                self.assertEqual(subs.call_args.kwargs, {'target_cid': cid, 'target_duration': duration})
+                self.assertEqual(shot.call_args.args[2], cid)
+                self.assertEqual(visual.call_args.kwargs['cid'], cid)
+                self.assertEqual(visual.call_args.kwargs['duration'], duration)
+
+    def test_missing_cid_does_not_fall_back_to_first_part(self):
+        first = {'cid': 1, 'page': 1, 'duration': 100}
+        with patch.object(bf, 'request_video_api', side_effect=[
+            {'data': {'cid': 1, 'pages': [first]}}, {'data': [first]},
+        ]):
+            with self.assertRaisesRegex(bf.VideoInfoError, '未找到番剧 CID 2'):
+                bf.fetch_video_info(BV, 1, {}, expected_cid='2')
 
     def test_only_official_episode_paths(self):
         self.assertEqual(bf.extract_bangumi_ep('m.bilibili.com/bangumi/play/ep29262/'), '29262')

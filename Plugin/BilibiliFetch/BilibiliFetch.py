@@ -335,8 +335,8 @@ def extract_bangumi_ep(text: str) -> str | None:
     return match.group(1) if match else None
 
 
-def resolve_bangumi_bvid(ep_id: str) -> str:
-    """从公开番剧元数据取目标集的 BV，不携带登录凭据。"""
+def resolve_bangumi_episode(ep_id: str) -> dict:
+    """从公开番剧元数据取目标集的 BV、CID 和时长，不携带登录凭据。"""
     try:
         response = requests.get(
             BANGUMI_SEASON_API_URL, params={'ep_id': ep_id},
@@ -366,17 +366,14 @@ def resolve_bangumi_bvid(ep_id: str) -> str:
                     continue
                 bvid = episode.get('bvid')
                 if isinstance(bvid, str) and re.fullmatch(r'BV[0-9A-Za-z]{10}', bvid):
-                    return bvid
+                    if valid_video_id(episode.get('cid')):
+                        return episode
+                    raise VideoInfoError(f'番剧 ep{ep_id} 缺少有效 CID，无法定位单集')
     raise VideoInfoError(f'番剧 ep{ep_id} 未找到可用的 BV 号')
 
 
 def resolve_video_input(video_input: str, headers: dict | None = None) -> tuple[str, int]:
-    """Normalize BV, av and official bangumi episode URLs to a BV URL and page."""
-    ep_id = extract_bangumi_ep(video_input)
-    if ep_id:
-        bvid = resolve_bangumi_bvid(ep_id)
-        return f'{BILIBILI_VIDEO_BASE_URL}{bvid}/', 1
-
+    """Normalize ordinary BV and av inputs to a BV URL and page."""
     bvid, page = extract_bvid_and_page(video_input)
     if bvid:
         suffix = f"?p={page}" if page > 1 else ""
@@ -460,8 +457,15 @@ def valid_video_id(value) -> str | None:
     return text if text.isascii() and text.isdigit() and text.strip('0') else None
 
 
-def fetch_video_info(bvid: str, page: int, headers: dict) -> dict:
-    """Try pagelist after any View failure, preserving both causes on failure."""
+def fetch_video_info(bvid: str, page: int, headers: dict, *, expected_cid: str | None = None) -> dict:
+    """Load View metadata; for an EP match by CID, never by episode number."""
+    def select_by_cid(pages):
+        if isinstance(pages, list):
+            for index, part in enumerate(pages, 1):
+                if isinstance(part, dict) and valid_video_id(part.get('cid')) == expected_cid:
+                    return part, int(valid_video_id(part.get('page')) or index)
+        raise VideoInfoError(f'分P列表未找到番剧 CID {expected_cid}')
+
     info = {'aid': None, 'cid': None, 'title': None, 'author': None,
             'duration': None, 'tname': None, 'desc': None, 'pic': None}
     failures = []
@@ -478,15 +482,20 @@ def fetch_video_info(bvid: str, page: int, headers: dict) -> dict:
         info['tname'] = data.get('tname')
         info['desc'] = data.get('desc')
         info['pic'] = data.get('pic')
-        # The top-level CID belongs to P1; select the requested page explicitly.
-        if page > 1:
-            pages = data.get('pages')
-            if isinstance(pages, list) and pages:
-                index = page - 1 if page <= len(pages) else 0
-                if isinstance(pages[index], dict):
-                    info['cid'] = valid_video_id(pages[index].get('cid'))
+        pages = data.get('pages')
+        if expected_cid:
+            selected, info['page'] = select_by_cid(pages)
+            info['cid'] = expected_cid
+            info['duration'] = selected.get('duration')
+        elif isinstance(pages, list) and pages:
+            index = page - 1 if 0 < page <= len(pages) else 0
+            selected = pages[index]
+            if isinstance(selected, dict):
+                info['cid'] = valid_video_id(selected.get('cid'))
+                if selected.get('duration') is not None or len(pages) > 1:
+                    info['duration'] = selected.get('duration')
         else:
-            info['cid'] = valid_video_id(data.get('cid'))
+            info['cid'] = valid_video_id(data.get('cid')) if page == 1 else None
         if not info['cid']:
             raise VideoInfoError(f"响应缺少有效CID（P{page}）")
         logging.info(f"Found AID: {info['aid']}, CID: {info['cid']} via View API")
@@ -500,11 +509,15 @@ def fetch_video_info(bvid: str, page: int, headers: dict) -> dict:
         pages = payload.get('data')
         if not isinstance(pages, list) or not pages:
             raise VideoInfoError("响应分P列表为空或结构异常")
-        index = page - 1 if 0 < page <= len(pages) else 0
-        selected = pages[index]
+        if expected_cid:
+            selected, info['page'] = select_by_cid(pages)
+        else:
+            index = page - 1 if 0 < page <= len(pages) else 0
+            selected = pages[index]
         info['cid'] = valid_video_id(selected.get('cid')) if isinstance(selected, dict) else None
         if isinstance(selected, dict):
-            info['duration'] = selected.get('duration') or info.get('duration')
+            if expected_cid or selected.get('duration') is not None or len(pages) > 1:
+                info['duration'] = selected.get('duration')
             info['title'] = info.get('title') or selected.get('part')
         if not info['cid']:
             raise VideoInfoError(f"响应缺少有效CID（P{page}）")
@@ -1325,7 +1338,8 @@ def transcribe_cheese_audio_asr(ep_id, aid, cid, headers: dict, duration=None) -
     )
 
 
-def get_subtitle_json_string(bvid: str, user_cookie: str | None, lang_code: str | None = None, target_cid: str | None = None) -> str:
+def get_subtitle_json_string(bvid: str, user_cookie: str | None, lang_code: str | None = None,
+                             target_cid: str | None = None, *, target_duration=None) -> str:
     """
     Fetches subtitle JSON for a given BVID, allowing language selection.
     Tries multiple sources:
@@ -1381,8 +1395,10 @@ def get_subtitle_json_string(bvid: str, user_cookie: str | None, lang_code: str 
    # --- Step 1.5: Override CID for multi-part video ---
     if target_cid:
         logging.info(f"Overriding CID with target_cid: {target_cid}")
+        if cid != target_cid:
+            subtitles_from_apis = []
         cid = target_cid
-        subtitles_from_apis = []
+        duration = target_duration
 
     # --- Step 2: Get CID from Pagelist (if View API failed to provide CID) ---
     if not cid:
@@ -2983,9 +2999,13 @@ def process_bilibili_enhanced(video_input: str, lang_code: str | None = None, da
             sub_range=sub_range,
         )
 
-    resolved_url, page = resolve_video_input(resolved_url)
-    bvid, _ = extract_bvid_and_page(resolved_url)
-    logging.info(f"Extracted BVID: {bvid}, Page: {page}")
+    ep_id = extract_bangumi_ep(resolved_url)
+    episode = resolve_bangumi_episode(ep_id) if ep_id else None
+    if episode is not None:
+        bvid = episode['bvid']
+    else:
+        resolved_url, page = resolve_video_input(resolved_url)
+        bvid, _ = extract_bvid_and_page(resolved_url)
 
     user_cookie = build_bilibili_cookie()
     headers = {
@@ -2995,7 +3015,21 @@ def process_bilibili_enhanced(video_input: str, lang_code: str | None = None, da
     if user_cookie:
         headers['Cookie'] = user_cookie
 
-    video_info = fetch_video_info(bvid, page, headers)
+    subtitle_target = {}
+    if episode is not None:
+        cid = valid_video_id(episode['cid'])
+        video_info = fetch_video_info(bvid, 1, headers, expected_cid=cid)
+        page = video_info['page']
+        ep_ms = episode.get('duration')
+        if isinstance(ep_ms, int) and not isinstance(ep_ms, bool) and ep_ms > 0:
+            video_info['duration'] = max(1, ep_ms // 1000)
+        video_info['aid'] = valid_video_id(episode.get('aid')) or video_info['aid']
+        subtitle_target = {'target_cid': cid, 'target_duration': video_info['duration']}
+        suffix = f'?p={page}' if page > 1 else ''
+        resolved_url = f'{BILIBILI_VIDEO_BASE_URL}{bvid}/{suffix}'
+    else:
+        video_info = fetch_video_info(bvid, page, headers)
+    logging.info(f"Extracted BVID: {bvid}, Page: {page}")
     aid, cid = video_info['aid'], video_info['cid']
     video_title = video_info.get('title')
     video_author = video_info.get('author')
@@ -3003,7 +3037,8 @@ def process_bilibili_enhanced(video_input: str, lang_code: str | None = None, da
 
     results = {}
     with ThreadPoolExecutor(max_workers=4) as executor:
-        future_subs = executor.submit(process_bilibili_url, resolved_url, lang_code, sub_range) if need_subs else None
+        future_subs = executor.submit(process_bilibili_url, resolved_url, lang_code, sub_range,
+                                      **subtitle_target) if need_subs else None
         future_danmaku = executor.submit(fetch_danmaku, cid, danmaku_num, headers, bvid=bvid) if cid and danmaku_num > 0 else None
         future_comments = executor.submit(fetch_comments, aid, comment_num, headers) if aid and comment_num > 0 else None
         future_shot = executor.submit(fetch_videoshot, bvid, aid, cid, headers) if aid and cid else None
@@ -3154,6 +3189,10 @@ def process_bilibili_enhanced(video_input: str, lang_code: str | None = None, da
     metadata = []
     if bvid:
         metadata.append(f"视频BV号：{bvid}" + (f"（分P：P{page}）" if page > 1 else ""))
+    if ep_id:
+        episode_title = episode.get('long_title') or episode.get('title')
+        metadata.append(f'番剧单集：ep{ep_id}（P{page}）' + (f' · {episode_title}' if episode_title else ''))
+        metadata.append(f'单集链接：https://www.bilibili.com/bangumi/play/ep{ep_id}')
     if video_title:
         metadata.append(f"视频标题：{video_title}")
     if video_author:
@@ -3355,7 +3394,8 @@ def _format_seconds(seconds) -> str:
 
 
 def process_bilibili_url(video_input: str, lang_code: str | None = None,
-                         sub_range: str | None = None) -> str:
+                         sub_range: str | None = None, *, target_cid: str | None = None,
+                         target_duration=None) -> str:
     """取字幕正文，带出身标注、区间续读与无状态截断。"""
     user_cookie = build_bilibili_cookie()
     if user_cookie:
@@ -3368,8 +3408,7 @@ def process_bilibili_url(video_input: str, lang_code: str | None = None,
         logging.error(f"Invalid input: Could not extract BV ID from '{video_input}'.")
         return ""
 
-    target_cid = None
-    if page > 1:
+    if target_cid is None and page > 1:
         _h = {
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
             'Referer': f'{BILIBILI_VIDEO_BASE_URL}{bvid}/',
@@ -3379,7 +3418,8 @@ def process_bilibili_url(video_input: str, lang_code: str | None = None,
         target_cid = get_cid_for_page(bvid, page, _h)
 
     try:
-        raw = get_subtitle_json_string(bvid, user_cookie, lang_code, target_cid=target_cid)
+        timing = {'target_duration': target_duration} if target_duration is not None else {}
+        raw = get_subtitle_json_string(bvid, user_cookie, lang_code, target_cid=target_cid, **timing)
     except Exception as exc:
         logging.exception(f"Error fetching subtitles for {video_input}: {exc}")
         return ""
