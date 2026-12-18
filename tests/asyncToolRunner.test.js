@@ -104,3 +104,22 @@ test('shutdown writes running tasks as interrupted; a late finish is not publish
     await settle(); await settle();
     assert.equal(h.written.length, 1);
 });
+
+test('carries the requesting conversation into the inner call and the published result', async () => {
+    let finish;
+    const h = harness(() => new Promise(resolve => { finish = resolve; }));
+    const conversation = { agentId: 'Nova', topicId: 'topic_1' };
+    await runner.processToolCall({ tool: 'ComfyUIGen' }, { conversation });
+    assert.deepEqual(h.calls[0][4], { conversation });
+    finish('done');
+    await settle(); await settle();
+    assert.deepEqual(h.written[0].payload.conversation, conversation);
+    assert.deepEqual(h.pushed[0].message.data.conversation, conversation);
+});
+
+test('without a conversation the payload has none', async () => {
+    const h = harness(async () => 'done');
+    await runner.processToolCall({ tool: 'ComfyUIGen' });
+    await settle(); await settle();
+    assert.equal('conversation' in h.written[0].payload, false);
+});

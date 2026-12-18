@@ -9,6 +9,9 @@
 // payload fields, the manifest's webSocketPush), so the placeholder resolves and clients are notified the
 // same way as for AgentAssistant delegations or VideoGenerator tasks.
 //
+// When the request came from a client conversation (vcpchatExtensions.requestContext), the payload also
+// carries it as `conversation: { agentId, topicId }`, so a client can deliver the result to that topic.
+//
 // Tasks live in this process. On shutdown or plugin reload, tasks still running are written as Failed, so
 // their placeholders do not stay pending forever.
 //
@@ -91,12 +94,13 @@ function errorText(error) {
     } catch { return message; }
 }
 
-function finishedPayload(taskId, { label, tool, status, seconds, text }) {
+function finishedPayload(taskId, { label, tool, conversation, status, seconds, text }) {
     return {
         requestId: taskId,
         pluginName: PLUGIN_NAME,
         status,
         tool,
+        ...(conversation ? { conversation } : {}),
         message: `### 后台工具 ${label} ${status === 'Succeed' ? '已完成' : '失败'}（任务 ${taskId}，用时 ${seconds} 秒）\n\n${text}`,
     };
 }
@@ -142,14 +146,15 @@ async function processToolCall(args = {}, directContext = {}) {
     const taskId = `atr-${Date.now()}-${randomUUID().slice(0, 8)}`;
     const label = toolArgs.command ? `${tool} · ${toolArgs.command}` : tool;
     const startedAt = Date.now();
-    running.set(taskId, { tool, label, startedAt });
+    const conversation = directContext.conversation || null;
+    running.set(taskId, { tool, label, conversation, startedAt });
 
     void (async () => {
         let status = 'Succeed';
         let text;
         try {
             const read = readResult(await pluginManager.processToolCall(tool, toolArgs, directContext.requestIp || null,
-                directContext.sourceNode || null));
+                directContext.sourceNode || null, conversation ? { conversation } : {}));
             if (read.failed) status = 'Failed';
             text = read.text;
         } catch (error) {
@@ -160,7 +165,7 @@ async function processToolCall(args = {}, directContext = {}) {
         if (!running.delete(taskId)) return;
         const seconds = Math.round((Date.now() - startedAt) / 1000);
         if (config.debug) console.log(`[${PLUGIN_NAME}] ${taskId} ${label} ${status} after ${seconds}s`);
-        await publish(taskId, finishedPayload(taskId, { label, tool, status, seconds, text }));
+        await publish(taskId, finishedPayload(taskId, { label, tool, conversation, status, seconds, text }));
     })();
 
     return {
