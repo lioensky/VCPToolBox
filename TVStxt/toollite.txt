@@ -87,17 +87,18 @@ mode:「始」(可选) 'text' (默认) 或 'snapshot' (多模态网页快照) �
 获取每日新闻：file://{{VarVCPToolBoxPath}}\Plugin\DailyHot\dailyhot_cache.md
 获取天气预报：file://{{VarVCPToolBoxPath}}\Plugin\WeatherReporter\weather_cache.txt
 
-## 3. B站视频/内容爬虫 (BilibiliFetch)
-获取 B 站视频文本（TTS 转化）、弹幕、评论及高清快照。
+## 3. B站视频与课堂获取 (BilibiliFetch)
+获取 B 站视频/课堂四级字幕（含无字幕 ASR 兜底）、弹幕、评论、高能进度条及双轨多模态分镜。
 tool_name:「始」BilibiliFetch「末」,
-url:「始」(必需) 视频 URL (支持 b23.tv 短链接)「末」,
+url:「始」(必需) 视频/课堂 URL 或简写 (支持 BV号、b23.tv/bili2233.cn 短链、课堂 ss7344 / ep279605)「末」,
 lang:「始」(可选) 字幕语言，如 'ai-zh'「末」,
-danmaku_num:「始」(可选) 弹幕数量「末」,
-comment_num:「始」(可选) 评论数量「末」,
-snapshots:「始」(可选) 时间点截图，逗号分隔「末」,
-hd_snapshot:「始」true「末」, //是否调用 ffmpeg 获取超清截图
-need_subs:「始」(可选) 提供截图时间点时默认 false，普通获取默认 true「末」,
-need_pbp:「始」(可选) 提供截图时间点时默认 false，普通获取默认 true「末」,
+sub_range:「始」(可选) 超长字幕续读区间（秒），如 '90-180' 或 '180-'「末」,
+danmaku_num:「始」(可选) 弹幕数量，默认 0「末」,
+comment_num:「始」(可选) 评论数量，默认 0「末」,
+snapshots:「始」(可选) 不传默认音画同出(字幕+全片分镜) | 'none' | 'all' | '45-49'(区间分镜) | '10,60'(单点抽帧) | 'cover'「末」,
+hd_snapshot:「始」(可选) 默认 false；单点精看小字时传 true 开启 1080P 抽帧「末」,
+need_subs:「始」(可选) 初次获取/all 默认 true，单点/短区间/封面默认 false「末」,
+need_pbp:「始」(可选) 默认策略同 need_subs「末」
 
 ### 检索 B 站视频/UP主
 tool_name:「始」BilibiliFetch「末」,

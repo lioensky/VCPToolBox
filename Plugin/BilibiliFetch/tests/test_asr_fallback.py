@@ -405,22 +405,29 @@ class TestCacheAndDegrade(unittest.TestCase):
 class TestSecretProtection(unittest.TestCase):
     def test_api_error_body_is_redacted(self):
         resp = FakeResponse(status_code=401, text=f'invalid key {TEST_KEY}')
-        with tempfile.NamedTemporaryFile(suffix='.mp3') as fh, \
-             patch.object(bf.requests, 'post', return_value=resp):
-            with self.assertLogs(bf.logging.getLogger(), level='WARNING') as logs:
-                out = bf._request_asr_transcription(fh.name, ASR_URL, TEST_KEY, MODEL,
-                                                    time.monotonic() + 10)
+        # Windows 兼容：NamedTemporaryFile 打开态持有独占文件锁，须在二次 open 前关闭句柄
+        with tempfile.TemporaryDirectory() as td:
+            mp3_path = os.path.join(td, 'sample.mp3')
+            with open(mp3_path, 'wb') as fh:
+                fh.write(b'ID3')
+            with patch.object(bf.requests, 'post', return_value=resp):
+                with self.assertLogs(bf.logging.getLogger(), level='WARNING') as logs:
+                    out = bf._request_asr_transcription(mp3_path, ASR_URL, TEST_KEY, MODEL,
+                                                        time.monotonic() + 10)
         self.assertEqual(out, '')
         self.assertNotIn(TEST_KEY, '\n'.join(logs.output))
         self.assertIn('***', '\n'.join(logs.output))
 
     def test_request_exception_is_redacted(self):
-        with tempfile.NamedTemporaryFile(suffix='.mp3') as fh, \
-             patch.object(bf.requests, 'post',
-                          side_effect=RuntimeError(f'connection failed token={TEST_KEY}')):
-            with self.assertLogs(bf.logging.getLogger(), level='WARNING') as logs:
-                out = bf._request_asr_transcription(fh.name, ASR_URL, TEST_KEY, MODEL,
-                                                    time.monotonic() + 10)
+        with tempfile.TemporaryDirectory() as td:
+            mp3_path = os.path.join(td, 'sample.mp3')
+            with open(mp3_path, 'wb') as fh:
+                fh.write(b'ID3')
+            with patch.object(bf.requests, 'post',
+                              side_effect=RuntimeError(f'connection failed token={TEST_KEY}')):
+                with self.assertLogs(bf.logging.getLogger(), level='WARNING') as logs:
+                    out = bf._request_asr_transcription(mp3_path, ASR_URL, TEST_KEY, MODEL,
+                                                        time.monotonic() + 10)
         self.assertEqual(out, '')
         self.assertNotIn(TEST_KEY, '\n'.join(logs.output))
 

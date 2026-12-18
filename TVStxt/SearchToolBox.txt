@@ -21,17 +21,18 @@ mode:「始」(可选) 'text' (默认) 或 'snapshot' (多模态网页快照) �
 
 [===vcp_fold:0.35::desc:B站视频工具===]
 
-## 3. B站视频/内容爬虫 (BilibiliFetch)
-获取 B 站视频文本（TTS 转化）、弹幕、评论及高清快照。
+## 3. B站视频与课堂获取 (BilibiliFetch)
+获取 B 站视频/课堂信息、四级字幕（CC/AI字幕/AI总结/无字幕ASR语音转写兜底）、弹幕、热门评论、高能进度条及双轨多模态视觉分镜。支持 BV/av/多P、B站短链家族（b23.tv / bili2233.cn 等）及 B 站课堂（`ss<id>` 课程目录 / `ep<id>` 单节课时）。
 tool_name:「始」BilibiliFetch「末」,
-url:「始」(必需) 视频 URL (支持 b23.tv 短链接)「末」,
+url:「始」(必需) 视频/课堂链接或简写 (支持 BV号、b23.tv/bili2233.cn 短链、课堂 ss7344 / ep279605)「末」,
 lang:「始」(可选) 字幕语言，如 'ai-zh'「末」,
-danmaku_num:「始」(可选) 弹幕数量「末」,
-comment_num:「始」(可选) 评论数量「末」,
-snapshots:「始」(可选) 时间点截图，逗号分隔「末」,
-hd_snapshot:「始」true「末」, //是否调用 ffmpeg 获取超清截图
-need_subs:「始」(可选) 提供截图时间点时默认 false，普通获取默认 true「末」,
-need_pbp:「始」(可选) 提供截图时间点时默认 false，普通获取默认 true「末」,
+sub_range:「始」(可选) 超长字幕续读区间（秒），如 '90-180' 或 '180-'「末」,
+danmaku_num:「始」(可选) 弹幕抽样组数上限，默认 0「末」,
+comment_num:「始」(可选) 热门评论数量，默认 0「末」,
+snapshots:「始」(可选) 视觉取样：不传默认音画同出(字幕+1张全片分镜网格) | 'none'(纯文本) | 'all'(全片分镜) | '45-49'(区间分镜聚焦) | '10,60'(单点抽帧) | 'cover'(封面)「末」,
+hd_snapshot:「始」(可选) 默认 false；仅在单点抽帧需看清代码/PPT小字时传 true 走 1080P 精看「末」,
+need_subs:「始」(可选) 初次获取或传 'all' 默认 true；传区间/单点/封面聚焦时默认 false「末」,
+need_pbp:「始」(可选) 是否获取高能进度条，默认策略同 need_subs「末」
 
 ### 检索 B 站视频/UP主
 tool_name:「始」BilibiliFetch「末」,

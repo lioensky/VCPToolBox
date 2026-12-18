@@ -293,6 +293,50 @@ test('B站内容选择覆盖截图、组合内容、排除项和连续调用', a
     assert.equal(decisions.length, 0);
 });
 
+test('BilibiliFetch v2.6.0 短链家族、课堂 ss/ep、双轨分镜与字幕续读路由对齐', async (t) => {
+    const { planner, decisions } = makePlanner({ configured: true });
+    const full = { need_subs: 'true', need_pbp: 'true', danmaku_num: '20', comment_num: '20' };
+    const lean = { need_subs: 'false', need_pbp: 'false', danmaku_num: '0', comment_num: '0' };
+
+    const resourceUrls = [
+        'https://bili2233.cn/jJwa2wE',
+        'https://b23.ws/geT0qY3',
+        'https://www.bilibili.com/cheese/play/ss7344',
+        'https://m.bilibili.com/cheese/play/ep279605?spm_id_from=333.999',
+        'ss7344',
+        'ep279605',
+        '【官方双语】深度学习教程 BV1J5yAziEPh'
+    ];
+
+    for (const target of resourceUrls) {
+        await t.test(`资源识别走获取: ${target}`, async () => {
+            const [call] = await planner.plan(`请使用 {联网搜索} 中的 \`B站获取\`，获取【${target}】。`);
+            assert.equal(call.name, 'BilibiliFetch');
+            assert.equal(call.args.action, undefined);
+            assert.equal(call.args.url, target);
+        });
+    }
+
+    const modeCases = [
+        ['全片分镜概览保留字幕', '获取视频【BV1mEnb6LEnC】的内容并附带[全片分镜]。', { ...full, snapshots: 'all' }],
+        ['区间分镜二次聚焦默认轻量', '查看视频【BV1mEnb6LEnC】的[区间分镜 45-49 秒]。', { ...lean, snapshots: '45-49' }],
+        ['高清封面提取', '提取视频【BV1mEnb6LEnC】的[封面]。', { ...lean, snapshots: 'cover' }],
+        ['显式无画面纯文本', '获取视频【BV1mEnb6LEnC】的内容，[不要画面]。', { ...full, snapshots: 'none' }],
+        ['字幕区间续读默认免图轻量', '续读视频【BV1mEnb6LEnC】的[字幕续读 180-360]。', { ...lean, need_subs: 'true', sub_range: '180-360', snapshots: 'none' }]
+    ];
+
+    for (const [label, request, expected] of modeCases) {
+        await t.test(label, async () => {
+            const [call] = await planner.plan(`请使用 {联网搜索} 中的 \`B站获取\`，${request}`);
+            assert.equal(call.name, 'BilibiliFetch');
+            const { url, ...selected } = call.args;
+            assert.ok(url);
+            assert.deepEqual(selected, expected);
+        });
+    }
+    assert.equal(decisions.length, 0);
+});
+
 test('图片生成默认使用 NanoBanana2，无图片为 generate', async () => {
     const { planner, decisions } = makePlanner({ configured: true });
     const [call] = await planner.plan(
