@@ -10,7 +10,7 @@ const DEFAULT_DECISION_PROMPT_PATH = path.join(__dirname, '..', 'TVStxt', 'JevTo
 const IMAGE_URL_RE = /^(?:https?:\/\/|file:\/\/|data:image\/)/i;
 const FETCHABLE_URL_RE = /^(?:https?:\/\/|file:\/\/)/i;
 const URL_FETCH_ACTION_RE = /打开|读取|查看|访问|看图|截图|快照/i;
-const BILIBILI_RESOURCE_RE = /(?:bilibili\.com\/video\/|b23\.tv\/|^BV[0-9A-Za-z]+(?:\?p=\d+)?$|^av\d+$)/i;
+const BILIBILI_RESOURCE_RE = /(?:bilibili\.com\/(?:video(?:\/|\?)|cheese\/play\/)|(?:b23\.(?:tv|ws|wtf)|bili(?:22|33|2233)\.cn)\/|\bBV[0-9A-Za-z]{10}\b|^BV[0-9A-Za-z]+(?:\?p=\d+)?$|^av\d+(?:\?p=\d+)?$|^(?:ss|ep)\d+$)/i;
 const EXPLICIT_SIZE_RE = /\b(\d{3,4})\s*[x×:]\s*(\d{3,4})\b/i;
 const CURRENT_MUSIC_REQUEST_RE = /(?:获取|查看|读取|查询)\s*(?:(?:当前播放|正在播放|播放中|当前)(?:的)?\s*)?(?:(?:音乐|歌曲)(?:的)?(?:内容|详细信息|信息|歌词)|歌词)|\bgetCurrentLyrics\b/i;
 const SPECIAL_ACTION_CONSTRAINTS_RE = /^(?:音乐检索|getCurrentLyrics)$/i;
@@ -816,7 +816,7 @@ class JevToolCallExp {
     _applyBilibiliConstraints(args, constraints, raw = '') {
         // 任务负载中的标题/URL 不参与内容意图判断；自然句和 [] 约束共同生效。
         const intent = (raw || constraints.join(' ')).replace(/【[\s\S]*?】/g, ' ');
-        const contentWords = '高能进度条|高能时间点|高能进度|高能点|弹幕热度|PBP|字幕|(?:热门)?评论|(?:热门)?弹幕|截图|快照';
+        const contentWords = '高能进度条|高能时间点|高能进度|高能点|弹幕热度|PBP|字幕|(?:热门)?评论|(?:热门)?弹幕|截图|快照|分镜(?:网格)?|画面';
         const negative = new RegExp(
             `(?:不要|无需|不用|不需要|不带|不|跳过|关闭|省略)(?:再|重复)?(?:获取|返回|附带|带上|包含)?\\s*((?:(?:${contentWords})(?:\\s*(?:、|和|及|与|以及|，|,)\\s*)?)+)`,
             'gi'
@@ -829,24 +829,65 @@ class JevToolCallExp {
         const excludedText = excluded.join(' ');
         const selection = positive.match(/(?:只|仅)(?:需(?:要)?|要|获取|返回|看|取|补(?:充)?|截)[\s\S]*/);
         const requested = selection ? selection[0] : positive;
-        const wantsSnapshots = /截图|快照|snapshot/i.test(requested);
+
+        const rangeMatch = requested.match(
+            /(?:区间分镜|分镜区间|分镜|截图区间|画面区间|截图|快照|snapshots?)\s*(?:区间|范围|时间)?\s*[:=：]?\s*(\d+(?:\.\d+)?)\s*(?:秒|s\b)?\s*[-~到至]\s*(\d+(?:\.\d+)?)\s*(?:秒|s\b)?/i
+        );
         const snapshots = [];
-        const timePattern = /(?:截图|快照|snapshots?)\s*(?:时间点|时间)?\s*(?:在)?\s*[:：]?\s*(\d+(?:\.\d+)?(?:\s*(?:秒|s\b)?\s*[,，、]\s*\d+(?:\.\d+)?)*\s*(?:秒|s\b)?)/gi;
+        const timePattern = /(?:截图|快照|snapshots?)\s*(?:时间点|时间)?\s*(?:在)?\s*[:：]?\s*(\d+(?:\.\d+)?(?:\s*(?:秒|s\b)?\s*[,，、]\s*\d+(?:\.\d+)?)*\s*(?:秒|s\b)?)(?!\s*[-~到至]\s*\d)/gi;
         for (const match of requested.matchAll(timePattern)) {
             snapshots.push(...match[1].match(/\d+(?:\.\d+)?/g));
         }
-        if (snapshots.length > 0) args.snapshots = uniqueStrings(snapshots).join(',');
-        if (wantsSnapshots) args.hd_snapshot = 'true';
+
+        const wantsOverview = /(?:全片分镜|分镜网格|画面概览|全片概览|snapshots?\s*[:=：]\s*(?:all|overview)\b)/i.test(requested);
+        const wantsCover = /(?:高清封面|视频封面|(?:只|仅)?(?:取|看|获取)封面|snapshots?\s*[:=：]\s*cover\b)/i.test(requested)
+            || constraints.some(item => /^(?:高清)?封面$/i.test(String(item || '').trim()));
+        const wantsNoVision = /(?:纯文本|无画面|禁用画面|snapshots?\s*[:=：]\s*none\b)/i.test(positive)
+            || /画面|分镜/.test(excludedText);
+        const subRangeMatch = positive.match(
+            /(?:字幕续读|续读(?:字幕|区间)?|sub_range)\s*[:=：]?\s*(\d+(?:\.\d+)?\s*[-~]\s*(?:\d+(?:\.\d+)?)?)\s*(?:秒|s\b)?/i
+        );
+
+        const wantsPointSnapshots = !rangeMatch && /截图|快照|snapshot/i.test(requested) && !wantsOverview && !wantsCover && !wantsNoVision;
+
+        if (wantsNoVision) {
+            args.snapshots = 'none';
+        } else if (rangeMatch) {
+            args.snapshots = `${rangeMatch[1]}-${rangeMatch[2]}`;
+            if (/高清|1080p|hd_snapshot\s*[:=：]\s*true/i.test(requested)) {
+                args.hd_snapshot = 'true';
+            }
+        } else if (snapshots.length > 0) {
+            args.snapshots = uniqueStrings(snapshots).join(',');
+        } else if (wantsCover) {
+            args.snapshots = 'cover';
+        } else if (wantsOverview) {
+            args.snapshots = 'all';
+        }
+
+        if (wantsPointSnapshots) args.hd_snapshot = 'true';
         if (/截图|快照|snapshot/i.test(excludedText)) args.hd_snapshot = 'false';
 
         const defaults = { ...args };
-        // 截图与“只要…”采用按需选择；普通视频获取保留完整内容默认值。
-        if (wantsSnapshots || selection) {
+        const hasVisualFocus = wantsPointSnapshots || Boolean(rangeMatch) || wantsCover;
+        const isPureSubContinuation = Boolean(subRangeMatch) && !hasVisualFocus && !wantsOverview;
+
+        // 截图/区间聚焦/封面/续读与“只要…”采用按需选择；普通视频获取保留完整内容默认值。
+        if (hasVisualFocus || isPureSubContinuation || selection) {
             args.need_subs = 'false';
             args.need_pbp = 'false';
             args.danmaku_num = '0';
             args.comment_num = '0';
         }
+
+        if (subRangeMatch) {
+            args.sub_range = subRangeMatch[1].replace(/\s+/g, '').replace(/~/g, '-');
+            args.need_subs = 'true';
+            if (isPureSubContinuation && !args.snapshots) {
+                args.snapshots = 'none';
+            }
+        }
+
         for (const [pattern, key, isCount] of [
             [/字幕/, 'need_subs', false],
             [/高能进度条|高能时间点|高能进度|高能点|弹幕热度|PBP/i, 'need_pbp', false],
