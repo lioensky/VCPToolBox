@@ -81,6 +81,7 @@ SPACE_ARC_WBI_API_URL = "https://api.bilibili.com/x/space/wbi/arc/search"
 NAV_API_URL = "https://api.bilibili.com/x/web-interface/nav"
 PBP_API_URL = "https://bvc.bilivideo.com/pbp/data"
 VIEW_API_URL = "https://api.bilibili.com/x/web-interface/view"
+BANGUMI_SEASON_API_URL = "https://api.bilibili.com/pgc/view/web/season"
 SUMMARY_API_URL = "https://api.bilibili.com/x/web-interface/view/conclusion/get"
 # --- B 站课堂（cheese / pugv）---
 CHEESE_SEASON_API_URL = "https://api.bilibili.com/pugv/view/web/season"
@@ -318,8 +319,64 @@ def extract_bvid_and_page(video_input: str) -> 'tuple[str | None, int]':
     return bvid, page
 
 
+def extract_bangumi_ep(text: str) -> str | None:
+    """只认官方番剧播放页；裸 ep 仍保留给课堂。"""
+    url = str(text or '').strip()
+    if not re.match(r'^https?://', url, re.IGNORECASE):
+        url = 'https://' + url
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        if (parsed.scheme not in ('http', 'https') or parsed.netloc.lower() not in
+                ('bilibili.com', 'www.bilibili.com', 'm.bilibili.com')):
+            return None
+    except ValueError:
+        return None
+    match = re.fullmatch(r'/bangumi/play/ep([0-9]+)/?', parsed.path)
+    return match.group(1) if match else None
+
+
+def resolve_bangumi_bvid(ep_id: str) -> str:
+    """从公开番剧元数据取目标集的 BV，不携带登录凭据。"""
+    try:
+        response = requests.get(
+            BANGUMI_SEASON_API_URL, params={'ep_id': ep_id},
+            headers={'User-Agent': 'Mozilla/5.0'}, timeout=10, allow_redirects=False,
+        )
+        response.raise_for_status()
+        data = response.json()
+    except (requests.RequestException, ValueError) as exc:
+        raise VideoInfoError(f'查询番剧 ep{ep_id} 失败：{type(exc).__name__}') from exc
+
+    if not isinstance(data, dict):
+        raise VideoInfoError(f'查询番剧 ep{ep_id} 时，B站返回了无效响应')
+    if data.get('code') != 0:
+        raise VideoInfoError(f'B站无法查询番剧 ep{ep_id}（API 错误码: {data.get("code")}）')
+    season = data.get('result')
+    if isinstance(season, dict):
+        groups = [season]
+        sections = season.get('section')
+        if isinstance(sections, list):
+            groups.extend(section for section in sections if isinstance(section, dict))
+        for group in groups:
+            episodes = group.get('episodes')
+            if not isinstance(episodes, list):
+                continue
+            for episode in episodes:
+                if not isinstance(episode, dict) or str(episode.get('id')) != ep_id:
+                    continue
+                bvid = episode.get('bvid')
+                if isinstance(bvid, str) and re.fullmatch(r'BV[0-9A-Za-z]{10}', bvid):
+                    return bvid
+    raise VideoInfoError(f'番剧 ep{ep_id} 未找到可用的 BV 号')
+
+
 def resolve_video_input(video_input: str, headers: dict | None = None) -> tuple[str, int]:
-    """Normalize BV and legacy av inputs to a canonical BV URL and page."""
+    """Normalize BV, av and official bangumi episode URLs to a BV URL and page."""
+    ep_id = extract_bangumi_ep(video_input)
+    if ep_id:
+        bvid = resolve_bangumi_bvid(ep_id)
+        return f'{BILIBILI_VIDEO_BASE_URL}{bvid}/', 1
+
     bvid, page = extract_bvid_and_page(video_input)
     if bvid:
         suffix = f"?p={page}" if page > 1 else ""
@@ -1573,8 +1630,8 @@ def extract_cheese_ref(text) -> 'tuple[str | None, str | None]':
 
 
 def _has_direct_video_id(text: str) -> bool:
-    """输入本身已含 BV / av / 课堂 ss|ep（裸号、长链、av 号）时，无需任何网络请求。"""
-    if extract_cheese_ref(text)[0]:
+    """已有视频、课堂或番剧标识时，无需探测短链重定向。"""
+    if extract_bangumi_ep(text) or extract_cheese_ref(text)[0]:
         return True
     if extract_bvid_and_page(text)[0]:
         return True
@@ -1644,6 +1701,10 @@ def resolve_short_url(url: str) -> str:
         with requests.get(target_url, headers=short_headers, allow_redirects=True, timeout=10, stream=True) as resp:
             resolved = resp.url
         logging.info(f"Resolved short URL {target_url} to {resolved}")
+
+        # 番剧落点保留 EP，交由视频入口查元数据；不消费追踪参数里的其他标识。
+        if extract_bangumi_ep(resolved):
+            return resolved
 
         # 课堂落点：b23.tv/TWueDXs → m.bilibili.com/cheese/play/ss7344（也可能落在
         # 第三方搜索页，查询参数里嵌着课堂链接，extract_cheese_ref 会 unquote 后识别）。
@@ -2909,10 +2970,11 @@ def process_bilibili_enhanced(video_input: str, lang_code: str | None = None, da
 
     # 课堂入口：直接 ss/ep 或 cheese 链接，或短链重定向后的课堂落点。
     resolved_url = video_input
-    cheese_ref = extract_cheese_ref(video_input)
+    cheese_ref = (None, None) if extract_bangumi_ep(video_input) else extract_cheese_ref(video_input)
     if not cheese_ref[0]:
         resolved_url = resolve_short_url(video_input)
-        cheese_ref = extract_cheese_ref(resolved_url)
+        if not extract_bangumi_ep(resolved_url):
+            cheese_ref = extract_cheese_ref(resolved_url)
     if cheese_ref[0]:
         return process_cheese_enhanced(
             cheese_ref[0], cheese_ref[1], lang_code=lang_code, danmaku_num=danmaku_num,

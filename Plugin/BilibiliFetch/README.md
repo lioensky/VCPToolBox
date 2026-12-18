@@ -4,6 +4,9 @@
 
 **核心定位**：直接替换原有的 B 站插件即可获得更丰富的功能，无需额外配置改动。
 
+**v2.6.1**：支持官方番剧单集链接 `https://www.bilibili.com/bangumi/play/ep29262` 及同类短链落点。通过 PGC 元数据精确查找目标集的 BV，之后走原有视频获取流程；有 BV 不代表一定能获取受限媒体。裸 `ep<id>` 仍指课堂。
+
+
 **v2.6.0 核心变化**：正式接入 B 站课堂（`cheese` / `pugv`）。① 链接路由：新增 `cheese/play/ss<id>`、`cheese/play/ep<id>` 识别，兼容 `www` / `m` / `b23.tv` / `bili2233.cn` 短链家族落点与第三方搜索页内嵌链接，也支持直接传 `ss<id>` / `ep<id>` 简写；原有 BV / av / `?p=N` 逻辑不变。② `ss<season_id>` 课程季：返回课程标题、副标题、UP 主与 MID、总课时数、购买/有效期、观看进度（ep_id/标题/进度秒数）与完整课时目录（序号/ep_id/时长/试看或需购/标题），并给出 `ep<ep_id>` 调用指引。③ `ep<ep_id>` 单节课时：通过 `/pugv/view/web/season?ep_id=` 取课程上下文与目标课时 aid/cid/标题/时长/封面；未购买且非试看课时返回人话提示；站方 `/x/player/wbi/v2` 无字幕时自动复用 SenseVoiceSmall ASR，缓存按 `ep_<ep_id>_<cid>` 落盘。④ 拉音：`/pugv/player/web/playurl` 强制仅支持 `fnval=16`（DASH），DASH 最低码率音频优先并遍历全部 `backupUrl`；实测海外 `cosov` / `akam` 节点会 567/403，自动把 host 替换为国内 UPOS 镜像 `upos-sz-mirrorcos` / `ali` / `hw` / `08c`（保持路径与签名 query 不变）；试看课时若 fnval=16 响应内给 `durl` 则自动消费。⑤ 安全边界：超 35 分钟课时跳过单次 ASR 防 60s 超时；无 videoshot 雪碧图时短课时走 pugv 视频流抽帧、长课时降级封面，绝不崩溃；CDN 下载仍只用干净三头。
 
 **v2.5.0 核心变化**：无字幕视频新增**四级字幕源最后兜底 ASR 语音转写**。① 触发边界严格：仅 `need_subs` 为真且站方 CC 字幕、AI 字幕、AI 总结转写全部为空时触发，有字幕视频零额外开销；② 默认模力方舟 OpenAI 兼容接口 `SenseVoiceSmall`（14:18 / 3.27 MB 音频单次直传，免切片，稳落 60s 同步超时内），`ASR_API_URL` / `ASR_API_KEY` / `ASR_MODEL` 走现有 `get_config_priority` 读取，无 Key 静默跳过；③ 拉音暗坑已绕开：DASH 最低码率音频（含全部 `backupUrl`）优先，全部失败自动回退 `fnval=1, qn=16` 的 `durl` 低清流，CDN 下载只用 `User-Agent` / `Referer` / `Accept` 干净三头（不带 Cookie / Origin），ffmpeg 转 16kHz 单声道 32k MP3 后上传，转写完成即清理临时文件；④ 文本清洗 SenseVoice 偶发的情绪/事件 emoji（😊 🎼 等），回执标注 `【字幕来源：ASR语音转写（SenseVoiceSmall）】`，兼容现有超长截断与 `sub_range` 续读；⑤ 按 `bvid+cid` 落盘轻量本地缓存（`.asr_cache/`，已忽略），二次调用或续读不重复拉流转写；任意环节异常优雅降级为「未获取到字幕内容」。
