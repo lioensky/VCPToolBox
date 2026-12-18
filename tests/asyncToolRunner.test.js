@@ -66,3 +66,41 @@ test('refuses unknown tools, itself, and more than the running limit', async () 
     await assert.rejects(runner.processToolCall({ tool: 'ComfyUIGen' }), /already running/);
     runner._runningForTest().clear();
 });
+
+test('reads results the way ToolExecutor does: silent rejection, success:false, scalar wrapper, approval note', async () => {
+    const cases = [
+        [undefined, 'Failed', /审批时被拒绝/],
+        [{ success: false, error: 'quota exceeded' }, 'Failed', /quota exceeded/],
+        [{ original_plugin_output: 'line 1\nline 2', MaidName: 'Nova', timestamp: 't', tool_call_record_id: 'r' }, 'Succeed', /^### [^\n]+\n\nline 1\nline 2$/],
+        [{ content: [{ type: 'text', text: 'drawn' }], __vcpApprovalFeedback: '画小一点' }, 'Succeed', /drawn\n\n【用户审核留言】\n画小一点/],
+    ];
+    for (const [value, status, pattern] of cases) {
+        const h = harness(async () => value);
+        await runner.processToolCall({ tool: 'ComfyUIGen' });
+        await settle(); await settle();
+        assert.equal(h.written[0].payload.status, status);
+        assert.match(h.written[0].payload.message, pattern);
+        assert.doesNotMatch(h.written[0].payload.message, /__vcpApprovalFeedback|tool_call_record_id/);
+    }
+});
+
+test('refuses tools that agents may not call, before starting anything', async () => {
+    const h = harness(async () => 'x');
+    runner._setDepsForTest({ pluginManager: () => ({ getPlugin: () => ({ agentCallable: false }), processToolCall: () => { throw new Error('ran'); } }) });
+    await assert.rejects(runner.processToolCall({ tool: 'AdminOnly' }), /not callable by agents/);
+    assert.equal(h.written.length, 0);
+});
+
+test('shutdown writes running tasks as interrupted; a late finish is not published again', async () => {
+    let finish;
+    const h = harness(() => new Promise(resolve => { finish = resolve; }));
+    await runner.processToolCall({ tool: 'ComfyUIGen' });
+    await runner.shutdown();
+    assert.equal(h.written.length, 1);
+    assert.equal(h.written[0].payload.status, 'Failed');
+    assert.match(h.written[0].payload.message, /已中断/);
+    assert.equal(runner._runningForTest().size, 0);
+    finish('late');
+    await settle(); await settle();
+    assert.equal(h.written.length, 1);
+});
