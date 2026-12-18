@@ -18,6 +18,8 @@ if '*' not in current_no_proxy:
         os.environ['no_proxy'] = new_no_proxy
 # ----------------------------------------------------
 import requests
+import asyncio
+from contextvars import ContextVar
 import logging
 import re
 import math
@@ -560,17 +562,29 @@ def extract_bvid(video_input: str) -> str | None:
 ASR_DEFAULT_API_URL = 'https://api.moark.com/v1/audio/transcriptions'
 ASR_DEFAULT_MODEL = 'SenseVoiceSmall'
 ASR_CACHE_DIRNAME = '.asr_cache'
-# 整体预算：下载 + 转码 + ASR 请求必须在预算内收口，避免撞穿插件 60s 同步超时。
-ASR_TOTAL_BUDGET_SEC = 45.0
-ASR_DASH_PHASE_BUDGET_SEC = 12.0
+ASR_TOTAL_BUDGET_SEC = 150.0
+ASR_DASH_PHASE_BUDGET_SEC = 6.0
+_ASR_TRACE = ContextVar('asr_trace', default=None)
+
+
+def _asr_note(**fields):
+    trace = _ASR_TRACE.get()
+    if trace is not None:
+        trace.update(fields)
+
+
+def _asr_status():
+    trace = _ASR_TRACE.get() or {}
+    detail = ' · '.join(f'{k} {v}' for k, v in trace.items() if k != 'status')
+    return f"\n【ASR状态：{trace.get('status', '转写失败')}】{detail}"
 # durl 回退流是音画合一的 MP4（14:18 样本约 26 MB），单连接受 CDN 限速会拖到 30s+；
 # 大于阈值时改用 Range 分片并发下载，实测 26 MB 可从 32s 降到 22s。
 ASR_PARALLEL_MIN_BYTES = 4 * 1024 * 1024
 ASR_PARALLEL_WORKERS = 6
 ASR_CONNECT_TIMEOUT = 4.0
 ASR_READ_TIMEOUT = 10.0
-ASR_FFMPEG_TIMEOUT = 15.0
-ASR_API_TIMEOUT = 30.0
+ASR_FFMPEG_TIMEOUT = 45.0
+ASR_API_TIMEOUT = 90.0
 ASR_MAX_SEGMENT_CHARS = 80
 
 # --- 课堂（pugv）拉流专项参数 ---
@@ -1226,22 +1240,29 @@ def _extract_asr_text(payload) -> str:
 def _request_asr_transcription(mp3_path: str, api_url: str, api_key: str,
                                model: str, deadline: float) -> str:
     remaining = deadline - time.monotonic()
-    if remaining <= 1.0:
-        logging.warning('ASR request skipped: budget exhausted')
+    if remaining <= 1:
+        _asr_note(status='总预算耗尽')
         return ''
-    timeout = max(1.0, min(ASR_API_TIMEOUT, remaining))
-    connect_timeout = max(0.5, min(ASR_CONNECT_TIMEOUT, timeout))
-    headers = {'Authorization': f'Bearer {api_key}', 'Accept': 'application/json'}
     try:
-        with open(mp3_path, 'rb') as fh:
-            files = {'file': ('audio.mp3', fh, 'audio/mpeg')}
-            data = {'model': model}
-            resp = requests.post(api_url, headers=headers, files=files, data=data,
-                                 timeout=(connect_timeout, timeout))
-        status = getattr(resp, 'status_code', 0)
+        import httpx
+    except ImportError:
+        _asr_note(status='缺少 httpx 依赖')
+        return ''
+
+    async def upload():
+        timeout = httpx.Timeout(connect=8, write=45, read=ASR_API_TIMEOUT, pool=5)
+        headers = {'Authorization': f'Bearer {api_key}', 'Accept': 'application/json'}
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            with open(mp3_path, 'rb') as fh:
+                return await client.post(api_url, headers=headers, data={'model': model},
+                                         files={'file': ('audio.mp3', fh, 'audio/mpeg')})
+
+    try:
+        resp = asyncio.run(asyncio.wait_for(upload(), max(0, deadline - time.monotonic())))
+        status = resp.status_code
         if status != 200:
-            body = _redact_asr_secret(getattr(resp, 'text', '')[:300], api_key)
-            logging.warning(f'ASR API failed (HTTP {status}): {body}')
+            _asr_note(status='HTTP 429 限流' if status == 429 else f'HTTP {status}')
+            logging.warning('ASR API failed (HTTP %s); body=***', status)
             return ''
         try:
             payload = resp.json()
@@ -1249,11 +1270,15 @@ def _request_asr_transcription(mp3_path: str, api_url: str, api_key: str,
             payload = getattr(resp, 'text', '')
         text = _extract_asr_text(payload)
         if not text.strip():
+            _asr_note(status='接口返回空文本')
             logging.warning('ASR API returned empty text.')
             return ''
         return text
     except Exception as exc:
-        logging.warning(f'ASR request failed: {_redact_asr_secret(str(exc), api_key)}')
+        reason = {httpx.WriteTimeout: '上传写入超时', httpx.ConnectTimeout: '连接超时',
+                  httpx.ReadTimeout: '等待响应超时', asyncio.TimeoutError: '总预算耗尽'}.get(type(exc), '请求失败')
+        _asr_note(status=reason)
+        logging.warning('ASR request failed: %s (%s)', reason, type(exc).__name__)
         return ''
 
 
@@ -1283,26 +1308,37 @@ def _transcribe_audio_core(cache_key: str, cid: str, headers: dict, duration,
             'duration': duration, 'max_duration': max_duration,
         }
     if not api_key:
-        logging.info('ASR fallback skipped: ASR_API_KEY is not configured.')
+        _asr_note(status='未配置 ASR_API_KEY')
         return None
 
-    deadline = time.monotonic() + budget_sec
+    start = time.monotonic()
+    deadline = start + budget_sec
+    reserve = min(60.0, budget_sec * 0.4)
     work_dir = tempfile.mkdtemp(prefix='bili_asr_')
     try:
-        files = fetch_files(work_dir, deadline)
+        _asr_note(status='音频下载失败')
+        files = fetch_files(work_dir, deadline - reserve - min(30, budget_sec * 0.2))
+        downloaded = time.monotonic()
+        _asr_note(下载=f'{downloaded-start:.2f}s')
         if not files:
-            logging.warning('ASR fallback aborted: no downloadable audio.')
             return None
         mp3_path = os.path.join(work_dir, 'audio.mp3')
-        if not _transcode_audio_to_mp3(files, mp3_path, work_dir, deadline):
+        _asr_note(status='转码失败或超时')
+        ok = _transcode_audio_to_mp3(files, mp3_path, work_dir, deadline - reserve)
+        encoded = time.monotonic()
+        _asr_note(转码=f'{encoded-downloaded:.2f}s')
+        if not ok:
             return None
+        _asr_note(status='请求失败', 音频=f'{os.path.getsize(mp3_path)/1024:.0f} KiB' if os.path.isfile(mp3_path) else '未知',
+                  请求前预算=f'{max(0,deadline-encoded):.1f}s')
         raw_text = _request_asr_transcription(mp3_path, api_url, api_key, model, deadline)
+        _asr_note(请求=f'{time.monotonic()-encoded:.2f}s')
         if not raw_text:
             return None
         cleaned_text = _asr_clean_text(raw_text)
         segments = _split_asr_text_to_segments(cleaned_text, duration)
         if not segments:
-            logging.warning('ASR fallback aborted: cleaned transcript is empty.')
+            _asr_note(status='清洗后无有效文本')
             return None
         _write_asr_cache(cache_key, cid, model, segments, cleaned_text, duration)
         logging.info(f'ASR fallback succeeded for {cache_key}/{cid}: {len(cleaned_text)} chars, '
@@ -1312,6 +1348,7 @@ def _transcribe_audio_core(cache_key: str, cid: str, headers: dict, duration,
         logging.warning(f'ASR fallback failed for {cache_key}/{cid}: {_redact_asr_secret(str(exc), api_key)}')
         return None
     finally:
+        logging.info('ASR timings: %s', {k:v for k,v in (_ASR_TRACE.get() or {}).items() if k != 'status'})
         shutil.rmtree(work_dir, ignore_errors=True)
 
 
@@ -1554,6 +1591,7 @@ def get_subtitle_json_string(bvid: str, user_cookie: str | None, lang_code: str 
         logging.warning(f"Step 5: Error fetching via AI Summary API: {e}")
 
     # --- Step 6: 第四级兜底 —— 无字幕视频的 ASR 语音转写 ---
+    _ASR_TRACE.set({})
     try:
         asr_result = transcribe_bilibili_audio_asr(bvid, cid, headers, duration)
     except Exception as asr_exc:
@@ -1568,9 +1606,8 @@ def get_subtitle_json_string(bvid: str, user_cookie: str | None, lang_code: str 
         }, ensure_ascii=False)
     if sessdata_expired:
         logging.warning("Step 6: ASR fallback unavailable; returning SESSDATA_EXPIRED.")
-        return json.dumps({"body": [], "_error": "SESSDATA_EXPIRED", "_source": "none"})
-    logging.info("No subtitles found across all sources (including ASR fallback).")
-    return json.dumps({"body": [], "_source": "none"})
+        return json.dumps({'body': [], '_error': 'SESSDATA_EXPIRED', '_source': 'none', '_asr': _asr_status()})
+    return json.dumps({'body': [], '_source': 'none', '_asr': _asr_status()})
 
 
 # --- 短链通用解析（v2.4.4）---
@@ -3434,7 +3471,7 @@ def process_bilibili_url(video_input: str, lang_code: str | None = None,
         return ""
     if data.get('_error') == 'SESSDATA_EXPIRED':
         return ("【字幕获取失败】B站登录凭证未配置或已失效（-101）。"
-                "请在 config.env 或环境变量中配置有效的 BILIBILI_COOKIE（需包含 SESSDATA）。")
+                '请在 config.env 或环境变量中配置有效的 BILIBILI_COOKIE（需包含 SESSDATA）。') + data.get('_asr', '')
 
     body = data.get('body') if isinstance(data.get('body'), list) else []
     source = data.get('_source') or 'none'
@@ -3470,7 +3507,7 @@ def process_bilibili_url(video_input: str, lang_code: str | None = None,
         hint = ''
         if range_start is not None or range_end is not None:
             hint = f'（区间 {sub_range} 内无台词；可换区间或去掉 sub_range 取全文）'
-        return f"【字幕来源：{label}】\n（未获取到字幕内容）{hint}"
+        return f"【字幕来源：{label}】\n（未获取到字幕内容）{hint}" + data.get('_asr', '')
 
     lines = [f"[{_format_seconds(it.get('from', 0))}] {it.get('content', '')}"
              for it in body if isinstance(it, dict)]
@@ -4000,6 +4037,7 @@ def process_cheese_enhanced(kind: str, identifier: str, lang_code: str | None = 
                                        official.get('_source') or '无')
             subs_text = _format_cheese_subtitle(official.get('body') or [], label, sub_range)
         else:
+            _ASR_TRACE.set({})
             asr_result = transcribe_cheese_audio_asr(identifier, aid, cid, headers, duration)
             if asr_result and asr_result.get('skipped'):
                 subs_text = (
@@ -4014,11 +4052,7 @@ def process_cheese_enhanced(kind: str, identifier: str, lang_code: str | None = 
                 if asr_result.get('cached'):
                     subs_text += '\n（命中本地 ASR 缓存，未重复拉音/转写）'
             else:
-                subs_text = (
-                    '【字幕来源：无】\n'
-                    f'（站方无字幕，ASR 语音转写未成功：可能未配置 ASR_API_KEY、网络/接口超时或转写失败；'
-                    f'本课时时长 {format_timecode(duration)}）\n'
-                    '可稍后重试，或传 snapshots 取画面辅助理解。')
+                subs_text = '【字幕来源：无】\n（站方无字幕，ASR 语音转写未成功）' + _asr_status()
 
     up_info = data.get('up_info') if isinstance(data.get('up_info'), dict) else {}
     info_lines = [

@@ -71,7 +71,7 @@ HSV 环形色差 + 运动补偿 + 5 类跳变过滤 + 保序 DP 装箱 + 音频�
 
 实现要点：
 - **拉音链路**：DASH 最低码率音频（含全部 `backupUrl`）优先；全部失败自动回退 `fnval=1, qn=16` 的 `durl` 低清流。CDN 下载仅带 `User-Agent`、`Referer: https://www.bilibili.com/`、`Accept: */*`，不带 Cookie / Origin；durl 回退流是音画合一的较大 MP4（样本约 26MB），超过 4MB 时额外用 `Range` 分片并发下载以压缩耗时（仍不携带 Cookie / Origin）。
-- **转码与超时**：ffmpeg 转 16kHz 单声道 32k MP3；下载 / 转码 / ASR 请求共享 45s 总预算，异常优雅降级为「未获取到字幕内容」，不拖垮 60s 同步超时；临时音频转写后立即清理。
+- **v2.7.0 转码与超时**：安装 `httpx>=0.27,<1`。宿主 180s，单次 ASR 预算 150s，下载截止于第 60s，转码截止于第 90s（FFmpeg 最多 45s，16kHz 单声道 32kbps MP3）。连接/写入/读取分别为 8/45/90s，另按剩余时间取消请求。失败回执附阶段和耗时，不自动重发；临时音频用后清理。
 - **文本与格式**：清洗 SenseVoice 控制标签与情绪/事件 emoji；回执来源标注 `【字幕来源：ASR语音转写（SenseVoiceSmall）】`；按字符数在视频时长内分配估算时间戳，兼容现有超长截断与 `sub_range` 续读。
 - **本地缓存**：按 `bvid+cid` 落盘到 `.asr_cache/<bvid>_<cid>.json`（目录已忽略），同一无字幕视频二次调用或续读直接命中，不重复拉流转写。
 

@@ -2,7 +2,7 @@
   "manifestVersion": "1.0.0",
   "name": "BilibiliFetch",
   "displayName": "Bilibili 内容获取插件",
-  "version": "2.6.2",
+  "version": "2.7.0",
   "description": "Bilibili 视频、番剧与课堂内容获取插件。支持 BV/av/多P、B 站短链家族（b23 / bili2233 等）及官方番剧 bangumi/play/ep<id> 链接（含短链落点，按目标集解析为 BV）；提供 CC / AI 字幕、AI 总结、SenseVoiceSmall ASR 兜底与缓存、字幕续读、弹幕、热门评论、高能进度条、封面与双轨智能视觉分镜（雪碧图选帧、短片/区间流抽帧、1080P 单点精看）；支持 B 站课堂（cheese / pugv）ss 课程季目录与 ep 单节课时解析。裸 ep<id> 仍指课堂。",
   "author": "Bocchi777",
   "pluginType": "synchronous",
@@ -12,7 +12,7 @@
   },
   "communication": {
     "protocol": "stdio",
-    "timeout": 60000
+    "timeout": 180000
   },
   "configSchema": {
     "BILIBILI_COOKIE": "string",
