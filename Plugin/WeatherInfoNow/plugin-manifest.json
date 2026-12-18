@@ -3,7 +3,7 @@
   "name": "WeatherInfoNow",
   "version": "1.0.0",
   "displayName": "实时天气简报",
-  "description": "从 WeatherReporter 的缓存中提取并提供简短的实时天气信息。",
+  "description": "从 WeatherReporter 的缓存中提取并提供实时天气简报与有效气象预警。",
   "author": "System",
   "pluginType": "static",
   "entryPoint": {
@@ -17,10 +17,10 @@
     "systemPromptPlaceholders": [
       {
         "placeholder": "{{VCPWeatherInfoNow}}",
-        "description": "简短的实时天气信息。"
+        "description": "简短的实时天气信息与有效气象预警。"
       }
     ],
     "invocationCommands": [] 
   },
-  "refreshIntervalCron": "0 * * * *"
+  "refreshIntervalCron": "2-57/5 * * * *"
 }
