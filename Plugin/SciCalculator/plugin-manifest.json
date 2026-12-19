@@ -19,6 +19,7 @@
     "invocationCommands": [
       {
         "commandIdentifier": "SciCalculatorRequest",
+        "shortDescription": "计算数学表达式，支持常用数学函数、统计量和积分。积分的被积表达式需写成字符串。",
         "invocation": { "injectCommand": false },
         "parameters": [
           { "name": "expression", "type": "string", "required": true, "description": "待计算的数学表达式，如 sqrt(81) + 2。" }

@@ -550,6 +550,7 @@ module.exports = {
 {
   "commandIdentifier": "SciCalculatorRequest",
   "invocation": { "injectCommand": false },
+  "shortDescription": "计算数学表达式，支持常用数学函数、统计量和积分。",
   "description": "计算数学表达式。",
   "parameters": [
     { "name": "expression", "type": "string", "required": true, "description": "待计算的数学表达式，如 sqrt(81) + 2。" }
@@ -557,9 +558,9 @@ module.exports = {
 }
 ```
 
-`VCPToolBridge` 随命令清单透传这些字段。原有文本调用继续使用 `description` 和 `example`，参数校验由插件处理。省略 `parameters` 表示未提供结构化声明。插件配置项见 `configSchema`，JEV 路由参数见 `jev.commands`。
+`VCPToolBridge` 随命令清单透传这些字段。`shortDescription` 用于结构化工具调用，简述用途、关键限制与结果；参数细节由 `parameters` 提供。文本调用继续使用 `description` 和 `example`，参数校验由插件处理。省略 `parameters` 表示未提供结构化声明。插件配置项见 `configSchema`，JEV 路由参数见 `jev.commands`。
 
-`parameters: []` 用于已确认无参的方法。`invocation` 仅供桥接客户端组装参数：`{"command":"memory_ab"}` 指定发送给插件的命令值，`{"injectCommand":false}` 省略 `command`。两者互斥。未提供映射时，桥接客户端可依次使用 `command`、`commandIdentifier`。例如 LightMemo 的 `MemoryAB` 方法发出 `command: "memory_ab"`，`SearchRAG` 直接发送查询参数。模型只填业务参数。
+`parameters` 也接受带 `properties` 的对象 JSON Schema，可描述枚举、数值范围和嵌套类型。空数组或 `{"type":"object","properties":{}}` 用于已确认无参的方法。`invocation` 仅供桥接客户端组装参数：`{"command":"memory_ab"}` 指定发送给插件的命令值，`{"injectCommand":false}` 省略 `command`。两者互斥。未提供映射时，桥接客户端可依次使用 `command`、`commandIdentifier`。例如 LightMemo 的 `MemoryAB` 方法发出 `command: "memory_ab"`，`SearchRAG` 直接发送查询参数。模型只填业务参数。
 
 ### 3.6 dependencies 字段
 
