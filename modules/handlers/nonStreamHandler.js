@@ -942,11 +942,35 @@ class NonStreamHandler {
     if (!res.writableEnded && !res.destroyed) {
       // A blocking checkpoint may have already opened SSE before an upstream JSON fallback.
       if (res.headersSent && String(res.getHeader?.('Content-Type')).includes('text/event-stream')) {
+        try {
+          this.context.loopCompaction?.sendNoticeOnce?.(vcp_checkpoint => {
+            res.write(`data: ${JSON.stringify({
+              object: 'chat.completion.chunk',
+              model: originalBody.model,
+              choices: [{ index: 0, delta: {}, finish_reason: null }],
+              vcp_checkpoint,
+            })}\n\n`);
+          });
+        } catch { /* 通知失败不影响正文，接续时可重试 */ }
+        const toStreamDelta = message => {
+          if (!message || typeof message !== 'object') return undefined;
+          if (!Array.isArray(message.tool_calls)) return message;
+          return {
+            ...message,
+            tool_calls: message.tool_calls.map((toolCall, toolIndex) => (
+              toolCall && typeof toolCall === 'object'
+                ? { ...toolCall, index: toolCall.index ?? toolIndex }
+                : toolCall
+            )),
+          };
+        };
         const chunk = {
           ...finalJsonResponse,
           object: 'chat.completion.chunk',
           choices: (finalJsonResponse.choices ?? []).map(({ message, ...choice }, index) => ({
-            index, ...choice, delta: message ?? choice.delta ?? {},
+            ...choice,
+            index: choice.index ?? index,
+            delta: toStreamDelta(message) ?? choice.delta ?? {},
           })),
         };
         res.end(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`);
