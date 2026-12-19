@@ -879,7 +879,7 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
         },
         // 新的一句也是断点：发首轮之前按用量判断。过压缩线就和首轮一起发存档（同一份请求加一句指令，命中缓存）；
         // 过等待线就先等存档回来、拼好再发。有现成的存档直接拼，不用等。返回 true 表示 messages 改了，调用方要重建首轮请求。
-        async atRequestStart({ body, messages, upstream: target = null }) {
+        async atRequestStart({ body, messages, upstream: target = null, onWait }) {
             if (!splices || !Array.isArray(messages) || !body) return false;
             if (target) upstream = target;
             const heads = leadingSystems(messages).map(fingerprint);
@@ -889,6 +889,7 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
             let changed = false;
             if (pending && used >= W) {
                 const startedAt = now();
+                onWait?.();
                 await untilStopped(pending);
                 emit('wait', { k: 0, used, H, W, waitedMs: now() - startedAt, ready: ready !== null });
             }
@@ -910,6 +911,7 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
             launch(0, messages.length, { body, loopCount: messages.length }, messages.length, anchorAt(0, messages, messages.length));
             if (used >= W) {
                 const startedAt = now();
+                onWait?.();
                 await untilStopped(pending);
                 emit('wait', { k: 0, used, H, W, waitedMs: now() - startedAt, ready: ready !== null });
                 if (ready && applySplice(messages, 0, used)) changed = true;
