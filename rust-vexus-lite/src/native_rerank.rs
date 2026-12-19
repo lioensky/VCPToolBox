@@ -20,6 +20,7 @@ pub(crate) struct Ranker {
     keys: Vec<String>,
     model: String,
     jev: bool,
+    decision: bool,
     provider: String,
     prompt: String,
     referer: String,
@@ -34,6 +35,11 @@ pub(crate) struct Ranker {
 
 fn bounded(env: &HashMap<String, String>, key: &str, default: usize, min: usize, max: usize) -> usize {
     env.get(key).and_then(|v| v.parse::<usize>().ok()).unwrap_or(default).clamp(min, max)
+}
+
+fn is_decision_model(model: &str) -> bool {
+    let name = model.rsplit('/').next().unwrap_or_default().to_ascii_lowercase();
+    name == "gemini-decision" || name.starts_with("gemini-decision-")
 }
 
 impl Ranker {
@@ -60,8 +66,14 @@ impl Ranker {
         let jev = force_jev.unwrap_or_else(|| get("JevAdvancedRerank").eq_ignore_ascii_case("true"));
         let provider = get("JEV_PROVIDER").to_lowercase();
         let openrouter = provider == "openrouter";
+        let model = if jev {
+            if !get("JEV_MODEL").is_empty() { get("JEV_MODEL") }
+            else if openrouter { "~typesafe/jev-latest" } else { "jev-latest" }
+        } else { get("RerankModel") }.to_string();
+        let decision = jev && is_decision_model(&model);
         let raw_url = if jev {
             if !get("JEV_API_URL").is_empty() { get("JEV_API_URL") }
+            else if decision { return Err("RERANK_NOT_CONFIGURED".into()); }
             else if openrouter { "https://openrouter.ai/api/alpha/decisions" }
             else { "https://api.typesafe.ai/v1/systemone" }
         } else { get("RerankUrl") };
@@ -73,10 +85,6 @@ impl Ranker {
         if !jev {
             url = url.join("v1/rerank").map_err(|_| "RERANK_INVALID_URL")?;
         }
-        let model = if jev {
-            if !get("JEV_MODEL").is_empty() { get("JEV_MODEL") }
-            else if openrouter { "~typesafe/jev-latest" } else { "jev-latest" }
-        } else { get("RerankModel") }.to_string();
         let raw_keys = get(if jev { "JEV_API_KEY" } else { "RerankApi" });
         let keys: Vec<String> = if jev {
             let mut seen = HashSet::new();
@@ -113,7 +121,7 @@ impl Ranker {
         };
         Ok(Self {
             client,
-            url, keys, model, jev, provider,
+            url, keys, model, jev, decision, provider,
             prompt: if get("JevRerankPrompt").is_empty() {
                 "请选择最值得用于回答当前查询的记忆。请从逻辑关联、记忆叙事连续性、信息解释力三个层面综合判断；优先保留能直接解释当前问题、补足关键背景或维持人物与事件连续性的内容，压低仅有表面词汇重合、重复、跑题或缺乏上下文价值的内容。".into()
             } else { get("JevRerankPrompt").into() },
@@ -147,13 +155,16 @@ impl Ranker {
         let _permit = limit.acquire_owned().await.map_err(|_| "RERANK_CLOSED")?;
         let key = &self.keys[KEY_CURSOR.fetch_add(1, Ordering::Relaxed) % self.keys.len()];
         let mut request = self.client.post(self.url.clone()).bearer_auth(key).json(&body);
-        if self.jev && jev_long_context(&body)? {
+        if self.decision {
+            let tokens = tiktoken_rs::cl100k_base_singleton().encode_ordinary(&body.to_string()).len();
+            if tokens > 240000 { return Err("JEV_CONTEXT_TOO_LARGE".into()); }
+        } else if self.jev && jev_long_context(&body)? {
             if !self.provider.is_empty() && self.provider != "typesafe" {
                 return Err("JEV_LONG_CONTEXT_UNSUPPORTED".into());
             }
             request = request.header("TypeSafe-Danger-Zone-Long-Context", "true");
         }
-        if self.jev && self.provider == "openrouter" {
+        if self.jev && !self.decision && self.provider == "openrouter" {
             request = request.header("X-OpenRouter-Title", &self.title);
             if !self.referer.is_empty() { request = request.header("HTTP-Referer", &self.referer); }
         }
@@ -188,11 +199,14 @@ impl Ranker {
                 criteria.insert(format!("doc_{index:03}"), json!(format!("候选记忆 {}\n内容:\n{}",
                     index + 1, doc["text"].as_str().unwrap_or("").chars().take(self.max_chars).collect::<String>())));
             }
-            let response = self.post(json!({
-                "model": self.model,
-                "state": {"task":"rag_memory_rerank","query":query,"candidate_count":selected.len()},
-                "questions": {"best_memory":{"type":"choice","instructions":self.prompt,"criteria":criteria}}
-            })).await?;
+            let state = json!({"task":"rag_memory_rerank","query":query,"candidate_count":selected.len()});
+            let questions = json!({"best_memory":{"type":"choice","instructions":self.prompt,"criteria":criteria}});
+            let body = if self.decision {
+                json!({"model":self.model,"input":state.to_string(),"questions":questions})
+            } else {
+                json!({"model":self.model,"state":state,"questions":questions})
+            };
+            let response = self.post(body).await?;
             return parse_jev(&response, selected);
         }
         let query: String = query.chars().take(self.max_tokens / 5).collect();
@@ -337,6 +351,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn decision_requires_configured_url() {
+        let values = HashMap::from([
+            ("JEV_MODEL".into(), "google/gemini-decision-2".into()),
+            ("JEV_API_KEY".into(), "fixture".into()),
+        ]);
+        assert!(matches!(Ranker::from_values(&values, Some(true)), Err(error) if error == "RERANK_NOT_CONFIGURED"));
+    }
+
+    #[test]
     fn long_context_budget_checks_single_questions_and_request_total() {
         let question = |text: String| json!({"type":"noul","instructions":text});
         let body = |questions: Value| json!({"state":"query","questions":questions});
@@ -355,7 +378,8 @@ mod tests {
     #[tokio::test]
     async fn local_http_protocols() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        for jev in [false, true] {
+        for (jev, model) in [(false, "fixture"), (true, "jev-latest"), (true, "gemini-decision-2")] {
+            let decision = model == "gemini-decision-2";
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address = listener.local_addr().unwrap();
             let server = tokio::spawn(async move {
@@ -375,6 +399,18 @@ mod tests {
                             assert!(headers.contains("authorization: bearer fixture"));
                             if jev {
                                 assert_eq!(body["questions"]["best_memory"]["type"], "choice");
+                                assert_eq!(body["model"], model);
+                                assert!(headers.starts_with("post /custom/decisions?fixture=1 "));
+                                if decision {
+                                    assert!(body.get("state").is_none());
+                                    let input: Value = serde_json::from_str(body["input"].as_str().unwrap()).unwrap();
+                                    assert_eq!(input["query"], "query");
+                                    assert!(!headers.contains("typesafe-danger-zone-long-context"));
+                                    assert!(!headers.contains("x-openrouter-title"));
+                                } else {
+                                    assert_eq!(body["state"]["query"], "query");
+                                    assert!(body.get("input").is_none());
+                                }
                             } else { assert_eq!(body["documents"].as_array().unwrap().len(), 2); }
                             break;
                         }
@@ -391,7 +427,9 @@ mod tests {
                 ("RerankUrl".into(),format!("http://{address}/")),
                 ("RerankApi".into(),"fixture".into()),
                 ("RerankModel".into(),"fixture".into()),
-                ("JEV_API_URL".into(),format!("http://{address}/jev")),
+                ("JEV_API_URL".into(),format!("http://{address}/custom/decisions?fixture=1")),
+                ("JEV_MODEL".into(),model.into()),
+                ("JEV_PROVIDER".into(),"openrouter".into()),
                 ("JEV_API_KEY".into(),"fixture".into()),
             ]);
             let ranker = Ranker::from_values(&values, Some(jev)).unwrap();

@@ -19,6 +19,10 @@ const PROVIDER_DEFAULTS = Object.freeze({
 const RETRYABLE_STATUS_CODES = new Set([429, 500, 502, 503, 504, 529]);
 const QUESTION_TYPES = new Set(['noul', 'choice', 'score']);
 
+function isDecisionModel(model) {
+    return /^gemini-decision(?:-|$)/i.test(model.split('/').pop());
+}
+
 function parsePositiveInteger(value, fallback, max = Number.MAX_SAFE_INTEGER) {
     const parsed = Number.parseInt(value, 10);
     if (!Number.isFinite(parsed) || parsed <= 0) return fallback;
@@ -84,12 +88,6 @@ class JevClient {
             || 'typesafe'
         ).trim().toLowerCase();
         const defaults = PROVIDER_DEFAULTS[provider] || PROVIDER_DEFAULTS.typesafe;
-        const url = String(
-            overrides.url
-            || this.options.url
-            || process.env.JEV_API_URL
-            || defaults.url
-        ).trim();
         const apiKeys = parseApiKeys(
             overrides.apiKey
             || this.options.apiKey
@@ -101,6 +99,11 @@ class JevClient {
             || this.options.model
             || process.env.JEV_MODEL
             || defaults.model
+        ).trim();
+        const decision = isDecisionModel(model);
+        const url = String(decision
+            ? (overrides.url ?? this.options.url ?? process.env.JEV_API_URL ?? '')
+            : (overrides.url || this.options.url || process.env.JEV_API_URL || defaults.url)
         ).trim();
         const timeoutMs = parsePositiveInteger(
             overrides.timeoutMs
@@ -170,6 +173,7 @@ class JevClient {
             url,
             apiKeys,
             model,
+            decision,
             timeoutMs,
             maxRetries,
             retryBaseDelayMs,
@@ -362,13 +366,22 @@ class JevClient {
         }
     }
 
-    _contextHeaders(state, questions, config) {
+    _contextHeaders(state, questions, config, body) {
         // cl100k is a local estimate, not the provider's tokenizer contract.
         // Lazy loading avoids TextChunker's dotenv side effects.
         if (!this.contextEncoding) {
             this.contextEncoding = require('@dqbd/tiktoken').get_encoding('cl100k_base');
         }
         const count = value => this.contextEncoding.encode(JSON.stringify(value), [], []).length;
+        if (config.decision) {
+            if (count(body) > 240000) {
+                throw new JevClientError('Decision 上下文估算超过 240000 tokens，已取消请求。', {
+                    code: 'JEV_CONTEXT_TOO_LARGE',
+                    provider: config.provider
+                });
+            }
+            return {};
+        }
         const total = count({ state, questions });
         const largest = Math.max(...Object.entries(questions).map(([key, question]) =>
             count({ state, questions: { [key]: question } })
@@ -394,7 +407,7 @@ class JevClient {
             Authorization: `Bearer ${config.apiKey}`,
             'Content-Type': 'application/json'
         };
-        if (config.provider === 'openrouter') {
+        if (!config.decision && config.provider === 'openrouter') {
             if (config.referer) headers['HTTP-Referer'] = config.referer;
             if (config.title) headers['X-OpenRouter-Title'] = config.title;
         }
@@ -474,7 +487,9 @@ class JevClient {
         const config = this._resolveConfig(options);
         if (!config.url || config.apiKeys.length === 0 || !config.model) {
             throw new JevClientError(
-                'Jev 尚未配置，请设置 JEV_API_KEY，并按需设置 JEV_PROVIDER、JEV_API_URL 与 JEV_MODEL。',
+                config.decision
+                    ? 'Gemini Decision 尚未配置，请设置 JEV_API_KEY 和完整的 JEV_API_URL。'
+                    : 'Jev 尚未配置，请设置 JEV_API_KEY，并按需设置 JEV_PROVIDER、JEV_API_URL 与 JEV_MODEL。',
                 {
                     code: 'JEV_NOT_CONFIGURED',
                     provider: config.provider
@@ -488,14 +503,12 @@ class JevClient {
             ...config,
             apiKey: this._takeNextApiKey(config.apiKeys)
         };
-        const body = {
-            model: config.model,
-            state,
-            questions
-        };
+        const body = config.decision
+            ? { model: config.model, input: typeof state === 'string' ? state : JSON.stringify(state), questions }
+            : { model: config.model, state, questions };
         const headers = this._buildHeaders(requestConfig, {
             ...options.headers,
-            ...this._contextHeaders(state, questions, requestConfig)
+            ...this._contextHeaders(state, questions, requestConfig, body)
         });
         const keepAliveOptions = {
             keepAlive: requestConfig.keepAlive,
