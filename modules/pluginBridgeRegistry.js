@@ -313,6 +313,8 @@ function createDefaultExecutionBridgeRegistry() {
                 requestIp: context.requestIp,
                 sourceNode: context.sourceNode,
                 ...(context.executionOptions?.fromToolBridge === true ? { fromToolBridge: true } : {}),
+                // 发起调用的对话（{ agentId, topicId }），只是结果的投递地址，不代表身份或授权。
+                ...(context.executionOptions?.conversation ? { conversation: context.executionOptions.conversation } : {}),
                 pluginName: context.toolName
             };
 

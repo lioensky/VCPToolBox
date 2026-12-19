@@ -1,6 +1,14 @@
 // modules/chatCompletionHandler.js
 const messageProcessor = require('./messageProcessor.js');
 const { createNodeToolScope } = require('./nodeToolScope');
+
+const CONVERSATION_ID = /^[A-Za-z0-9_.:-]{1,128}$/;
+// The requesting conversation from VCPChat's requestContext: { agentId, topicId }, both short ids, or null.
+function readConversation(value) {
+  if (!value || typeof value !== 'object') return null;
+  const { agentId, topicId } = value;
+  return [agentId, topicId].every(id => typeof id === 'string' && CONVERSATION_ID.test(id)) ? { agentId, topicId } : null;
+}
 const vcpInfoHandler = require('../vcpInfoHandler.js');
 const contextManager = require('./contextManager.js');
 const contextBudget = require('./contextBudget.js');
@@ -917,6 +925,9 @@ class ChatCompletionHandler {
     const requestPreprocessorConfig = vcpchatExtensions
       ? { vcpchatExtensions }
       : {};
+    // 发起这次请求的对话（VCPChat 在 vcpchatExtensions.requestContext 里带来 agentId、topicId），
+    // 只作为结果的投递地址交给工具，不参与身份和授权。
+    const conversation = readConversation(vcpchatExtensions?.requestContext);
     // 请求独享，PluginManager 浅拷贝配置时仍保留此对象引用。
     requestPreprocessorConfig.tavernInteraction = {};
     const isOriginalRequestStreaming = originalBody.stream === true;
@@ -1647,6 +1658,7 @@ class ChatCompletionHandler {
         abortController,
         originalBody,
         clientIp,
+        conversation,
         sourceServerName: (() => {
           const rawHeader = req.headers?.['x-vcp-source-server-name'];
           const rawVal = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
