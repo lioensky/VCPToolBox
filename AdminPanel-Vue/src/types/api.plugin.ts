@@ -53,6 +53,13 @@ export interface PluginJevDeclaration {
   }>;
 }
 
+export interface PluginConfigSchemaEntry {
+  type?: string;
+  description?: string;
+  default?: string | number | boolean;
+  group?: string;
+}
+
 export interface PluginManifest {
   jev?: PluginJevDeclaration;
   name: string;
@@ -60,7 +67,7 @@ export interface PluginManifest {
   displayName?: string;
   description?: string;
   version?: string;
-  configSchema?: Record<string, string>;
+  configSchema?: Record<string, string | PluginConfigSchemaEntry>;
   configSchemaDescriptions?: Record<string, string>;
   defaults?: Record<string, string>;
   icon?: string;

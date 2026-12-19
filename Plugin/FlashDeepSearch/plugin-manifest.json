@@ -34,6 +34,14 @@
     "MaxSearchList": {
       "type": "integer",
       "description": "并发执行搜索任务的队列上限。"
+    },
+    "DeepSearchModelMaxToken": {
+      "type": "integer",
+      "description": "主研究模型（生成探索关键词与最终研报）的最大输出 Token 数（未配置时代码兜底 60000）。"
+    },
+    "GoogleSearchModelMaxToken": {
+      "type": "integer",
+      "description": "搜索辅助模型（执行并行联网检索）的最大输出 Token 数（未配置时代码兜底 50000）。"
     }
   },
   "capabilities": {

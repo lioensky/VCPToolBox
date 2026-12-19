@@ -6,14 +6,10 @@ VCPLog 插件通过 WebSocket 提供一个实时的 VCP (Voice Conversion Plugin
 
 ## 2. 配置
 
-插件的行为依赖于以下配置：
+WebSocket 连接鉴权与插件调试由以下机制管理：
 
-*   **`VCP_Key`**: 用于 WebSocket 连接认证的密钥。此密钥需要在您的主 `config.env` 文件中设置，或者在插件自己的 `Plugin/VCPLog/config.env` 文件中定义（如果存在）。插件的 `plugin-manifest.json` 通过 `configSchema` 指定了此配置项。
-
-    示例 (`config.env`):
-    ```env
-    VCP_Key=your_secret_vcp_key_here
-    ```
+*   **`VCP_Key`（由 VCPSafe 信任库集中托管）**：WebSocket 连接认证不再从 `Plugin/VCPLog/config.env` 或根目录明文 `config.env` 读取，而是统一存储于 VCPSafe 本地信任库，由宿主 `WebSocketServer` 通过 `trustRuntime.websocketKey()` 自动读取并校验。请在管理面板的安全/信任配置中维护 `VCP_Key`。
+*   **`DebugMode`（可选，布尔值）**：可在 `Plugin/VCPLog/config.env` 中设置 `DebugMode=true`（未配置时继承全局 `DebugMode`，默认 `false`），开启后输出日志解析与广播的详细诊断信息。
 
 ## 3. 客户端连接
 

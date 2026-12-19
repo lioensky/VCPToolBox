@@ -28,9 +28,12 @@ FileOperator（内部名称ServerFileOperator）是 VCP 的核心文件系统插
 | `ALLOWED_DIRECTORIES` | 允许操作的目录白名单（逗号分隔的绝对路径），为空则允许所有目录 | 空 |
 | `DEFAULT_DOWNLOAD_DIR` | DownloadFile 的默认下载路径 | - |
 | `WEB_FILE_DIR` | WebReadFile/DownloadFile 的默认文件存储目录，优先级高于 DEFAULT_DOWNLOAD_DIR | VCPToolBox/file/ |
-| `MAX_FILE_SIZE` | 允许操作的最大文件大小（字节） | 10485760 (10MB) |
+| `BASE_PATH` | 解析裸相对路径（如 `Plugin/foo/bar`）的基准目录 | VCPToolBox 根目录 |
+| `MAX_FILE_SIZE` | 允许操作的最大文件大小（字节） | 20971520 (20MB) |
 | `MAX_DIRECTORY_ITEMS` | ListDirectory 返回的最大条目数 | 1000 |
 | `MAX_SEARCH_RESULTS` | SearchFiles 返回的最大结果数 | 100 |
+| `ENABLE_RECURSIVE_OPERATIONS` | 是否允许递归目录操作 | true |
+| `ENABLE_HIDDEN_FILES` | 列表与搜索是否包含隐藏文件 | false |
 | `DEBUG_MODE` | 是否启用调试日志 | false |
 
 ## 命令一览
@@ -233,7 +236,7 @@ content:「始exp」{
 2. **EditFile 要求文件存在**：如果文件不存在会报错，请先用 WriteFile 创建
 3. **RenameFile 防覆盖**：如果目标文件名已存在会报错，不会静默覆盖
 4. **路径安全**：如果配置了 ALLOWED_DIRECTORIES，所有操作都会验证路径是否在白名单内
-5. **大文件限制**：默认最大 10MB，可通过 MAX_FILE_SIZE 调整
+5. **大文件限制**：默认最大 20MB（20971520 字节），可通过 MAX_FILE_SIZE 调整
 6. **文档解析**：ReadFile 自动识别 PDF/Word/Excel/CSV 并提取文本，无需额外配置
 
 ## 文件结构

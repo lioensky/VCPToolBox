@@ -427,29 +427,44 @@ OneRing 在 ContextFoldingV2 之前执行，因此上下文折叠需要适配 On
 
 ## 配置项
 
+OneRing 的配置分为 **`OneRingConfig.json` 热加载配置** 与 **`config.env` 环境变量配置** 两层：
+
+### 1. 热加载配置（`Plugin/OneRing/OneRingConfig.json`，修改即生效、无需重启）
+
+> 注意：旧版的 `ONERING_ENABLED`、`ONERING_MAX_CONTEXT_BLOCKS`、`ONERING_TIME_INSERT` 已迁移至 `OneRingConfig.json`，**写在 `config.env` 中不会生效**。
+
+| `OneRingConfig.json` 键名 | 默认值 | 说明 |
+|---|---|---|
+| `enabled` | `true` | OneRing 热总开关；实际触发仍依赖系统提示词中的 `[[OneRing::Agent::Frontend]]` 或 `[[OneRing::Agent::Frontend::Only]]`（独立 `[[OneRing::Only]]` 仅作为模式开关，不单独触发）。 |
+| `maxContextBlocks` | `10` | 跨端补齐允许插入的最大上下文块数，避免过度消耗 Token。 |
+| `timeInsert` | `true` | 是否允许按时间戳夹缝插入跨端消息；设为 `false` 时仅关闭夹缝插入，最近历史补齐仍由 `ONERING_ALLOW_CONTEXT_PATCH` 控制。 |
+| `asyncOnlyMode` | `true` | Only 模式下是否先完成上游预处理、再将 SQLite 入库放到后台异步执行。 |
+
+### 2. 环境变量配置（`Plugin/OneRing/config.env` 或根 `config.env`，已登记于 `configSchema`）
+
 ```env
-ONERING_ENABLED=true
 ONERING_USER_NAME=Ryan
 ONERING_ALLOW_CONTEXT_PATCH=true
-ONERING_MAX_CONTEXT_BLOCKS=10
-ONERING_TIME_INSERT=true
+ONERING_RECORD_ONLY=false
 ONERING_MAX_UNKNOWN_RATIO=0.35
 ONERING_DEDUP_SIMILARITY=0.92
-ONERING_RECORD_ONLY=true
 ONERING_POST_SNAPSHOT_MAX_BLOCKS=20
 ONERING_OUTPUT_DEDUP_SIMILARITY=0.98
+ONERING_MAX_DB_RECORDS=100
+ONERING_MEMO_FALLBACK_MESSAGE_COUNT=30
 ```
 
 说明：
 
-- `ONERING_ENABLED` 是总开关，但实际触发仍依赖 `[[OneRing::Agent::Frontend]]` 或 `[[OneRing::Agent::Frontend::Only]]`；独立 `[[OneRing::Only]]` 只是模式开关，不会单独触发。
-- `ONERING_MAX_CONTEXT_BLOCKS` 默认建议为 `10`，避免过度消耗 token；需要更长跨端补齐时再手动调高。
+- `ONERING_USER_NAME` 为无特殊前缀的普通 user 发言标记名；留空时默认继承主配置 `VarUser`（仍未设置时回退 `Ryan`）。
 - `ONERING_ALLOW_CONTEXT_PATCH=false` 会关闭普通模式下的跨端补齐。
-- `ONERING_TIME_INSERT=false` 只关闭时间戳夹缝插入；最近历史补齐仍由 `ONERING_ALLOW_CONTEXT_PATCH` 控制。
 - `ONERING_RECORD_ONLY` 保留为兼容配置；推荐使用显式 `::Only` 或独立 `[[OneRing::Only]]` 模式表达“只入库不追加”。
-- `ONERING_DEDUP_SIMILARITY` 用于 retry、编辑、重复发送判断。
+- `ONERING_MAX_UNKNOWN_RATIO` 控制未知消息比例上限（默认 `0.35`），超过则跳过跨端补充。
+- `ONERING_DEDUP_SIMILARITY` 用于 retry、编辑、重复发送判断（默认 `0.92`）。
 - `ONERING_POST_SNAPSHOT_MAX_BLOCKS` 控制每个 Agent/frontend 保存的 post 快照尾部窗口大小，默认 `20`。
 - `ONERING_OUTPUT_DEDUP_SIMILARITY` 控制最终输出相邻同 role 近重复去重阈值，默认 `0.98`。
+- `ONERING_MAX_DB_RECORDS` 控制每个 Agent 的 SQLite 消息保留上限（默认 `100`，`<=0` 表示不限制）。
+- `ONERING_MEMO_FALLBACK_MESSAGE_COUNT` 控制 `OneRingMemo` 在时间窗口内消息不足时回退读取的最近消息条数（默认 `30`）。
 
 ---
 

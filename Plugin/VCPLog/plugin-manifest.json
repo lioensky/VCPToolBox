@@ -10,9 +10,7 @@
   "communication": {
     "protocol": "direct"
   },
-  "configSchema": {
-    "VCP_Key": "string"
-  },
+  "configSchema": {},
   "capabilities": {
     "systemPromptPlaceholders": [],
     "invocationCommands": []

@@ -149,7 +149,9 @@ Smoke test 已覆盖递归阅读子图回归，会校验 `global_map` / `final_r
 | 配置项 | 说明 |
 |---|---|
 | `MINERU_API_TOKEN` | MinerU 云 API Token（空则降级到 `pdf-parse`） |
-| `MINERU_MODEL_VERSION` | `pipeline` / `vlm` / `MinerU-HTML` |
+| `MINERU_MODEL_VERSION` | `pipeline` / `vlm` / `MinerU-HTML`（默认 `pipeline`） |
+| `MINERU_API_TIMEOUT` | MinerU 云端解析轮询总超时（毫秒，默认 `300000`，即 5 分钟；`vlm` 模型或超长 PDF 建议调高） |
+| `MINERU_POLL_INTERVAL` | MinerU 任务状态轮询间隔（毫秒，默认 `5000`） |
 
 **MinerU 单核原则**：解析统一由 MinerU 提供。当 Token 可用时优先走 MinerU v4 的上传与轮询流程；不可用时显式降级，显式标注 degrade，不伪装成功。
 
@@ -165,6 +167,7 @@ Segment 切分不是"切得均匀"，而是在 token 上限约束下最小化语
 | 配置项 | 说明 |
 |---|---|
 | `PaperReaderModel` | LLM 模型名 |
+| `PaperReaderMaxOutputTokens` | 单次 LLM 调用最大输出 Token 数（默认 `12000`） |
 | `PaperReaderBatchSize` | 批大小（默认 5，质量 vs 速度权衡） |
 | `PaperReaderMaxChunks` | 单次阅读最多 chunk 数（默认 120，成本保护） |
 | `PaperReaderMaxConcurrentLLM` | 进程级 LLM 并发上限（默认 5） |
@@ -175,6 +178,7 @@ Triage 决定 deep / skim / skip，本质是在有限预算下分配注意力资
 ### L3 递归层：分层认知架构
 | 配置项 | 说明 |
 |---|---|
+| `PaperReaderMaxConcurrentNodes` | 递归研究图（DAG）节点级最大并发执行数（默认 `3`） |
 | `PaperReaderRecursiveGroupSize` | Global Map 分组大小（默认 8，leaf->group reduce） |
 | `PaperReaderRecursiveMaxLevels` | 最大 reduce 层级（默认 6） |
 | `PaperReaderRecursiveCritic` | 是否启用 critic 代理（更严格但更贵，默认 false） |
