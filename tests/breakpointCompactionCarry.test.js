@@ -309,7 +309,9 @@ test('接过来的存档失败了：这一句马上自己重发，不停在“�
     gate.resolve();
     // 用量过等待线：先等接过来的那份（失败），再自己发一份、等它回来拼上
     const big = { model: 'm', messages: [{ role: 'user', content: '字'.repeat(60000) }] };
-    assert.equal(await loop.atRequestStart({ body: big, messages }), true);
+    let waits = 0;
+    assert.equal(await loop.atRequestStart({ body: big, messages, onWait: () => { waits++; } }), true);
+    assert.equal(waits, 2); // First wait for the carried job, then for its replacement.
     assert.equal(n, 3);
     const starts = t.rows.filter(row => row.type === 'breakpoint' && row.kind === 'request_in');
     assert.equal(starts.at(-1).decision, 'would_start');
@@ -424,4 +426,28 @@ test('契约点之后又有几条长回复（上百个批次）：照样找到�
     assert.equal(loop.carryInto(messages), true);
     assert.equal(t.rows.find(row => row.type === 'carry').anchor, 'A1');
     assert.deepEqual(messages.slice(-3), later.slice(-3));
+});
+
+test('request-start wait notification precedes checkpoint completion and is absent below the threshold', { timeout: 5000 }, async () => {
+    const gate = deferred();
+    const t = setup({ fetch: () => gate.promise.then(() => archiveStream()) });
+    const loop = t.make();
+    const messages = [SYSTEM, { role: 'user', content: 'previous' },
+        { role: 'assistant', content: '字'.repeat(60000) }, { role: 'user', content: 'next' }];
+    loop.noteRequestIn(messages);
+    let waits = 0;
+    const pending = loop.atRequestStart({ body: { model: 'm', messages }, messages,
+        onWait: () => { waits++; } });
+    assert.equal(waits, 1);
+    assert.equal(t.rows.some(row => row.type === 'checkpoint'), false);
+    gate.resolve();
+    await pending;
+    assert.equal(waits, 1);
+    assert.equal(t.rows.findLast(row => row.type === 'wait').ready, true);
+
+    const small = [SYSTEM, { role: 'user', content: 'short' }];
+    const next = t.make();
+    next.noteRequestIn(small);
+    assert.equal(await next.atRequestStart({ body: { model: 'm', messages: small }, messages: small,
+        onWait: () => assert.fail('short requests must not open SSE early') }), false);
 });

@@ -940,7 +940,43 @@ class NonStreamHandler {
     if (writeChatLog) writeChatLog(originalBody, chatLogs);
     // OneRing 由主流程在整轮完成且响应发送完成后提交。
     if (!res.writableEnded && !res.destroyed) {
-      res.send(Buffer.from(JSON.stringify(finalJsonResponse)));
+      // A blocking checkpoint may have already opened SSE before an upstream JSON fallback.
+      if (res.headersSent && String(res.getHeader?.('Content-Type')).includes('text/event-stream')) {
+        try {
+          this.context.loopCompaction?.sendNoticeOnce?.(vcp_checkpoint => {
+            res.write(`data: ${JSON.stringify({
+              object: 'chat.completion.chunk',
+              model: originalBody.model,
+              choices: [{ index: 0, delta: {}, finish_reason: null }],
+              vcp_checkpoint,
+            })}\n\n`);
+          });
+        } catch { /* 通知失败不影响正文，接续时可重试 */ }
+        const toStreamDelta = message => {
+          if (!message || typeof message !== 'object') return undefined;
+          if (!Array.isArray(message.tool_calls)) return message;
+          return {
+            ...message,
+            tool_calls: message.tool_calls.map((toolCall, toolIndex) => (
+              toolCall && typeof toolCall === 'object'
+                ? { ...toolCall, index: toolCall.index ?? toolIndex }
+                : toolCall
+            )),
+          };
+        };
+        const chunk = {
+          ...finalJsonResponse,
+          object: 'chat.completion.chunk',
+          choices: (finalJsonResponse.choices ?? []).map(({ message, ...choice }, index) => ({
+            ...choice,
+            index: choice.index ?? index,
+            delta: toStreamDelta(message) ?? choice.delta ?? {},
+          })),
+        };
+        res.end(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`);
+      } else {
+        res.send(Buffer.from(JSON.stringify(finalJsonResponse)));
+      }
     }
     return {
       completed: completed && !abortController?.signal.aborted && !res.destroyed,
