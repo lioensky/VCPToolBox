@@ -1,6 +1,7 @@
 // reidentify_media.js
 const fs = require('fs').promises;
 const path = require('path');
+const { requestDescription } = require('./readDescription');
 const dotenv = require('dotenv');
 const crypto = require('crypto'); // 尽管主要用于查找，但保持一致性
 
@@ -121,6 +122,7 @@ async function reidentifyMediaByBase64Key(base64Key) {
 
           const payload = {
               model: multiModalModelName,
+              stream: false,
               messages: [
                   {
                       role: "user",
@@ -142,19 +144,11 @@ async function reidentifyMediaByBase64Key(base64Key) {
               console.log(`[Reidentify] 使用 Thinking Budget: ${multiModalModelThinkingBudget}`);
           }
 
-          const fetchResponse = await fetch(`${apiUrl}/v1/chat/completions`, {
+          const descriptionContent = await requestDescription(fetch, `${apiUrl}/v1/chat/completions`, {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiKey}` },
+              headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'Authorization': `Bearer ${apiKey}` },
               body: JSON.stringify(payload),
           });
-
-           if (!fetchResponse.ok) {
-               const errorText = await fetchResponse.text();
-               throw new Error(`API 调用失败 (尝试 ${attempt}): ${fetchResponse.status} ${fetchResponse.statusText} - ${errorText}`);
-           }
-
-           const result = await fetchResponse.json();
-           const descriptionContent = result.choices?.[0]?.message?.content?.trim();
 
            if (descriptionContent && descriptionContent.length >= 50) { // 要求描述至少50字符
                newDescription = descriptionContent;

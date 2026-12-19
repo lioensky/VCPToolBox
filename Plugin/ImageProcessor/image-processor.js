@@ -1,5 +1,6 @@
 // Plugin/ImageProcessor/image-processor.js
-const fs = require('fs').promises;
+const { setTimeout: delay } = require('node:timers/promises');
+const { requestDescription } = require('./readDescription');
 const path = require('path');
 const crypto = require('crypto');
 const Database = require('better-sqlite3');
@@ -13,6 +14,7 @@ try {
     console.warn('[MultiModalProcessor] multiModalConfigStore unavailable, will fall back to env config:', storeError.message);
 }
 
+const inFlight = new Map();
 let db = null;
 let pluginConfig = {};
 let fetchInstance = null; // Cache fetch instance
@@ -104,17 +106,42 @@ function normalizeUrl(url) {
     return url.replace(/^(https?:\/\/)localhost([:/].*|$)/i, '$1127.0.0.1$2');
 }
 
+// 同一媒体只运行一组上游请求和重试。各调用方单独取消，最后一位退出时才中断上游。
+async function shareTranslation(hash, signal, start) {
+    signal?.throwIfAborted();
+    let job = inFlight.get(hash);
+    if (!job) {
+        job = { controller: new AbortController(), waiters: 0 };
+        job.promise = start(job.controller.signal).finally(() => {
+            if (inFlight.get(hash) === job) inFlight.delete(hash);
+        });
+        inFlight.set(hash, job);
+    }
+
+    job.waiters++;
+    let onAbort;
+    try {
+        if (!signal) return await job.promise;
+        const cancelled = new Promise((_, reject) => {
+            onAbort = () => reject(signal.reason);
+            signal.addEventListener('abort', onAbort, { once: true });
+        });
+        return await Promise.race([job.promise, cancelled]);
+    } finally {
+        if (onAbort) signal.removeEventListener('abort', onAbort);
+        if (--job.waiters === 0 && inFlight.get(hash) === job) {
+            inFlight.delete(hash);
+            job.controller.abort();
+        }
+    }
+}
+
 async function translateMediaAndCacheInternal(base64DataWithPrefix, mediaIndexForLabel, currentConfig) {
     const { signal, forRecall } = currentConfig;
     const formatDescription = description => forRecall
         ? `媒体 ${mediaIndexForLabel + 1}：${description}`
         : `[MULTIMODAL_DATA_${mediaIndexForLabel + 1}_Info: ${description}]`;
     signal?.throwIfAborted();
-    const fetch = await getFetch();
-    const base64PrefixPattern = /^data:(image|audio|video)\/[^;]+;base64,/;
-    const pureBase64Data = base64DataWithPrefix.replace(base64PrefixPattern, '');
-    const mediaMimeType = (base64DataWithPrefix.match(base64PrefixPattern) || ['data:application/octet-stream;base64,'])[0].replace('base64,', '');
-
     const hash = calculateHash(base64DataWithPrefix);
     
     // Check SQLite cache
@@ -128,13 +155,24 @@ async function translateMediaAndCacheInternal(base64DataWithPrefix, mediaIndexFo
         console.error('[MultiModalProcessor] DB Query error:', dbError);
     }
 
+    const result = await shareTranslation(hash, signal, sharedSignal =>
+        translateAndCache(base64DataWithPrefix, hash, mediaIndexForLabel, currentConfig, sharedSignal));
+    if (result.error && forRecall) return null;
+    return formatDescription(result.description ?? result.error);
+}
+
+async function translateAndCache(base64DataWithPrefix, hash, mediaIndexForLabel, currentConfig, signal) {
     console.log(`[MultiModalProcessor] Translating media ${mediaIndexForLabel + 1} (hash: ${hash})...`);
     const { apiUrl, apiKey } = trust.upstream();
     if (!currentConfig.MultiModalModel || !currentConfig.MultiModalPrompt || !apiKey || !apiUrl) {
         console.error('[MultiModalProcessor] Multimodal translation config incomplete.');
-        if (forRecall) return null;
-        return `[MULTIMODAL_DATA_${mediaIndexForLabel + 1}_Info: 多模态数据转译服务配置不完整]`;
+        return { error: '多模态数据转译服务配置不完整' };
     }
+
+    const fetch = await getFetch();
+    const base64PrefixPattern = /^data:(image|audio|video)\/[^;]+;base64,/;
+    const pureBase64Data = base64DataWithPrefix.replace(base64PrefixPattern, '');
+    const mediaMimeType = (base64DataWithPrefix.match(base64PrefixPattern) || ['data:application/octet-stream;base64,'])[0].replace('base64,', '');
 
     const endpoint = `${normalizeUrl(apiUrl).replace(/\/+$/, '')}/v1/chat/completions`;
     const maxRetries = 3;
@@ -147,6 +185,7 @@ async function translateMediaAndCacheInternal(base64DataWithPrefix, mediaIndexFo
         try {
             const payload = {
                 model: currentConfig.MultiModalModel,
+                stream: false,
                 messages: [{
                     role: "user",
                     content: [
@@ -160,26 +199,19 @@ async function translateMediaAndCacheInternal(base64DataWithPrefix, mediaIndexFo
                 payload.extra_body = { thinking_config: { thinking_budget: currentConfig.MultiModalModelThinkingBudget } };
             }
 
-            const fetchResponse = await fetch(endpoint, {
+            const description = await requestDescription(fetch, endpoint, {
                 method: 'POST',
                 signal,
                 headers: { 
-                    'Content-Type': 'application/json', 
+                    'Content-Type': 'application/json',
+                    'Accept': 'application/json',
                     'Authorization': `Bearer ${apiKey}`,
                     // Optimization: Disable keep-alive for the first failed attempt if it's a socket error
                     'Connection': attempt > 1 ? 'keep-alive' : 'close' 
                 },
-                body: JSON.stringify(payload),
-                timeout: 60000 // 60s timeout for large images/busy servers
+                body: JSON.stringify(payload)
             });
-
-            if (!fetchResponse.ok) {
-                const errorText = await fetchResponse.text();
-                throw new Error(`API call failed (attempt ${attempt}): ${fetchResponse.status} - ${errorText}`);
-            }
-
-            const result = await fetchResponse.json();
-            const description = result.choices?.[0]?.message?.content?.trim();
+            signal.throwIfAborted();
 
             if (description && description.length >= 20) {
                 const cleanedDescription = description.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '');
@@ -195,7 +227,7 @@ async function translateMediaAndCacheInternal(base64DataWithPrefix, mediaIndexFo
                     console.error('[MultiModalProcessor] DB Save error:', dbSaveError);
                 }
 
-                return formatDescription(cleanedDescription);
+                return { description: cleanedDescription };
             } else if (description) {
                 lastError = new Error(`Description too short (length: ${description.length}, attempt ${attempt}).`);
             } else {
@@ -205,21 +237,14 @@ async function translateMediaAndCacheInternal(base64DataWithPrefix, mediaIndexFo
             signal?.throwIfAborted();
             lastError = error;
             console.error(`[MultiModalProcessor] Error translating media ${mediaIndexForLabel + 1} (attempt ${attempt}):`, error.message);
-            
-            // Special handling for socket hang up / connection reset
-            if (error.message.includes('socket hang up') || error.message.includes('ECONNRESET')) {
-                // Wait longer for the next attempt (1s -> 2s) to allow local server to load model
-                const retryDelay = 1000 * attempt;
-                console.log(`[MultiModalProcessor] Connection issue detected. Retrying in ${retryDelay}ms... (Attempt ${attempt}/${maxRetries})`);
-                await new Promise(resolve => setTimeout(resolve, retryDelay));
-                continue; 
-            }
         }
-        if (attempt < maxRetries) await new Promise(resolve => setTimeout(resolve, 500));
+        if (attempt < maxRetries) {
+            const connectionReset = /socket hang up|ECONNRESET/.test(lastError.message);
+            await delay(connectionReset ? 1000 * attempt : 500, undefined, { signal });
+        }
     }
     console.error(`[MultiModalProcessor] Failed to translate media ${mediaIndexForLabel + 1} after ${maxRetries} attempts.`);
-    if (forRecall) return null;
-    return `[MULTIMODAL_DATA_${mediaIndexForLabel + 1}_Info: 多模态数据转译失败: ${lastError ? lastError.message.substring(0, 100) : '未知错误'}]`;
+    return { error: `多模态数据转译失败: ${lastError ? lastError.message.substring(0, 100) : '未知错误'}` };
 }
 
 module.exports = {
@@ -294,6 +319,8 @@ module.exports = {
     },
 
     async shutdown() {
+        for (const job of inFlight.values()) job.controller.abort();
+        inFlight.clear();
         if (db) {
             db.close();
             console.log('[MultiModalProcessor] SQLite connection closed.');
