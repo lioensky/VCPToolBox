@@ -78,12 +78,13 @@
         "commandIdentifier": "VSearch",
         "invocation": { "injectCommand": false },
         "parameters": [
-          { "name": "SearchTopic", "type": "string", "required": true, "description": "完整的搜索问题、目标主题或研究背景。" },
+          { "name": "SearchTopic", "type": "string", "required": false, "description": "完整的搜索问题、目标主题或研究背景；与 query 至少提供其一，同时有效时优先使用 SearchTopic。" },
+          { "name": "query", "type": "string", "required": false, "description": "简写入口，字段名不区分大小写。没有有效 SearchTopic 时，以整条 query 发起一次 Grounding 请求，不拆分关键词、不使用默认搜索模式。" },
           { "name": "Keywords", "type": "string", "required": false, "description": "用逗号或换行分隔的分支关键词，省略时使用 SearchTopic。" },
           { "name": "SearchMode", "type": "string", "required": false, "description": "可选 grounding、grok、tavily 或 kimisearch，省略时沿用插件配置。" },
           { "name": "ShowURL", "type": "boolean", "required": false, "description": "在 grounding 模式下显示参考来源的完整 URL。" }
         ],
-        "description": "执行语义级搜索。简单搜索只需提供主题，搜索AI会自行理解和扩展意图；深度研究时可提供多个关键词，并发执行分支检索后返回整合信息。\n参数:\n- SearchTopic (字符串, 必需): 完整的搜索问题、目标主题或研究背景。\n- Keywords (字符串, 可选): 用于控制深度研究分支的具体关键词，多个关键词请用逗号或换行分隔。简单搜索请省略；省略或留空时自动以 SearchTopic 作为唯一搜索内容。\n- SearchMode (字符串, 可选, 默认'kimisearch'): 搜索模式。可选值: 'grounding' (Google搜索), 'grok' (Grok内置搜索), 'tavily' (Tavily外部搜索), 'kimisearch' (Kimi Search 外部搜索)。\n- ShowURL (布尔值, 可选, 默认false): 是否在结果中显示参考来源的完整URL。如果不需要溯源，建议设为false以节省Token。\n简单搜索调用格式:\n\n\n深度分支搜索时再添加:\nKeywords:「始」官方发布, 模型能力与基准, API价格, 开发者反馈「末」",
+        "description": "执行语义级搜索。提供非空 query 或 SearchTopic。\n- query：字段名不区分大小写；仅提供 query 即以整条文本发起一次 Grounding 请求。\n- SearchTopic：完整的问题或研究主题；同时提供时优先使用 SearchTopic。\n- Keywords：SearchTopic 路径可选，多个分支用逗号或换行分隔；省略时只搜索主题。\n- SearchMode：SearchTopic 路径可选，支持 grounding、grok、tavily、kimisearch，省略时沿用插件配置。\n- ShowURL：Grounding 下可选，是否显示完整参考 URL，默认 false。",
         "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」VSearch「末」,\nSearchTopic:「始」OpenAI 最近发布了哪些新模型「末」,\nSearchMode:「始」grounding「末」,\nShowURL:「始」false「末」\n<<<[END_TOOL_REQUEST]>>>"
       }
     ]

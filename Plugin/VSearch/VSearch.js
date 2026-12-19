@@ -823,17 +823,22 @@ const callKimiSearchMode = async (topic, keywordList, apiKey, baseUrl, maxResult
 };
 
 async function main(request) {
-    const { SearchTopic, Keywords, ShowURL, 
-        SearchMode = process.env.SearchMode || 'kimisearch' } = request;
+    const { SearchTopic: explicitTopic, Keywords, ShowURL,
+        SearchMode: requestedMode = process.env.SearchMode || 'kimisearch' } = request;
     const showURL = ShowURL === true || ShowURL === 'true';
 
-    if (!SearchTopic || typeof SearchTopic !== 'string' || !SearchTopic.trim()) {
-        return sendResponse({ status: "error", error: "缺少必需参数: SearchTopic。" });
+    const hasExplicitTopic = typeof explicitTopic === 'string' && !!explicitTopic.trim();
+    const query = hasExplicitTopic ? '' : Object.entries(request).find(([key, value]) =>
+        key.toLowerCase() === 'query' && typeof value === 'string' && value.trim()
+    )?.[1].trim();
+    const SearchTopic = hasExplicitTopic ? explicitTopic : query;
+    const SearchMode = query ? 'grounding' : requestedMode;
+    if (!SearchTopic) {
+        return sendResponse({ status: "error", error: "缺少必需参数: 请提供非空 SearchTopic 或 query。" });
     }
 
-    // Keywords 是可选的高级分支控制参数。简单搜索未提供有效关键词时，
-    // 直接使用 SearchTopic 作为唯一搜索词，让后续搜索 AI 自行理解和扩展意图。
-    const keywordList = typeof Keywords === 'string'
+    // query 简写保留整条搜索内容；仅旧入口接受关键词分支。
+    const keywordList = query ? [query] : typeof Keywords === 'string'
         ? Keywords.split(/[,\n，]/).map(k => k.trim()).filter(k => k.length > 0)
         : [];
     if (keywordList.length === 0) {
