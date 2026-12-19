@@ -10,7 +10,7 @@ const DEFAULT_DECISION_PROMPT_PATH = path.join(__dirname, '..', 'TVStxt', 'JevTo
 const IMAGE_URL_RE = /^(?:https?:\/\/|file:\/\/|data:image\/)/i;
 const FETCHABLE_URL_RE = /^(?:https?:\/\/|file:\/\/)/i;
 const URL_FETCH_ACTION_RE = /打开|读取|查看|访问|看图|截图|快照/i;
-const BILIBILI_RESOURCE_RE = /(?:bilibili\.com\/(?:video(?:\/|\?)|cheese\/play\/)|(?:b23\.(?:tv|ws|wtf)|bili(?:22|33|2233)\.cn)\/|\bBV[0-9A-Za-z]{10}\b|^BV[0-9A-Za-z]+(?:\?p=\d+)?$|^av\d+(?:\?p=\d+)?$|^(?:ss|ep)\d+$)/i;
+const BILIBILI_RESOURCE_RE = /(?:^(?:https?:\/\/)?(?:(?:www|m)\.)?bilibili\.com\/bangumi\/play\/ep\d+\/?(?:[?#][\s\S]*)?$|bilibili\.com\/(?:video(?:\/|\?)|cheese\/play\/)|(?:b23\.(?:tv|ws|wtf)|bili(?:22|33|2233)\.cn)\/|\bBV[0-9A-Za-z]{10}\b|^BV[0-9A-Za-z]+(?:\?p=\d+)?$|^av\d+(?:\?p=\d+)?$|^(?:ss|ep)\d+$)/i;
 const EXPLICIT_SIZE_RE = /\b(\d{3,4})\s*[x×:]\s*(\d{3,4})\b/i;
 const CURRENT_MUSIC_REQUEST_RE = /(?:获取|查看|读取|查询)\s*(?:(?:当前播放|正在播放|播放中|当前)(?:的)?\s*)?(?:(?:音乐|歌曲)(?:的)?(?:内容|详细信息|信息|歌词)|歌词)|\bgetCurrentLyrics\b/i;
 const SPECIAL_ACTION_CONSTRAINTS_RE = /^(?:音乐检索|getCurrentLyrics)$/i;

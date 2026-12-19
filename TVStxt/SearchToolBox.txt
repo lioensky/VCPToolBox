@@ -21,10 +21,10 @@ mode:「始」(可选) 'text' (默认) 或 'snapshot' (多模态网页快照) �
 
 [===vcp_fold:0.35::desc:B站视频工具===]
 
-## 3. B站视频与课堂获取 (BilibiliFetch)
-获取 B 站视频/课堂信息、四级字幕（CC/AI字幕/AI总结/无字幕ASR语音转写兜底）、弹幕、热门评论、高能进度条及双轨多模态视觉分镜。支持 BV/av/多P、B站短链家族（b23.tv / bili2233.cn 等）及 B 站课堂（`ss<id>` 课程目录 / `ep<id>` 单节课时）。
+## 3. B站视频、番剧与课堂获取 (BilibiliFetch)
+获取 B 站视频/番剧/课堂信息、四级字幕（CC/AI字幕/AI总结/无字幕ASR语音转写兜底）、弹幕、热门评论、高能进度条及双轨多模态视觉分镜。支持 BV/av/多P、官方番剧单集 `bangumi/play/ep<id>`、B站短链家族（b23.tv / bili2233.cn 等）及 B 站课堂（`ss<id>` 课程目录 / `ep<id>` 单节课时，裸 `ep<id>` 专指课堂）。
 tool_name:「始」BilibiliFetch「末」,
-url:「始」(必需) 视频/课堂链接或简写 (支持 BV号、b23.tv/bili2233.cn 短链、课堂 ss7344 / ep279605)「末」,
+url:「始」(必需) 视频/番剧/课堂链接或简写 (支持 BV号、番剧 bangumi/play/ep29262、b23.tv/bili2233.cn 短链、课堂 ss7344 / ep279605)「末」,
 lang:「始」(可选) 字幕语言，如 'ai-zh'「末」,
 sub_range:「始」(可选) 超长字幕续读区间（秒），如 '90-180' 或 '180-'「末」,
 danmaku_num:「始」(可选) 弹幕抽样组数上限，默认 0「末」,
