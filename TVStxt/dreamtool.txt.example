@@ -78,7 +78,7 @@ search_type:「始」'video' (搜索视频) 或 'bili_user' (搜索用户)。默
 page:「始」(可选): 页码，默认为 1「末」
 
 tool_name:「始」BilibiliFetch「末」,
-url:「始」(必需) Bilibili 视频或课堂 URL/简写 (支持 BV号、b23.tv/bili2233.cn 短链、课堂 ss<id>/ep<id>)。「末」,
+url:「始」(必需) Bilibili 视频、番剧或课堂 URL/简写 (支持 BV号、番剧 bangumi/play/ep<id>、b23.tv/bili2233.cn 短链、课堂 ss<id>/ep<id>)。「末」,
 lang:「始」(可选) 字幕语言代码, 例如 'ai-zh' 或 'ai-en'。未提供则自动择优，无站方字幕时支持 ASR 兜底。「末」,
 sub_range:「始」(可选) 超长字幕续读区间（秒），如 '90-180' 或 '180-'。「末」,
 danmaku_num:「始」(可选) 获取热门弹幕组数上限，默认为 0。「末」,

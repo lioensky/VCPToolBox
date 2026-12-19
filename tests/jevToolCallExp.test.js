@@ -975,3 +975,34 @@ test('意图剥离与意图保护：主要内容与约束槽位中的动作词�
 
     assert.equal(decisions.length, 0);
 });
+
+test('B站官方番剧 bangumi/play/ep<id> 路由到 BilibiliFetch 获取，非法番剧路径不误判为资源', async () => {
+    const { planner, decisions } = createPlanner();
+
+    const [bangumiWeb] = await planner.plan(
+        '请使用 {联网搜索} 中的 `B站获取`，获取番剧【https://www.bilibili.com/bangumi/play/ep29262】的内容。'
+    );
+    assert.equal(bangumiWeb.name, 'BilibiliFetch');
+    assert.deepEqual(bangumiWeb.args, {
+        url: 'https://www.bilibili.com/bangumi/play/ep29262',
+        need_subs: 'true',
+        need_pbp: 'true',
+        danmaku_num: '20',
+        comment_num: '20'
+    });
+
+    const [bangumiMobile] = await planner.plan(
+        '请使用 {联网搜索} 中的 `B站搜索`，查看【m.bilibili.com/bangumi/play/ep29262/】。'
+    );
+    assert.equal(bangumiMobile.name, 'BilibiliFetch');
+    assert.equal(bangumiMobile.args.url, 'm.bilibili.com/bangumi/play/ep29262/');
+    assert.equal(bangumiMobile.args.action, undefined);
+
+    const [unsupportedSeasonUrl] = await planner.plan(
+        '请使用 {联网搜索} 中的 `B站获取`，查找【https://www.bilibili.com/bangumi/play/ss29262】。'
+    );
+    assert.equal(unsupportedSeasonUrl.name, 'BilibiliFetch');
+    assert.equal(unsupportedSeasonUrl.args.action, 'search');
+
+    assert.equal(decisions.length, 0);
+});
