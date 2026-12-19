@@ -1,5 +1,6 @@
 // Plugin/ImageProcessor/image-processor.js
-const { readDescription } = require('./readDescription');
+const { setTimeout: delay } = require('node:timers/promises');
+const { requestDescription } = require('./readDescription');
 const path = require('path');
 const crypto = require('crypto');
 const Database = require('better-sqlite3');
@@ -107,6 +108,7 @@ function normalizeUrl(url) {
 
 // 同一媒体只运行一组上游请求和重试。各调用方单独取消，最后一位退出时才中断上游。
 async function shareTranslation(hash, signal, start) {
+    signal?.throwIfAborted();
     let job = inFlight.get(hash);
     if (!job) {
         job = { controller: new AbortController(), waiters: 0 };
@@ -197,7 +199,7 @@ async function translateAndCache(base64DataWithPrefix, hash, mediaIndexForLabel,
                 payload.extra_body = { thinking_config: { thinking_budget: currentConfig.MultiModalModelThinkingBudget } };
             }
 
-            const fetchResponse = await fetch(endpoint, {
+            const description = await requestDescription(fetch, endpoint, {
                 method: 'POST',
                 signal,
                 headers: { 
@@ -207,16 +209,8 @@ async function translateAndCache(base64DataWithPrefix, hash, mediaIndexForLabel,
                     // Optimization: Disable keep-alive for the first failed attempt if it's a socket error
                     'Connection': attempt > 1 ? 'keep-alive' : 'close' 
                 },
-                body: JSON.stringify(payload),
-                timeout: 60000 // 60s timeout for large images/busy servers
+                body: JSON.stringify(payload)
             });
-
-            if (!fetchResponse.ok) {
-                const errorText = await fetchResponse.text();
-                throw new Error(`API call failed (attempt ${attempt}): ${fetchResponse.status} - ${errorText}`);
-            }
-
-            const description = await readDescription(fetchResponse);
             signal.throwIfAborted();
 
             if (description && description.length >= 20) {
@@ -243,17 +237,11 @@ async function translateAndCache(base64DataWithPrefix, hash, mediaIndexForLabel,
             signal?.throwIfAborted();
             lastError = error;
             console.error(`[MultiModalProcessor] Error translating media ${mediaIndexForLabel + 1} (attempt ${attempt}):`, error.message);
-            
-            // Special handling for socket hang up / connection reset
-            if (error.message.includes('socket hang up') || error.message.includes('ECONNRESET')) {
-                // Wait longer for the next attempt (1s -> 2s) to allow local server to load model
-                const retryDelay = 1000 * attempt;
-                console.log(`[MultiModalProcessor] Connection issue detected. Retrying in ${retryDelay}ms... (Attempt ${attempt}/${maxRetries})`);
-                await new Promise(resolve => setTimeout(resolve, retryDelay));
-                continue; 
-            }
         }
-        if (attempt < maxRetries) await new Promise(resolve => setTimeout(resolve, 500));
+        if (attempt < maxRetries) {
+            const connectionReset = /socket hang up|ECONNRESET/.test(lastError.message);
+            await delay(connectionReset ? 1000 * attempt : 500, undefined, { signal });
+        }
     }
     console.error(`[MultiModalProcessor] Failed to translate media ${mediaIndexForLabel + 1} after ${maxRetries} attempts.`);
     return { error: `多模态数据转译失败: ${lastError ? lastError.message.substring(0, 100) : '未知错误'}` };
