@@ -468,6 +468,8 @@ class JevToolCallExp {
     }
 
     _toolAliases(toolKey, tool) {
+        // BilibiliFetch 仍由搜索/获取按输入分流；仅凭数字关键词无法判断是否要查投稿。
+        if (toolKey === 'get_up_videos') return [toolKey, ...(tool.aliases || [])];
         return [toolKey, tool.plugin, ...(tool.aliases || [])];
     }
 
@@ -705,6 +707,19 @@ class JevToolCallExp {
             if (/up主|用户|作者|博主/i.test(joined)) args.search_type = 'bili_user';
             const pageMatch = joined.match(/第?\s*(\d+)\s*页/);
             if (pageMatch) args.page = pageMatch[1];
+            return args;
+        }
+
+        if (toolKey === 'get_up_videos') {
+            if (!/^\d+$/.test(main)) throw new Error('B站投稿需要在【】中填写 UP 主的数字 MID。');
+            args.mid = main;
+            for (const value of constraints) {
+                const page = value.match(/^第?\s*(\d+)\s*页$/);
+                const size = value.match(/^每页\s*(\d+)\s*条?$/);
+                if (page && Number(page[1]) >= 1) args.pn = page[1];
+                else if (size && Number(size[1]) >= 1 && Number(size[1]) <= 50) args.ps = size[1];
+                else throw new Error('B站投稿分页格式为 [第2页][每页10条]，页码从 1 开始，每页 1–50 条。');
+            }
             return args;
         }
 
