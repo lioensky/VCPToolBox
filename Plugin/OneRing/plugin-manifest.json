@@ -34,6 +34,16 @@
       "description": "fuzzy 去重/匹配相似度阈值",
       "default": "0.92"
     },
+    "ONERING_POST_SNAPSHOT_MAX_BLOCKS": {
+      "type": "integer",
+      "description": "每个 Agent/frontend 保存的同端 post 位置快照尾部窗口大小（默认 20）",
+      "default": 20
+    },
+    "ONERING_OUTPUT_DEDUP_SIMILARITY": {
+      "type": "string",
+      "description": "返回上游模型前对相邻同 role 消息做近重复去重的相似度阈值（默认 0.98）",
+      "default": "0.98"
+    },
     "ONERING_MAX_DB_RECORDS": {
       "type": "integer",
       "description": "每个 Agent 的 SQLite 消息保留上限；默认 100，设为 0 或负数表示不限制",

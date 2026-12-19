@@ -52,6 +52,27 @@ VCP_BROWSER_EXECUTABLE_PATH=C:\Program Files\Google\Chrome\Application\chrome.ex
 
 `GenerateAudio` 只依赖当前 Node.js 运行时。只生成 WAV 时，不要求启用托管浏览器，也不要求安装 FFmpeg。
 
+## 插件级配置项
+
+可在 `Plugin/MediaRenderer/config.env`（或控制中心插件配置页）设置以下 `configSchema` 配置项：
+
+| 配置项 | 类型 | 默认值 | 说明 |
+|---|---|---|---|
+| `AllowPrivateNetworkAssets` | boolean | `true` | 是否允许源码直引资源、`audioUrl`、`sourceImage` 与兼容 `assets` 访问 `localhost`、局域网及私网 HTTP/HTTPS 地址（云元数据地址始终阻断）。 |
+| `FfmpegPath` | string | `ffmpeg` | 生成 GIF、MP4、WebM 时使用的 FFmpeg 命令名或可执行文件绝对路径；仅生成静态图或 WAV 时无需安装。 |
+| `FfmpegTimeoutMs` | integer | `180000` | FFmpeg 对逐帧 PNG 进行 GIF/视频编码的单次超时（范围 `10000`–`600000` ms）。 |
+| `MaxAnimationFrames` | integer | `600` | 单个 GIF/视频任务允许渲染的最大帧数（按 `ceil(durationMs × fps / 1000)` 计算，范围 `1`–`3600`）。注意默认 `600` 帧在 `30fps` 下对应 `20` 秒动画，渲染更长动画需调高此项。 |
+| `AudioSynthesisTimeoutMs` | integer | `30000` | `GenerateAudio` 音乐合成子进程默认及最大执行超时（范围 `1000`–`300000` ms）。 |
+| `MaxAudioDurationMs` | integer | `300000` | `GenerateAudio` 单次允许生成的最大音频时长（范围 `1000`–`900000` ms，同时受总采样数硬上限约束）。 |
+| `USE_PUBLIC_URL` | string | 继承全局 (`false`) | 是否使用公网 `VarHttpsUrl`（无端口）拼接输出图片/音频/主题包链接；`false` 使用 `VarHttpUrl:PORT`。 |
+| `DebugMode` | boolean | `false` | 是否输出 MediaRenderer 逐步渲染与合成诊断日志。 |
+
+内置资源与音频安全硬上限（源码常量约束）：
+- `MAX_AUDIO_CODE_BYTES = 1048576`（1 MiB）：单次 `GenerateAudio` 合成 JS 代码体积上限。
+- `MAX_AUDIO_TOTAL_SAMPLES = 30000000`（3000 万采样点）：单次音频所有声道合计采样数上限（例如双声道 `44100Hz` 下约 `340` 秒）。
+- `MAX_AUDIO_OUTPUT_BYTES = 134217728`（128 MiB）：单次输出 WAV 字节上限。
+- `MAX_ASSET_BYTES = 52428800`（50 MiB）/ `MAX_TOTAL_ASSET_BYTES = 104857600`（100 MiB）：单个素材及单次任务总素材体积上限（最多 `24` 个素材）。
+
 ## 透明图标怎么实现
 
 JPEG 不支持 Alpha 透明通道，因此透明图标必须输出 PNG 或 WebP。

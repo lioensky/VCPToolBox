@@ -236,4 +236,60 @@ describe("plugin config store", () => {
     expect(saveCall[1]).not.toContain("HTTP_PROXY=");
     expect(saveCall[1]).not.toContain("DebugMode=");
   });
+
+  it("resolves schema descriptions from configSchemaDescriptions and object-form configSchema without persisting unset object defaults", async () => {
+    const store = usePluginConfigStore();
+
+    mockGetPlugins.mockResolvedValue([
+      {
+        manifest: {
+          name: "VSearch",
+          configSchema: {
+            VSearchKey: {
+              type: "string",
+              description: "用于访问大模型服务的API Key。",
+            },
+            SearchMode: {
+              type: "string",
+              description: "默认搜索模式说明",
+            },
+            USE_PUBLIC_URL: {
+              type: "boolean",
+              description: "公网链接开关",
+              default: false,
+            },
+            EMPTY_DESC: {
+              type: "string",
+              description: "   ",
+            },
+          },
+          configSchemaDescriptions: {
+            VSearchKey: "顶层覆盖描述优先",
+          },
+        },
+        enabled: true,
+        configEnvContent: "VSearchKey=sk-demo",
+      },
+    ]);
+    mockSavePluginConfig.mockResolvedValueOnce(undefined);
+    mockParseEnvToList.mockReturnValue([
+      {
+        key: "VSearchKey",
+        value: "sk-demo",
+        isCommentOrEmpty: false,
+        isMultilineQuoted: false,
+      },
+    ]);
+
+    await store.loadPluginConfig("VSearch");
+
+    expect(store.getSchemaDescription("VSearchKey")).toBe("顶层覆盖描述优先");
+    expect(store.getSchemaDescription("SearchMode")).toBe("默认搜索模式说明");
+    expect(store.getSchemaDescription("EMPTY_DESC")).toBe("Schema 定义: EMPTY_DESC");
+
+    await store.savePluginConfig("VSearch");
+    const saveCall = mockSavePluginConfig.mock.calls[0] as [string, string];
+    expect(saveCall[1]).toContain("VSearchKey=sk-demo");
+    expect(saveCall[1]).not.toContain("USE_PUBLIC_URL=");
+  });
 });

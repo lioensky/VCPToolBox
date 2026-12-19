@@ -19,6 +19,10 @@
       "type": "string",
       "description": "MinerU 云端 API Token（从 mineru.net 获取）。不填则自动降级到 pdf-parse。"
     },
+    "MINERU_MODEL_VERSION": {
+      "type": "string",
+      "description": "MinerU 解析模型版本（可选 pipeline / vlm / MinerU-HTML，默认 pipeline）。"
+    },
     "MINERU_API_TIMEOUT": {
       "type": "integer",
       "description": "MinerU 轮询超时（ms），默认 300000（5 分钟）。"

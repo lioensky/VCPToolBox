@@ -649,7 +649,7 @@ test('Wave 2: 离线规划验证 DeepMemo 跨话题深度回忆', async (t) => {
     assert.equal(call.args.window_size, '8');
 });
 
-test('Wave 2: 离线规划验证 TopicSponsor 未读与未锁定话题查询', async (t) => {
+test('Wave 2: 离线规划验证 TopicSponsor 伙伴未读话题状态查询', async (t) => {
     const manifest = loadFrontendManifest('TopicSponsor');
     if (!manifest) {
         t.skip('[环境提示] 缺少可选插件 [TopicSponsor]，当前环境优雅跳过');
@@ -668,9 +668,10 @@ test('Wave 2: 离线规划验证 TopicSponsor 未读与未锁定话题查询', a
     assert.equal(call1.name, 'TopicSponsor');
     assert.equal(call1.args.command, 'CheckUnreadMessages');
 
-    const [call2] = await planner.plan('请使用 {便利操作} 中的 `TopicSponsor`，列出【未锁定话题】。');
+    const [call2] = await planner.plan('请使用 {便利操作} 中的 `TopicSponsor`，帮伙伴[检查未读]。', { maid: 'HANNA' });
     assert.equal(call2.name, 'TopicSponsor');
-    assert.equal(call2.args.command, 'ListUnlockedTopics');
+    assert.equal(call2.args.command, 'CheckUnreadMessages');
+    assert.equal(call2.args.maid, 'HANNA');
 });
 
 test('Wave 2: 离线规划验证 ScheduleManager 查看、新增与删除日程', async (t) => {

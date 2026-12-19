@@ -21,13 +21,23 @@
     },
     "DEFAULT_DOWNLOAD_DIR": {
       "type": "string",
-      "description": "DownloadFile命令的默认下载目录绝对路径。如果不设置，默认为AppData/file目录。",
+      "description": "DownloadFile命令的默认下载目录绝对路径。如果不设置，默认为VCPToolBox/file目录。",
+      "default": ""
+    },
+    "WEB_FILE_DIR": {
+      "type": "string",
+      "description": "WebReadFile/DownloadFile 的默认文件存储目录，优先级高于 DEFAULT_DOWNLOAD_DIR。",
+      "default": ""
+    },
+    "BASE_PATH": {
+      "type": "string",
+      "description": "解析裸相对路径（如 Plugin/foo/bar）时的基准根目录（未配置时默认 VCPToolBox 根目录）。",
       "default": ""
     },
     "MAX_FILE_SIZE": {
       "type": "integer",
-      "description": "允许操作的最大文件大小（字节）。",
-      "default": 10485760
+      "description": "允许操作的最大文件大小（字节），默认 20971520（20MB）。",
+      "default": 20971520
     },
     "MAX_DIRECTORY_ITEMS": {
       "type": "integer",
@@ -38,6 +48,16 @@
       "type": "integer",
       "description": "文件搜索返回的最大结果数。",
       "default": 100
+    },
+    "ENABLE_RECURSIVE_OPERATIONS": {
+      "type": "boolean",
+      "description": "是否允许递归目录操作（默认 true）。",
+      "default": true
+    },
+    "ENABLE_HIDDEN_FILES": {
+      "type": "boolean",
+      "description": "目录列表与搜索是否包含隐藏文件（默认 false）。",
+      "default": false
     },
     "DEBUG_MODE": {
       "type": "boolean",

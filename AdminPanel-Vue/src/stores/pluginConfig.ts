@@ -181,7 +181,15 @@ export const usePluginConfigStore = defineStore('plugin-config', () => {
   }
 
   function getSchemaDescription(key: string): string {
-    return pluginData.value?.manifest.configSchemaDescriptions?.[key] || `Schema 定义: ${key}`
+    const explicitDesc = pluginData.value?.manifest.configSchemaDescriptions?.[key]
+    if (explicitDesc) {
+      return explicitDesc
+    }
+    const schemaEntry = pluginData.value?.manifest.configSchema?.[key]
+    if (schemaEntry && typeof schemaEntry === 'object' && typeof schemaEntry.description === 'string' && schemaEntry.description.trim()) {
+      return schemaEntry.description.trim()
+    }
+    return `Schema 定义: ${key}`
   }
 
   async function removeCustomField(key: string) {

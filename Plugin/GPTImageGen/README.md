@@ -49,6 +49,9 @@ cp config.env.example config.env
 | `DEFAULT_BACKGROUND`      | ❌    | `auto`                   | 默认背景：`opaque` / `auto`（见下方注意事项）                |
 | `MAX_RETRIES`             | ❌    | `2`                      | API 请求失败（429/503）时的最大重试次数                      |
 | `RETRY_BASE_DELAY_MS`     | ❌    | `2000`                   | 重试基础延迟（毫秒），按指数退避递增                         |
+| `USE_CHAT_COMPLETIONS_MODE` | ❌  | `false`                  | 是否直接走 `/v1/chat/completions` + `image_generation` 工具生图。注意：默认 `false` 时仅在报错匹配 `tool_choice` / `image_generation` / `tools` 参数不支持时才自动回退；若反代对 `/v1/images/generations` 直接返回 HTTP 404/405，不会触发自动回退，需手动将此项设为 `true` |
+| `HTTP_PROXY`              | ❌    | 继承全局                 | 下载外部返回图片时使用的 HTTP 代理（留空则继承主 `config.env`） |
+| `USE_PUBLIC_URL`          | ❌    | 继承全局 (`false`)       | `true` 返回公网 `VarHttpsUrl`；`false` 返回局域网 `VarHttpUrl:PORT` |
 | `DebugMode`               | ❌    | `false`                  | 调试模式，开启后在 stderr 输出详细日志                       |
 
 > ⚠️ **关于 `transparent` 背景**：gpt-image-2 官方 API 目前不支持透明背景（`transparent`），参数验证中保留该选项以兼容部分反代实现，但实际效果取决于您的 API 端点。如需透明背景，建议使用 GPT Image 1.5 或后期处理。

@@ -59,23 +59,73 @@
   "configSchema": {
     "PLACEHOLDER_SCAN_ROOT": {
       "type": "string",
-      "default": "."
+      "default": ".",
+      "description": "扫描根目录；相对路径以 VCP 项目根目录为基准。"
+    },
+    "PLACEHOLDER_ENV_FILE": {
+      "type": "string",
+      "default": "config.env",
+      "description": "主环境变量文件路径；相对路径以扫描根目录为基准。"
+    },
+    "PLACEHOLDER_SAR_FILE": {
+      "type": "string",
+      "default": "sarprompt.json",
+      "description": "Sar 提示词 JSON 文件路径；相对路径以扫描根目录为基准。"
+    },
+    "PLACEHOLDER_TVS_DIR": {
+      "type": "string",
+      "default": "TVStxt",
+      "description": "Tar/Var/Sar 外部文本变量目录；相对路径以扫描根目录为基准。"
+    },
+    "PLACEHOLDER_AGENT_DIR": {
+      "type": "string",
+      "default": "Agent",
+      "description": "Agent 提示词目录；相对路径以扫描根目录为基准。"
+    },
+    "PLACEHOLDER_PLUGIN_DIR": {
+      "type": "string",
+      "default": "Plugin",
+      "description": "插件根目录；相对路径以扫描根目录为基准。"
+    },
+    "PLACEHOLDER_IMAGE_DIR": {
+      "type": "string",
+      "default": "image",
+      "description": "表情包与图像资源目录；相对路径以扫描根目录为基准。"
+    },
+    "PLACEHOLDER_AGENT_MAP_FILE": {
+      "type": "string",
+      "default": "agent_map.json",
+      "description": "Agent 别名映射 JSON 文件路径；相对路径以扫描根目录为基准。"
+    },
+    "PLACEHOLDER_TOOLBOX_MAP_FILE": {
+      "type": "string",
+      "default": "toolbox_map.json",
+      "description": "工具箱映射 JSON 文件路径；相对路径以扫描根目录为基准。"
     },
     "PLACEHOLDER_INDEX_FILE": {
       "type": "string",
-      "default": "generated/placeholder-index.json"
+      "default": "generated/placeholder-index.json",
+      "description": "索引 JSON 输出路径；相对路径以 PlaceholderExplorer 插件目录为基准。"
+    },
+    "PLACEHOLDER_MAX_SCAN_FILES": {
+      "type": "integer",
+      "default": 20000,
+      "description": "全量扫描允许遍历的最大文件数。"
     },
     "PLACEHOLDER_BACKUP_DIR": {
       "type": "string",
-      "default": "backups"
+      "default": "backups",
+      "description": "编辑前备份目录，必须位于 PlaceholderExplorer 插件目录内。"
     },
     "PLACEHOLDER_BACKUP_RETENTION": {
       "type": "integer",
-      "default": 20
+      "default": 20,
+      "description": "最多保留的备份文件数。"
     },
     "PLACEHOLDER_MAX_EDIT_BYTES": {
       "type": "integer",
-      "default": 1048576
+      "default": 1048576,
+      "description": "单次编辑内容最大字节数。"
     }
   }
 }
