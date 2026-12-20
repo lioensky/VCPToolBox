@@ -252,6 +252,12 @@ class StreamHandler {
         let invalidOwnedNativeTurn = false;
         let nativeRejection = null;
         const nativeToolFrames = [];
+        let previewOpen = false;
+        const preview = parts => {
+          if (!this.context.ownsNativeVcpTools || !(this.context.explicitlyHostedNativeFc || process.env.VCP_FC_FORWARD_TO_CLIENT === 'true') || res.destroyed || res.writableEnded || abortController?.signal.aborted) return;
+          previewOpen = !!parts;
+          res.write(`data: ${JSON.stringify({ object: 'chat.completion.chunk', model: originalBody.model, choices: [], vcp_fc_preview: parts })}\n\n`);
+        };
         const MAX_NATIVE_TOOL_BYTES = 4 * 1024 * 1024;
         let nativeToolBytes = 0;
         let nativeToolOverflow = false;
@@ -461,6 +467,9 @@ class StreamHandler {
               nativeToolFrames.length = 0;
             } else {
               nativeToolFrames.push(frame);
+              const fc = pending.find(c => (c.index ?? 0) === 0);
+              const parts = fc?.message?.tool_calls ?? fc?.delta?.tool_calls;
+              if (Array.isArray(parts) && parts.length) preview({ parts: parts.map((p, i) => ({ index: p?.index ?? i, name: p?.function?.name, arguments: p?.function?.arguments })), replace: !!fc.message });
             }
           }
           if (immediate.length || !pending.length || transformed.usage) {
@@ -499,6 +508,7 @@ class StreamHandler {
               invalidPayload = invalidOwnedNativeTurn;
               return;
             }
+            previewOpen = false;
             ownedNativeTurn = { calls, normalized };
             if (this.context.explicitlyHostedNativeFc || process.env.VCP_FC_FORWARD_TO_CLIENT === 'true') {
               res.write(`data: ${JSON.stringify({
@@ -506,6 +516,7 @@ class StreamHandler {
                 model: originalBody.model,
                 choices: [{ index: 0, delta: {
                   tool_calls: calls.map((call, index) => ({ ...call, index })),
+                  vcp_tool_calls_complete: true,
                 }, finish_reason: null }],
               })}\n\n`);
             }
@@ -762,6 +773,7 @@ class StreamHandler {
           writeClientReasoningCloseChunk();
           try {
             commitNativeToolFrames();
+            if (previewOpen) preview(null);
           } catch {
             streamAborted = true;
           }

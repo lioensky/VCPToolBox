@@ -33,6 +33,7 @@ function loadRetry(fetch) {
     assert.notEqual(code, source.slice(start, end));
     return vm.runInNewContext(`${code}\nfetchWithRetry`, {
         mockFetch: fetch,
+        normalizeChatOptions: require('../modules/geminiContextImages.js').normalizeChatOptions,
 
         AbortController, setTimeout, clearTimeout, console, getFetchAgent: () => undefined
     });

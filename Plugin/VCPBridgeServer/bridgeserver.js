@@ -495,6 +495,7 @@ async function* iterateUpstreamSseJson(readableStream) {
 }
 
 function isHostedVcptoolsChunk(eventJson) {
+    if (eventJson && Object.hasOwn(eventJson, 'vcp_fc_preview') && Array.isArray(eventJson.choices) && !eventJson.choices.length) return true;
     const choices = eventJson?.choices;
     if (!Array.isArray(choices) || choices.length === 0) return false;
     let sawVcptools = false;

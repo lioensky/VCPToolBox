@@ -35,6 +35,13 @@ for (const [native, archery, forward = false, hosted = false] of [
                 function: { name: 'vcptools', arguments: '{"tool_name":"Other"}' }
             }];
             const executed = [];
+            const checkFrames = () => {
+                const stream = writes.join('');
+                const preview = stream.indexOf('"vcp_fc_preview"');
+                const commit = stream.indexOf('"vcp_tool_calls_complete":true');
+                if (native && (forward || hosted)) assert.ok(preview >= 0 && commit > preview);
+                else assert.equal(preview, -1);
+            };
             const nativeResponse = () => ({ ok: true, body: Readable.from([
                 `data: ${JSON.stringify({ choices: [{ index: 0, delta: { tool_calls: [...nativeBatch, { index: 9, id: 'bad', function: { name: 'vcptools', arguments: '{' } }] }, finish_reason: 'tool_calls' }] })}\n\ndata: [DONE]\n\n`,
             ]) });
@@ -53,8 +60,9 @@ for (const [native, archery, forward = false, hosted = false] of [
                     separate: calls => ({ normal: archery ? [] : calls, archery: archery ? calls : [] }),
                 },
                 toolExecutor: {
-                    execute: async call => { executed.push(call.name); return result; },
+                    execute: async call => { checkFrames(); executed.push(call.name); return result; },
                     executeAll: async calls => calls.map(call => {
+                        checkFrames();
                         executed.push(call.name);
                         return { ...result, content: [{ type: 'text', text: `result ${call.name}` }] };
                     })
