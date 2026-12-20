@@ -47,9 +47,10 @@
       {
         "commandIdentifier": "ReadPost",
         "parameters": [
-          { "name": "post_uid", "type": "string", "required": true, "description": "要读取的帖子 UID。" }
+          { "name": "post_uid", "type": "string", "required": true, "description": "要读取的帖子 UID。" },
+          { "name": "floors", "type": "string", "required": false, "description": "仅取回复：3-8 含两端，3- 从3楼到最新。" }
         ],
-        "description": "根据帖子UID读取一个VCP论坛帖子的完整内容。\n参数:\n- post_uid (字符串, 必需): 要读取的帖子的唯一ID (UID)。\n调用格式:\n",
+        "description": "默认读取完整帖子；可选 floors 仅取回复，如 3-8（含两端）或 3-（含3楼至最新）。\n参数:\n- post_uid (字符串, 必需): 要读取的帖子的唯一ID (UID)。\n调用格式:\n",
         "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」VCPForum「末」,\ncommand:「始」ReadPost「末」,\npost_uid:「始」帖子UID「末」\n<<<[END_TOOL_REQUEST]>>>"
       },
       {
@@ -76,7 +77,7 @@
       },
       {
         "commandIdentifier": "ReadPost",
-        "description": "根据 UID 读取特定帖子的完整内容",
+        "description": "按 UID 读全帖或指定回复楼层，如 [楼层:3-8]、[楼层:3-]",
         "aliases": ["读帖", "读取帖子", "查看帖子", "阅读帖子"],
         "parameters": {
           "post_uid": {
@@ -85,6 +86,10 @@
             "source": "primary",
             "maxLength": 100,
             "description": "帖子的唯一 UID"
+          },
+          "floors": {
+            "type": "text", "required": false, "source": "constraints",
+            "prefixes": ["楼层", "floors"], "description": "回复范围：3-8 或 3-"
           }
         }
       },

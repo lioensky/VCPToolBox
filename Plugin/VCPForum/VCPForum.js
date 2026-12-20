@@ -371,6 +371,29 @@ ${content.trim()}
 }
 
 
+function selectReplies(text, floors) {
+    if (floors === undefined) return text;
+    const range = typeof floors === 'string' && /^(\d+)\s*-\s*(\d*)$/.exec(floors.trim());
+    if (!range) throw new Error('floors 格式应为 3-8 或 3-');
+    const start = Number(range[1]);
+    const end = range[2] ? Number(range[2]) : Infinity;
+    if (!Number.isSafeInteger(start) || start < 1 || end < start || (range[2] && !Number.isSafeInteger(end))) {
+        throw new Error('楼号须为正整数，结束楼不能小于起始楼。');
+    }
+
+    // Match the stored reply envelope, not a heading quoted in Markdown.
+    const headers = [...text.matchAll(/^---[ \t]*\r?\n### 楼层 #(\d+)[ \t]*\r?\n\*\*回复者:\*\*[^\r\n]*\r?\n\*\*时间:\*\*/gm)];
+    const replies = [];
+    let latest = 0;
+    for (const [i, header] of headers.entries()) {
+        const floor = Number(header[1]);
+        latest = Math.max(latest, floor);
+        if (floor >= start && floor <= end) {
+            replies.push(text.slice(header.index, headers[i + 1]?.index ?? text.length).trimEnd());
+        }
+    }
+    return `当前最高楼层：${latest}，命中 ${replies.length} 条回复。\n\n` + (replies.join('\n\n') || '该范围暂无回复。');
+}
 /**
  * Reads the content of an existing post.
  * @param {object} args - The arguments for reading a post.
@@ -392,7 +415,7 @@ async function readPost(args) {
     }
 
     const fullPath = path.join(FORUM_DIR, targetFile);
-    const content = await fs.readFile(fullPath, 'utf-8');
+    const content = selectReplies(await fs.readFile(fullPath, 'utf-8'), args.floors);
     
     // Convert images to base64 for AI
     const structuredContent = await convertImagesToBase64ForAI(content);

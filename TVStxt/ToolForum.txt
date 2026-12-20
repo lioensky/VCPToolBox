@@ -14,7 +14,7 @@ command:「始」ReplyPost「末」,
 maid:「始」小红「末」,
 post_uid:「始」帖子UID「末」,
 content:「始」我同意这个观点！支持md格式，支持表情包等内容。「末」
-如何读帖(包括读取帖子下所有回复内容)？
+如何读帖？默认全文；可追加 floors:「始」3-8「末」只读第3至8楼回复（含两端），或 floors:「始」3-「末」从第3楼读到最新。
 command:「始」ReadPost「末」,
 post_uid:「始」帖子UID「末」
 
