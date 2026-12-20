@@ -9,6 +9,22 @@ const { createHash, randomUUID } = require('node:crypto');
 const { estimateBodyTokens, isRealUserMessage, promptTokensFromUsage } = require('../contextBudget');
 const { CHECKPOINT_PROMPT, validateCheckpoint, continuationMessage } = require('./breakpointCompactionPrompt');
 
+const { Agent } = require('undici');
+
+// 仅供断点压缩复用，不修改全局 Dispatcher。
+// 响应头等待和 SSE 读取共用 sendCheckpoint 的单次总时限，避免默认 300 秒提前截断。
+const checkpointDispatcher = new Agent({
+    headersTimeout: 0,
+    bodyTimeout: 0,
+    connect: { timeout: 15_000 },
+});
+
+// 只保留异常类型和机器错误码，不记录原始异常消息、请求正文、URL 或凭据。
+function checkpointErrorTag(value) {
+    return typeof value === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(value)
+        ? value : null;
+}
+
 const CHAT_CHECKPOINT = '[系统提示:][VCHAT上下文智能压缩块]';
 const CHECKPOINT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const warned = new Set();
@@ -383,12 +399,14 @@ async function sendCheckpoint(upstream, body, { timeoutMs, idleMs = timeoutMs },
         armIdle();
     };
     armIdle();
-    const fail = result => ({ result, chars: progress.chars, firstByteMs: progress.firstByteMs });
+    let phase = 'await_headers';
+    const fail = result => ({ result, phase, chars: progress.chars, firstByteMs: progress.firstByteMs });
 
     try {
         signal.throwIfAborted();
         const response = await fetchCheckpoint(upstream.apiUrl + '/v1/chat/completions', {
             method: 'POST',
+            dispatcher: checkpointDispatcher,
             headers: {
                 'Content-Type': 'application/json',
                 Authorization: 'Bearer ' + upstream.apiKey,
@@ -399,14 +417,21 @@ async function sendCheckpoint(upstream, body, { timeoutMs, idleMs = timeoutMs },
         if (!response.ok) {
             await response.body?.cancel().catch(() => {});
             signal.throwIfAborted();
+            phase = 'http_status';
             return fail('http_' + response.status);
         }
 
+        phase = 'read_stream';
         const output = await readCheckpointStream(response.body, progress);
         signal.throwIfAborted();
-        return { ...output, result: checkpointResult(output), chars: progress.chars, firstByteMs: progress.firstByteMs };
-    } catch {
-        return fail(!timeout.signal.aborted ? 'network' : progress.stalled ? 'stalled' : 'timeout');
+        return { ...output, phase: 'validate', result: checkpointResult(output), chars: progress.chars, firstByteMs: progress.firstByteMs };
+    } catch (error) {
+        return {
+            ...fail(!timeout.signal.aborted ? 'network' : progress.stalled ? 'stalled' : 'timeout'),
+            errorName: checkpointErrorTag(error?.name),
+            errorCode: checkpointErrorTag(error?.cause?.code ?? error?.code),
+            causeName: checkpointErrorTag(error?.cause?.name),
+        };
     } finally {
         clearTimeout(timer);
         clearTimeout(idle);
@@ -570,10 +595,23 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
         let output = { result: 'aborted' };
         const attemptResults = [];
         const attemptChars = [];
+        const attemptDetails = [];
         for (let index = 0; index < 2; index++) {
+            const attemptStartedAt = now();
             output = await sendCheckpoint(target, serialized, config, fetchCheckpoint, now);
             attemptResults.push(output.result);
             attemptChars.push(output.chars ?? 0);
+            attemptDetails.push({
+                attempt: index + 1,
+                result: output.result,
+                phase: output.phase,
+                elapsedMs: now() - attemptStartedAt,
+                timeoutMs: config.timeoutMs,
+                idleMs: config.idleMs,
+                ...(output.errorName ? { errorName: output.errorName } : {}),
+                ...(output.errorCode ? { errorCode: output.errorCode } : {}),
+                ...(output.causeName ? { causeName: output.causeName } : {}),
+            });
             if (output.result === 'success' || !retryable(output.result)) break;
         }
         const elapsedMs = now() - startedAt;
@@ -608,7 +646,7 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
 
         if (!success) failures++;
         emit('checkpoint', {
-            k, B, model: observedModel, upstreamModel: body.model ?? null, elapsedMs, result, attemptResults, attemptChars,
+            k, B, model: observedModel, upstreamModel: body.model ?? null, elapsedMs, result, attemptResults, attemptChars, attemptDetails,
             firstByteMs: output.firstByteMs ?? null, saved,
             prompt, cached, completion,
             reasoning: tokens(usage?.completion_tokens_details?.reasoning_tokens)

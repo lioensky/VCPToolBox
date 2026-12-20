@@ -79,6 +79,101 @@ test('存档请求体只比实际发出的请求体多三处：末尾指令、st
     }
 });
 
+test('压缩专用 Dispatcher 独立复用，保留单次900秒设置及脱敏诊断', async () => {
+    const { Agent, getGlobalDispatcher } = require('undici');
+    const ordinary = getGlobalDispatcher();
+    const dispatchers = [];
+    const { loop, rows } = setup({
+        env: { LoopCompactionTimeoutMs: '900000' },
+        fetch: async (_url, init) => {
+            dispatchers.push(init.dispatcher);
+            const cause = Object.assign(new Error('private-test-content'), {
+                name: 'HeadersTimeoutError', code: 'UND_ERR_HEADERS_TIMEOUT',
+            });
+            throw new TypeError('private-test-content', { cause });
+        },
+    });
+    runRound(loop);
+    await settle(rows);
+    const row = rows.find(r => r.type === 'checkpoint');
+    assert.deepEqual(row.attemptResults, ['network', 'network']);
+    assert.equal(dispatchers.length, 2);
+    assert.ok(dispatchers[0] instanceof Agent);
+    assert.equal(dispatchers[0], dispatchers[1]);
+    assert.notEqual(dispatchers[0], ordinary);
+    assert.equal(getGlobalDispatcher(), ordinary);
+    assert.equal(row.attemptDetails.length, 2);
+    for (const [i, detail] of row.attemptDetails.entries()) {
+        assert.equal(detail.attempt, i + 1);
+        assert.equal(detail.timeoutMs, 900000);
+        assert.equal(detail.phase, 'await_headers');
+        assert.equal(detail.errorName, 'TypeError');
+        assert.equal(detail.errorCode, 'UND_ERR_HEADERS_TIMEOUT');
+        assert.equal(detail.causeName, 'HeadersTimeoutError');
+        assert.ok(detail.elapsedMs >= 0);
+    }
+    assert.doesNotMatch(JSON.stringify(row), /private-test-content|Bearer k-6/);
+});
+
+async function localCheckpointServer(t, handler) {
+    const http = require('node:http');
+    const server = http.createServer((req, res) => {
+        req.resume();
+        handler(res);
+    });
+    await new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(0, '127.0.0.1', resolve);
+    });
+    t.after(async () => {
+        const closed = new Promise(resolve => server.close(resolve));
+        server.closeAllConnections();
+        await closed;
+    });
+    return 'http://127.0.0.1:' + server.address().port;
+}
+
+test('原生 fetch 配合专用 Dispatcher 能读取延迟响应头及分段 SSE', { timeout: 5000 }, async t => {
+    const payload = await okStream().text();
+    const apiUrl = await localCheckpointServer(t, res => {
+        setTimeout(() => {
+            if (res.destroyed) return;
+            res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+            res.write(payload.slice(0, 12));
+            setTimeout(() => { if (!res.destroyed) res.end(payload.slice(12)); }, 60);
+        }, 60);
+    });
+    const { loop, rows, controller } = setup({ env: { LoopCompactionTimeoutMs: '900000' } });
+    t.after(() => controller.abort());
+    loop.bindUpstream({ apiUrl, apiKey: 'test-only', signal: controller.signal });
+    runRound(loop);
+    await settle(rows);
+    const row = rows.find(r => r.type === 'checkpoint');
+    assert.ok(row);
+    assert.deepEqual(row.attemptResults, ['success']);
+    assert.equal(row.saved, true);
+    assert.equal(row.attemptDetails[0].timeoutMs, 900000);
+    assert.equal(row.attemptDetails[0].phase, 'validate');
+});
+
+test('真实 SSE 流停滞时单次总超时仍生效，两次尝试均正常终止', { timeout: 5000 }, async t => {
+    const apiUrl = await localCheckpointServer(t, res => {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.write(': keepalive\n\n');
+    });
+    const { loop, rows, controller } = setup({ env: { LoopCompactionTimeoutMs: '250' } });
+    t.after(() => controller.abort());
+    loop.bindUpstream({ apiUrl, apiKey: 'test-only', signal: controller.signal });
+    runRound(loop);
+    await settle(rows);
+    const row = rows.find(r => r.type === 'checkpoint');
+    assert.ok(row);
+    assert.deepEqual(row.attemptResults, ['timeout', 'timeout']);
+    assert.deepEqual(row.attemptDetails.map(d => d.phase), ['read_stream', 'read_stream']);
+    assert.ok(row.attemptDetails.every(d => d.timeoutMs === 250));
+    assert.equal(row.saved, false);
+});
+
 test('主循环不等存档：断点同步返回时存档请求还没回来', async () => {
     let release;
     const { loop, rows } = setup({ fetch: () => new Promise(r => { release = () => r(okStream()); }) });
