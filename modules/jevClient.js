@@ -480,6 +480,31 @@ class JevClient {
         this.proxyAgents.clear();
     }
 
+    async _prepareImage(raw) {
+        if (typeof raw !== 'string' || raw.length > 4194304) throw new Error('Invalid or oversized Jev image');
+        const base64 = raw.replace(/^data:image\/(?:png|jpe?g);base64,/i, '');
+        const bytes = Buffer.from(base64, 'base64');
+        if (!bytes.length || bytes.toString('base64') !== base64) throw new Error('Invalid Jev image Base64');
+        const image = require('sharp')(bytes, { limitInputPixels: 32000000, failOn: 'warning' });
+        const meta = await image.metadata();
+        const png = meta.format === 'png';
+        if (png) {
+            for (let offset = 8; offset + 12 <= bytes.length; offset += bytes.readUInt32BE(offset) + 12) {
+                const type = bytes.toString('latin1', offset + 4, offset + 8);
+                if (type === 'IDAT') break;
+                if (type === 'acTL') throw new Error('Jev requires a static PNG');
+            }
+        }
+        if ((!png && meta.format !== 'jpeg') || (meta.pages || 1) > 1) {
+            throw new Error('Jev requires a static PNG or JPEG');
+        }
+        image.rotate().resize(1568, 1568, { fit: 'inside', withoutEnlargement: true });
+        const data = await (png ? image.png() : image.jpeg({ quality: 92, progressive: false })).toBuffer();
+        if (data.length > 3145728) throw new Error('Oversized Jev image');
+        return { type: 'image', format: meta.format, data_base64: data.toString('base64') };
+    }
+
+    // options.screenImage: one shared PNG/JPEG (Base64), referenced via state.photo on Jev.
     async decide(state, questions, options = {}) {
         this._validateState(state);
         this._validateQuestions(questions);
@@ -497,6 +522,16 @@ class JevClient {
             );
         }
 
+        const image = options.screenImage == null ? null : await this._prepareImage(options.screenImage);
+        let assets;
+        if (image && !config.decision) {
+            const id = `img_${require('node:crypto').randomUUID()}`;
+            assets = { [id]: image };
+            const context = state && typeof state === 'object' && !Array.isArray(state) ? state : { context: state };
+            let field = 'photo';
+            while (Object.hasOwn(context, field)) field = '_' + field;
+            state = { ...context, [field]: id };
+        }
         // 每次调用只领取一个 Key；该调用的全部重试沿用同一 Key，
         // 避免一次逻辑请求占用多个轮询槽位。
         const requestConfig = {
@@ -508,8 +543,17 @@ class JevClient {
             : { model: config.model, state, questions };
         const headers = this._buildHeaders(requestConfig, {
             ...options.headers,
-            ...this._contextHeaders(state, questions, requestConfig, body)
+            ...this._contextHeaders(state, questions, requestConfig, body),
+            ...(assets ? { 'TypeSafe-Danger-Zone-Images': 'true' } : {})
         });
+        // Only attach binary payloads after text tokenization, once per logical request.
+        if (assets) body.assets = assets;
+        if (image && config.decision) {
+            body.input = [
+                { type: 'text', text: body.input },
+                { type: 'image', mime_type: `image/${image.format}`, data: image.data_base64 }
+            ];
+        }
         const keepAliveOptions = {
             keepAlive: requestConfig.keepAlive,
             keepAliveMsecs: requestConfig.keepAliveMsecs,

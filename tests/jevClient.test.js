@@ -284,3 +284,34 @@ test('超过240k和非TypeSafe长上下文在发请求前拒绝', async () => {
         client.destroy();
     }
 });
+
+test('screenImage: shared Jev asset, isolated Gemini and text requests', async t => {
+    const sharp = require('sharp');
+    const source = sharp({create:{width:1800,height:900,channels:3,background:'red'}});
+    const screenImage = (await source.jpeg({progressive:true}).toBuffer()).toString('base64');
+    const post = t.mock.method(axios, 'post', async () => successfulResponse());
+    const client = new JevClient({provider:'typesafe',url:'https://example.invalid',apiKey:'fixture',model:'jev-latest',maxRetries:0});
+    const state = Object.freeze({text:' hello'.repeat(33000)});
+    await client.decide(state, QUESTIONS, {screenImage});
+    const [,body,{headers}] = post.mock.calls[0].arguments;
+    assert.equal(headers['TypeSafe-Danger-Zone-Images'],'true');
+    assert.equal(headers['TypeSafe-Danger-Zone-Long-Context'],'true');
+    assert.deepStrictEqual(Object.keys(body.assets),[body.state.photo]);
+    const meta = await sharp(Buffer.from(body.assets[body.state.photo].data_base64,'base64')).metadata();
+    assert.equal(meta.width,1568);
+    assert.equal(meta.isProgressive,false);
+    await client.decide(STATE, QUESTIONS);
+    await client.decide('text', QUESTIONS, {screenImage,model:'gemini-decision-2'});
+    for (const {arguments:[,payload,opts]} of post.mock.calls.slice(1)) {
+        assert.equal(payload.assets,undefined);
+        assert.equal(opts.headers['TypeSafe-Danger-Zone-Images'],undefined);
+    }
+    assert.equal(post.mock.calls[2].arguments[1].input[1].mime_type,'image/jpeg');
+    const png = (await source.png().toBuffer()).toString('base64');
+    await client.decide({photo:'keep'}, QUESTIONS, {screenImage:png});
+    const payload = post.mock.calls[3].arguments[1];
+    assert.equal(payload.state.photo,'keep');
+    assert.equal(payload.assets[payload.state._photo].format,'png');
+    await assert.rejects(client.decide(STATE, QUESTIONS, {screenImage:'bad!'}));
+    assert.equal(post.mock.calls.length,4);
+});

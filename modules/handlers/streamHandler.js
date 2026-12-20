@@ -469,7 +469,11 @@ class StreamHandler {
               nativeToolFrames.push(frame);
               const fc = pending.find(c => (c.index ?? 0) === 0);
               const parts = fc?.message?.tool_calls ?? fc?.delta?.tool_calls;
-              if (Array.isArray(parts) && parts.length) preview({ parts: parts.map((p, i) => ({ index: p?.index ?? i, name: p?.function?.name, arguments: p?.function?.arguments })), replace: !!fc.message });
+              if (Array.isArray(parts) && parts.length) preview({
+                parts: parts.map((p, i) => ({ index: p?.index ?? (fc.message ? i : undefined),
+                  id: typeof p?.id === 'string' ? p.id : undefined,
+                  name: p?.function?.name, arguments: p?.function?.arguments })), replace: !!fc.message
+              });
             }
           }
           if (immediate.length || !pending.length || transformed.usage) {
