@@ -26,9 +26,15 @@ exports.processToolCall = ({ targetTool, toolName, toolname }) => {
         if (!cmd) return;
         lines.push(`## ${i + 1}. ${cmd.commandIdentifier || cmd.command || cmd.name || '未命名指令'}`);
         if (cmd.description) lines.push(cmd.description);
-        if (cmd.parameters) lines.push('**参数**', block(cmd.parameters));
         const example = cmd.example || cmd.examples;
         if (example) lines.push('**调用示例**', block(example));
+        if (cmd.shortDescription && cmd.shortDescription !== cmd.description) lines.push(cmd.shortDescription);
+        if (cmd.invocation?.injectCommand === false) {
+            lines.push('**结构化调用**：桥接端仅发送业务参数，省略 command。');
+        } else if (cmd.invocation?.command) {
+            lines.push(`**结构化调用**：桥接端自动填写 command=${cmd.invocation.command}，只需提供业务参数。`);
+        }
+        if (cmd.parameters) lines.push('**参数**', block(cmd.parameters));
     });
     return lines.join('\n\n');
 };

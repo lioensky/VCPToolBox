@@ -254,6 +254,21 @@ test('B站普通关键词自动走搜索，BV号自动走获取', async () => {
     assert.equal(fetchCall.args.hd_snapshot, 'true');
 });
 
+test('B站投稿按 MID 分页，数字关键词仍走搜索', async () => {
+    const { planner } = makePlanner();
+    const calls = await planner.plan('{联网搜索} `B站投稿`【927587】[第2页][每页10条]');
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].name, 'BilibiliFetch');
+    assert.deepEqual(calls[0].args, { action: 'get_up_videos', mid: '927587', pn: '2', ps: '10' });
+    const [byId] = await planner.plan('{联网搜索} `GetUpVideos`【927587】');
+    assert.deepEqual(byId.args, { action: 'get_up_videos', mid: '927587' });
+    const search = await planner.plan('{联网搜索} BilibiliFetch【927587】');
+    assert.equal(search.length, 1);
+    assert.equal(search[0].args.keyword, '927587');
+    await assert.rejects(planner.plan('{联网搜索} `B站投稿`【UP主昵称】'), /MID/);
+    await assert.rejects(planner.plan('{联网搜索} `B站投稿`【927587】[每页51条]'), /每页/);
+});
+
 // 保护自然语言到真实插件参数的公开契约：截图轻量返回，组合请求按需取数。
 test('B站内容选择覆盖截图、组合内容、排除项和连续调用', async (t) => {
     const { planner, decisions } = makePlanner({ configured: true });
@@ -977,7 +992,7 @@ test('意图剥离与意图保护：主要内容与约束槽位中的动作词�
 });
 
 test('B站官方番剧 bangumi/play/ep<id> 路由到 BilibiliFetch 获取，非法番剧路径不误判为资源', async () => {
-    const { planner, decisions } = createPlanner();
+    const { planner, decisions } = makePlanner();
 
     const [bangumiWeb] = await planner.plan(
         '请使用 {联网搜索} 中的 `B站获取`，获取番剧【https://www.bilibili.com/bangumi/play/ep29262】的内容。'

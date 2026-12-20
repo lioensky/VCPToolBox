@@ -99,6 +99,13 @@
             "comment_num": "20"
           }
         },
+        "get_up_videos": {
+          "plugin": "BilibiliFetch",
+          "aliases": ["b站投稿", "b站up主投稿", "up主投稿"],
+          "fixedArgs": {
+            "action": "get_up_videos"
+          }
+        },
         "url_fetch": {
           "plugin": "UrlFetch",
           "aliases": ["urlfetch", "打开网页", "读取网页", "网页内容", "网页截图", "打开图片", "图片地址", "看图"],
@@ -186,7 +193,7 @@
         },
         "calculator": {
           "plugin": "SciCalculator",
-          "aliases": ["科学计算", "计算一下", "计算表达式", "scicalculator"]
+          "aliases": ["科学计算", "计算一下", "计算表达式", "scicalculator", "SciCalculatorRequest"]
         },
         "agent_assistant": {
           "plugin": "AgentAssistant",

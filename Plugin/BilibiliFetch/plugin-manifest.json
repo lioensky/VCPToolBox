@@ -25,16 +25,143 @@
     "invocationCommands": [
       {
         "commandIdentifier": "BilibiliFetch",
+        "invocation": {
+          "command": "fetch_video"
+        },
+        "shortDescription": "获取 B 站视频、番剧单集或课堂的内容。支持分 P 和短链。返回可复用的视频标识、字幕来源及字幕续读坐标。课堂课程季返回课时目录。",
+        "parameters": {
+          "type": "object",
+          "required": [
+            "url"
+          ],
+          "properties": {
+            "url": {
+              "type": "string",
+              "minLength": 1,
+              "description": "B 站视频 URL、BV/av 号、番剧单集 URL 或短链。ss<id> 和裸 ep<id> 分别指课堂课程季和课时。"
+            },
+            "lang": {
+              "type": "string",
+              "description": "字幕语言代码，如 ai-zh 或 zh-CN。省略时按插件配置和可用字幕自动选择。"
+            },
+            "sub_range": {
+              "type": "string",
+              "description": "字幕续读区间（秒），如 90-180 或 180-。可用回执给出的坐标。"
+            },
+            "danmaku_num": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000,
+              "default": 0,
+              "description": "弹幕采样组数。"
+            },
+            "comment_num": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100,
+              "default": 0,
+              "description": "按点赞排序的热门评论数。"
+            },
+            "snapshots": {
+              "type": [
+                "string",
+                "array"
+              ],
+              "items": {
+                "type": [
+                  "string",
+                  "number"
+                ]
+              },
+              "description": "选择一种画面模式。none 纯文本，cover 封面，all/overview 全片分镜，45-49 区间分镜，10,60,120 或 [10,60,120] 单点抽帧。省略时尝试全片分镜，长视频无雪碧图时返回文本。"
+            },
+            "hd_snapshot": {
+              "type": "boolean",
+              "default": false,
+              "description": "走视频流高清抽帧，最高 1080P。适合单点精看。"
+            },
+            "need_subs": {
+              "type": "boolean",
+              "description": "返回字幕。默认在省略画面参数、全片分镜或纯文本时开启，局部抽帧或封面时关闭。"
+            },
+            "need_pbp": {
+              "type": "boolean",
+              "description": "返回高能进度条。默认策略与字幕相同。"
+            }
+          }
+        },
         "description": "获取 Bilibili 视频、番剧与课堂内容：规范化 BV 号、字幕、弹幕、评论、高能进度条，以及统一视觉取样（封面 / 全片分镜网格 / 区间分镜网格 / 单点高清帧）。支持多P分P视频（URL含?p=N自动识别）、官方番剧单集 `bangumi/play/ep<id>`（按目标集解析为精确 BV/CID 与单集时长）、B站短链（b23 / bili2233 等家族，按重定向落点自动解析）自动解析。\n\n参数:\n- url (字符串, 必需): Bilibili 视频/番剧/课堂 URL。支持完整视频链接、BV号、av号、官方番剧单集链接 `https://www.bilibili.com/bangumi/play/ep<id>`（含 `m.bilibili.com/bangumi/play/ep<id>` 及指向番剧的短链）、B站短链（b23.tv / bili2233.cn 等）。多P视频的 ?p=N 会自动识别。也支持 B 站课堂：`ss<season_id>` / `ep<ep_id>` 简写（裸 `ep<id>` 专指课堂）、`https://www.bilibili.com/cheese/play/ss<id>` / `ep<id>`、`m.bilibili.com/cheese/play/...`，以及指向课堂的 b23.tv / bili2233.cn 短链。\n- lang (字符串, 可选): 字幕语言代码，如 'ai-zh'、'ai-en'、'zh-CN'。未指定时按 ai-zh > zh-CN > zh-Hans > 第一个可用语言自动选择。\n- sub_range (字符串, 可选): 字幕续读区间，单位秒，格式 '90-180' 或 '180-'。字幕超长被截断时，回执会给出续读坐标，照此传参即可。\n- danmaku_num (数字, 可选, 默认0): 弹幕输出组数上限，最多1000。大于0时遍历全部分段、同ID去重、30秒窗口内相似文本合并，再等概率随机采样，按时间排序输出。\n- comment_num (数字, 可选, 默认0): 热门评论数量（按点赞排序），最多100。\n- snapshots (字符串, 可选): 统一视觉取样入口:\n    * 不传（默认）→ 默认音画同出（字幕 + 1 张全片分镜网格，有雪碧图的长视频走轨 1 零带宽秒出不受时长限制；仅无雪碧图且 >5 分钟视频回退纯文本防超时）。\n    * 'none' → 显式禁用画面，仅返回文本。\n    * 'all' 或 'overview' → 全片分镜网格（1 张图，带 r行c列 与 [MM:SS] 角标，默认保留字幕）。\n    * '45-49' 或 '0-300' → 指定区间分镜网格（二次聚焦，默认关闭字幕）。\n    * '10,60,120' → 单点抽帧（配合 hd_snapshot=true 走 1080P 精看，默认关闭字幕）。\n    * 'cover' → 高清封面原图。\n- hd_snapshot (布尔值, 可选, 默认false): 强制走视频流高清抽帧（上限 1080P，不再硬拉 4K）。单点精看建议开；区间网格默认用低码率扫描流。\n- need_subs (布尔值, 可选): 是否获取字幕。默认初次获取/传 'all' 时为 true，传单点/短区间/封面时为 false。\n- need_pbp (布尔值, 可选): 是否获取高能进度条。默认策略同 need_subs。\n\n课堂（cheese / pugv）用法:\n- 课程季：传 `ss<id>`（如 ss7344）返回【课程信息】（标题/副标题/UP主与MID/总课时数/购买与有效期/观看进度）+ 完整【课时目录】（序号/ep_id/时长/试看或需购状态）+ 单节调用指引，不拉取音视频。\n- 单节课时：传 `ep<id>`（如 ep279605）返回课程上下文 + 目标课时 aid/cid/标题/时长/封面；优先查 /x/player/wbi/v2 站方字幕，无字幕时自动走 SenseVoiceSmall ASR（缓存按 ep_<ep_id>_<cid> 落盘）；未购买且非试看课时返回人话购买提示。\n- 课堂视觉：snapshots 用法不变；videoshot 可用时走雪碧图，不可用时短课时走 pugv 视频流抽帧、长课时降级返回封面/提示。\n- 超长课时：超过 35 分钟会跳过单次 ASR，避免撞穿 180s 同步超时；回执给出降级/分段建议。\n\n返回约定:\n1. 【视频信息】必回规范化 BV 号（及分 P），二次精看可直接复用。\n2. 字幕会标注来源（B站CC字幕 / B站AI字幕 / B站AI总结转写 / ASR语音转写（模型名）/ 无），超长会在完整时间戳行边界截断并给出 sub_range 续读坐标。仅当 need_subs 为真且站方三级字幕均为空时，才触发 ASR 兜底（无 ASR_API_KEY 时静默跳过）；同一 bvid+cid 的转写结果会本地缓存，二次调用或续读不重复拉流转写。\n3. 视觉取样走多模态 image_url 直接送模型；抽帧分辨率会明示，需要看清代码/PPT 小字时对目标秒数做单点 1080P 精看。",
         "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」BilibiliFetch「末」,\nurl:「始」https://www.bilibili.com/video/BV1CC4y1a7ee?p=2「末」,\nsnapshots:「始」all「末」\n<<<[END_TOOL_REQUEST]>>>\n\n# 番剧单集（按目标集 CID 解析为精确 BV 与单集时长）\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」BilibiliFetch「末」,\nurl:「始」https://www.bilibili.com/bangumi/play/ep29262「末」\n<<<[END_TOOL_REQUEST]>>>\n\n# 课堂课程季（返回课程信息 + 完整课时目录）\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」BilibiliFetch「末」,\nurl:「始」ss7344「末」\n<<<[END_TOOL_REQUEST]>>>\n\n# 课堂单节课时（拉音/转写，裸 ep<id> 专指课堂）\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」BilibiliFetch「末」,\nurl:「始」ep279605「末」\n<<<[END_TOOL_REQUEST]>>>"
       },
       {
         "commandIdentifier": "BilibiliSearch",
+        "invocation": {
+          "command": "search"
+        },
+        "shortDescription": "按关键词搜索 B 站视频或 UP 主，返回视频 BV 号或用户 MID 等结果，支持分页。",
+        "parameters": {
+          "type": "object",
+          "required": [
+            "keyword"
+          ],
+          "properties": {
+            "keyword": {
+              "type": "string",
+              "minLength": 1,
+              "description": "搜索关键词。"
+            },
+            "search_type": {
+              "type": "string",
+              "enum": [
+                "video",
+                "bili_user"
+              ],
+              "default": "video",
+              "description": "video 搜视频，bili_user 搜 UP 主。"
+            },
+            "page": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1,
+              "description": "结果页码。"
+            }
+          }
+        },
         "description": "关键词搜索 Bilibili 视频或 UP 主。基于WBI签名认证，返回结构化搜索结果，支持分页。\n\n参数:\n- action (字符串, 必需): 固定为 'search'。\n- keyword (字符串, 必需): 搜索关键词。\n- search_type (字符串, 可选, 默认'video'): 搜索类型，'video'搜索视频（返回标题/UP主/BV号/播放量/发布日期），'bili_user'搜索用户（返回昵称/MID/粉丝数/投稿数/最近投稿）。\n- page (数字, 可选, 默认1): 搜索结果页码。\n\n调用格式:\n",
         "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」BilibiliFetch「末」,\naction:「始」search「末」,\nkeyword:「始」Python教程「末」,\nsearch_type:「始」video「末」\n<<<[END_TOOL_REQUEST]>>>"
       },
       {
         "commandIdentifier": "GetUpVideos",
+        "invocation": {
+          "command": "get_up_videos"
+        },
+        "shortDescription": "按发布时间倒序列出指定 B 站 UP 主的投稿视频，返回 BV 号并支持分页。",
+        "parameters": {
+          "type": "object",
+          "required": [
+            "mid"
+          ],
+          "properties": {
+            "mid": {
+              "type": "string",
+              "pattern": "^[0-9]+$",
+              "description": "UP 主的数字 MID。"
+            },
+            "pn": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1,
+              "description": "投稿页码。"
+            },
+            "ps": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50,
+              "default": 30,
+              "description": "每页投稿数。"
+            }
+          }
+        },
         "description": "获取指定 UP 主（通过 mid）的所有投稿视频列表（按发布时间倒序）。常用于在搜索到用户后，进一步获取其视频列表。B站短链（b23 / bili2233 等家族）与长链接（https://www.bilibili.com/video/BV号）均可直接使用。\n\n参数:\n- action (字符串, 必需): 固定为 'get_up_videos'。\n- mid (字符串, 必需): 目标 UP 主的用户 ID (MID)。\n- pn (数字, 可选, 默认1): 页码。\n- ps (数字, 可选, 默认30): 每页返回数量，最大50。\n\n调用格式:\n",
         "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」BilibiliFetch「末」,\naction:「始」get_up_videos「末」,\nmid:「始」927587「末」\n<<<[END_TOOL_REQUEST]>>>"
       }

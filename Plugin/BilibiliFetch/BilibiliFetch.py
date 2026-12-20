@@ -4148,9 +4148,10 @@ def process_cheese_enhanced(kind: str, identifier: str, lang_code: str | None = 
 
 def handle_single_request(data: dict):
     """Handles a single request dictionary and returns the result data."""
-    action = data.get('action', 'fetch_video')
-    
     valid_actions = {'fetch_video', 'search', 'get_up_videos'}
+    command = data.get('command')
+    action = (command if isinstance(command, str) and command in valid_actions
+              else data.get('action', 'fetch_video'))
     if action not in valid_actions:
         raise ValueError(f"不支持的 action 参数: '{action}'。可用的 actions 包含: {sorted(list(valid_actions))}")
     
