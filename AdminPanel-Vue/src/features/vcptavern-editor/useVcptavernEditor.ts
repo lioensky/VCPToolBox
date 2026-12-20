@@ -328,12 +328,16 @@ export function useVcptavernEditor() {
         loadingKey: 'vcptavern.preset.load',
       })
 
+      // Keep the current preset intact if normalization fails so the user can retry.
+      const placeholderAllowlistText = formatPlaceholderAllowlist(data.placeholderAllowlist)
+      const rules = (data.rules || []).map((rule) => normalizeRule(rule))
+
       isApplyingExternal = true
       suppressListAnimation.value = true
       editorState.name = name
       editorState.description = data.description || ''
-      editorState.placeholderAllowlistText = formatPlaceholderAllowlist(data.placeholderAllowlist)
-      editorState.rules = (data.rules || []).map((rule) => normalizeRule(rule))
+      editorState.placeholderAllowlistText = placeholderAllowlistText
+      editorState.rules = rules
       isEditorVisible.value = true
       isNewPreset.value = false
       collapsedRules.value = new Set()
@@ -355,7 +359,8 @@ export function useVcptavernEditor() {
 
   async function selectPreset(name: string) {
     if (!name) return
-    if (name === selectedPresetName.value && isEditorVisible.value && !isNewPreset.value) return
+    // v-model already holds the requested name when Load is clicked.
+    if (name === editorState.name && isEditorVisible.value && !isNewPreset.value) return
 
     if (!(await confirmDiscardChanges())) return
 
