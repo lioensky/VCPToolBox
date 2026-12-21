@@ -52,25 +52,14 @@ async function _rerankDocumentsWithJev(host, query, documents, originalK, rrfOpt
     });
 
     try {
-        const response = await host.jevClient.decide(
-            {
-                task: 'rag_memory_rerank',
-                query: String(query || ''),
-                candidate_count: eligibleDocuments.length
-            },
-            {
-                best_memory: {
-                    type: 'choice',
-                    instructions: rankOptions.jevPrompt || host.rerankConfig.jevPrompt,
-                    criteria
-                }
-            }
+        const answer = await require('../../modules/jevRerankBudget').rankMemory(
+            host.jevClient, { task: 'rag_memory_rerank', query: String(query || ''), candidate_count: eligibleDocuments.length },
+            rankOptions.jevPrompt || host.rerankConfig.jevPrompt, criteria, host.rerankConfig.maxConcurrentRequests
         );
-        const answer = response?.answers?.best_memory;
         const probabilities = answer?.probabilities;
         if (
             !answer
-            || answer.type !== 'choice'
+            || !['choice', 'noul'].includes(answer.type)
             || !probabilities
             || typeof probabilities !== 'object'
         ) {
@@ -116,8 +105,7 @@ async function _rerankDocumentsWithJev(host, query, documents, originalK, rrfOpt
         console.log(
             `[RAGDiaryPlugin] Jev${rrfOptions ? '+(RRF)' : ''} rerank completed: ` +
             `${eligibleDocuments.length} candidates -> ${finalDocuments.length}, ` +
-            `selected=${answer.choice || 'unknown'}, ` +
-            `confidence=${Number(answer.confidence || 0).toFixed(4)}.`
+            (answer.type === 'noul' ? 'mode=noul' : `selected=${answer.choice || 'unknown'}, confidence=${Number(answer.confidence || 0).toFixed(4)}.`)
         );
         return finalDocuments;
     } catch (error) {

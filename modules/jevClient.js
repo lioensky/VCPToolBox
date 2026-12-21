@@ -373,9 +373,10 @@ class JevClient {
             this.contextEncoding = require('@dqbd/tiktoken').get_encoding('cl100k_base');
         }
         const count = value => this.contextEncoding.encode(JSON.stringify(value), [], []).length;
+        const cap = ['rag_memory_rerank', 'lightmemo_memory_rerank'].includes(state?.task) ? 256000 : 240000;
         if (config.decision) {
-            if (count(body) > 240000) {
-                throw new JevClientError('Decision 上下文估算超过 240000 tokens，已取消请求。', {
+            if (count(body) > cap) {
+                throw new JevClientError(`Decision 上下文估算超过 ${cap} tokens，已取消请求。`, {
                     code: 'JEV_CONTEXT_TOO_LARGE',
                     provider: config.provider
                 });
@@ -386,8 +387,8 @@ class JevClient {
         const largest = Math.max(...Object.entries(questions).map(([key, question]) =>
             count({ state, questions: { [key]: question } })
         ));
-        if (total > 240000 || largest > 240000) {
-            throw new JevClientError('Jev 上下文估算超过 240000 tokens，已取消请求。', {
+        if (total > cap || largest > cap) {
+            throw new JevClientError(`Jev 上下文估算超过 ${cap} tokens，已取消请求。`, {
                 code: 'JEV_CONTEXT_TOO_LARGE',
                 provider: config.provider
             });

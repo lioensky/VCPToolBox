@@ -622,21 +622,10 @@ class LightMemoPlugin {
         });
 
         try {
-            const response = await this.jevClient.decide(
-                {
-                    task: 'lightmemo_memory_rerank',
-                    query: String(query || ''),
-                    candidate_count: eligibleDocuments.length
-                },
-                {
-                    best_memory: {
-                        type: 'choice',
-                        instructions: this.rerankConfig.jevPrompt,
-                        criteria
-                    }
-                }
+            const answer = await require('../../modules/jevRerankBudget').rankMemory(
+                this.jevClient, { task: 'lightmemo_memory_rerank', query: String(query || ''), candidate_count: eligibleDocuments.length },
+                this.rerankConfig.jevPrompt, criteria, this.rerankConfig.maxConcurrentRequests
             );
-            const answer = response?.answers?.best_memory;
             const probabilities = answer?.probabilities;
             if (!probabilities || typeof probabilities !== 'object') {
                 throw new Error('Jev choice response is missing probabilities.');
@@ -670,8 +659,7 @@ class LightMemoPlugin {
             );
             console.log(
                 `[LightMemo] Jev rerank completed: ${eligibleDocuments.length} -> ` +
-                `${finalDocuments.length}, selected=${answer.choice || 'unknown'}, ` +
-                `confidence=${Number(answer.confidence || 0).toFixed(4)}.`
+                `${finalDocuments.length}, ` + (answer.type === 'noul' ? 'mode=noul' : `selected=${answer.choice || 'unknown'}, confidence=${Number(answer.confidence || 0).toFixed(4)}.`)
             );
             return finalDocuments;
         } catch (error) {
