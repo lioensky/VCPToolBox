@@ -542,7 +542,8 @@ function cutAtAnchor(messages, anchor) {
     return textAfter ? { reason: 'anchor_inline' } : { work, B: at + 1 };
 }
 
-function createLoopCompaction({ env = process.env, model = null, requestId, chat = null, prompt = null,
+// checkpointAppendix：附在每份成功存档后面的原文（例如话题主工作的首页，见 projectHome.js），压缩后不丢。
+function createLoopCompaction({ env = process.env, model = null, requestId, chat = null, prompt = null, checkpointAppendix = '',
     write = line => writeLine(line, env), now = Date.now, fetch: fetchCheckpoint = globalThis.fetch } = {}) {
     const config = parseConfig(env, chat, prompt);
     if (config.mode === 'off') return null;
@@ -615,7 +616,9 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
             if (output.result === 'success' || !retryable(output.result)) break;
         }
         const elapsedMs = now() - startedAt;
-        const { result, content, usage } = output;
+        const { result, usage } = output;
+        const content = result === 'success' && checkpointAppendix && typeof output.content === 'string'
+            ? `${output.content.trimEnd()}\n\n${checkpointAppendix}` : output.content;
         const { prompt, cached, completion } = usageFields(usage);
         const success = result === 'success';
         let saved = false;
