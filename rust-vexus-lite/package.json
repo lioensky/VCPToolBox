@@ -5,7 +5,7 @@
   "main": "index.js",
   "scripts": {
     "build": "napi build --platform --release",
-    "build:debug": "napi build --platform",
+    "build:debug": "napi build target/debug/napi --platform",
     "artifacts": "napi artifacts"
   },
   "napi": {
