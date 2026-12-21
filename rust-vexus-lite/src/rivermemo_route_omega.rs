@@ -76,6 +76,10 @@ pub(super) fn prepare(input:&NativeInput,v:&TagVectorPool,a:&NativeArtifact)->Tr
         out.routes.push(serde_json::json!({"sourceId":sid,"targetId":tid,"ordinaryTwoHop":alt,
             "jump":jump,"support":signal,"matchedBackground":background,"controls":controls.len(),
             "rigidity":rigidity,"firstHopShare":share,"routeOmega":w}));
+        #[cfg(feature="pcg4a")]
+        if let Ok(route)=std::env::var("PCG_ROUTE") {
+            if route!="auto" && route!=format!("{sid}:{tid}") {continue;}
+        }
         if w<=best {continue;}
         let (Some(source),Some(target))=(v.get(&sid),v.get(&tid)) else {continue;};
         let Some(pins)=focus.iter().filter(|&&i|i!=sid).map(|i|v.get(i).map(|x|x.as_ref()))

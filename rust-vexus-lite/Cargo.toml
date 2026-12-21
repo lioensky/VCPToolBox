@@ -51,6 +51,9 @@ rusqlite = { version = "0.29", features = ["bundled"] }
 # 高性能跨平台文件监听
 notify = "6.1"
 
+[features]
+pcg4a = []
+
 [build-dependencies]
 napi-build = "2.1"
 

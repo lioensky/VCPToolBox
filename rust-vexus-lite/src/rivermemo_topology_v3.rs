@@ -3134,6 +3134,20 @@ pub(crate) fn run_native_with_observation(
     let query_tag_sql_batches = query_stats.sql_batches;
     let query_and_seed_tag_vectors = tag_vectors;
     let chart = route_omega::prepare(&input, &query_and_seed_tag_vectors, &artifact);
+    #[cfg(feature="pcg4a")]
+    let (arm,parents)={
+        let arm=std::env::var("PCG_COV").unwrap_or_default();
+        let mut parents=TagVectorPool::new();
+        if let Some((s,t,w,_))=chart.selected.filter(|_|matches!(arm.as_str(),"C"|"D"|"E"|"F")) {
+            let pool=&query_and_seed_tag_vectors;
+            let ids:std::collections::BTreeSet<_>=input.query_state.field_provenance.iter().filter(|p|p.hop==0 && p.id!=s && matches!(p.source_type.as_str(),"core"|"lexical_seed")).map(|p|p.id).collect();
+            let pins:Vec<&[f32]>=ids.iter().map(|id|pool[id].as_ref()).collect();
+            let tx=|q:&[f32]|chart_rotation::transform(q,&pool[&s],&pool[&t],&pins,w,arm=="F");
+            if arm!="C" && !input.calibration.differentia_vector.is_empty(){input.calibration.differentia_vector=tx(&input.calibration.differentia_vector);}
+            if arm!="D" {for id in &input.calibration.superseded_ids {if let Some(p)=pool.get(id){parents.insert(*id,tx(p).into());}}}
+        }
+        (arm,parents)
+    };
     let load_ms = load_started.elapsed().as_secs_f64() * 1000.0;
 
     let compute_started = Instant::now();
@@ -3189,6 +3203,17 @@ pub(crate) fn run_native_with_observation(
             let mut observables =
                 evaluate_observables(&curve, &geometry, &input, &workspace, visible, &cosines,
                     &query_and_seed_tag_vectors);
+            #[cfg(feature="pcg4a")]
+            if observables.genus.limiting.is_some(){
+                if arm=="B" {observables.genus.limiting=None;}
+                else if !parents.is_empty(){
+                    observables.genus.limiting=input.calibration.superseded_ids.iter().filter_map(|id|{
+                        let p=parents.get(id)?;let body=cosine(p,&curve.chunk_vector);
+                        let best=curve.tags.iter().enumerate().map(|(i,t)|(i,cosine(p,&t.vector))).max_by(|a,b|a.1.total_cmp(&b.1));
+                        Some((*id,body,best,best.map_or(body,|(_,v)|v.max(body))))
+                    }).min_by(|a,b|a.3.total_cmp(&b.3));
+                }
+            }
             if observables.genus.limiting.is_some() && !focus_targets.is_empty() {
                 observables.genus.exact_focus_target = curve.tags.iter()
                     .find(|tag| focus_targets.contains(&tag.id)).map(|tag| tag.id);

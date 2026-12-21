@@ -49,6 +49,17 @@ pub(super) fn rotate(q: &[f32], s: &[f32], t: &[f32], pinned: &[&[f32]], w: f64)
     Some((new.into_iter().map(|v|v as f32).collect(),angle))
 }
 
+#[cfg(feature="pcg4a")]
+pub(super) fn transform(q:&[f32],s:&[f32],t:&[f32],pins:&[&[f32]],w:f64,project:bool)->Vec<f32>{
+    if !project { return rotate(q,s,t,pins,w).map(|r|r.0).unwrap_or_else(||q.to_vec()); }
+    let mut axes=Vec::new();
+    for p in pins {let mut u:Vec<f64>=p.iter().map(|&a|a as f64).collect();strip(&mut u,&axes);if normalize(&mut u){axes.push(u);}}
+    let mut y:Vec<f64>=q.iter().map(|&a|a as f64).collect();
+    for p in [s,t] {let mut u:Vec<f64>=p.iter().map(|&a|a as f64).collect();strip(&mut u,&axes);assert!(normalize(&mut u));let d=dot(&u,&y);for (a,b) in y.iter_mut().zip(&u){*a-=d*b;}axes.push(u);}
+    if !normalize(&mut y){return vec![0.;q.len()]}
+    y.into_iter().map(|a|a as f32).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

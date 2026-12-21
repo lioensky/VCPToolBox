@@ -436,6 +436,7 @@ fn build_fact_matrix(
 }
 
 fn build_transport(
+    identity_fact: &HashMap<i64, HashMap<i64, f64>>,
     fact: &HashMap<i64, HashMap<i64, f64>>,
     anchor_gain: &HashMap<i64, f64>,
     config: &Value,
@@ -462,7 +463,10 @@ fn build_transport(
         for (target, compatibility) in edges {
             let evidence = (1.0 + compatibility.max(0.0) * evidence_compression).ln();
             let residual = anchor_gain.get(target).copied().unwrap_or(1.0);
-            let wormhole = evidence * residual >= tension_threshold;
+            let identity_evidence = if std::ptr::eq(identity_fact, fact) { evidence } else {
+                (1.0 + identity_fact[source][target].max(0.0) * evidence_compression).ln()
+            };
+            let wormhole = identity_evidence * residual >= tension_threshold;
             let conductance = evidence * if wormhole { wormhole_gain } else { 1.0 };
             if conductance > 0.0 && conductance.is_finite() {
                 raw_rows
@@ -849,7 +853,21 @@ fn run_build(
     drop(snapshot_gate);
     let load_ms = started.elapsed().as_secs_f64()*1000.0;
     // Fact edge accumulation already completed inside the frozen SQL snapshot.
-    let (transport, wormholes) = build_transport(&fact, &anchor_gain, &input.effective_config);
+    let (identity, conductance) = (&fact, &fact);
+    #[cfg(feature="pcg4a")]
+    let plain;
+    #[cfg(feature="pcg4a")]
+    let (identity, conductance) = match input.effective_config["pcg4aArm"].as_str() {
+        Some(arm @ ("C" | "D")) => {
+            let mut cfg = input.effective_config.clone();
+            cfg["orderedCooccurrence"]["semanticGainEnabled"] = json!(false);
+            if !semantic_gain_enabled(&input.effective_config) || semantic_gain_enabled(&cfg) { return Err("pcg4a gain mismatch".into()); }
+            plain = build_fact_matrix(&rows, &crate::memo_geometry::UnitVectorWorkspace::empty(dimension), &anchor_gain, &cfg)?;
+            if arm == "C" { (&fact,&plain) } else { (&plain,&fact) }
+        },
+        _ => (identity,conductance),
+    };
+    let (transport, wormholes) = build_transport(identity, conductance, &anchor_gain, &input.effective_config);
     drop(fact);
     let provenance = build_provenance(&rows, &input.effective_config);
     drop(rows);

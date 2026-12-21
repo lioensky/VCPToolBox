@@ -354,3 +354,32 @@ mod large_snapshot_probe {
         std::fs::remove_file(target).unwrap();
     }
 }
+
+#[test]
+#[ignore = "requires isolated pcg4a snapshot"]
+fn pcg4a_bridges() {
+    let root=PathBuf::from(std::env::var("PCG_ROOT").unwrap().replace('/',std::path::MAIN_SEPARATOR_STR));
+    let db=Connection::open_with_flags(root.join("knowledge_base.sqlite"),rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let sig="9ee1d79f58dc55b16fa0a71fadad0a8b8c7222674146956e";
+    let bytes=std::fs::read(path(root.join("knowledge_base.sqlite").to_str().unwrap(),sig,Preset::Locked2).unwrap()).unwrap();
+    let db=db.unchecked_transaction().unwrap();
+    let field=WarpedTagField::decode_snapshot(&bytes,&db,sig,Preset::Locked2,3072).unwrap();
+    let mut pool=crate::storage::TagVectorPool::new();
+    let mut links=std::collections::BTreeMap::new();
+    for i in 1..=5 {
+        let doc:serde_json::Value=serde_json::from_slice(&std::fs::read(root.join(format!("{i}-6.json"))).unwrap()).unwrap();
+        for track in ["river","warpedRiver"] {
+            for node in doc[track]["queryRiverGraph"]["nodes"].as_array().unwrap() {
+                let id=node["id"].as_i64().unwrap();
+                if links.contains_key(&id) {continue;}
+                let mut q=Vec::new();
+                assert!(db.query_row("SELECT vector FROM tags WHERE id=?1",[id],|r|crate::index_source::decode_column_into(r,0,3072,&mut q)).unwrap());
+                let (neighbors,_,_,_)=field.search(&db,&q,0.5,16,&HashSet::from([id]),&mut pool).unwrap();
+                assert_eq!(neighbors.len(),16);
+                links.insert(id,neighbors);
+            }
+        }
+    }
+    println!("sources {}",links.len());
+    std::fs::write(root.join("bridges-r50.json"),serde_json::to_vec(&links).unwrap()).unwrap();
+}
