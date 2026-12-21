@@ -50,7 +50,7 @@ function parseRequest(plugin, args) {
     };
 }
 
-async function execute(plugin, request, args, { ab = false, topK = request.k } = {}) {
+async function execute(plugin, request, args, { ab = false, topK = request.k, fixProbe, signal } = {}) {
     const manager = plugin.vectorDBManager;
     if (typeof manager?.executeLightMemoQuery !== 'function') {
         const error = new Error('LIGHTMEMO_NATIVE_QUERY_UNAVAILABLE: 请更新匹配的 Rust 模块与 KBM');
@@ -73,13 +73,13 @@ async function execute(plugin, request, args, { ab = false, topK = request.k } =
     return manager.executeLightMemoQuery(
         { text: request.text, vector },
         {
-            scope: request.scope, engineMode: request.mode, k: topK, candidateK,
+            scope: request.scope, engineMode: request.mode, k: topK, candidateK, ...(signal ? {signal} : {}),
             abMode: ab, ...(ab ? { warpedAb: true } : {}),
             useBm25, queryTokens, tokenDiagnostics,
             coreTags: request.coreTags, sourceObservationConfig: {
                 baseTagBoost: request.tagBoost, coreBoostFactor: request.coreBoostFactor
             }
-        }
+        }, ...(fixProbe ? [fixProbe] : [])
     );
 }
 
@@ -207,4 +207,10 @@ async function laboratory(args = {}) {
     return output;
 }
 
-module.exports = { search, laboratory };
+async function compareFix(plugin, query, folder, candidate, signal) {
+    if (!folder?.trim() || query.includes('[音乐检索]')) throw Error('RF_SCOPE_REQUIRED');
+    const request=parseRequest(plugin,{query,folder,engineMode:'rivermemo'});
+    if (!request.scope.folders.length) throw Error('RF_SCOPE_REQUIRED');
+    return execute(plugin,request,{}, {topK:256,fixProbe:candidate,signal});
+}
+module.exports = { search, laboratory, compareFix };

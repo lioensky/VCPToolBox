@@ -329,6 +329,13 @@ module.exports = function(options) {
                 });
             }
 
+            if(req.body?.target==='riverFix'){
+                const task=vectorDBManager.getTagConsistencyPreviewStatus();
+                const p=task.preview;
+                if(task.status!=='completed'||p?.token!==token||!(p.expiresAt>Date.now())||!p.riverFix?.stamp||p.riverFix.stamp!==req.body.stamp)return res.status(409).json({success:false,error:'RF_PREVIEW_STALE'});
+                const result=await vectorDBManager.riverFixCatalog.repair(p.riverFix.stamp);
+                return res.json({success:true,result});
+            }
             const result = await vectorDBManager.applyTagConsistencyPreview(token);
             res.json({ success: true, result });
         } catch (error) {

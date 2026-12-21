@@ -22,6 +22,7 @@ const V9_ALGORITHM_VERSION: &str = "v9.1-rust-native";
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct BuildInput {
+    river_fix: Option<crate::riverfix::maintenance::Freeze>,
     #[serde(default)]
     model_sig: String,
     #[serde(default)]
@@ -305,12 +306,33 @@ fn evaluate_pair_gains(
     pairs.iter().map(|&(a, b)| gain(a, b)).collect()
 }
 
-fn build_fact_matrix(
-    rows: &[FileTag],
-    vectors: &dyn UnitVectors,
-    anchor_gain: &HashMap<i64, f64>,
-    config: &Value,
-) -> std::result::Result<HashMap<i64, HashMap<i64, f64>>, String> {
+type FactRows = HashMap<i64, HashMap<i64, f64>>;
+
+fn identity_only(config: &Value) -> std::result::Result<bool, String> {
+    let mode = &config["orderedCooccurrence"]["semanticGainMode"];
+    let split = match mode.as_str() {
+        None if mode.is_null() => false,
+        Some("legacy") => false,
+        Some("identityOnly") => true,
+        _ => return Err("Invalid orderedCooccurrence.semanticGainMode".into()),
+    };
+    #[cfg(feature="pcg4a")]
+    if matches!(config["pcg4aArm"].as_str(), Some("C" | "D")) {
+        if !semantic_gain_enabled(config) || split { return Err("conflicting pcg4a gain modes".into()); }
+        return Ok(true);
+    }
+    Ok(split && semantic_gain_enabled(config))
+}
+
+#[cfg(test)]
+fn build_fact_matrix(rows: &[FileTag], vectors: &dyn UnitVectors, anchor_gain: &HashMap<i64,f64>, config: &Value) -> std::result::Result<FactRows,String> {
+    build_fact_pair(rows, vectors, anchor_gain, config).map(|v| v.0)
+}
+
+fn build_fact_pair(
+    rows: &[FileTag], vectors: &dyn UnitVectors, anchor_gain: &HashMap<i64, f64>, config: &Value,
+) -> std::result::Result<(FactRows, Option<FactRows>), String> {
+    let mut plain = identity_only(config)?.then(Vec::new);
     let ordered = config.get("orderedCooccurrence").unwrap_or(&Value::Null);
     let forward_gain = number(ordered, &["forwardGain"], 1.0).max(0.0);
     let reverse_gain = number(ordered, &["reverseGain"], 0.42).clamp(
@@ -418,21 +440,33 @@ fn build_fact_matrix(
                             (base * dynamic_reverse * semantic).min(forward * reverse_guard);
                         add_edge(&mut matrix, left.tag_id, right.tag_id, forward);
                         add_edge(&mut matrix, right.tag_id, left.tag_id, backward);
+                        if let Some(raw) = &mut plain {
+                            let f = base * forward_gain;
+                            add_edge(raw, left.tag_id, right.tag_id, f);
+                            add_edge(raw, right.tag_id, left.tag_id, (base * dynamic_reverse).min(f * reverse_guard));
+                        }
                     } else {
                         let weight = 0.7 * 0.7 * semantic;
                         add_edge(&mut matrix, left.tag_id, right.tag_id, weight);
                         add_edge(&mut matrix, right.tag_id, left.tag_id, weight);
+                        if let Some(raw) = &mut plain {
+                            add_edge(raw, left.tag_id, right.tag_id, 0.7 * 0.7);
+                            add_edge(raw, right.tag_id, left.tag_id, 0.7 * 0.7);
+                        }
                     }
                 }
             }
         }
         offset = end;
     }
-    let mut output: HashMap<i64, HashMap<i64, f64>> = HashMap::new();
-    for ((source, target), weight) in stable_sums(matrix) {
-        output.entry(source).or_default().insert(target, weight);
-    }
-    Ok(output)
+    let collect = |edges| {
+        let mut output = FactRows::new();
+        for ((source, target), weight) in stable_sums(edges) {
+            output.entry(source).or_default().insert(target, weight);
+        }
+        output
+    };
+    Ok((collect(matrix), plain.map(collect)))
 }
 
 fn build_transport(
@@ -464,9 +498,11 @@ fn build_transport(
             let evidence = (1.0 + compatibility.max(0.0) * evidence_compression).ln();
             let residual = anchor_gain.get(target).copied().unwrap_or(1.0);
             let identity_evidence = if std::ptr::eq(identity_fact, fact) { evidence } else {
-                (1.0 + identity_fact[source][target].max(0.0) * evidence_compression).ln()
+                // A nonpositive semantic gain may have removed this edge only from identity.
+                identity_fact.get(source).and_then(|row| row.get(target))
+                    .map_or(-1.0, |w| (1.0 + w.max(0.0) * evidence_compression).ln())
             };
-            let wormhole = identity_evidence * residual >= tension_threshold;
+            let wormhole = identity_evidence >= 0.0 && identity_evidence * residual >= tension_threshold;
             let conductance = evidence * if wormhole { wormhole_gain } else { 1.0 };
             if conductance > 0.0 && conductance.is_finite() {
                 raw_rows
@@ -834,7 +870,7 @@ fn run_build(
                 crate::memo_geometry::UnitVectorWorkspace::empty(dimension)
             };
             drop(handoff.take());
-            let fact = build_fact_matrix(&rows, &vectors, &anchor_gain, &input.effective_config)?;
+            let fact = build_fact_pair(&rows, &vectors, &anchor_gain, &input.effective_config)?;
             drop(vectors);
             let database_generation = database_generation(readonly)?;
             let dependencies = crate::storage::DerivedDependencies::capture(
@@ -853,21 +889,41 @@ fn run_build(
     drop(snapshot_gate);
     let load_ms = started.elapsed().as_secs_f64()*1000.0;
     // Fact edge accumulation already completed inside the frozen SQL snapshot.
-    let (identity, conductance) = (&fact, &fact);
+    let (identity, conductance) = (&fact.0, fact.1.as_ref().unwrap_or(&fact.0));
     #[cfg(feature="pcg4a")]
-    let plain;
-    #[cfg(feature="pcg4a")]
-    let (identity, conductance) = match input.effective_config["pcg4aArm"].as_str() {
-        Some(arm @ ("C" | "D")) => {
-            let mut cfg = input.effective_config.clone();
-            cfg["orderedCooccurrence"]["semanticGainEnabled"] = json!(false);
-            if !semantic_gain_enabled(&input.effective_config) || semantic_gain_enabled(&cfg) { return Err("pcg4a gain mismatch".into()); }
-            plain = build_fact_matrix(&rows, &crate::memo_geometry::UnitVectorWorkspace::empty(dimension), &anchor_gain, &cfg)?;
-            if arm == "C" { (&fact,&plain) } else { (&plain,&fact) }
-        },
-        _ => (identity,conductance),
-    };
+    let (identity, conductance) = if input.effective_config["pcg4aArm"] == "D" {
+        (conductance, identity)
+    } else { (identity, conductance) };
     let (transport, wormholes) = build_transport(identity, conductance, &anchor_gain, &input.effective_config);
+    #[cfg(feature = "pcg4a")]
+    let (transport, wormholes) = {
+        let (mut graph, mut holes) = (transport, wormholes);
+        if let Some(spec) = input.effective_config.get("pcg4aFix") {
+            let (lambda, portal, links): (f64, bool, Vec<(i64,i64)>) = serde_json::from_value(spec.clone()).map_err(|e|e.to_string())?;
+            if !(0.0..1.0).contains(&lambda) || links.is_empty() { return Err("invalid RF experiment".into()); }
+            let mut groups = BTreeMap::<i64,BTreeSet<i64>>::new();
+            for (s,t) in links { groups.entry(s).or_default().insert(t); }
+            for (s,targets) in groups {
+                if targets.iter().any(|t| !graph.contains_key(t)) { return Err("RF missing endpoint".into()); }
+                let row = graph.get_mut(&s).ok_or("missing RF source")?;
+                let mut ids:Vec<_> = row.keys().copied().collect();
+                ids.sort_unstable();
+                let mass:f64 = ids.iter().map(|id|row[id]).sum();
+                if !mass.is_finite() || mass<=0.0 { return Err("bad RF mass".into()); }
+                for &t in &targets {
+                    if s==t || (lambda==0.0 && !row.contains_key(&t)) { return Err("invalid RF edge".into()); }
+                    if lambda>0.0 && !row.contains_key(&t) { row.insert(t,0.0); ids.push(t); }
+                    if portal { holes.insert((s,t)); }
+                }
+                if lambda>0.0 {
+                    for v in row.values_mut() { *v *= 1.0-lambda; }
+                    for t in &targets { *row.get_mut(t).unwrap() += lambda*mass/targets.len() as f64; }
+                    if (ids.iter().map(|id|row[id]).sum::<f64>()-mass).abs()>1e-12 { return Err("RF conservation".into()); }
+                }
+            }
+        }
+        (graph,holes)
+    };
     drop(fact);
     let provenance = build_provenance(&rows, &input.effective_config);
     drop(rows);
@@ -982,6 +1038,8 @@ fn run_build(
     let config_hash_for_write = config_hash.clone();
     let checksum_for_write = checksum.clone();
     let native_for_write = native.clone();
+    let freeze = input.river_fix;
+    let _fix_permit = freeze.as_ref().map(|_| crate::riverfix::memory::admission()).transpose()?;
     let dependencies_for_write = dependencies.clone();
 
     with_registered_write(db_path, move |transaction| {
@@ -1021,6 +1079,9 @@ fn run_build(
             )
             .map_err(|error| format!("persist native artifact failed: {}", error))?;
         dependencies_for_write.persist_for_artifact(transaction, &artifact_sig_for_write)?;
+        if let Some(f) = freeze {
+            crate::riverfix::maintenance::publish(transaction, f, &artifact_sig_for_write, &model_sig_for_write, dimension)?;
+        }
         // The generation/dependency CAS above guarantees this graph includes every
         // committed change. Only a successful publication resets the durable budget.
         transaction.execute_batch(
@@ -1490,6 +1551,17 @@ mod bounded_workspace_tests {
             }
         }
         let plain = build_fact_matrix(&rows, &NoVectors, &HashMap::new(), &json!({})).unwrap();
+        let cfg = json!({"orderedCooccurrence":{"semanticGain":{"enabled":true},"semanticGainMode":"identityOnly"}});
+        let (id, raw) = build_fact_pair(&rows, &workspace, &HashMap::new(), &cfg).unwrap();
+        let raw = raw.unwrap();
+        assert_eq!(id, mapped);
+        assert_eq!(raw, plain);
+        assert_ne!(raw, id);
+        assert_eq!(build_transport(&id, &raw, &HashMap::new(), &cfg),
+                   build_transport(&mapped, &plain, &HashMap::new(), &config));
+        assert!(!identity_only(&config).unwrap());
+        assert!(!identity_only(&json!({"orderedCooccurrence":{"semanticGainMode":"identityOnly"}})).unwrap());
+        assert!(identity_only(&json!({"orderedCooccurrence":{"semanticGainMode":"typo"}})).is_err());
         assert!(!plain.is_empty());
     }
 }

@@ -293,9 +293,13 @@ class TagMemoEngine {
             this.knowledgeBaseManager?._captureMemoryStage?.('training:artifact-begin');
             const dbPath = this.getDbPath();
             const effectiveConfig = this._effectiveNativeConfig();
+            const catalog=this.knowledgeBaseManager?.riverFixCatalog;
+            const riverFix=options.reason==='admin-panel-active-full-training' && catalog
+                ? await catalog.freezeAdmin() : undefined;
             const result = await this.tagIndex.rebuildMemoArtifact(
                 dbPath,
                 JSON.stringify({
+                    riverFix,
                     modelSig: this.modelSig,
                     effectiveConfig
                 })
@@ -310,6 +314,7 @@ class TagMemoEngine {
             }
 
             if (this._currentDerivedTask) this._currentDerivedTask.phase = 'publishing';
+            catalog?.published?.();
             const handle = this.publishNativeArtifactHandle(result, effectiveConfig);
             // A failed companion publication must be retried even when the V9
             // handle was already published on the previous attempt.

@@ -1683,9 +1683,28 @@ fn apply_transport_pair(
     }
 }
 
-/// `next = (1 - alpha) * source + alpha * propagated` and the L1 change from
-/// `current`, in one pass with the same arithmetic and index order as a
-/// separate update followed by an L1 sum of non-negative terms.
+/// Independent convergence per scale; relax_field preserves the original L1 reduction order.
+struct FieldScale {
+    alpha: f64,
+    tolerance: f64,
+    residual: f64,
+    converged: bool,
+}
+
+impl FieldScale {
+    fn new(alpha: f64, tolerance: f64) -> Self {
+        Self { alpha: alpha.clamp(0., 0.999999), tolerance: tolerance.max(1e-15),
+            residual: f64::INFINITY, converged: false }
+    }
+
+    fn advance(&mut self, source: &[f64], propagated: &[f64], current: &mut Vec<f64>, next: &mut Vec<f64>) {
+        if self.converged { return; }
+        self.residual = relax_field(source, propagated, self.alpha, current, next);
+        self.converged = self.residual <= self.tolerance;
+        std::mem::swap(current, next);
+    }
+}
+
 fn relax_field(
     source: &[f64],
     propagated: &[f64],
@@ -2077,44 +2096,30 @@ fn solve_dual_fields_with_pool(
         *value /= source_mass;
     }
 
-    let local_alpha = config.local_alpha.clamp(0.0, 0.999999);
-    let transfer_alpha = config.transfer_alpha.clamp(0.0, 0.999999);
+    let mut near = FieldScale::new(config.local_alpha, config.local_tolerance);
+    let mut far = FieldScale::new(config.transfer_alpha, config.transfer_tolerance);
     let mut local = source.clone();
     let mut transfer = source.clone();
     let mut next_local = vec![0.0; source.len()];
     let mut next_transfer = vec![0.0; source.len()];
     let mut propagated_local = vec![0.0; source.len()];
     let mut propagated_transfer = vec![0.0; source.len()];
-    let mut local_converged = false;
-    let mut transfer_converged = false;
-    let mut local_residual = f64::INFINITY;
-    let mut transfer_residual = f64::INFINITY;
     let mut iterations = 0;
 
     for iteration in 1..=config.field_max_iterations.max(1) {
         iterations = iteration;
         // The fields are independent; while both move, one CSR pass serves both.
-        if !local_converged && !transfer_converged {
+        if !near.converged && !far.converged {
             apply_transport_pair(artifact, &local, &transfer,
                 &mut propagated_local, &mut propagated_transfer);
-        } else if !local_converged {
+        } else if !near.converged {
             apply_transport(artifact, &local, &mut propagated_local);
-        } else if !transfer_converged {
+        } else if !far.converged {
             apply_transport(artifact, &transfer, &mut propagated_transfer);
         }
-        if !local_converged {
-            local_residual = relax_field(&source, &propagated_local, local_alpha,
-                &local, &mut next_local);
-            local_converged = local_residual <= config.local_tolerance.max(1e-15);
-            std::mem::swap(&mut local, &mut next_local);
-        }
-        if !transfer_converged {
-            transfer_residual = relax_field(&source, &propagated_transfer, transfer_alpha,
-                &transfer, &mut next_transfer);
-            transfer_converged = transfer_residual <= config.transfer_tolerance.max(1e-15);
-            std::mem::swap(&mut transfer, &mut next_transfer);
-        }
-        if local_converged && transfer_converged {
+        near.advance(&source, &propagated_local, &mut local, &mut next_local);
+        far.advance(&source, &propagated_transfer, &mut transfer, &mut next_transfer);
+        if near.converged && far.converged {
             break;
         }
     }
@@ -2167,10 +2172,10 @@ fn solve_dual_fields_with_pool(
         transfer_vector,
         diagnostics: DualFieldDiagnostics {
             iterations,
-            local_converged,
-            transfer_converged,
-            local_residual,
-            transfer_residual,
+            local_converged: near.converged,
+            transfer_converged: far.converged,
+            local_residual: near.residual,
+            transfer_residual: far.residual,
             local_mass,
             transfer_mass,
             ..projection
@@ -2423,17 +2428,18 @@ fn run_pipeline_with_connection(
     )?;
 
     let enhanced_vector_f32: Vec<f32> = enhanced_vector.iter().map(|value| *value as f32).collect();
+    let release = runtime.releases.pin(connection, artifact_sig, dimensions)?;
     let observation_handle = runtime.store_query_observation(
         artifact_sig,
         observation,
         input.query_vector.clone(),
         enhanced_vector_f32.clone(),
-        dual_fields.local_vector.clone(),
-        dual_fields.transfer_vector.clone(),
-        dual_fields.local_field.clone(),
-        dual_fields.transfer_field.clone(),
-        dual_fields.local_domain_ids.clone(),
-        dual_fields.transfer_domain_ids.clone(),
+        dual_fields.local_vector,
+        dual_fields.transfer_vector,
+        dual_fields.local_field,
+        dual_fields.transfer_field,
+        dual_fields.local_domain_ids,
+        dual_fields.transfer_domain_ids,
         Arc::new(tag_vectors),
         crate::storage::read_generation(connection)?,
         {
@@ -2460,6 +2466,7 @@ fn run_pipeline_with_connection(
             }
         },
         artifact.clone(),
+        release,
     )?;
     let observation_cached = true;
 

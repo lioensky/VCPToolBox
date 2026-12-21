@@ -1,0 +1,17 @@
+{
+  "manifestVersion":"1.0.0","name":"RiverFix","version":"1.0.0","displayName":"RiverFix 关系维护","description":"共享关系文件、候选读出与代际提交。","author":"VCP",
+  "pluginType":"hybridservice","requiresKnowledgeBaseManager":true,
+  "entryPoint":{"script":"RiverFix.js"},"communication":{"protocol":"direct","timeout":120000},
+  "capabilities":{"invocationCommands":[
+    {"commandIdentifier":"Status","invocation":{"command":"Status"},"description":"查询一致性和代号"},
+    {"commandIdentifier":"List","invocation":{"command":"List"},"description":"列出共享关系文件和摘要"},
+    {"commandIdentifier":"Read","invocation":{"command":"Read"},"description":"读取 path 相对路径"},
+    {"commandIdentifier":"Write","invocation":{"command":"Write"},"description":"新建 path，text 为完整关系文档"},
+    {"commandIdentifier":"Edit","invocation":{"command":"Edit"},"description":"path、expectedHash，text 或唯一 target 与 replace"},
+    {"commandIdentifier":"Delete","invocation":{"command":"Delete"},"description":"删除 path，必填 expectedHash"},
+    {"commandIdentifier":"Refresh","invocation":{"command":"Refresh"},"description":"冻结全目录，fill=true 补齐缺失目标向量"},
+    {"commandIdentifier":"Probe","invocation":{"command":"Probe"},"description":"candidate、query、folder，返回同池对照"},
+    {"commandIdentifier":"Search","invocation":{"command":"Search"},"description":"candidate、query、folder、k=1..20，返回候选图检索正文"},
+    {"commandIdentifier":"Apply","invocation":{"command":"Apply"},"description":"提交已验证全量共享候选，candidate、ticket、confirm=true"}
+  ]}
+}

@@ -24,6 +24,7 @@ mod memo_projection;
 mod memo_sensing;
 mod memo_thinking;
 mod result_deduplicator;
+mod riverfix;
 mod rivermemo_topology_v3;
 mod schema;
 mod storage;
@@ -1119,6 +1120,7 @@ pub(crate) fn knowledge_path_allowed(
     let parts: Vec<_> = relative.iter().map(|part| part.to_string_lossy()).collect();
     let file = parts.last().map(|part| part.as_ref()).unwrap_or("");
     let diary = if parts.len() > 1 { parts[0].as_ref() } else { "Root" };
+    if riverfix::reserved(diary) { return false; }
     if parts.iter().take(parts.len().saturating_sub(1)).any(|part| {
         part.starts_with('.') || ["node_modules", ".git", "dist", "target", "image"].contains(&part.as_ref())
             || folders.contains(part.as_ref())
@@ -1406,6 +1408,7 @@ fn emit_initial_watch_events(
 
 #[napi]
 pub struct VexusWatcher {
+    pub(crate) route_riverfix: bool,
     watcher: Arc<Mutex<Option<notify::RecommendedWatcher>>>,
     // 同一路径只保留一个可重置状态和一个 worker；重复 notify 事件仅刷新 generation。
     path_generations: Arc<Mutex<HashMap<PathBuf, WatchPendingPath>>>,
@@ -1425,6 +1428,7 @@ impl VexusWatcher {
     #[napi(constructor)]
     pub fn new() -> Self {
         Self {
+            route_riverfix: false,
             watcher: Arc::new(Mutex::new(None)),
             path_generations: Arc::new(Mutex::new(HashMap::new())),
             generation_counter: Arc::new(AtomicU64::new(0)),
@@ -1446,6 +1450,7 @@ impl VexusWatcher {
     pub fn start_watch(&self, config: WatcherConfig) -> Result<()> {
         let root_path_buf = PathBuf::from(&config.root_path);
         let root_path_buf_clone = root_path_buf.clone();
+        let route_riverfix = self.route_riverfix;
         let ignore_folders: Arc<HashSet<String>> =
             Arc::new(config.ignore_folders.into_iter().collect());
         let ignore_prefixes = Arc::new(config.ignore_prefixes);
@@ -1500,6 +1505,7 @@ impl VexusWatcher {
             }
             match res {
                 Ok(event) => {
+                    if event.need_rescan() { callback_overflowed.store(true, Ordering::Release); }
                     // notify 的 rename 事件通常同时携带旧路径与新路径。
                     // 必须遍历全部路径；最终事件类型由静默窗口结束时的真实存在性决定：
                     // 旧路径不存在 => unlink，新路径存在 => add/change。
@@ -1512,7 +1518,10 @@ impl VexusWatcher {
 
                     for path in event.paths {
                         reap_finished_watch_workers(&callback_worker_handles);
-                        if !watcher_path_allowed(
+                        let fix = route_riverfix && path.strip_prefix(&root_path_buf_clone).is_ok_and(|rel| {
+                            riverfix::reserved(&rel.to_string_lossy()) && rel.iter().skip(1).all(|p| !p.to_string_lossy().starts_with('.'))
+                        });
+                        if !fix && !watcher_path_allowed(
                             &path,
                             &root_path_buf_clone,
                             &callback_allowed_extensions,
@@ -1593,7 +1602,11 @@ impl VexusWatcher {
                                     // 文件存在时要求连续两次 metadata 完全一致。
                                     // 同一 generation 内有限重采样，防止某些文件系统只发一次 notify、
                                     // 首轮采样仍在变化而后续没有新事件时永久漏入库。
-                                    let mut previous_snapshot = watch_file_snapshot(&task_path);
+                                    let snapshot = || match watch_file_snapshot(&task_path) {
+                                        Err(std::io::ErrorKind::InvalidInput) if fix && task_path.is_dir() => Ok(None),
+                                        other => other,
+                                    };
+                                    let mut previous_snapshot = snapshot();
                                     let mut final_snapshot = None;
                                     let mut stable = false;
 
@@ -1615,7 +1628,7 @@ impl VexusWatcher {
                                             continue 'generation;
                                         }
 
-                                        let next_snapshot = watch_file_snapshot(&task_path);
+                                        let next_snapshot = snapshot();
                                         if next_snapshot.is_ok() && next_snapshot == previous_snapshot {
                                             stable = true;
                                             final_snapshot = next_snapshot.ok().flatten();
@@ -1678,7 +1691,7 @@ impl VexusWatcher {
                                         &task_events,
                                         &task_overflowed,
                                         WatchEvent {
-                                            event: event_type.to_string(),
+                                            event: if fix { "riverfix".to_owned() } else { event_type.to_string() },
                                             path: task_path.to_string_lossy().replace('\\', "/"),
                                             generation: generation as i64,
                                             stable: true,
@@ -2137,7 +2150,7 @@ mod path_filter_tests {
     fn shared_filter_handles_nested_folders_root_names_and_custom_extensions() {
         let extensions = HashSet::from(["txt".into(), "custom".into()]);
         let folders = HashSet::from(["ignored".into()]);
-        for relative in ["diary/node_modules/a.txt", "diary/.hidden/a.txt",
+        for relative in ["RiverFix/a.txt", "rIvErFiX/nested/a.txt", "diary/node_modules/a.txt", "diary/.hidden/a.txt",
             "diary/ignored/a.txt", "target/a.txt", "../outside.txt", "a.md"] {
             assert!(!knowledge_path_allowed(Path::new(relative), &extensions, &folders, &[], &[]), "{}", relative);
         }

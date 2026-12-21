@@ -3,6 +3,7 @@ use super::*;
 pub(super) struct Transport {
     pub vector: Option<Vec<f32>>,
     pub routes: Vec<Value>,
+    pub amplitude: Option<f64>,
     pub selected: Option<(i64,i64,f64,f64)>,
 }
 
@@ -22,7 +23,7 @@ fn ordinary<'a>(a:&'a NativeArtifact,i:usize,blocked:&'a HashSet<(i64,i64)>)
 }
 
 pub(super) fn prepare(input:&NativeInput,v:&TagVectorPool,a:&NativeArtifact)->Transport {
-    let mut out=Transport{vector:None,routes:Vec::new(),selected:None};
+    let mut out=Transport{amplitude:None,vector:None,routes:Vec::new(),selected:None};
     if !input.query_state.complete_observation {return out;}
     let mut focus:Vec<_>=input.query_state.field_provenance.iter()
         .filter(|p|p.hop==0 && matches!(p.source_type.as_str(),"core"|"lexical_seed"))
@@ -75,7 +76,7 @@ pub(super) fn prepare(input:&NativeInput,v:&TagVectorPool,a:&NativeArtifact)->Tr
         let w=clamp01(jump*rigidity*share);
         out.routes.push(serde_json::json!({"sourceId":sid,"targetId":tid,"ordinaryTwoHop":alt,
             "jump":jump,"support":signal,"matchedBackground":background,"controls":controls.len(),
-            "rigidity":rigidity,"firstHopShare":share,"routeOmega":w}));
+            "rigidity":rigidity,"firstHopFlow":f,"sourceFirstHopFlow":total,"firstHopShare":share,"routeOmega":w}));
         #[cfg(feature="pcg4a")]
         if let Ok(route)=std::env::var("PCG_ROUTE") {
             if route!="auto" && route!=format!("{sid}:{tid}") {continue;}
@@ -84,9 +85,22 @@ pub(super) fn prepare(input:&NativeInput,v:&TagVectorPool,a:&NativeArtifact)->Tr
         let (Some(source),Some(target))=(v.get(&sid),v.get(&tid)) else {continue;};
         let Some(pins)=focus.iter().filter(|&&i|i!=sid).map(|i|v.get(i).map(|x|x.as_ref()))
             .collect::<Option<Vec<&[f32]>>>() else {continue;};
-        if let Some((vector,angle))=super::chart_rotation::rotate(&input.query.vector,source,target,&pins,w) {
+        if let Some((vector,angle,amplitude))=super::chart_rotation::rotate(&input.query.vector,source,target,&pins,w) {
+            out.amplitude=Some(amplitude);
             best=w;out.vector=Some(vector);out.selected=Some((sid,tid,w,angle));
         }
+    }
+    #[cfg(feature="pcg4a")]
+    if let Ok(spec)=std::env::var("PCG_EVENT") {
+        let (sid,tid,w,_)=out.selected.expect("event scaffold unavailable");
+        let (a_id,b_id,src,dst,scale):(i64,i64,Vec<f32>,Vec<f32>,f64)=serde_json::from_slice(&std::fs::read(spec).unwrap()).unwrap();
+        assert_eq!((sid,tid),(a_id,b_id));
+        let pins=focus.iter().filter(|&&i|i!=sid).map(|i|v.get(i).unwrap().as_ref()).collect::<Vec<&[f32]>>();
+        let gain=if scale==0.0 {w} else {scale};
+        let s:&[f32]=if src.is_empty(){v.get(&sid).unwrap().as_ref()}else{&src};
+        let t:&[f32]=if dst.is_empty(){v.get(&tid).unwrap().as_ref()}else{&dst};
+        let (vector,angle,amplitude)=super::chart_rotation::rotate(&input.query.vector,s,t,&pins,gain).unwrap();
+        out.amplitude=Some(amplitude);out.vector=Some(vector);out.selected=Some((sid,tid,gain,angle));
     }
     out
 }

@@ -4904,6 +4904,7 @@ class RAGDiaryPlugin {
 
         const ranking = this._parseRerankModifiers(modifiers);
         return this.cacheManager.generateKey({
+            riverFixEpoch: this.vectorDBManager?.riverFixCatalog?.cacheEpoch ?? 0,
             ranking: ranking.useRerank ? {
                 fusionVersion: ranking.useRerankPlus ? 'independent-omega-v1' : null,
                 nativeRiverQueryEnabled: this.vectorDBManager?.config?.nativeRiverQueryEnabled === true,

@@ -420,7 +420,7 @@ mod tests {
                 Arc::new(HashMap::new()),
                 0,
                 crate::rivermemo_topology_v3::QueryCalibration::default(),
-                graph.clone(),
+                graph.clone(), Default::default(),
             )
             .unwrap();
         let path = std::env::temp_dir().join(format!(

@@ -262,7 +262,7 @@ fn apply_unified_bonus(
 }
 
 // Inputs are nonnegative; base already respects the remaining path budget.
-fn merge_graph_budget(base: f64, transport: f64, cap: f64, remaining: f64) -> f64 {
+pub(super) fn merge_graph_budget(base: f64, transport: f64, cap: f64, remaining: f64) -> f64 {
     let merged = if transport <= 0.0 { base }
     else if base <= 0.0 { transport }
     else if cap > 0.0 {
@@ -320,12 +320,7 @@ fn apply_proxy_impl(
         let transport = cap * proxy.max(xw.evidence);
         // Rebuild from immutable raw evidence, not the previous merged result.
         // Noisy-OR is a bounded complement operator, not an independence claim.
-        let previous = (item.v2_bonus * gate).min(positive(cap - item.path_bonus));
-        item.gated_bonus = merge_graph_budget(previous, transport, cap,
-            positive(cap - item.path_bonus));
-        item.final_score = clamp01(item.pure_score + item.path_bonus
-            + item.gated_bonus + item.anchor_bonus);
-        item.ranking_score = item.final_score;
+        let (requested, previous) = item.settle_budget(gate, cap, transport);
         // Only the optional topology trace consumes this JSON; score clipping
         // and ranking use the numeric fields above directly.
         if !input.include_trace { continue; }
@@ -333,6 +328,10 @@ fn apply_proxy_impl(
             "mode":"continuous-shared-topology-budget", "active": xw.eligible || proxy > 0.0,
             "wormhole":xw, "proxyEvidence":proxy, "proxyEdge":proxy_edge,
             "previousGraphBonus":previous, "transportRequested":transport,
+            "budget": {"base":item.pure_score-item.field_resonance_bonus,
+                "field":item.field_resonance_bonus,"path":item.path_bonus,
+                "graphRequested":requested,"graphBeforeProxy":previous,"proxyRequested":transport,
+                "graphApplied":item.gated_bonus,"clip":item.score_clip(),"final":item.final_score},
             "appliedGraphBonus":item.gated_bonus, "finalScore":item.final_score
         }));
     }

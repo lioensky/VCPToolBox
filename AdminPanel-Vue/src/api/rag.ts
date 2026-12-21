@@ -87,6 +87,7 @@ export interface TagConsistencyFileDetail {
 }
 
 export interface TagConsistencyPreview {
+  riverFix?: {state:string; error?:string; stamp?:string; generation:number; files:number; active:number; edges:number; dormant:number; drift:number; missing:number; baseMismatch:boolean; diff:{added:number;removed:number;changed:number;vectors:number}};
   token: string;
   digest: string;
   createdAt: number;
@@ -234,6 +235,10 @@ export const ragApi = {
       },
       uiOptions
     );
+  },
+
+  async repairRiverFix(token:string, stamp:string): Promise<{success:boolean;error?:string}> {
+    return requestWithUi({url:'/admin_api/rag-tag-consistency/apply',method:'POST',body:{target:'riverFix',token,stamp},timeoutMs:30*60*1000},{});
   },
 
   async applyTagConsistency(

@@ -3544,6 +3544,34 @@ mod tests {
         vecs
     }
 
+    #[test]
+    #[ignore = "manual cold graph reproducibility probe"]
+    fn cold_graph_schedule_probe() {
+        let (n, dim) = (512usize, 128usize);
+        let rows = make_random_vectors(n, dim, 17);
+        let ids: Vec<_> = (1..=n as u64).collect();
+        let slots: Vec<_> = (0..n).collect();
+        for threads in [1, 4] {
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
+            let build = || pool.install(|| {
+                let mut index = QuIVer::new(dim, &QuIVerConfig::default());
+                let mut store = Bq2Store::new(dim);
+                for row in rows.chunks_exact(dim) { store.push_sig(&Bq2Signature::from_vector(row)); }
+                index.batch_build_from_store(&ids, &slots, store);
+                (0..n as u32).map(|i| {
+                    let mut row = index.layer0.neighbors(i).to_vec();
+                    row.sort_unstable();
+                    row
+                }).collect::<Vec<_>>()
+            });
+            let first = build();
+            let second = build();
+            let changed = first.iter().zip(&second).filter(|(a,b)| a != b).count();
+            eprintln!("threads={threads} changed_rows={changed}/{n}");
+            if threads == 1 { assert_eq!(changed, 0); }
+        }
+    }
+
     #[derive(Default)]
     struct RecordingBqScorer {
         visited_ids: Vec<u64>,
