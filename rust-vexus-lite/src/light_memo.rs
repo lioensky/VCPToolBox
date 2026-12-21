@@ -14,6 +14,8 @@ use vcp_tdb_index::index::quiver::corrected_sm::FlatSearchConfig;
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct Scope {
     search_all: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    lab_filters: bool,
     folders: Vec<String>,
     maid: String,
     excluded_folders: Vec<String>,
@@ -36,6 +38,8 @@ pub(crate) struct Plan {
     k: usize,
     #[serde(default)]
     ab_mode: bool,
+    #[serde(default)]
+    include_file_tags: bool,
     #[serde(default = "default_pool")]
     candidate_k: usize,
     #[serde(default)]
@@ -65,6 +69,30 @@ pub(crate) struct Plan {
 
 fn default_pool() -> usize { 256 }
 
+// Scope limits which files we expose, not what constitutes exclusive ownership.
+fn lab_file_tags(db: &rusqlite::Connection, pool: &[Value]) -> std::result::Result<Value, String> {
+    let mut files = serde_json::Map::new();
+    let mut stmt = db.prepare(
+        "SELECT ft.tag_id,t.name,ft.position,
+         NOT EXISTS (SELECT 1 FROM file_tags other WHERE other.tag_id=ft.tag_id
+                     AND other.file_id<>ft.file_id)
+         FROM file_tags ft JOIN tags t ON t.id=ft.tag_id
+         WHERE ft.file_id=?1 ORDER BY ft.position,ft.tag_id"
+    ).map_err(|e| e.to_string())?;
+    for chunk in pool {
+        let id = chunk["fileId"].as_i64().ok_or("LIGHTMEMO_MISSING_FILE_ID")?;
+        let key = id.to_string();
+        if files.contains_key(&key) { continue; }
+        let tags = stmt.query_map([id], |row| Ok(json!({
+            "id":row.get::<_,i64>(0)?, "name":row.get::<_,String>(1)?,
+            "position":row.get::<_,i64>(2)?, "globalFileUnique":row.get::<_,bool>(3)?
+        }))).map_err(|e| e.to_string())?
+            .collect::<rusqlite::Result<Vec<_>>>().map_err(|e| e.to_string())?;
+        files.insert(key, Value::Array(tags));
+    }
+    Ok(Value::Object(files))
+}
+
 pub struct LightMemoTask {
     pub(crate) db_path: String,
     pub(crate) dimension: usize,
@@ -87,13 +115,17 @@ fn cosine(a: &[f32], b: &[f32]) -> f64 {
 }
 
 impl Scope {
+    fn requires_signature(&self) -> bool {
+        !self.maid.is_empty() && (self.lab_filters || (!self.search_all && self.folders.is_empty()))
+    }
+
     fn admits(&self, row: &crate::global_chunks::ChunkHeader, diaries: &HashSet<String>) -> bool {
         diaries.contains(&row.diary)
             && self.allowed_file_ids.as_ref().is_none_or(|ids| ids.contains(&row.file_id))
             && !self.denied_file_ids.contains(&row.file_id)
             && (self.time_range.as_ref().is_none_or(|range|
                 row.date != 0 && row.date >= range.start && row.date <= range.end))
-            && (self.search_all || !self.folders.is_empty() || self.maid.is_empty()
+            && (!self.requires_signature()
                 || row.first_line.contains(&self.maid))
     }
 
@@ -107,7 +139,7 @@ impl Scope {
             if self.time_range.as_ref().is_some_and(|range|
                 row.date == 0 || row.date < range.start || row.date > range.end) {continue;}
             after_time += 1;
-            if self.search_all || !self.folders.is_empty() || self.maid.is_empty()
+            if !self.requires_signature()
                 || row.first_line.contains(&self.maid) { after_maid += 1; }
         }
         let reason = if table.rows.is_empty() {Some("no_valid_global_chunks")}
@@ -123,7 +155,7 @@ impl Scope {
             "matchedDiaryCount":names.len(),"matchedDiaries":names.iter().take(32).collect::<Vec<_>>(),
             "matchedDiariesTruncated":names.len()>32,"diaryChunks":in_diary,
             "afterTimeChunks":after_time,"afterMaidChunks":after_maid,
-            "maidSignatureRequired":!self.search_all && self.folders.is_empty() && !self.maid.is_empty(),
+            "maidSignatureRequired":self.requires_signature(),
             "emptyReason":reason
         });
         if table.rows.is_empty() {
@@ -151,6 +183,10 @@ impl Scope {
             if name.starts_with("已整理") || name.ends_with('簇')
                 || self.excluded_folders.contains(&name)
                     && !(self.include_music && name == "MusicDiary") { continue; }
+            if self.lab_filters {
+                if self.search_all || self.folders.contains(&name) { allowed.insert(name); }
+                continue;
+            }
             // Delegate LIKE semantics (ASCII case folding and wildcards) to SQLite.
             let patterns = if self.search_all { Vec::new() }
                 else if !self.folders.is_empty() { self.folders.clone() }
@@ -463,7 +499,10 @@ impl Task for LightMemoTask {
                 let results = if plan.engine_mode == "rivermemo" && !degraded {
                     river["results"].as_array().cloned().unwrap_or_default()
                 } else if plan.ab_mode { tdb.clone() } else { warped_top_k.clone() };
-                let out = json!({
+                let file_tags = if plan.ab_mode && plan.include_file_tags {
+                    Some(lab_file_tags(connection, &comparison_pool)?)
+                } else { None };
+                let mut out = json!({
                     "schema":"vcp-lightmemo-result-v1","results":results,
                     "tdbTopK":tdb,"river":river,
                     "warpedTopK":warped_top_k,"warpedRiver":warped_river,
@@ -491,6 +530,7 @@ impl Task for LightMemoTask {
                             "peakPool":routing_stats.peak_pool,
                             "statisticalSketchFilter":plan.pelorus_sketch_margin.is_some()}}
                 });
+                if let Some(tags) = file_tags { out["fileTags"] = tags; }
                 // TDB snapshot publication remains independently scheduled and policy-gated.
                 // Explicit warped AB may publish its separate rebuildable derived sidecar.
                 table.last_used = std::time::Instant::now();
@@ -626,6 +666,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn lab_tags_are_file_unique_across_the_database_not_the_pool() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE tags(id INTEGER PRIMARY KEY,name TEXT);
+            CREATE TABLE file_tags(file_id INTEGER,tag_id INTEGER,position INTEGER);
+            INSERT INTO tags VALUES(1,'shared'),(2,'only');
+            INSERT INTO file_tags VALUES(7,1,2),(7,2,1),(99,1,1);").unwrap();
+        let facts = lab_file_tags(&db, &[json!({"fileId":7}),json!({"fileId":7}),json!({"fileId":8})]).unwrap();
+        assert_eq!(facts, json!({"7":[{"id":2,"name":"only","position":1,"globalFileUnique":true},
+            {"id":1,"name":"shared","position":2,"globalFileUnique":false}],"8":[]}));
+    }
+
+    #[test]
     fn keyword_plan_boundaries_report_actual_field_before_database_access() {
         let mut task = LightMemoTask {
             db_path: "unregistered-lightmemo-test.sqlite".into(),
@@ -741,6 +793,16 @@ mod tests {
         assert_eq!(music["results"][0]["id"],3);
         let excluded=run(&mut task,json!({"searchAll":true,"excludedFolders":["MusicDiary"]}));
         assert_eq!(excluded["results"].as_array().unwrap().len(),2);
+        for filter in [json!({"searchAll":true}),json!({"folders":["AliceDiary","已整理Alice"]})] {
+            let mut scope = filter;
+            scope["labFilters"] = json!(true);
+            scope["maid"] = json!("Bob");
+            let lab = run(&mut task,scope);
+            assert_eq!(lab["diagnostics"]["scopeChunks"],1);
+            assert_eq!(lab["results"][0]["id"],2);
+        }
+        let exact=run(&mut task,json!({"labFilters":true,"folders":["Alice"]}));
+        assert_eq!(exact["diagnostics"]["scopeChunks"],0);
         // Scope size counts admitted rows, independent of the candidate limit.
         assert_eq!(signature["diagnostics"]["scopeChunks"],1);
         assert_eq!(folder["diagnostics"]["scopeChunks"],1);

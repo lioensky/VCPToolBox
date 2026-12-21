@@ -68,13 +68,13 @@ async function execute(plugin, request, args, { ab = false, topK = request.k, fi
         console.warn('[LightMemo] Query keyword budget:', tokenDiagnostics);
     }
     const candidateK = ab
-        ? Math.min(100, Math.max(topK, Math.floor(plugin._parseNumber(args.candidate_k ?? args.candidateK, 30))))
+        ? Math.min(100, Math.max(topK, Math.floor(plugin._parseNumber(args.candidate_k ?? args.candidateK, 100))))
         : Math.min(2000, Math.max(topK, 256));
     return manager.executeLightMemoQuery(
         { text: request.text, vector },
         {
             scope: request.scope, engineMode: request.mode, k: topK, candidateK, ...(signal ? {signal} : {}),
-            abMode: ab, ...(ab ? { warpedAb: true } : {}),
+            abMode: ab, ...(ab ? { warpedAb: true, includeFileTags: plugin._parseBoolean(args.ab_details ?? args.abDetails, false) } : {}),
             useBm25, queryTokens, tokenDiagnostics,
             coreTags: request.coreTags, sourceObservationConfig: {
                 baseTagBoost: request.tagBoost, coreBoostFactor: request.coreBoostFactor
@@ -125,17 +125,19 @@ async function search(args) {
     return this.formatResults(results, request.originalQuery);
 }
 
-async function laboratory(args = {}) {
+async function runExperiment(args = {}, filters = null) {
     const request = parseRequest(this, args);
+    if (filters) Object.assign(request.scope, filters);
     if (request.k > 100) throw new RangeError('实验室 k 最大为 100。');
     const response = await execute(this, request, args, { ab: true, topK: request.k });
+    if (filters && !response.fileTags) throw new Error('LIGHTMEMO_LAB_NATIVE_UPGRADE_REQUIRED');
     const pool = response.comparisonPool;
     if (!pool.length) {
         console.warn('[LightMemo] Empty AB candidate pool:', JSON.stringify(
             response.diagnostics?.scope || { requested: request.scope, reason: 'native_scope_diagnostics_unavailable' }
         ));
     }
-    const compare = this._parseBoolean(args.compare_rerank ?? args.compareRerank, true);
+    const compare = this._parseBoolean(args.compare_rerank ?? args.compareRerank, false);
     let external = [];
     if (compare && pool.length) {
         // Explicit laboratory override: rank the complete shared pool, not the regular 2*K window.
@@ -163,6 +165,13 @@ async function laboratory(args = {}) {
         ['双曲 Chunk ANN', response.warpedTopK || [], 'warpedScore'],
         ['双曲 RiverMemo V5', response.warpedRiver?.results || [], 'score']
     ];
+    return { request, response, tracks, compare, compareJev };
+}
+
+async function laboratory(args = {}) {
+    const { request, response, tracks } = await runExperiment.call(this, args);
+    const pool = response.comparisonPool;
+    const external = tracks[1][1], jev = tracks[2][1];
     const rows = new Map();
     tracks.forEach(([, items]) => items.forEach(item => rows.set(Number(item.id ?? item.chunkId), item)));
     let output = '# LightMemo 六轨实验室\n\n';
@@ -190,6 +199,17 @@ async function laboratory(args = {}) {
     if (!this._parseBoolean(args.ab_details ?? args.abDetails, false)) {
         return output + '\n需要完整数学诊断时，传入 `ab_details=true`。\n';
     }
+    const byId = new Map(pool.map(c => [Number(c.id ?? c.chunkId), c]));
+    output += '\n## 完整 Chunk 与文件 Tag 链\n\n✦ = 当前数据库仅此文件引用；不随检索范围变化。\n';
+    for (const [id, fallback] of rows) {
+        const chunk = byId.get(id) ?? fallback;
+        const tags = response.fileTags?.[chunk.fileId];
+        const chain = Array.isArray(tags) ? tags.map(t =>
+            (t.globalFileUnique === true ? '✦ ' : '') + this._escapeMarkdownCell(t.name) + ' (#' + t.id + ')'
+        ).join(' → ') || '无 Tag' : '未返回（请检查原生模块版本）';
+        output += '\n### Chunk #' + id + ' · File #' + (chunk.fileId ?? '—') + '\n\n' + chain + '\n\n';
+        output += String(chunk.text ?? '未返回正文').split(/\r?\n/).map(line => '    ' + line).join('\n') + '\n';
+    }
     output += formatScopeDiagnostics(this, request, response);
     output += formatDiagnostics(this, request, response);
     if (response.recallPools) {
@@ -213,4 +233,16 @@ async function compareFix(plugin, query, folder, candidate, signal) {
     if (!request.scope.folders.length) throw Error('RF_SCOPE_REQUIRED');
     return execute(plugin,request,{}, {topK:256,fixProbe:candidate,signal});
 }
-module.exports = { search, laboratory, compareFix };
+// Internal structured consumer. Do not forward arbitrary tool options or scope overrides.
+async function laboratoryData({ query, folders = [], searchAll = false, maid = '', k, candidateK, compareJev = true } = {}) {
+    if (typeof query !== 'string' || query.includes('[音乐检索]') || typeof maid !== 'string' ||
+        typeof searchAll !== 'boolean' || typeof compareJev !== 'boolean' || !Array.isArray(folders) ||
+        folders.some(f => typeof f !== 'string' || !f.trim()) || searchAll === Boolean(folders.length)) {
+        throw new TypeError('请选择全库或至少一个明确的日记索引。');
+    }
+    return runExperiment.call(this, { query, k, candidateK, ab_details:true, compare_jev:compareJev,
+        compare_rerank:false, search_all_knowledge_bases:true }, {
+        labFilters:true, searchAll, folders:[...new Set(folders)], maid:maid.trim()
+    });
+}
+module.exports = { search, laboratory, laboratoryData, compareFix };

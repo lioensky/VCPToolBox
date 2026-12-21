@@ -248,6 +248,10 @@ class LightMemoPlugin {
         };
     }
 
+    async laboratoryData(options) {
+        return require('./nativeQuery').laboratoryData.call(this, options);
+    }
+
     async handleMemoryAB(args = {}) {
         return require('./nativeQuery').laboratory.call(this, args);
     }

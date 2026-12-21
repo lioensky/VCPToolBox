@@ -197,18 +197,18 @@ test('Memory A/B excludes fallback scores and isolates external scoring fields',
     owner._rerankDocuments = async () => [{
         id: 1, text: 'memory', score: 0.6773, rerank_score: 0.6773, rerank_failed: true
     }];
-    let report = await owner.handleMemoryAB({ query: 'test', folder: 'A', k: 1 });
+    let report = await owner.handleMemoryAB({ query: 'test', folder: 'A', k: 1, compare_rerank: true });
     assert.match(report, /不冒充回退评分/);
     assert.match(report, /\| 1 \| memory \| #1 \/ 0\.6200 \| — \| — \| #1 \/ 0\.6773 \|/);
 
     owner._rerankDocuments = async () => [{
         id: 1, text: 'memory', score: 0.6773, rerank_score: 0.91, jev_score: 0.12
     }];
-    report = await owner.handleMemoryAB({ query: 'test', folder: 'A', k: 1 });
+    report = await owner.handleMemoryAB({ query: 'test', folder: 'A', k: 1, compare_rerank: true });
     assert.match(report, /\| 1 \| memory \| #1 \/ 0\.6200 \| #1 \/ 0\.9100 \| — \| #1 \/ 0\.6773 \|/);
 
     owner._rerankDocuments = async () => [{ id: 1, text: 'memory', score: 0.6773 }];
-    report = await owner.handleMemoryAB({ query: 'test', folder: 'A', k: 1 });
+    report = await owner.handleMemoryAB({ query: 'test', folder: 'A', k: 1, compare_rerank: true });
     assert.match(report, /不冒充回退评分/);
     assert.match(report, /0\.6200 \| — \| — \| #1 \/ 0\.6773 \|/);
 });
