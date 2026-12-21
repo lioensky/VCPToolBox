@@ -47,6 +47,9 @@ class RiverMemoEngine {
             ...config,
             structRoleMinOmega:
                 options.structRoleMinOmega
+                ?? options.topology?.structRoleMinOmega
+                ?? options.config?.structRoleMinOmega
+                ?? cleanRiverConfig(this.config).topology?.structRoleMinOmega
                 ?? cleanRiverConfig(artifact?.effectiveConfig).topology?.structRoleMinOmega
         });
     }
@@ -59,10 +62,14 @@ class RiverMemoEngine {
         };
         const path = {
             ...(artifact.effectiveConfig?.pathGeometry || {}),
+            ...(this.config?.pathGeometry || {}),
+            ...(options.pathGeometry || {}),
             ...(options.pathEvaluation || {})
         };
         const relative = {
             ...(artifact.effectiveConfig?.relativeTopology || {}),
+            ...(this.config?.relativeTopology || {}),
+            ...(options.relativeTopology || {}),
             ...(options.pathEvaluation?.relativeTopology || {})
         };
         const omega = {
@@ -72,10 +79,12 @@ class RiverMemoEngine {
         };
         const anchor = {
             ...(artifact.effectiveConfig?.directAnchor || {}),
-            ...(this.config?.directAnchor || {})
+            ...(this.config?.directAnchor || {}),
+            ...(options.directAnchor || {})
         };
         const topology = {
             ...(cleanRiverConfig(artifact.effectiveConfig).topology || {}),
+            ...(cleanRiverConfig(this.config).topology || {}),
             ...(cleanRiverConfig(options).topology || {})
         };
         return {

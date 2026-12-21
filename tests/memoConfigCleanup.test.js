@@ -85,3 +85,18 @@ test('active configuration is clean and panel edits authoritative AGS settings',
     assert.doesNotMatch(metadata, /"dstc\.|agentConditioning|minimumQuota|geodesicRerank/);
     assert.match(metadata, /"topology\.omegaGamma"/);
 });
+
+test('RiverMemo readout: request > hot config (including zero) > artifact', () => {
+    const river = new River({});
+    const settings = v => ({ topology: { topologyBonusCap: v }, pathGeometry: { directionFloor: v }, relativeTopology: { minimumRiverEdgeFlow: v } });
+    const artifact = { effectiveConfig: settings(0.08) };
+    const read = options => {
+        const c = river._nativeConfig(artifact, options);
+        return [c.topologyBonusCap, c.directionFloor, c.minimumRiverEdgeFlow];
+    };
+    river.updateConfig(settings(0));
+    assert.deepEqual(read(), [0, 0, 0]);
+    assert.deepEqual(read({ topology: { topologyBonusCap: 0.02 }, pathEvaluation: { directionFloor: 0.02, relativeTopology: { minimumRiverEdgeFlow: 0.02 } } }), [0.02, 0.02, 0.02]);
+    river.updateConfig({});
+    assert.deepEqual(read(), [0.08, 0.08, 0.08]);
+});
