@@ -45,7 +45,7 @@ class TagConsistencyService {
         )) {
             return true;
         }
-        if (config.ignoreFolders.includes(diaryName)) return true;
+        if (/^RiverFix[. ]*$/i.test(diaryName) || config.ignoreFolders.includes(diaryName)) return true;
         if (config.ignorePrefixes.some(prefix =>
             diaryName.startsWith(prefix) || fileName.startsWith(prefix)
         )) {
@@ -192,6 +192,7 @@ class TagConsistencyService {
         const plan = snapshot.plan;
         return {
             token: snapshot.token,
+            ...(snapshot.riverFix ? {riverFix:snapshot.riverFix} : {}),
             digest: plan.digest,
             createdAt: snapshot.createdAt,
             expiresAt: snapshot.expiresAt,
@@ -311,6 +312,10 @@ class TagConsistencyService {
                     await this.owner.nativeKnowledgeRuntime.cancelPreparedPlan(old.plan.token);
                 }
                 this.snapshots.clear();
+                if(this.owner.riverFixCatalog){
+                    try{snapshot.riverFix=await this.owner.riverFixCatalog.preview();}
+                    catch(e){snapshot.riverFix={state:'error',error:String(e.message).slice(0,240)};}
+                }
                 this.snapshots.set(snapshot.token, snapshot);
                 task.preview = this._toPublicSnapshot(snapshot);
                 task.status = 'completed';

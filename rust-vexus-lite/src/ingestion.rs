@@ -811,6 +811,9 @@ fn validate_plan(plan: &IngestionPlan, chunk_vectors: &[f32], tag_vectors: &[f32
     }
 
     for file in &plan.files {
+        if crate::riverfix::reserved(&file.path) || crate::riverfix::reserved(&file.diary_name) {
+            return Err(Error::from_reason("RIVERFIX_NOT_A_DIARY"));
+        }
         if std::path::Path::new(&file.path).components().any(|component| {
             !matches!(component, std::path::Component::Normal(_))
         }) || file.size < 0 || file.expected_version >= i64::MAX as u64 {

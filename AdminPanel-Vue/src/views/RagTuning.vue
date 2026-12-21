@@ -179,6 +179,16 @@
                 >{{ tagConsistencyMessage }}</p>
 
                 <template v-if="tagConsistencyPreview">
+                  <div v-if="tagConsistencyPreview.riverFix" class="tag-consistency-note">
+                    <strong>RiverFix · {{ tagConsistencyPreview.riverFix.state === 'error' ? '联检异常' : tagConsistencyPreview.riverFix.drift ? '文件待收纳' : tagConsistencyPreview.riverFix.missing ? '向量待补齐' : tagConsistencyPreview.riverFix.state === 'consistent' ? '一致' : '待迭代' }}</strong>
+                    <p v-if="tagConsistencyPreview.riverFix.error">{{ tagConsistencyPreview.riverFix.error }}</p>
+                    <template v-else>
+                      <p>第 {{ tagConsistencyPreview.riverFix.generation }} 代 · 文件 {{ tagConsistencyPreview.riverFix.files }} · 收纳差异 {{ tagConsistencyPreview.riverFix.drift }} · 休眠 {{ tagConsistencyPreview.riverFix.dormant }} · 缺向量 {{ tagConsistencyPreview.riverFix.missing }}</p>
+                      <p v-if="tagConsistencyPreview.riverFix.baseMismatch">基础图已换代，需重新迭代。</p>
+                      <p v-if="!tagConsistencyPreview.riverFix.drift && !tagConsistencyPreview.riverFix.missing">有效边 {{ tagConsistencyPreview.riverFix.active }} · 新增 {{ tagConsistencyPreview.riverFix.diff.added }} / 移除 {{ tagConsistencyPreview.riverFix.diff.removed }} / 权重变化 {{ tagConsistencyPreview.riverFix.diff.changed }} / 向量差异 {{ tagConsistencyPreview.riverFix.diff.vectors }}</p>
+                      <UiButton v-else :disabled="isTagConsistencyApplying || isTagConsistencyScanning" @click="repairLinks">{{ tagConsistencyPreview.riverFix.drift ? '确认收纳文件与删除（不发布）' : '使用配置的向量服务补齐 Link（不发布）' }}</UiButton>
+                    </template>
+                  </div>
                   <div class="tag-consistency-stats">
                     <article class="tag-consistency-stat tag-consistency-stat--add">
                       <span>待新增 / 补向量</span>
@@ -246,7 +256,7 @@
                     {{ isTagConsistencyApplying ? "正在向量化并修复…" : "确认向量化并应用差分" }}
                   </UiButton>
                   <UiBadge v-else variant="success">
-                    当前 Tag 库与最新规则一致，无需修复
+                    普通 Tag 与清洗规则一致
                   </UiBadge>
                 </template>
 
@@ -263,7 +273,8 @@
               <span class="rag-console__label">主动自学习</span>
               <div class="active-training-card">
                 <div class="active-training-card__copy">
-                  <strong>RiverAGS全量重训练</strong>
+                  <strong>RiverAGS 全量重训练与 Link 强制迭代</strong>
+                  <p>将发布共享目录的全部稳定 Link（含 AI 未 Apply 的编辑），按需调用向量服务。空目录会撤销覆盖。</p>
                   <p>由 Rust 重算 AGS 双尺度统一几何、发布 Memo/River 图资产，再强制重建生产预设 Tag 双曲场与全局 Chunk 双曲场。下方显示分阶段结果；基础图已发布后若双曲失败，会明确报告未完成，不回滚已发布图。重复手动请求不会追加训练。</p>
                 </div>
                 <UiButton
@@ -1868,7 +1879,7 @@ function acceptTagConsistencyTask(task: TagConsistencyPreviewTask): void {
     const summary = task.preview.summary;
     statusMessage.value = task.preview.requiresConfirmation
       ? `Tag 预检完成：需新增或补齐 ${summary.vectorsToCreate} 个向量，移除 ${summary.vectorsToRemove} 个向量。请核对后确认执行。`
-      : "Tag 预检完成：当前数据库与最新清洗、屏蔽规则一致。";
+      : "普通 Tag 预检通过。Link 关系与发布状态见 RiverFix 联检。";
     statusType.value = task.preview.requiresConfirmation ? "info" : "success";
     tagConsistencyMessage.value = statusMessage.value;
     tagConsistencyMessageType.value = statusType.value;
@@ -1971,6 +1982,18 @@ async function previewTagConsistency(): Promise<void> {
   }
 }
 
+async function repairLinks(): Promise<void> {
+  const p=tagConsistencyPreview.value;
+  if(!p?.riverFix?.stamp || isTagConsistencyApplying.value) return;
+  isTagConsistencyApplying.value=true;
+  try {
+    const r=await ragApi.repairRiverFix(p.token,p.riverFix.stamp);
+    if(!r.success) throw new Error(r.error || '修复失败');
+  } catch(e) { showMessage(e instanceof Error ? e.message : '修复失败','error'); return; }
+  finally {isTagConsistencyApplying.value=false;}
+  await previewTagConsistency();
+}
+
 async function applyTagConsistency(): Promise<void> {
   const preview = tagConsistencyPreview.value;
   if (
@@ -2020,6 +2043,7 @@ async function triggerActiveFullTraining(): Promise<void> {
     return;
   }
 
+  if (!window.confirm('按当前数据全量迭代？包括未 Apply 的共享 Link，空目录将撤销现有覆盖。')) return;
   isActiveTraining.value = true;
   trainingRequestError.value = "";
 
