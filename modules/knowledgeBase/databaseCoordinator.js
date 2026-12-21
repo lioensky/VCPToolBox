@@ -218,6 +218,10 @@ class DatabaseCoordinator {
                 && !relative.startsWith('..')
                 && !path.isAbsolute(relative)
             ) {
+                if (/^RiverFix[. ]*$/i.test(relative.split(path.sep)[0])) {
+                    owner.riverFixCatalog?.notify(resolved);
+                    return;
+                }
                 collection.add(resolved);
             }
         };

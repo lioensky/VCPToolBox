@@ -14,6 +14,9 @@ const { assertSafePath, resolveSafePath } = require('../modules/safeFilePath');
 module.exports = function (dailyNoteRootPath, DEBUG_MODE, options = {}) {
     const router = express.Router();
     const resourceLabel = options.resourceLabel || '日记';
+    const reserved = (...parts) => resourceLabel === '日记' && parts.every(p=>typeof p==='string') &&
+        /^RiverFix[. ]*$/i.test(path.relative(dailyNoteRootPath,path.join(dailyNoteRootPath,...parts)).split(path.sep)[0]);
+    const linkOnly = res => res.status(409).json({error:'RiverFix 请使用链接编辑器'});
     const allowedExtensions = (options.allowedExtensions || 'md,txt')
         .split(',')
         .map(ext => ext.trim().replace(/^\./, '').toLowerCase())
@@ -771,6 +774,7 @@ module.exports = function (dailyNoteRootPath, DEBUG_MODE, options = {}) {
     router.post('/note/:folderName/:fileName', async (req, res) => {
         const { folderName, fileName } = req.params;
         let { content, newFileName } = req.body;
+        if (reserved(folderName)) return linkOnly(res);
 
         if (typeof content !== 'string') {
             return res.status(400).json({ error: 'Invalid request body' });
@@ -902,6 +906,7 @@ module.exports = function (dailyNoteRootPath, DEBUG_MODE, options = {}) {
             return res.status(403).json({ error: 'Invalid target folder name' });
         }
 
+        if (reserved(targetFolder) || sourceNotes.some(n=>reserved(n?.folder,n?.file) || reserved(n?.folder) || reserved(targetFolder,n?.file))) return linkOnly(res);
         const results = { moved: [], errors: [] };
         const targetFolderPath = path.join(dailyNoteRootPath, targetFolder);
 
@@ -996,6 +1001,7 @@ module.exports = function (dailyNoteRootPath, DEBUG_MODE, options = {}) {
             return res.status(400).json({ error: 'Invalid request body' });
         }
 
+        if (notesToDelete.some(n=>reserved(n?.folder,n?.file) || reserved(n?.folder))) return linkOnly(res);
         const results = { deleted: [], errors: [] };
         try {
             const result = await executeFileMutation(
@@ -1050,6 +1056,7 @@ module.exports = function (dailyNoteRootPath, DEBUG_MODE, options = {}) {
     router.post('/folder/delete', async (req, res) => {
         const { folderName } = req.body;
         if (typeof folderName !== 'string' || !folderName) return res.status(400).json({ error: 'Folder name required' });
+        if (reserved(folderName)) return linkOnly(res);
 
         const targetFolderPath = path.join(dailyNoteRootPath, folderName);
         if (!isPathSafe(targetFolderPath, dailyNoteRootPath) || targetFolderPath === path.resolve(dailyNoteRootPath)) {

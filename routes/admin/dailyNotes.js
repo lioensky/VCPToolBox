@@ -25,6 +25,32 @@ module.exports = function(options) {
         ignoredFolders: 'VectorStore,DebugLog',
         runExternalFileMutation,
     });
+    const links = express.Router();
+    links.use((req,res,next) => {
+        res.set('Cache-Control','no-store');
+        if (!vectorDBManager?.riverFixCatalog) return res.status(503).json({error:'RiverFix 未就绪'});
+        next();
+    });
+    const action = fn => async (req,res) => {
+        try { res.json(await fn(vectorDBManager.riverFixCatalog, req)); }
+        catch (err) {
+            const code = String(err.message).match(/RF_[A-Z_]+(?::\d+)*/)?.[0];
+            const status = !code ? 500 : code === 'RF_FILE_NOT_FOUND' ? 404 : /CONFLICT|COLLISION|UNSTABLE/.test(code) ? 409 : /OFFLINE|SHUTDOWN/.test(code) ? 503 : 400;
+            res.status(status).json({error:code || '链接文件操作失败'});
+        }
+    };
+    links.get('/', action(async catalog => ({files:await catalog.files(undefined, true)})));
+    links.get('/read', action((catalog,req) => {
+        if (typeof req.query.path !== 'string') throw Error('RF_INVALID_PATH');
+        return catalog.files(req.query.path);
+    }));
+    links.post('/:op', action((catalog,req) => {
+        const {path,text,expectedHash} = req.body || {};
+        const op = req.params.op;
+        if (!['create','save','delete'].includes(op) || (op !== 'create' && (typeof expectedHash !== 'string' || !/^[a-f0-9]{64}$/.test(expectedHash)))) throw Error('RF_BAD_CHANGE');
+        return catalog.change({path,expectedHash:op === 'create' ? null : expectedHash,deleted:op === 'delete',text:op === 'delete' ? undefined : text});
+    }));
+    router.use('/dailynotes/riverfix', links);
     router.use('/dailynotes', dailyNotesRoutes);
 
     // 知识库管理：独立 knowledge 目录不属于热日记 KnowledgeBaseManager.rootPath，

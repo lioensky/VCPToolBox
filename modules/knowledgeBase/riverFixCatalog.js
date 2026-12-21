@@ -112,9 +112,14 @@ module.exports = class RiverFixCatalog {
         w.timer.unref();
     }
     async stop(){clearTimeout(this.watch?.timer);this.watch=null;await this.tail;}
-    files(key){return this._enqueue(async()=>{
+    files(key,preview=false){return this._enqueue(async()=>{
+        if(preview && key===undefined && !await this._exists()){
+            const rows=JSON.parse(await this.owner.nativeKnowledgeRuntime.syncRiverFix(this.owner.dbPath));
+            if(rows.some(row=>row[2]))throw Error('RF_DIRECTORY_OFFLINE');
+            return [];
+        }
         const files=await this._stable();
-        if(key===undefined)return [...files].map(([path,{hash}])=>({path,hash}));
+        if(key===undefined)return [...files].map(([path,{hash,text}])=>({path,hash,...(preview?{preview:text.slice(0,240)}:{})}));
         const f=files.get(key);if(!f)throw Error('RF_FILE_NOT_FOUND');
         return {path:key,...f};
     });}
