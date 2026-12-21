@@ -11,6 +11,7 @@ const { resolveNativeVcpTools } = require('./nativeToolDebug.js');
 
 const { createHandoffGate } = require('./vcpLoop/handoffGate.js');
 const { createLoopCompaction, consumeLoopCompactionPrompt, gateBusyAt } = require('./vcpLoop/breakpointCompaction.js');
+const { createProjectHome } = require('./vcpLoop/projectHome.js');
 const fs = require('fs').promises;
 const path = require('path');
 const http = require('http');
@@ -928,8 +929,11 @@ class ChatCompletionHandler {
 
     // 先消费原始顶层系统提示词的压缩指令，再记录客户端历史；展开出的内容不能改变压缩配置。
     const loopCompactionPrompt = consumeLoopCompactionPrompt(originalBody.messages);
+    // 话题主工作的首页（VCPChat 随请求带来）：出站附方向卡，压缩存档附首页。
+    const projectHome = createProjectHome(vcpchatExtensions?.projectHome);
     const loopCompaction = createLoopCompaction({
       model: originalBody.model, requestId: id, chat: vcpchatExtensions?.loopCompaction, prompt: loopCompactionPrompt,
+      checkpointAppendix: projectHome?.checkpointAppendix,
     });
     loopCompaction?.noteRequestIn(originalBody.messages);
 
@@ -1502,7 +1506,8 @@ class ChatCompletionHandler {
       throwIfRequestAborted();
       await writeDebugLog('LogOutputAfterProcessing', finalUpstreamBody);
 
-      let firstAiAPIResponse = await fetchUpstreamWithUsage(
+      const sendUpstream = projectHome?.wrapFetch(fetchUpstreamWithUsage) || fetchUpstreamWithUsage;
+      let firstAiAPIResponse = await sendUpstream(
         `${apiUrl}/v1/chat/completions`,
         {
           method: 'POST',
@@ -1655,7 +1660,7 @@ class ChatCompletionHandler {
         })(),
         forceShowVCP,
         _refreshRagBlocksIfNeeded,
-        fetchWithRetry: fetchUpstreamWithUsage,
+        fetchWithRetry: sendUpstream,
         timelineTrace,
         isToolResultError,
         formatToolResult,
