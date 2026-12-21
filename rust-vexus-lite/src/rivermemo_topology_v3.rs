@@ -41,7 +41,7 @@ fn positive(value: f64) -> f64 {
     }
 }
 
-fn cosine(left: &[f32], right: &[f32]) -> f64 {
+pub(crate) fn cosine(left: &[f32], right: &[f32]) -> f64 {
     if left.len() != right.len() || left.is_empty() {
         return 0.0;
     }
@@ -214,6 +214,8 @@ struct NativeInput {
     top_k: usize,
     #[serde(default)]
     include_trace: bool,
+    #[serde(default)]
+    link_lab: bool,
     query: QueryInput,
     #[serde(default)]
     denoised_vector: Vec<f32>,
@@ -3384,6 +3386,15 @@ pub(crate) fn run_native_with_observation(
                 })).map(|mut trace| {
                     trace["transportedQueryScore"] = Value::from(clamp01(measured));
                     let genus = &item.observables.genus;
+                    if input.link_lab && genus.limiting.is_some() {
+                        let axes: Vec<_> = input.calibration.superseded_ids.iter().filter_map(|&id| {
+                            let raw = genus_for_parents(&item.curve,&input,&query_and_seed_tag_vectors,&cosines,&[id]).limiting?.3;
+                            let live = genus.fix.iter().find(|(p,_)| *p==id).map_or(raw, |(_,e)| e.affinity);
+                            Some((id,raw,live))
+                        }).collect();
+                        trace["linkAxes"] = serde_json::json!(axes);
+                        trace["linkTagIds"] = serde_json::json!(item.curve.tags.iter().map(|t|t.id).collect::<Vec<_>>());
+                    }
                     trace["genusGate"] = serde_json::json!(genus.limiting.map(|_| genus.gate()));
                     trace["genusGateBeforeFocus"] = serde_json::json!(genus.limiting.map(|_| genus.base_gate()));
                     trace["genusExactFocusTargetId"] = serde_json::json!(genus.exact_focus_target);

@@ -131,7 +131,8 @@ test('laboratory keeps rankings and defaults to short diagnostics without changi
     assert.ok(full.includes('✦ 特异 (#2) → 共享 (#1)'));
     const lab = require('../Plugin/LightMemo/nativeQuery').laboratoryData.bind(plugin);
     await assert.rejects(lab({query:'查询',folders:[]}));
-    const structured = await lab({query:'查询',folders:['A','A','B'],maid:'Bob',compareJev:false});
+    const structured = await lab({query:'查询',folders:['A','A','B'],maid:'Bob',compareJev:false,linkLab:true});
+    assert.equal(lastOptions.linkLab,true);
     assert.equal(structured.request.scope.searchAll,false);
     assert.deepEqual(lastOptions.scope.folders,['A','B']);
     assert.equal(lastOptions.scope.maid,'Bob');
@@ -264,10 +265,12 @@ test('memory_ab data exposes native diagnostics with one body and no rerank', as
         assert.equal(options.maid,'Alice');
         assert.equal(options.candidateK,100);
         assert.equal(options.compareJev,false);
-        return {response:{comparisonPool:[item],fileTags:{4:[]},warpedRiver:{results:[item],candidateDiagnostics:[item]}},
+        assert.equal(options.linkLab,true);
+        return {response:{linkLab:{targets:[]},comparisonPool:[item],fileTags:{4:[]},warpedRiver:{results:[item],candidateDiagnostics:[item]}},
             tracks:[['V5',[item],'score'],['Rerank',[],'rerank_score']]};
     };
-    const data = await owner.processToolCall({command:'memory_ab',output:'data',maid:'Memo',signature:'Alice',query:'x',searchAll:true,compareJev:false});
+    const data = await owner.processToolCall({command:'memory_ab',output:'data',maid:'Memo',signature:'Alice',query:'x',searchAll:true,compareJev:false,linkLab:true});
+    assert.deepEqual(data.linkLab,{targets:[]});
     assert.equal(data.schema,'memo-lab-v1');
     assert.deepEqual(data.ranks,{V5:[{id:12,score:.4}]});
     assert.equal(data.v5.candidates[0].id,12);

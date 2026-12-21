@@ -261,7 +261,7 @@ class LightMemoPlugin {
             !Number.isInteger(k) || !Number.isInteger(candidateK) || k < 1 || k > candidateK || candidateK > 100) {
             throw new RangeError('请检查查询、索引、署名及 1 ≤ K ≤ 候选数 ≤ 100');
         }
-        const {response:r, tracks} = await this.laboratoryData({query, folders, searchAll, maid:signature, k, candidateK, compareJev});
+        const {response:r, tracks} = await this.laboratoryData({query, folders, searchAll, maid:signature, k, candidateK, compareJev, linkLab:args.linkLab===true});
         const project = river => {
             if (!river) return null;
             const { results, candidateDiagnostics, ...meta } = river;
@@ -274,7 +274,7 @@ class LightMemoPlugin {
         };
         const ranks = Object.fromEntries(tracks.filter(([, , field]) => field !== 'rerank_score').map(([name, items, field]) =>
             [name, items.map(item => ({id:item.chunkId ?? item.id, score:item[field]}))]));
-        return {schema:'memo-lab-v1', ranks, fileTags:r.fileTags, recallPools:r.recallPools,
+        return {schema:'memo-lab-v1', linkLab:r.linkLab, ranks, fileTags:r.fileTags, recallPools:r.recallPools,
             chunks:r.comparisonPool.map(({id, fileId, dbName, text}) => ({id,fileId,dbName,text})),
             v4:project(r.river), v5:project(r.warpedRiver), diagnostics:r.diagnostics,
             observations:{v4:r.memoObservation, v5:r.warpedMemoObservation}};

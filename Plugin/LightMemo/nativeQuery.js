@@ -50,7 +50,7 @@ function parseRequest(plugin, args) {
     };
 }
 
-async function execute(plugin, request, args, { ab = false, topK = request.k, fixProbe, signal } = {}) {
+async function execute(plugin, request, args, { ab = false, topK = request.k, fixProbe, signal, linkLab = false } = {}) {
     const manager = plugin.vectorDBManager;
     if (typeof manager?.executeLightMemoQuery !== 'function') {
         const error = new Error('LIGHTMEMO_NATIVE_QUERY_UNAVAILABLE: 请更新匹配的 Rust 模块与 KBM');
@@ -74,7 +74,7 @@ async function execute(plugin, request, args, { ab = false, topK = request.k, fi
         { text: request.text, vector },
         {
             scope: request.scope, engineMode: request.mode, k: topK, candidateK, ...(signal ? {signal} : {}),
-            abMode: ab, ...(ab ? { warpedAb: true, includeFileTags: plugin._parseBoolean(args.ab_details ?? args.abDetails, false) } : {}),
+            abMode: ab, ...(ab ? { warpedAb: true, linkLab, includeFileTags: plugin._parseBoolean(args.ab_details ?? args.abDetails, false) } : {}),
             useBm25, queryTokens, tokenDiagnostics,
             coreTags: request.coreTags, sourceObservationConfig: {
                 baseTagBoost: request.tagBoost, coreBoostFactor: request.coreBoostFactor
@@ -125,11 +125,11 @@ async function search(args) {
     return this.formatResults(results, request.originalQuery);
 }
 
-async function runExperiment(args = {}, filters = null) {
+async function runExperiment(args = {}, filters = null, linkLab = false) {
     const request = parseRequest(this, args);
     if (filters) Object.assign(request.scope, filters);
     if (request.k > 100) throw new RangeError('实验室 k 最大为 100。');
-    const response = await execute(this, request, args, { ab: true, topK: request.k });
+    const response = await execute(this, request, args, { ab: true, topK: request.k, linkLab });
     if (filters && !response.fileTags) throw new Error('LIGHTMEMO_LAB_NATIVE_UPGRADE_REQUIRED');
     const pool = response.comparisonPool;
     if (!pool.length) {
@@ -234,7 +234,7 @@ async function compareFix(plugin, query, folder, candidate, signal) {
     return execute(plugin,request,{}, {topK:256,fixProbe:candidate,signal});
 }
 // Internal structured consumer. Do not forward arbitrary tool options or scope overrides.
-async function laboratoryData({ query, folders = [], searchAll = false, maid = '', k, candidateK, compareJev = true } = {}) {
+async function laboratoryData({ query, folders = [], searchAll = false, maid = '', k, candidateK, compareJev = true, linkLab = false } = {}) {
     if (typeof query !== 'string' || query.includes('[音乐检索]') || typeof maid !== 'string' ||
         typeof searchAll !== 'boolean' || typeof compareJev !== 'boolean' || !Array.isArray(folders) ||
         folders.some(f => typeof f !== 'string' || !f.trim()) || searchAll === Boolean(folders.length)) {
@@ -243,6 +243,6 @@ async function laboratoryData({ query, folders = [], searchAll = false, maid = '
     return runExperiment.call(this, { query, k, candidateK, ab_details:true, compare_jev:compareJev,
         compare_rerank:false, search_all_knowledge_bases:true }, {
         labFilters:true, searchAll, folders:[...new Set(folders)], maid:maid.trim()
-    });
+    }, linkLab === true);
 }
 module.exports = { search, laboratory, laboratoryData, compareFix };

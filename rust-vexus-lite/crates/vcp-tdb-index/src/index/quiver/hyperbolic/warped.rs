@@ -453,6 +453,7 @@ impl WarpedFieldIndex {
     }
     pub fn shell_landmark_count(&self)->usize {self.shell_landmarks.len()}
     pub fn ids(&self) -> &[u64] { &self.ids }
+    pub fn node_radius(&self, node: usize) -> Option<f32> { self.meta.get(node).map(|m| m.depth) }
     pub fn configuration(&self) -> WarpedFieldConfig { self.config }
 
     fn cold_slot(&self, node: usize) -> usize {

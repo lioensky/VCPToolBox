@@ -296,9 +296,9 @@ impl WarpedTagField {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    pub(super) fn fixture() -> (Connection,crate::rivermemo_topology_v3::NativeArtifact) {
+    pub(crate) fn fixture() -> (Connection,crate::rivermemo_topology_v3::NativeArtifact) {
         let db=Connection::open_in_memory().unwrap();
         db.execute_batch(
             "CREATE TABLE tags(id INTEGER PRIMARY KEY,vector BLOB);

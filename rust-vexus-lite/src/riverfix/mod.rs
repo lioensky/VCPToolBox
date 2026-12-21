@@ -101,6 +101,7 @@ impl WitnessIndex {
         Ok(())
     }
     pub(crate) fn is_empty(&self)->bool {self.rows.is_empty()}
+    pub(crate) fn link_weight(&self, s:i64, t:i64)->Option<f64>{ self.rows.get(&s)?.get(&t).copied() }
     pub(crate) fn best(&self,ids:impl Iterator<Item=i64>,original:f64, similarity:impl Fn(i64,&[f32])->f64)->Option<Evidence>{
         let mut winner:Option<Evidence>=None;
         for s in ids {
