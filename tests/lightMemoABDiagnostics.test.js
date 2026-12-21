@@ -256,3 +256,22 @@ test('empty Chunk diagnostics distinguishes maid filtering from missing global v
     assert.match(output, /SQL 中 Chunk：100；含向量行：90/);
     assert.match(output, /不是查询相关性不足/);
 });
+
+test('memory_ab data exposes native diagnostics with one body and no rerank', async () => {
+    const owner = Object.create(require('../Plugin/LightMemo/LightMemo'));
+    const item = {id:12,fileId:4,text:'only-body',sourceFile:'local-path',score:.4};
+    owner.laboratoryData = async options => {
+        assert.equal(options.maid,'Alice');
+        assert.equal(options.candidateK,100);
+        assert.equal(options.compareJev,false);
+        return {response:{comparisonPool:[item],fileTags:{4:[]},warpedRiver:{results:[item],candidateDiagnostics:[item]}},
+            tracks:[['V5',[item],'score'],['Rerank',[],'rerank_score']]};
+    };
+    const data = await owner.processToolCall({command:'memory_ab',output:'data',maid:'Memo',signature:'Alice',query:'x',searchAll:true,compareJev:false});
+    assert.equal(data.schema,'memo-lab-v1');
+    assert.deepEqual(data.ranks,{V5:[{id:12,score:.4}]});
+    assert.equal(data.v5.candidates[0].id,12);
+    assert.equal(JSON.stringify(data).split('only-body').length,2);
+    assert.ok(!JSON.stringify(data).includes('local-path'));
+    await assert.rejects(owner.handleMemoryAB({query:'x',output:'data',candidateK:101}),RangeError);
+});
