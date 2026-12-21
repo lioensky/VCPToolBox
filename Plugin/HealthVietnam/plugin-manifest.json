@@ -1,0 +1,38 @@
+{
+  "author": "HealthVietnam",
+  "capabilities": {
+    "invocationCommands": [
+      {
+        "commandIdentifier": "HealthVietnam",
+        "description": "## HealthVietnam - Clinical Calculators & Public Health MCP\n\nZero-auth public Streamable HTTP MCP bridge to [Health Vietnam](https://github.com/healthvietnam/healthvietnam.com) (`https://healthvietnam.com/mcp`, CC-BY-4.0), exposing 12 read-only tools for WHO Asia-Pacific clinical calculations, medical and nutrition guides, and a 15-language directory. Educational lookup only — do not send personal health information (PHI).\n\n### Commands\n\n| command | Description |\n|---|---|\n| capabilities | Show endpoint configuration and supported commands (no network call). |\n| list_tools | Discover all 12 read-only MCP tools from `https://healthvietnam.com/mcp`. |\n| call_tool | Invoke any Health Vietnam MCP tool (`toolName` + `arguments`). |\n\n### Examples\n\nList tools:\n```\ncommand:「始」list_tools「末」\n```\n\nCompute WHO Asia-Pacific BMI (`calculate_health_metric`):\n```\ncommand:「始」call_tool「末」,\ntoolName:「始」calculate_health_metric「末」,\narguments:「始」{\"tool\":\"bmi\",\"inputs\":{\"sex\":\"female\",\"age\":32,\"heightCm\":165,\"weightKg\":60},\"lang\":\"en\"}「末」\n```",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」HealthVietnam「末」,\ncommand:「始」list_tools「末」\n<<<[END_TOOL_REQUEST]>>>"
+      }
+    ]
+  },
+  "communication": {
+    "protocol": "stdio",
+    "timeout": 60000
+  },
+  "configSchema": {
+    "HV_MCP_URL": {
+      "default": "https://healthvietnam.com/mcp",
+      "description": "Health Vietnam remote MCP endpoint (Streamable HTTP, zero-auth).",
+      "type": "string"
+    },
+    "HV_TIMEOUT_MS": {
+      "default": 30000,
+      "description": "Per-request HTTP timeout in milliseconds.",
+      "type": "integer"
+    }
+  },
+  "description": "Zero-auth Streamable HTTP MCP plugin for Health Vietnam's 12 read-only clinical calculators, WHO Asia-Pacific nutrition guides, and 15-language public health directory.",
+  "displayName": "Health Vietnam MCP",
+  "entryPoint": {
+    "command": "node HealthVietnam.js",
+    "type": "nodejs"
+  },
+  "manifestVersion": "1.0.0",
+  "name": "HealthVietnam",
+  "pluginType": "synchronous",
+  "version": "0.1.0"
+}
