@@ -309,6 +309,7 @@ class KnowledgeBaseManager {
             VexusIndex,
             loadVexusModule: () => require('./rust-vexus-lite')
         });
+        this.riverFixCatalog = new (require('./modules/knowledgeBase/riverFixCatalog'))(this);
         this.ingestionPipeline = new IngestionPipeline(this);
         this.searchService = new SearchService(this);
         this.tagConsistencyService = new TagConsistencyService(this, {
@@ -1758,19 +1759,19 @@ this.tagMemoV10Engine = new TagMemoV10Engine(
     // 核心搜索接口 (修复版)
     // =========================================================================
 
-    async executeLightMemoQuery(query, options = {}) {
+    async executeLightMemoQuery(query, options = {}, fixProbe = null) {
         const release = await lightMemoGateFor(this).acquire(options.signal);
         try {
             if (options.signal?.aborted) {
                 throw options.signal.reason || new Error('LIGHTMEMO_ABORTED');
             }
-            return await this._executeLightMemoQueryAdmitted(query, options);
+            return await this._executeLightMemoQueryAdmitted(query, options, fixProbe);
         } finally {
             release();
         }
     }
 
-    async _executeLightMemoQueryAdmitted(query, options = {}) {
+    async _executeLightMemoQueryAdmitted(query, options = {}, fixProbe = null) {
         const runtime = this.nativeKnowledgeRuntime;
         if (typeof runtime?.executeLightMemoQuery !== 'function') {
             const error = new Error('LIGHTMEMO_NATIVE_QUERY_UNAVAILABLE: rebuild rust-vexus-lite');
@@ -1824,6 +1825,20 @@ this.tagMemoV10Engine = new TagMemoV10Engine(
         const result = typeof raw === 'string' ? JSON.parse(raw) : raw;
         if (result?.schema !== 'vcp-lightmemo-result-v1' || !Array.isArray(result.results)) {
             throw new Error('LIGHTMEMO_INVALID_NATIVE_RESULT');
+        }
+        if (fixProbe) {
+            const pool = result.warpedTopK;
+            if (!warpedPrepared || options.abMode || options.k !== 256 || options.candidateK !== 256 ||
+                !pool?.length || pool.length > 256 || pool.some(x => !Number.isSafeInteger(x.fileId)) ||
+                result.warpedRiver?.diagnostics?.tagRouting?.used !== 'warped_ags') throw Error('RF_NO_WARPED_POOL');
+            const base = warpedPrepared.artifact.artifactSig;
+            const payload = { modelSig:this.tagMemoEngine.modelSig, observationHandle:warpedPrepared.observationHandle,
+                dimension:vector.length, query:{text:query.text,vector:[]},queryState:{queryId:warpedPrepared.observation?.queryId || null},
+                config:this.riverMemoEngine._nativeConfig(warpedPrepared.artifact,options),
+                allowedFileIds:[...new Set(pool.map(x=>x.fileId))], candidates:pool.map(({text,sourceFile,...row})=>row) };
+            options.signal?.throwIfAborted();
+            const pair=JSON.parse(await runtime.probeRiverFix(base,fixProbe,JSON.stringify(payload)));
+            return {pair,pool};
         }
         const normalize = item => ({
             ...item,
@@ -3904,6 +3919,7 @@ this.tagMemoV10Engine = new TagMemoV10Engine(
         this._shutdownPromise = (async () => {
             console.log('[KnowledgeBase] shutting down...');
             this._shuttingDown = true;
+            if (!this.fileWatcher.watcher) await this.riverFixCatalog?.stop();
 
             // 先停止文件事件和新一轮批处理，保持 NativeKnowledgeRuntime 可用，
             // 让已接纳的外部变更、删除提交和索引恢复能够正常完成。

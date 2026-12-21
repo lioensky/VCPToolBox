@@ -2718,6 +2718,74 @@ impl NativeKnowledgeRuntime {
 
 #[napi]
 impl NativeKnowledgeRuntime {
+    #[napi]
+    pub fn sync_river_fix(&self, db_path:String, changes:Option<String>) -> Result<AsyncTask<TrackedTask<crate::riverfix::catalog::SyncTask>>> {
+        if !self.accepting_queries.load(Ordering::Acquire) || db_path.trim().is_empty() || changes.as_ref().is_some_and(|s|s.len()>32*1024*1024) {
+            return Err(Error::from_reason("RF_SYNC_REJECTED"));
+        }
+        Ok(self.tracked_task(crate::riverfix::catalog::SyncTask { db_path, changes }))
+    }
+
+    #[napi]
+    pub fn stage_river_fix(&self, db_path:String, path:String, expected:u32, deleted:bool, text:String) -> Result<AsyncTask<TrackedTask<crate::riverfix::catalog::CatalogTask>>> {
+        if !self.accepting_queries.load(Ordering::Acquire) || db_path.trim().is_empty() || (deleted && !text.is_empty()) {
+            return Err(Error::from_reason("RF_STAGE_REJECTED"));
+        }
+        Ok(self.tracked_task(crate::riverfix::catalog::CatalogTask { db_path,path,expected,text:(!deleted).then_some(text) }))
+    }
+
+    #[napi]
+    pub fn check_river_fix(&self, db_path:String, manifest:String, model:Option<String>) -> Result<AsyncTask<TrackedTask<crate::riverfix::compile::CheckTask>>> {
+        if !self.accepting_queries.load(Ordering::Acquire) || db_path.trim().is_empty() || manifest.len()>12*1024*1024 {
+            return Err(Error::from_reason("RF_CHECK_REJECTED"));
+        }
+        Ok(self.tracked_task(crate::riverfix::compile::CheckTask {db_path,manifest,model,dimension:self.dimension as usize}))
+    }
+
+    #[napi]
+    pub fn cache_river_fix(&self, db_path:String, manifest:String, model:String, names:Vec<String>, vectors:Float32Array) -> Result<AsyncTask<TrackedTask<crate::riverfix::compile::CacheTask>>> {
+        if !self.accepting_queries.load(Ordering::Acquire) || db_path.trim().is_empty() || manifest.len()>12*1024*1024 || names.len()>128 || vectors.len()>8388608 {
+            return Err(Error::from_reason("RF_CACHE_REJECTED"));
+        }
+        Ok(self.tracked_task(crate::riverfix::compile::CacheTask {db_path,manifest,model,names,vectors:vectors.to_vec(),dimension:self.dimension as usize}))
+    }
+
+    #[napi]
+    pub fn probe_river_fix(&self,base:String,id:String,input:String)->Result<AsyncTask<TrackedTask<crate::riverfix::release::ProbeTask>>>{
+        if !self.accepting_queries.load(Ordering::Acquire)||base.len()>512||id.len()!=64||input.len()>1024*1024{return Err(Error::from_reason("RF_PROBE_INPUT"));}
+        let path=self.storage_snapshot()?.ok_or_else(||Error::from_reason("RF_NO_STORE"))?.db_path().to_string_lossy().into_owned();
+        Ok(self.tracked_task(crate::riverfix::release::ProbeTask{path,runtime:self.memo_runtime.clone(),base,id,input,dim:self.dimension as usize}))
+    }
+
+    // Trusted host storage primitive only. Never forward a user-supplied actor or decision.
+    #[napi]
+    pub fn audit_river_fix(&self, base:String, model:String) -> Result<AsyncTask<TrackedTask<crate::riverfix::maintenance::AuditTask>>> {
+        if !self.accepting_queries.load(Ordering::Acquire) || model.trim().is_empty() {return Err(Error::from_reason("RF_AUDIT_INPUT"));}
+        let path=self.storage_snapshot()?.ok_or_else(||Error::from_reason("RF_NO_STORE"))?.db_path().to_string_lossy().into_owned();
+        Ok(self.tracked_task(crate::riverfix::maintenance::AuditTask{path,base,model,dim:self.dimension as usize}))
+    }
+
+    #[napi]
+    pub fn commit_river_fix_release(&self, actor:String, decision:String) -> Result<AsyncTask<TrackedTask<crate::riverfix::release::ReleaseTask>>> {
+        if !self.accepting_queries.load(Ordering::Acquire) || actor.trim().is_empty() || actor.len()>256 || actor.chars().any(char::is_control) || decision.len()>4096 {return Err(Error::from_reason("RF_RELEASE_INPUT"));}
+        let path=self.storage_snapshot()?.ok_or_else(||Error::from_reason("RF_NO_STORE"))?.db_path().to_string_lossy().into_owned();
+        Ok(self.tracked_task(crate::riverfix::release::ReleaseTask{path,actor,decision,dim:self.dimension as usize}))
+    }
+
+    #[napi]
+    pub fn river_fix_candidate(&self, db_path:String, input:String, inspect:bool) -> Result<AsyncTask<TrackedTask<crate::riverfix::candidate::CandidateTask>>> {
+        if !self.accepting_queries.load(Ordering::Acquire) || db_path.trim().is_empty() || input.len()>12*1024*1024 || (inspect && (input.len()!=64 || !input.bytes().all(|c|c.is_ascii_hexdigit()))) {
+            return Err(Error::from_reason("RF_CANDIDATE_INPUT"));
+        }
+        Ok(self.tracked_task(crate::riverfix::candidate::CandidateTask {db_path,input,inspect,dimension:self.dimension as usize}))
+    }
+
+    #[napi]
+    pub fn preview_river_fix(&self, text: String) -> Result<String> {
+        let doc = crate::riverfix::parse(&text).map_err(Error::from_reason)?;
+        serde_json::to_string(&doc).map_err(|e| Error::from_reason(e.to_string()))
+    }
+
     /// 创建实例级知识查询运行时，并绑定全局 Tag VexusIndex 拥有的 MemoRuntime。
     ///
     /// 构造完成后只持有纯 Rust Arc，不保存 N-API 对象引用。
@@ -4911,7 +4979,8 @@ impl NativeKnowledgeRuntime {
                 "NativeKnowledgeRuntime watcher is already running".to_string(),
             ));
         }
-        let native_watcher = VexusWatcher::new();
+        let mut native_watcher = VexusWatcher::new();
+        native_watcher.route_riverfix = true;
         native_watcher.start_watch(config)?;
         *watcher = Some(native_watcher);
         Ok(())

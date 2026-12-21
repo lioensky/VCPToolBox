@@ -181,6 +181,15 @@ export declare class VexusColdKnowledge {
   search(vector: Buffer, topK: number): Promise<unknown>
 }
 export declare class NativeKnowledgeRuntime {
+  syncRiverFix(dbPath: string, changes?: string | undefined | null): Promise<unknown>
+  stageRiverFix(dbPath: string, path: string, expected: number, deleted: boolean, text: string): Promise<unknown>
+  checkRiverFix(dbPath: string, manifest: string, model?: string | undefined | null): Promise<unknown>
+  cacheRiverFix(dbPath: string, manifest: string, model: string, names: Array<string>, vectors: Float32Array): Promise<unknown>
+  probeRiverFix(base: string, id: string, input: string): Promise<unknown>
+  auditRiverFix(base: string, model: string): Promise<unknown>
+  commitRiverFixRelease(actor: string, decision: string): Promise<unknown>
+  riverFixCandidate(dbPath: string, input: string, inspect: boolean): Promise<unknown>
+  previewRiverFix(text: string): string
   /**
    * 创建实例级知识查询运行时，并绑定全局 Tag VexusIndex 拥有的 MemoRuntime。
    *

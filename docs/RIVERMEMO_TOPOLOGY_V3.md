@@ -1,7 +1,7 @@
 ---
 title: RiverMemo · 双曲检索、Topology V3 与 V6.1 路线态 Ω
 summary: 在已有双曲召回和 Sense 观测上，以拓扑支持的虫洞运输查询；全网 Ω 仍授权路径与图分。
-updatedAt: 2026-11-25
+updatedAt: 2026-12-21
 category: guide
 ---
 
@@ -21,7 +21,7 @@ category: guide
 >
 > JavaScript 公共结果协议：rivermemo-topology-v3-result-v1
 >
-> 文档更新时间：2026-11-25。升级原生模块即可使用原有 LightMemo 入口；无 AGS、双曲快照或数据库迁移。旧二进制仍运行旧读出。
+> 2026-12-21 · 算子修订。双场共用迭代步骤（§6.1）、运输复用旋转平面（§12.2）、图奖励统一结算（§1.2）不引入新评分项。构图 `identityOnly`（§3.2）会改变传导，须显式启用并重建；RiverFix（§9）是独立发布的归属证据，不是构图开关。
 
 **V5 是“双曲 Chunk 候选 + 双曲 Tag 观测 + 原生 RiverMemo 读出”的生产链路；Topology V3 是读出器的评分架构。** 背景几何、查询观测管线、读出算法和结果协议各自保留独立身份。
 
@@ -72,7 +72,15 @@ C_T[1-(1-g/C_T)(1-t/C_T)],
 
 内部虫洞通道不将分数转换为倒数名次。最终按连续分降序稳定排序，同分保留按原最终分、联合候选分和联合候选序号得到的比较器次序。外部 Rerank+ 的 RRF 排位融合不属于内部拓扑评分。
 
-实现见 [`assign_v3_scores()`](../rust-vexus-lite/src/rivermemo_topology_v3.rs)、[`apply_ordinary_proxy()`](../rust-vexus-lite/src/rivermemo_wormhole.rs)。
+**两次调用，一次结算口径。** [`assign_v3_scores()`](../rust-vexus-lite/src/rivermemo_topology_v3.rs) 先令代理请求为零；[`apply_ordinary_proxy()`](../rust-vexus-lite/src/rivermemo_wormhole.rs) 得到首跳证据后再调用同一个 `ScoredWork::settle_budget()`。两次都从未合并的图证据出发，由 `merge_graph_budget()` 计算有界互补。第二次覆盖第一次的结果，不把旧奖励再加一次。
+
+开启 trace 时，`topologyV3.wormholeUnified.budget` 可按下式复算（浮点容差内）：
+
+\[
+\text{final}=\underbrace{\text{base}+\text{field}}_{\text{baseScore}}+\text{path}+\text{graphApplied}-\text{clip}.
+\]
+
+`graphRequested` 是乘过全网门控的请求，`graphBeforeProxy` 是让出路径预算后的 \(g\)，`proxyRequested` 是 \(t\)。三者只是中间量。代理实际增加的分数是裁剪前的 `graphApplied − graphBeforeProxy`，不一定等于 `proxyRequested`。
 
 ## 2. 对象、职责与生命周期
 
@@ -139,7 +147,28 @@ x^\star=\arg\min_{x\ge0}\|t-Ax\|^2,\qquad r_t=\|t-Ax^\star\|.
 
 ### 3.2 传输与资产发布
 
-共享传输图 \(G=(V,E,P)\) 的边来自文件有序标签共现；内联语义增益、枢纽校正、锚增益与行预算共同确定传输率。每行满足 \(\sum_jP_{ij}<1\)，为衰减传输和双场求解提供有界条件。
+共享传输图 \(G=(V,E,P)\) 来自文件内有序标签共现。构图必须分清两个问题：**一条边是否有虫洞资格，以及它在源行中分得多少传输质量。** `build_fact_pair()` 在同一遍共现遍历中构造资格账与可选的传导账，`build_transport()` 只输出一张运行时图。
+
+记 \(F^0_{ij}\) 为不乘语义增益的有向事实权重，保留位置、距离、正反向系数、逆向锚修正和逆向上限；无有效序位时按双向 \(0.7^2\) 累积。\(F^s_{ij}\) 为同一规则下带语义增益的事实权重。增益按无序 Tag 对复用，但两个方向的事实权重不必相等。令 \(x\) 为向量余弦，启用时增益为
+
+\[
+b(x)=\begin{cases}0.4+x,&x<0.15,\\0.5+0.8\exp[-(x-\mu)^2/(2\sigma^2)],&x\ge 0.15.\end{cases}
+\]
+
+| `orderedCooccurrence` 配置 | 资格账 \(I\) | 传导账 \(D\) |
+| :-- | :-- | :-- |
+| `semanticGainEnabled` 关闭 | \(F^0\) | \(F^0\) |
+| 开启，`semanticGainMode` 缺省或 `legacy` | \(F^s\) | \(F^s\) |
+| 开启，`semanticGainMode: "identityOnly"` | \(F^s\) | \(F^0\) |
+
+令 \(E(x)=\ln(1+\kappa\max(0,x))\)，\(a_j\) 为目标锚增益，\(\tau\) 为张力阈值，\(g_w\) 为虫洞倍率。遍历传导账中的边，先判定资格，再计算枢纽校正前的电导：
+
+\[
+H_{ij}=\mathbf 1\{(i,j)\in I\;\land\;E(I_{ij})a_j\ge\tau\},\qquad
+D^*_{ij}=E(D_{ij})[1+(g_w-1)H_{ij}].
+\]
+
+`identityOnly` 去掉的是语义增益对**基础传导**的直接乘法。资格账缺边时不授予虫洞资格，传导账仍可有普通边。虫洞倍率、枢纽校正与行内保留预算仍能间接改变流量；最终 \(\sum_j P_{ij}<1\)。因此保留虫洞身份不保证保持原路线、得分或排名，也不能把这个模式等同于全关语义增益。配置进入资产签名，不是查询时切换的选项。
 
 资产链为事实快照 → 统一几何 → 传输资产 → 运行时发布。局部残差／锚增益、全局主题缓存、几何元数据和独立 `memo_local_cone_diagnostics` 在同一写事务发布。诊断记录签名、邻居数、选中原 Tag ID、活跃系数数、迭代数及 KKT／能量误差，不默认保存全维残差向量。传输依赖事实与派生几何；查询只使用已发布快照。实现见 [`memo_artifact_builder.rs`](../rust-vexus-lite/src/memo_artifact_builder.rs)。
 
@@ -262,6 +291,17 @@ u_T=(1-\alpha_T)S+\alpha_TT(u_T)
 
 候选读出使用各场除以本场最大值后的标量势，不把不同查询的原始总质量当作同一量纲。标量保留与高维投影预算独立：过滤低于本场最大质量 1e-12 倍的数值尾流，并保留有效域并集与河网必需节点。
 
+**共用算子，不合并尺度。** `FieldScale::advance()` 让两场复用 `relax_field()`，以 \(\|u^{n+1}-u^n\|_1\) 各自判停。先收敛的一场保持其结果，不等待另一场收敛后再统一改写。
+
+仅当所有行的出流质量同为 \(r>0\)、源质量为 1，且考察完整稳态时，令 \(M=P/r\)、\(T=P^\top\)、\(\beta=\alpha r\)、\(\tau=\beta/(1-\beta)\)，可将传播尺度与总质量分开：
+
+\[
+\|u_\alpha\|_1=\frac{1-\alpha}{1-\beta},\qquad
+\frac{u_\alpha}{\|u_\alpha\|_1}=[I+\tau(I-M^\top)]^{-1}S.
+\]
+
+这解释了两个尺度为何可共用同一传输算子，并不允许删除 `outboundMass`。空行、非等行和、有限步结果、裁剪后的有效域以及 Spike 均不能直接套用该等式。
+
 ### 6.2 种子流域投影
 
 全部活跃河网节点作为两场共享内圈。零跳种子及记录来源提供根线索，真实观测边构造确定性多源森林；无法归属的核心节点作为独立内圈保留，不虚构连接。
@@ -284,7 +324,11 @@ u_T=(1-\alpha_T)S+\alpha_TT(u_T)
 
 ### 7.1 共同候选与权限
 
-拓扑读出处理共同候选边界内的候选，不从全库凭空补回池外正确记忆。内部候选超集消费原始查询、增强查询、局部／迁移场、BM25、时间和锚来源，记录候选身份及来源；默认超集上限 300。
+**区分入口预算、分路配额、并集上限与最终 K。** 常规 [RAGDiary](../Plugin/RAGDiaryPlugin/RAGDiaryPlugin.js) 启用 RiverMemo 时，`riverOfferK` 取后续所需窗口、`maxUnionCandidates`、`queryK` 三者最大值（仓库配置下至少 300）。[LightMemo](../Plugin/LightMemo/nativeQuery.js) 常规小 K 请求预算为 256；六轨 AB 的 `candidate_k` 默认 30、上限 100。请求预算不是实际入池数，`k` 也不是 `candidate_k`。
+
+`select_superset()` 只在已提供且获准的候选中筛选有限正分。原查询、降噪、局部场、迁移场各默认取 100，BM25、直接锚各 50；另有时间来源复用 `queryK`。这是七个来源、六个分路配额，不是将 300 篇统一截到 100 篇。去重后按命中来源数降序、联合分降序、ID 升序排列，最后由 `maxUnionCandidates` 截到至多 300。第 6 节的投影预算计的是 Tag，不是 Chunk。
+
+定位漏召时先查入口候选 ID，再查内部入选集合，最后查终排与展示 K。未进最终 Top-K 不等于未入池；RiverFix 不补召回，只有通过候选收缩的记忆才有机会使用归属见证。
 
 权限过滤先于候选归一化和统计，显式空权限集合表示无权限。候选标签顺序来自稳定文件序位，不是经正文验证的叙事或因果顺序。实现见 [`select_superset()`](../rust-vexus-lite/src/rivermemo_topology_v3.rs:1362) 与 [`run_native_with_connection()`](../rust-vexus-lite/src/rivermemo_topology_v3.rs:2769)。
 
@@ -386,7 +430,15 @@ C_N,&\text{原子主导模式}\\
 g_0(c)=\min_p \operatorname{clip}_{[0,1]}\!\left(\frac{a_p(c)-0.50}{0.22}\right).
 \]
 
-**单父轴的整句焦点一跳。** 默认 \(g=g_0\)。只有一个父轴且种差置信度为正时，还可用本次传播的精确目标作为归属证据：
+**RiverFix：先逐父补证，再取最弱父。** 上式用原始 \(a_p\) 表示无修订基线。对候选文件实际持有的源 Tag \(s\)，只读本次观测绑定的已发布一跳关系 \(s\to t\)。令 \(C_{pt}\) 为父轴与目标的余弦（同一真实 ID 按 1），\(w_{st}\in[0,2]\)，则有修订时以如下亲和度代入上式：
+
+\[
+a'_p=\max\left(\{a_p\}\cup\{\min(1,a_p+w_{st}[C_{pt}-a_p]_+):s\in T(c),\ s\to t\}\right).
+\]
+
+各边始终对同一个原始 \(a_p\) 求差，不串联、不累加。权重 0 禁用，1 接受更强证据，超过 1 只放大正差。源无普通日记引用时该方向休眠；负目标槽是代内语义向量，不是普通 Tag。见证不反向扩展查询、不修改 CSR，也不占第 1.2 节的图奖励预算。见 [WitnessIndex::best](../rust-vexus-lite/src/riverfix/mod.rs) 和 [快照绑定](../rust-vexus-lite/src/riverfix/release.rs)。
+
+**单父轴的整句焦点一跳。** 默认 \(g=g_0\)（含可用的 RiverFix 证据）。只有一个父轴且种差置信度为正时，还可用本次传播的精确目标作为归属证据：
 
 1. L0 标签名与非空查询整句去首尾空白、转小写后相等，相似度和原始 NNLS 贡献均为正。多项符合时取贡献最高者，同分取较小 ID。别名赞助或字面权重保底不能代替原始贡献。
 2. 该焦点须实际作为零跳核心或字面种子获得正能量。目标须出现在第一跳，焦点到目标是本次观测到的普通正流边，非虫洞、非即时回流，通过活跃流量门槛且在 CSR 中有正向正权边。
@@ -395,7 +447,7 @@ g_0(c)=\min_p \operatorname{clip}_{[0,1]}\!\left(\frac{a_p(c)-0.50}{0.22}\right)
 校准查询分为：
 
 \[
-m=0.5d,\qquad
+m=\operatorname{clip}_{[0,1]}(\text{differentiaMixingCap})\,d,\qquad
 \hat q_c=(1-m)q_c+m\,g(c)\,\operatorname{clip}_{[0,1]}\!\bigl(\cos(q_\perp,v_c)\bigr).
 \]
 
@@ -521,6 +573,16 @@ G_{\mathrm{self}}=\min(C_T,C_Tg_c\chi_b\delta_c\pi_c),
 
 运输发生在候选收缩之后，只改变第 9 节基础分的原查询测量项；种差、属门、场向量、路径可靠性和召回保持原口径。`selectedChartSourceTargetOmegaAngle` 依次为源 ID、目标 ID、路线态 Ω、实际转角（弧度），未选择时为 null；可选候选 trace 中 `queryScore` 为原值，`transportedQueryScore` 为运输后值。读出不再执行 XW 文件见证 SQL，也没有独立 RRF 或虫洞加分。实现见 [路线证据](../rust-vexus-lite/src/rivermemo_route_omega.rs) 和 [查询旋转](../rust-vexus-lite/src/rivermemo_chart_rotation.rs)。
 
+**平面转角不是整条查询的偏转角。** 路线诊断中的 `firstHopFlow`、`sourceFirstHopFlow`、`firstHopShare` 分别给出边流量、同源首跳总流量及份额。对胜出路线，在去除固定焦点后的正交旋转平面取单位基 \(x,z\)，令 \(q\) 为单位查询。复用旋转时已算出的两个投影，得到参与振幅 \(h\) 和实际偏转 \(\varphi\)：
+
+\[
+h=\sqrt{(q^\top x)^2+(q^\top z)^2},\qquad
+\cos\varphi=1-h^2(1-\cos\theta),\qquad
+\varphi=2\arcsin\bigl(\operatorname{clip}_{[0,1]}(h\sin(\theta/2))\bigr).
+\]
+
+`selectedChartSourceTargetOmegaAngle` 的末项是平面转角 \(\theta\)；`selectedChartParticipation` 和 `selectedChartDeflectionRad` 分别是 \(h\) 与 \(\varphi\)。只旋转进入平面的分量，故大转角未必造成大偏转。实现用半角式避免小角度相消；没有可运输路线时这两项为 null，不以零冒充已测量。
+
 **验证范围（2026-11-25）**：维护者使用 LightMemo AB 定向挑选 30 组虫洞相关查询，报告整体提升可辨，但未完全达到预期；另抽测 10 组常规黄金基准，未观察到退行，其中 1 组第 6、7 名互换，人工判断略优。这是定向人工反馈，未记录逐题胜负或汇总指标，不是随机样本或全库零退行证明。最终 Windows x64 实验模块另经三条查询、两条召回轨冒烟验证：六池有序召回与冻结基线一致。上述评测不要求重新训练资产。
 
 ### 12.3 普通 Hop-1 代理证据
@@ -579,11 +641,11 @@ e_{\mathrm{Hop1}}(c)=\max_{\text{合格边 }i\to j}
 - 双曲 Chunk：[场诊断](../rust-vexus-lite/src/warped_chunks.rs)记录径向规则、训练事实、实时成员、向量增量、范围规模、图导航／精确扫描、预算和耗时。
 - 旧轨驻留：[全局索引统计](../rust-vexus-lite/src/knowledge_runtime.rs)及 [LightMemo 诊断](../rust-vexus-lite/src/light_memo.rs)记录旧 TDB 候选载荷是否驻留、实际检索链路及降级状态。
 - 几何 `memo_local_cone_diagnostics`：资产签名、候选数、选中列 ID、迭代数、活跃系数数、残差能量比、KKT 及能量闭合误差。
-- 查询级 `parameters.queryCalibration`：`supersededIds` 为已剥离父轴，`differentiaConfidence` 决定混合系数（上限 0.5），`explainedRatio` 校准 Ω。`exactFocusId` 标识整句焦点（未识别时为空），`genusGateMode` 标识实际属门规则。
+- 查询级 `parameters.queryCalibration`：`supersededIds` 为已剥离父轴，`differentiaConfidence` 乘 `differentiaMixingCap`（默认 0.5；显式 0 有效），`explainedRatio` 校准 Ω。`exactFocusId` 标识整句焦点，`genusGateMode` 描述基础门控，不能用于判定 RiverFix 是否命中。
 - 候选级 `topologyV3`：对比 `genusGateBeforeFocus` 与 `genusGate` 可看出一跳证据是否改变门值；`genusExactFocusTargetId` 给出命中的目标。`genusEvidence` 记录限制门值的父轴、正文余弦、最佳标签及其余弦和最终亲和度。父向量缺失时看 `genusMissingParentId`；此时门值为空，不是零。
 - 金字塔／传播：已接受层、路由残差数量及尾残差追加、种子缺失／无效／去重、动态候选／入选／实际注入及预算。
 - 双场：标量收敛、有效域、支持集、向量读取、质量覆盖、预算与工作截断。
-- 全局见证：门控前／后路线、见证文件、第三标签、单焦点准入、特异性与超限状态。
+- 关系见证：原生 `fixGeneration`、`fixCandidateId` 标识读出所用的覆盖代；`topologyV3.fixWitnesses` 按父轴给出胜出的源、目标、权重、原始亲和度、端点余弦和修订值。`genusEvidence.bestTagId` 仍指原文件标签，`genusGateBeforeFocus` 已计入关系见证，不是关闭 RiverFix 的反事实基线。
 - 候选详细跟踪：支流覆盖／置信度、精度、场支持、意图覆盖因子、命中与总种子能量、软场接触数量、种差余弦，以及传输读出的代理边、虫洞证据、原图奖励、传输请求和最终图奖励。
 - `requestedGraphBonus` 表示已乘 Ω、尚未扣除路径预算及合并传输证据的原图请求，不等于最终 `graphBonus`。
 

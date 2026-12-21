@@ -311,6 +311,11 @@ impl Task for LightMemoTask {
                 // Each native readout keeps its own recall pool. External tracks use the union.
                 let tdb = candidates.iter().take(plan.k).cloned().collect::<Vec<_>>();
                 let warped_top_k = warped_candidates.iter().take(plan.k).cloned().collect::<Vec<_>>();
+                if plan.ab_mode && plan.warped_ab {
+                    if let (Some(a),Some(b))=(&self.observation,&self.warped_observation) {
+                        if a.release.generation!=b.release.generation || a.release.id!=b.release.id {return Err("RF_OBSERVATION_GENERATION_MISMATCH".into());}
+                    }
+                }
                 let mut baseline_river = Value::Null;
                 let mut warped_river = Value::Null;
                 let variants: &[usize] = if !plan.ab_mode { &[1] }

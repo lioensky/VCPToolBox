@@ -18,7 +18,7 @@ class KnowledgeBaseFileWatcher {
 
     _isIgnored(diaryName, fileName = '') {
         const config = this.owner.config;
-        if (config.ignoreFolders.includes(diaryName)) return true;
+        if (/^RiverFix[. ]*$/i.test(diaryName) || config.ignoreFolders.includes(diaryName)) return true;
         if (
             config.ignorePrefixes.some(
                 prefix => diaryName.startsWith(prefix)
@@ -68,6 +68,7 @@ class KnowledgeBaseFileWatcher {
                 ? JSON.parse(jsonPayload) : jsonPayload;
             const { event, path: filePath } = payload;
             if (event === 'overflow') {
+                owner.riverFixCatalog?.notify();
                 this._reconcileAfterOverflow();
                 return;
             }
@@ -108,6 +109,10 @@ class KnowledgeBaseFileWatcher {
                 );
             }
 
+            if (event === 'riverfix') {
+                if (hasStableProtocol) owner.riverFixCatalog?.notify(normalizedPath);
+                return;
+            }
             if (event === 'unlink' && hasStableProtocol) {
                 this._queueDelete(normalizedPath);
             } else if (event === 'add' || event === 'change') {
@@ -280,6 +285,7 @@ class KnowledgeBaseFileWatcher {
             100
         );
         this.eventPoller.unref?.();
+        this.owner.riverFixCatalog?.start();
         this._drainRustEvents();
         this._publishState();
         // One authoritative startup scan, with the indexed-path snapshot.
@@ -328,6 +334,7 @@ class KnowledgeBaseFileWatcher {
         this.reconcileQueued = false;
         this._publishState();
         this.owner.watcherPathGenerations.clear();
+        await this.owner.riverFixCatalog?.stop();
     }
 }
 

@@ -509,6 +509,8 @@ class RiverMemoEngine {
                     nativeResult.diagnostics?.rankedCandidates || 0,
                 returnedCandidates: results.length,
                 nativeTopologyV3: Object.freeze({
+                    fixGeneration: nativeResult.fixGeneration ?? 0,
+                    fixCandidateId: nativeResult.fixCandidateId ?? null,
                     ...(nativeResult.diagnostics || {}),
                     ffiTotalMs: Date.now() - nativeStartedAt,
                     hybridPlanUsed: jointUsed && !!options.nativeHybridPlan,

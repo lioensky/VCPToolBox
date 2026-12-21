@@ -521,6 +521,7 @@ pub(crate) struct QueryCalibration {
 }
 
 pub(crate) struct MemoQueryObservation {
+    pub(crate) release: Arc<crate::riverfix::release::Snapshot>,
     pub(crate) calibration: QueryCalibration,
     pub(crate) artifact: Arc<NativeArtifact>,
     pub(crate) artifact_sig: String,
@@ -542,6 +543,13 @@ pub(crate) struct MemoQueryObservation {
 }
 
 impl MemoQueryObservation {
+    pub(crate) fn probe_copy(&self,release:Arc<crate::riverfix::release::Snapshot>)->Arc<Self>{
+        Arc::new(Self{release,calibration:self.calibration.clone(),artifact:self.artifact.clone(),artifact_sig:self.artifact_sig.clone(),
+            observation:self.observation.clone(),original_query_vector:self.original_query_vector.clone(),enhanced_query_vector:self.enhanced_query_vector.clone(),
+            local_vector:self.local_vector.clone(),transfer_vector:self.transfer_vector.clone(),local_field:self.local_field.clone(),transfer_field:self.transfer_field.clone(),
+            local_domain_ids:self.local_domain_ids.clone(),transfer_domain_ids:self.transfer_domain_ids.clone(),tag_vectors:self.tag_vectors.clone(),
+            readout_vectors:Default::default(),database_generation:self.database_generation})
+    }
     /// Owned payload capacity only; excludes allocator headers and Arc headers.
     fn payload_bytes(&self) -> usize {
         use std::mem::size_of;
@@ -592,6 +600,7 @@ struct MemoQueryCacheEntry {
 /// 旧代资产在最后一个查询释放后自动回收。请求观测持有自己的背景快照，
 /// 让 RiverMemo Topology V3 直接复用统一管线产物，避免河网经 JS JSON 往返。
 pub(crate) struct MemoRuntime {
+    pub(crate) releases: crate::riverfix::release::Cache,
     active_artifact: RwLock<Option<(String, u64, Arc<NativeArtifact>)>>,
     pub(crate) warped_fields: RwLock<HashMap<crate::warped_tag_field::Preset, Arc<crate::warped_tag_field::WarpedTagField>>>,
     warped_epoch: AtomicU64,
@@ -611,6 +620,7 @@ impl MemoRuntime {
     pub(crate) fn new() -> Self {
         Self {
             active_artifact: RwLock::new(None),
+            releases: Default::default(),
             warped_fields: RwLock::new(HashMap::new()),
             warped_epoch: AtomicU64::new(0),
             warped_cold_load: Mutex::new(()),
@@ -698,6 +708,7 @@ impl MemoRuntime {
         database_generation: u64,
         calibration: QueryCalibration,
         artifact: Arc<NativeArtifact>,
+        release: Arc<crate::riverfix::release::Snapshot>,
     ) -> std::result::Result<String, String> {
         // This is a request identity, not a dependency on the currently active slot.
         let artifact_generation = self.generation.load(AtomicOrdering::Acquire);
@@ -713,6 +724,7 @@ impl MemoRuntime {
             (timestamp as u64) ^ sequence.rotate_left(17)
         );
         let value = Arc::new(MemoQueryObservation {
+            release,
             calibration,
             artifact,
             artifact_sig: artifact_sig.to_string(),
@@ -1767,6 +1779,7 @@ fn branch_confidence(topology: &TopologyOutput, mode: &str) -> f64 {
 
 #[derive(Clone, Default)]
 struct GenusEvidence {
+    fix: Vec<(i64,crate::riverfix::Evidence)>,
     // The weakest parent affinity determines the conjunction.
     limiting: Option<(i64, f64, Option<(usize, f64)>, f64)>,
     missing_parent: Option<i64>,
@@ -1798,11 +1811,16 @@ fn exact_focus_targets(input: &NativeInput, active: &HashMap<(i64, i64), f64>) -
 
 fn genus_evidence(curve: &Curve, input: &NativeInput, vectors: &TagVectorPool,
     cosines: &CosineCache) -> GenusEvidence {
+    genus_for_parents(curve, input, vectors, cosines, &input.calibration.superseded_ids)
+}
+
+fn genus_for_parents(curve: &Curve, input: &NativeInput, vectors: &TagVectorPool,
+    cosines: &CosineCache, ids: &[i64]) -> GenusEvidence {
     let mut result = GenusEvidence::default();
     let calibration = &input.calibration;
     if calibration.differentia_confidence <= 0.0 || calibration.differentia_vector.is_empty()
         || calibration.differentia_vector.len() != input.query.vector.len() { return result; }
-    for &id in &calibration.superseded_ids {
+    for &id in ids {
         let Some(parent) = vectors.get(&id) else {
             // Legacy callers may not carry the pipeline pool. Never fetch for this gate.
             return GenusEvidence { missing_parent: Some(id), ..Default::default() };
@@ -2426,6 +2444,22 @@ struct ScoredWork {
     ranking_score: f64,
 }
 
+impl ScoredWork {
+    fn settle_budget(&mut self, gate: f64, cap: f64, proxy: f64) -> (f64, f64) {
+        let remaining = positive(cap - self.path_bonus);
+        let requested = self.v2_bonus * gate;
+        let previous = requested.min(remaining);
+        self.gated_bonus = wormhole::merge_graph_budget(previous, proxy, cap, remaining);
+        self.final_score = clamp01(self.pure_score + self.path_bonus + self.gated_bonus + self.anchor_bonus);
+        self.ranking_score = self.final_score;
+        (requested, previous)
+    }
+
+    fn score_clip(&self) -> f64 {
+        positive(self.pure_score + self.path_bonus + self.gated_bonus + self.anchor_bonus - self.final_score)
+    }
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct QueryMorphology {
@@ -2806,10 +2840,7 @@ fn assign_v3_scores(
             item.role = "thematic_neighbor".to_string();
         }
 
-        item.gated_bonus = (item.v2_bonus * graph_gate)
-            .min(positive(config.topology_bonus_cap - item.path_bonus));
-        item.final_score = clamp01(item.pure_score + item.path_bonus + item.gated_bonus);
-        item.ranking_score = item.final_score;
+        item.settle_budget(graph_gate, config.topology_bonus_cap, 0.0);
     }
 }
 
@@ -2870,6 +2901,8 @@ struct NativeDiagnostics {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct NativeOutput {
+    fix_generation: u32,
+    fix_candidate_id: Option<String>,
     schema: String,
     algorithm_version: String,
     artifact_sig: String,
@@ -3137,6 +3170,11 @@ pub(crate) fn run_native_with_observation(
     let load_ms = load_started.elapsed().as_secs_f64() * 1000.0;
 
     let compute_started = Instant::now();
+    let release = match &pinned_observation {
+        Some(obs) => obs.release.clone(),
+        None => runtime.releases.pin(connection,artifact_sig,dimension)?,
+    };
+    let fix = &release.index;
     let morphology = compute_query_morphology(&input);
     let cosines = CosineCache::build(
         &curves,
@@ -3189,6 +3227,19 @@ pub(crate) fn run_native_with_observation(
             let mut observables =
                 evaluate_observables(&curve, &geometry, &input, &workspace, visible, &cosines,
                     &query_and_seed_tag_vectors);
+            if !fix.is_empty() && observables.genus.limiting.is_some() {
+                let mut combined = GenusEvidence::default().limiting;
+                for &id in &input.calibration.superseded_ids {
+                    let Some(mut p) = genus_for_parents(&curve,&input,&query_and_seed_tag_vectors,&cosines,&[id]).limiting else { continue };
+                    let parent = &query_and_seed_tag_vectors[&id];
+                    if let Some(e)=fix.best(curve.tags.iter().map(|tag|tag.id),p.3,|t,v|if id==t {1.0} else {cosine(parent,v)}) {
+                        p.3=e.affinity;
+                        observables.genus.fix.push((id,e));
+                    }
+                    combined=Some(match combined {Some(old) if old.3<=p.3=>old,_=>p});
+                }
+                observables.genus.limiting=combined;
+            }
             if observables.genus.limiting.is_some() && !focus_targets.is_empty() {
                 observables.genus.exact_focus_target = curve.tags.iter()
                     .find(|tag| focus_targets.contains(&tag.id)).map(|tag| tag.id);
@@ -3337,6 +3388,7 @@ pub(crate) fn run_native_with_observation(
                     trace["genusGateBeforeFocus"] = serde_json::json!(genus.limiting.map(|_| genus.base_gate()));
                     trace["genusExactFocusTargetId"] = serde_json::json!(genus.exact_focus_target);
                     trace["genusMissingParentId"] = serde_json::json!(genus.missing_parent);
+                    if !genus.fix.is_empty() {trace["fixWitnesses"]=serde_json::json!(genus.fix);}
                     trace["genusEvidence"] = serde_json::json!(genus.limiting.map(|(id, body, best, affinity)| {
                         serde_json::json!({"parentId": id, "bodyCosine": body, "affinity": affinity,
                             "bestTagId": best.map(|(i,_)| item.curve.tags[i].id),
@@ -3367,8 +3419,7 @@ pub(crate) fn run_native_with_observation(
                 anchor_bonus: item.anchor_bonus,
                 path_bonus: item.path_bonus,
                 graph_bonus: item.gated_bonus,
-                score_clipping: positive(item.pure_score + item.path_bonus + item.gated_bonus
-                    + item.anchor_bonus - item.final_score),
+                score_clipping: item.score_clip(),
                 role: item.role,
                 omega: omega.omega,
                 river_regime: omega.regime.clone(),
@@ -3395,6 +3446,8 @@ pub(crate) fn run_native_with_observation(
         "reliabilitySeedSaturation", "anchorBonusCap", "anchorActivationFloor", "anchorSaturation",
     ];
     let mut output = NativeOutput {
+        fix_generation: release.generation,
+        fix_candidate_id: release.id.clone(),
         schema: RESULT_SCHEMA.to_string(),
         algorithm_version: ALGORITHM_VERSION.to_string(),
         artifact_sig: artifact_sig.to_string(),
@@ -3430,6 +3483,9 @@ pub(crate) fn run_native_with_observation(
             "wormholeEligibleRoutes": chart.routes.len(),
             "wormholeAcceptedRoutes": usize::from(chart.selected.is_some()),
             "selectedChartSourceTargetOmegaAngle": chart.selected,
+            "selectedChartParticipation": chart.amplitude,
+            "selectedChartDeflectionRad": chart.selected.zip(chart.amplitude)
+                .map(|((_,_,_,theta),h)| chart_rotation::deflection(theta,h)),
             "wormholeScoring": "common-query-rotation; no-special-bonus; rankingScore=finalScore",
             "queryCalibration": {
                 "supersededIds": input.calibration.superseded_ids,
@@ -4293,7 +4349,7 @@ mod observation_ownership_tests {
         runtime.store_query_observation("old", observation,
             vec![1.0, 0.0], vec![1.0, 0.0], vec![1.0, 0.0], vec![1.0, 0.0],
             vec![], vec![], vec![], vec![], Arc::new(TagVectorPool::new()), 0,
-            QueryCalibration::default(), graph.clone())
+            QueryCalibration::default(), graph.clone(), Default::default())
     }
 
     #[test]

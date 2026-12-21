@@ -573,6 +573,8 @@ npm run build
 npm run artifacts
 ```
 
+Debug 构建的原生模块与类型声明写入独立的调试输出目录，不会覆盖服务从包根目录加载的 Release 模块。调试时需显式加载调试产物；部署和性能测试使用 [`package.json`](../rust-vexus-lite/package.json:7) 中的 Release 构建。尤其不要将 Cargo 的 Debug 动态库手动复制到包根目录：双曲索引冷建会因此显著变慢。
+
 ### 8.3 package.json 配置
 
 ```json

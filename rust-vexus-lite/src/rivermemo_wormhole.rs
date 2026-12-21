@@ -261,6 +261,25 @@ fn apply_unified_bonus(
     apply_proxy_impl(work, input, omega, artifact, |curve| correction(model, curve, input, omega))
 }
 
+// Inputs are nonnegative; base already respects the remaining path budget.
+pub(super) fn merge_graph_budget(base: f64, transport: f64, cap: f64, remaining: f64) -> f64 {
+    let merged = if transport <= 0.0 { base }
+    else if base <= 0.0 { transport }
+    else if cap > 0.0 {
+        cap * (1.0 - (1.0 - clamp01(base / cap)) * (1.0 - clamp01(transport / cap)))
+    } else { 0.0 };
+    merged.min(remaining)
+}
+
+#[test]
+fn graph_budget_proxy_regression() {
+    let actual = merge_graph_budget(0.012810183355579912, 0.006761451825189558, 0.08, 0.07635611302561116);
+    assert!((actual - 0.01848894221038699).abs() < 1e-14);
+    assert_eq!(merge_graph_budget(0.01, 0.0, 0.08, 0.07), 0.01);
+    assert_eq!(merge_graph_budget(0.0, 0.02, 0.08, 0.01), 0.01);
+    assert_eq!(merge_graph_budget(0.0, 0.0, 0.0, 0.0), 0.0);
+}
+
 fn apply_proxy_impl(
     work: &mut [ScoredWork], input: &NativeInput, omega: &OmegaOutput, artifact: &NativeArtifact,
     historical_correction: impl Fn(&Curve) -> Correction,
@@ -301,17 +320,7 @@ fn apply_proxy_impl(
         let transport = cap * proxy.max(xw.evidence);
         // Rebuild from immutable raw evidence, not the previous merged result.
         // Noisy-OR is a bounded complement operator, not an independence claim.
-        let previous = (item.v2_bonus * gate).min(positive(cap - item.path_bonus));
-        let merged = if transport <= 0.0 { previous }
-        else if previous <= 0.0 { transport }
-        else if cap > 0.0 {
-            cap * (1.0 - (1.0 - clamp01(previous / cap))
-                * (1.0 - clamp01(transport / cap)))
-        } else { 0.0 };
-        item.gated_bonus = merged.min(positive(cap - item.path_bonus));
-        item.final_score = clamp01(item.pure_score + item.path_bonus
-            + item.gated_bonus + item.anchor_bonus);
-        item.ranking_score = item.final_score;
+        let (requested, previous) = item.settle_budget(gate, cap, transport);
         // Only the optional topology trace consumes this JSON; score clipping
         // and ranking use the numeric fields above directly.
         if !input.include_trace { continue; }
@@ -319,6 +328,10 @@ fn apply_proxy_impl(
             "mode":"continuous-shared-topology-budget", "active": xw.eligible || proxy > 0.0,
             "wormhole":xw, "proxyEvidence":proxy, "proxyEdge":proxy_edge,
             "previousGraphBonus":previous, "transportRequested":transport,
+            "budget": {"base":item.pure_score-item.field_resonance_bonus,
+                "field":item.field_resonance_bonus,"path":item.path_bonus,
+                "graphRequested":requested,"graphBeforeProxy":previous,"proxyRequested":transport,
+                "graphApplied":item.gated_bonus,"clip":item.score_clip(),"final":item.final_score},
             "appliedGraphBonus":item.gated_bonus, "finalScore":item.final_score
         }));
     }
