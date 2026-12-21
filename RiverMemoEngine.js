@@ -116,6 +116,10 @@ class RiverMemoEngine {
             rarityFloor: anchor.rarityFloor,
             reliabilitySeedSaturation: anchor.reliabilitySeedSaturation,
             fallbackReliabilityCap: anchor.fallbackReliabilityCap,
+            differentiaMixingCap: Number.isFinite(topology.differentiaMixingCap)
+                ? topology.differentiaMixingCap : undefined,
+            fieldResonanceCap: Number.isFinite(topology.fieldResonanceCap)
+                ? topology.fieldResonanceCap : undefined,
             topologyBonusCap: topology.topologyBonusCap,
             topologyPathSaturation: topology.topologyPathSaturation,
             conditionalBandwidth: topology.conditionalBandwidth,

@@ -26,6 +26,7 @@ const RIVER_DEFAULTS = {
         rarityFloor: 0.15, reliabilitySeedSaturation: 2, fallbackReliabilityCap: 0.5
     },
     topology: {
+        differentiaMixingCap: 0.5, fieldResonanceCap: 0.03,
         topologyBonusCap: 0.08, topologyPathSaturation: 0.15,
         innovationScale: 0.5, conditionalBandwidth: 0.04,
         conditionalClosureBandwidth: 0.1, conditionalDirectBandwidth: 0.12,

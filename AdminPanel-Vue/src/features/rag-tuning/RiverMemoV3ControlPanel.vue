@@ -217,6 +217,17 @@ function valueAtPath(path: string): ParamValue | undefined {
 function leavesForSection(section: RiverMemoSectionMeta): RiverLeaf[] {
   return section.paths.flatMap((path) => {
     const value = valueAtPath(path);
+    if (path === "topology") {
+      const topology = asRecord(value);
+      const { differentiaMixingCap, fieldResonanceCap } = topology;
+      return flattenValue({
+        ...topology,
+        differentiaMixingCap: typeof differentiaMixingCap === "number" && Number.isFinite(differentiaMixingCap)
+          ? differentiaMixingCap : 0.5,
+        fieldResonanceCap: typeof fieldResonanceCap === "number" && Number.isFinite(fieldResonanceCap)
+          ? fieldResonanceCap : 0.03,
+      }, path);
+    }
     return value === undefined ? [] : flattenValue(value, path);
   });
 }

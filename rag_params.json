@@ -138,6 +138,8 @@
         "fallbackReliabilityCap": 0.5
       },
       "topology": {
+        "differentiaMixingCap": 0.5,
+        "fieldResonanceCap": 0.03,
         "topologyBonusCap": 0.08,
         "topologyPathSaturation": 0.15,
         "innovationScale": 0.5,

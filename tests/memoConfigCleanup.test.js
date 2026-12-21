@@ -64,7 +64,7 @@ test('all legacy live scoring parameters retain their native values', () => {
     const river = new River(runtime);
     const native = river._nativeConfig({ effectiveConfig: effective });
     const oldNative = river._nativeConfig({ effectiveConfig: { ...effective, topology: undefined, dstc } });
-    assert.deepEqual(native, oldNative);
+    assert.deepEqual(native, { ...oldNative, differentiaMixingCap: 0.5, fieldResonanceCap: 0.03 });
     for (const [oldKey, key] of Object.entries(LEGACY_TOPOLOGY)) {
         assert.equal(native[key], dstc[oldKey], key);
     }
@@ -84,6 +84,10 @@ test('active configuration is clean and panel edits authoritative AGS settings',
     const metadata = fs.readFileSync(root + 'metadata.ts', 'utf8');
     assert.doesNotMatch(metadata, /"dstc\.|agentConditioning|minimumQuota|geodesicRerank/);
     assert.match(metadata, /"topology\.omegaGamma"/);
+    assert.match(metadata, /"topology\.differentiaMixingCap"/);
+    assert.match(metadata, /"topology\.fieldResonanceCap"/);
+    assert.equal(active.KnowledgeBaseManager.riverMemo.topology.differentiaMixingCap, 0.5);
+    assert.equal(active.KnowledgeBaseManager.riverMemo.topology.fieldResonanceCap, 0.03);
 });
 
 test('RiverMemo readout: request > hot config (including zero) > artifact', () => {
@@ -99,4 +103,24 @@ test('RiverMemo readout: request > hot config (including zero) > artifact', () =
     assert.deepEqual(read({ topology: { topologyBonusCap: 0.02 }, pathEvaluation: { directionFloor: 0.02, relativeTopology: { minimumRiverEdgeFlow: 0.02 } } }), [0.02, 0.02, 0.02]);
     river.updateConfig({});
     assert.deepEqual(read(), [0.08, 0.08, 0.08]);
+});
+
+test('RiverMemo preserves independent zero caps through config cleanup and native JSON', () => {
+    const defaults = { differentiaMixingCap: 0.5, fieldResonanceCap: 0.03 };
+    const artifact = { effectiveConfig: { topology: defaults } };
+    for (const [key, defaultValue] of Object.entries(defaults)) {
+        const otherKey = Object.keys(defaults).find(name => name !== key);
+        const settings = value => ({ topology: { [key]: value } });
+        const river = new River({});
+        const config = cleanRagParams({ KnowledgeBaseManager: { riverMemo: settings(0) } });
+        river.updateConfig(config.KnowledgeBaseManager.riverMemo);
+        const read = options => JSON.parse(JSON.stringify(river._nativeConfig(artifact, options)));
+        assert.equal(read()[key], 0);
+        assert.equal(read()[otherKey], defaults[otherKey]);
+        assert.equal(read(settings(1))[key], 1);
+        river.updateConfig({});
+        assert.equal(read()[key], defaultValue);
+        assert.equal(read(settings(0))[key], 0);
+        assert.equal(Object.hasOwn(read(settings(null)), key), false);
+    }
 });

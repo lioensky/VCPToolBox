@@ -372,6 +372,8 @@ struct NativeConfig {
     anchor_saturation: f64,
     anchor_frontier_contrast: f64,
     anchor_frontier_abs_floor: f64,
+    differentia_mixing_cap: f64,
+    field_resonance_cap: f64,
 }
 
 impl Default for NativeConfig {
@@ -425,6 +427,8 @@ impl Default for NativeConfig {
             anchor_saturation: 0.2,
             anchor_frontier_contrast: 2.0,
             anchor_frontier_abs_floor: 0.1,
+            differentia_mixing_cap: 0.5,
+            field_resonance_cap: 0.03,
         }
     }
 }
@@ -1845,7 +1849,7 @@ fn gated_field_resonance(curve: &Curve, input: &NativeInput, support: f64,
     let calibration = &input.calibration;
     let mixing = if calibration.differentia_vector.len() == input.query.vector.len()
         && !calibration.differentia_vector.is_empty() && genus.missing_parent.is_none() {
-        0.5 * clamp01(calibration.differentia_confidence)
+        input.config.differentia_mixing_cap * clamp01(calibration.differentia_confidence)
     } else { 0.0 };
     let query = if mixing > 0.0 {
         (1.0 - mixing) * raw_query + mixing
@@ -1856,7 +1860,8 @@ fn gated_field_resonance(curve: &Curve, input: &NativeInput, support: f64,
             + transfer * clamp01(curve.transfer_score)) / total)
     } else { query };
     let lambda = clamp01(total / (positive(input.config.pure_query_weight) + total).max(1e-12));
-    let gain = ((lambda * positive(field - query)).min(0.03) * clamp01(support))
+    let gain = ((lambda * positive(field - query)).min(input.config.field_resonance_cap)
+        * clamp01(support))
         .min(1.0 - query);
     (query + gain, field, gain)
 }
@@ -2908,6 +2913,8 @@ pub(crate) fn run_native_with_observation(
     let total_started = Instant::now();
     let mut input: NativeInput = serde_json::from_str(input_json)
         .map_err(|error| format!("invalid RiverMemo native input JSON: {}", error))?;
+    input.config.differentia_mixing_cap = clamp01(input.config.differentia_mixing_cap);
+    input.config.field_resonance_cap = clamp01(input.config.field_resonance_cap);
     let mut tag_vectors = TagVectorPool::new();
     let mut pinned_artifact = None;
     let mut pinned_observation = None;
@@ -3428,11 +3435,11 @@ pub(crate) fn run_native_with_observation(
                 "supersededIds": input.calibration.superseded_ids,
                 "differentiaConfidence": input.calibration.differentia_confidence,
                 "explainedRatio": input.calibration.explained_ratio,
-                "differentiaMixingCap": 0.5
+                "differentiaMixingCap": input.config.differentia_mixing_cap
             },
             "wormholeWeightReference": "positive observed non-return flow to first-hop targets of same explicit source",
             "baselineAlgorithm": "rivermemo.conservative-topology-v2.2",
-            "fieldResonanceCap": 0.03,
+            "fieldResonanceCap": input.config.field_resonance_cap,
             "fieldSupportPotentialSaturation": 0.02,
             "fieldSupportCoverageSaturation": 0.5,
             "fieldSupportTailCap": 0.1,
@@ -3796,6 +3803,45 @@ mod stoploss_tests {
         OmegaOutput { omega: 0.95, omega_edge: 1.0, omega_emerge: 1.0,
             omega_flow: 0.85, regime: "dense".into(), active_edges: 16,
             seed_nodes: 7, reached_nodes: 23, emergent_nodes: 16, complete_observation: true }
+    }
+
+    #[test]
+    fn differentia_mixing_cap_controls_query_blend() {
+        for (config, expected) in [
+            (serde_json::json!({}), 0.625),
+            (serde_json::json!({"differentiaMixingCap": 0.0}), 0.5),
+            (serde_json::json!({"differentiaMixingCap": 1.0}), 0.75),
+        ] {
+            let mut input: NativeInput = serde_json::from_value(serde_json::json!({
+                "query": {"vector": [1, 0]}, "queryState": {}, "config": config
+            })).unwrap();
+            input.calibration.differentia_vector = vec![1.0, 0.0];
+            input.calibration.differentia_confidence = 0.5;
+            let mut candidate = curve(vec![]);
+            candidate.query_score = 0.5;
+            assert_eq!(field_resonance(&candidate, &input, 0.0).0, expected);
+        }
+    }
+
+    #[test]
+    fn field_resonance_cap_is_independent_of_differentia_mixing() {
+        for (config, query, gain) in [
+            (serde_json::json!({}), 0.625, 0.015),
+            (serde_json::json!({"fieldResonanceCap": 0.0}), 0.625, 0.0),
+            (serde_json::json!({"fieldResonanceCap": 0.06}), 0.625, 0.03),
+            (serde_json::json!({"differentiaMixingCap": 0.0}), 0.5, 0.015),
+        ] {
+            let mut input: NativeInput = serde_json::from_value(serde_json::json!({
+                "query": {"vector": [1, 0]}, "queryState": {},
+                "localVector": [1, 0], "config": config
+            })).unwrap();
+            input.calibration.differentia_vector = vec![1.0, 0.0];
+            input.calibration.differentia_confidence = 0.5;
+            let mut candidate = curve(vec![]);
+            candidate.query_score = 0.5;
+            candidate.local_score = 1.0;
+            assert_eq!(field_resonance(&candidate, &input, 0.5), (query + gain, 1.0, gain));
+        }
     }
 
     #[test]
