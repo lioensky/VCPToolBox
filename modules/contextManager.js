@@ -5,6 +5,7 @@
 const jevContextPruner = require('./jevContextPruner.js');
 const { readBool } = require('./jevScorer');
 const contextBudget = require('./contextBudget.js');
+const { resolveLatestIntentMessage } = require('./messageProcessor.js');
 
 // 服务端总开关，默认关闭；客户端 contextTokenLimit 不能绕过此开关。
 function isPruningEnabled() {
@@ -216,12 +217,12 @@ function pruneMessages(messages, limit, debugMode = false) {
  * 是否还有用的参照系。必须是参照系而不是全部历史：Jev 有 context rot，
  * state 里塞越多无关内容准确率越低。
  */
-function findLastUserText(messages) {
-    for (let i = messages.length - 1; i >= 0; i--) {
-        const msg = messages[i];
-        if (!msg || msg.role !== 'user') continue;
-        const text = jevContextPruner.extractText(msg.content);
-        if (text && text.trim()) return text.trim();
+function findLastUserText(messages, vcpIntentContext = null) {
+    // 注：computeMustKeepIndices 在纯 AI 话题里因 lastRealUserIndex === -1 会全保留（deletable=[]），
+    // 此处仅在确有 deletable 消息时确保 Jev 语义打分参照系对齐最新真实意图而非 [系统提示:] 唤醒词。
+    const intent = resolveLatestIntentMessage(messages, { vcpIntentContext });
+    if (intent.index !== -1 && intent.sanitizedContent) {
+        return intent.sanitizedContent;
     }
     return '';
 }
@@ -268,7 +269,7 @@ async function pruneMessagesSmart(messages, limit, debugMode = false, options = 
         decision = await jevContextPruner.scoreMessages({
             messages,
             indices: deletable,
-            currentRequest: findLastUserText(messages),
+            currentRequest: findLastUserText(messages, options && options.vcpIntentContext),
             debug: debugMode,
             client: options && options.client
         });

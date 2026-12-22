@@ -1,7 +1,7 @@
 'use strict';
 
 const crypto = require('crypto');
-const { findLastRealUserMessage } = require('../../modules/messageProcessor');
+const { resolveLatestIntentMessage } = require('../../modules/messageProcessor');
 
 const PLACEHOLDER_REGEX = /\[\[VCPTimeLine(Summary|Recall)?::([^:\]\r\n]+?)(?::([^:\]\r\n]+?))?(?::([^:\]\r\n]+?))?\]\]/g;
 
@@ -33,12 +33,14 @@ class TimelinePlaceholderProcessor {
         return { placeholder: match[0], kind: match[1] || 'combined', agentName: match[2].trim(), k, threshold };
     }
 
-    async buildQueryContext(messages) {
+    async buildQueryContext(messages, pluginConfig = {}) {
         const host = this.host;
-        const userText = findLastRealUserMessage(messages, {
+        const lastUser = resolveLatestIntentMessage(messages, {
+            vcpIntentContext: pluginConfig?.vcpIntentContext || null,
             sanitize: host.sanitizeForEmbedding.bind(host)
-        }).sanitizedContent || '';
-        const lastAi = messages.findLast(message => message?.role === 'assistant');
+        });
+        const userText = lastUser.sanitizedContent || '';
+        const lastAi = messages.findLast((message, idx) => message?.role === 'assistant' && idx !== lastUser.index);
         const aiText = host.sanitizeForEmbedding(host._extractTextFromContent(lastAi?.content), 'assistant') || '';
         const [userVector, aiVector] = await Promise.all([
             userText ? host.getSingleEmbeddingCached(userText, { contextRole: 'user' }) : null,
@@ -53,7 +55,7 @@ class TimelinePlaceholderProcessor {
         };
     }
 
-    async processMessages(messages, runDiary) {
+    async processMessages(messages, runDiary, pluginConfig = {}) {
         const service = this.host.getTimelineService?.();
         if (!Array.isArray(messages) || !service || !service.config.enabled) return runDiary(messages);
 
@@ -86,7 +88,7 @@ class TimelinePlaceholderProcessor {
 
         const timelineTask = (async () => {
             const needsQuery = [...declarations.keys()].some(kind => kind !== 'Summary');
-            const queryTask = needsQuery ? this.buildQueryContext(messages).catch(error => {
+            const queryTask = needsQuery ? this.buildQueryContext(messages, pluginConfig).catch(error => {
                 console.error('[TimelinePlaceholderProcessor] Query preparation failed:', error);
                 return null;
             }) : Promise.resolve(null);

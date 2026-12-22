@@ -4,7 +4,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { pathToFileURL } = require('url');
 const { cosineSimilarity } = require('../../EmbeddingUtils');
-const { findLastRealUserMessage } = require('../messageProcessor');
+const { resolveLatestIntentMessage } = require('../messageProcessor');
 const toolCallRecordStore = require('../toolCallRecordStore');
 const { assertToolArgsWithinLimit } = require('../payloadLimits');
 const { referencesVault } = require('../protectedToolArgs');
@@ -69,7 +69,7 @@ class ToolExecutor {
    * @param {Array} contextMessages - 当前对话的完整消息数组
    * @returns {Promise<Float32Array|null>} 加权上下文向量，或 null（缓存未命中/不可用时）
    */
-  async _buildVRefContextVector(contextMessages = []) {
+  async _buildVRefContextVector(contextMessages = [], executionOptions = {}) {
     // 依赖 RAGDiaryPlugin 的三个内部方法：清洗、缓存查询、加权平均
     const ragPlugin = this.pluginManager?.messagePreprocessors?.get('RAGDiaryPlugin');
     if (
@@ -82,7 +82,8 @@ class ToolExecutor {
       return null;
     }
 
-    const { index: lastUserIndex, sanitizedContent: userContent } = findLastRealUserMessage(contextMessages, {
+    const { index: lastUserIndex, sanitizedContent: userContent } = resolveLatestIntentMessage(contextMessages, {
+      vcpIntentContext: executionOptions?.vcpIntentContext || null,
       sanitize: ragPlugin.sanitizeForEmbedding.bind(ragPlugin)
     });
     if (lastUserIndex === -1) return null;
@@ -134,7 +135,7 @@ class ToolExecutor {
    * @param {Array} contextMessages - 当前对话的完整消息数组
    * @returns {Promise<string[]>} file:// URL 数组（长度 ≤ N）
    */
-  async _resolveVRefFiles(vrefValue, contextMessages = []) {
+  async _resolveVRefFiles(vrefValue, contextMessages = [], executionOptions = {}) {
     const kbManager = this.pluginManager?.vectorDBManager;
     if (
       !kbManager
@@ -146,7 +147,7 @@ class ToolExecutor {
     }
 
     // Step 1: 构建上下文向量
-    const contextVector = await this._buildVRefContextVector(contextMessages);
+    const contextVector = await this._buildVRefContextVector(contextMessages, executionOptions);
     if (!contextVector) return [];
 
     // 从 AI 传入的 vref 值解析返回数量（如 vref:「始」5「末」→ n=5）
@@ -374,7 +375,7 @@ class ToolExecutor {
     // 插件通过 args.vref_files（file:// URL 数组）获取这些引用。
     if (vref) {
       try {
-        args.vref_files = await this._resolveVRefFiles(vref, contextMessages);
+        args.vref_files = await this._resolveVRefFiles(vref, contextMessages, executionMeta);
         if (this.debugMode) {
           console.log(`[VRef] Resolved ${args.vref_files.length} references for vref:${vref}`);
         }
