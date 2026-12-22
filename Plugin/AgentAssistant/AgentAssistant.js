@@ -13,6 +13,7 @@ const {
 } = require('../../modules/reasoningContentAdapter.js');
 const {
     DEFAULT_HEARTBEAT_DELAY_SECONDS,
+    normalizeFlowlockHeartbeatPrompt,
     parseFlowlockDirectives
 } = require('./flowlockProtocol.js');
 
@@ -1163,8 +1164,9 @@ async function executeDelegation(delegationId, agentConfig, taskPromptContent, t
                 Math.max(0, remainingTimeout - 10000)
             );
 
+            const nextHeartbeatPrompt = normalizeFlowlockHeartbeatPrompt(flowlock.nextPrompt || DELEGATION_HEARTBEAT_PROMPT);
             state.lastHeartbeatDelaySeconds = Math.round(actualDelayMs / 1000);
-            state.nextHeartbeatPromptPreview = truncateText(flowlock.nextPrompt || DELEGATION_HEARTBEAT_PROMPT);
+            state.nextHeartbeatPromptPreview = truncateText(nextHeartbeatPrompt);
             state.updatedAt = Date.now();
 
             if (actualDelayMs > 0) {
@@ -1178,7 +1180,7 @@ async function executeDelegation(delegationId, agentConfig, taskPromptContent, t
 
             messagesForVCP.push({
                 role: 'user',
-                content: flowlock.nextPrompt || DELEGATION_HEARTBEAT_PROMPT
+                content: nextHeartbeatPrompt
             });
 
             state.currentRound++;
