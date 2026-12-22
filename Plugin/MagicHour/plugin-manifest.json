@@ -1,0 +1,42 @@
+{
+  "manifestVersion": "1.0.0",
+  "name": "MagicHour",
+  "displayName": "Magic Hour 媒体生成",
+  "version": "0.1.0",
+  "description": "通过 Magic Hour 官方远程 MCP 生成和编辑图片、视频与音频。需要 API Key。",
+  "author": "Magic Hour",
+  "pluginType": "synchronous",
+  "entryPoint": {
+    "type": "nodejs",
+    "command": "node MagicHour.js"
+  },
+  "communication": {
+    "protocol": "stdio",
+    "timeout": 120000
+  },
+  "configSchema": {
+    "MAGIC_HOUR_API_KEY": {
+      "type": "string",
+      "description": "Magic Hour API Key，在 https://magichour.ai/developer 创建。调用工具时必填。"
+    },
+    "MAGIC_HOUR_MCP_URL": {
+      "type": "string",
+      "description": "Magic Hour MCP 地址。默认只加载常用工具，去掉 ?profile=core 可使用全部工具。",
+      "default": "https://mcp.magichour.ai/?profile=core"
+    },
+    "MAGIC_HOUR_TIMEOUT_MS": {
+      "type": "integer",
+      "description": "单次请求超时（毫秒）。",
+      "default": 100000
+    }
+  },
+  "capabilities": {
+    "invocationCommands": [
+      {
+        "commandIdentifier": "MagicHour",
+        "description": "通过 Magic Hour 官方 MCP 生成和编辑图片、视频与音频：文生图、图片编辑、文生视频、图生视频、口型同步、视频翻译、视频换脸、语音生成。\n\n【流程】\n1. 不清楚参数时，先用 list_tools 加 toolName 查看该工具的完整参数。\n2. 用 call_tool 调用生成工具，得到项目 ID。\n3. 用 call_tool 调用 wait_for_image_project、wait_for_video_project 或 wait_for_audio_project，取回下载链接。\n\n【命令】\n- list_tools：列出工具；填写 toolName（可选）时返回该工具的参数定义。不需要 Key。\n- call_tool：toolName（必需），arguments（JSON，可选）。\n\n【注意】\n- 生成会消耗账户积分。用户没有要求时不要重复生成。\n- 请求超时不代表失败，先查询原项目。\n\n查看参数示例：\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」MagicHour「末」,\ncommand:「始」list_tools「末」,\ntoolName:「始」create_video_from_text「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」MagicHour「末」,\ncommand:「始」call_tool「末」,\ntoolName:「始」generate_image「末」,\narguments:「始」{\"image_count\":1,\"style\":{\"prompt\":\"雪地里的红狐，清晨柔光\"}}「末」\n<<<[END_TOOL_REQUEST]>>>"
+      }
+    ]
+  }
+}
