@@ -1,0 +1,12 @@
+{
+  "name": "vcp-model-providers",
+  "version": "0.1.0-pre.1",
+  "description": "VMP 模型供应商管理 — optional model providers for VCPToolBox",
+  "author": "瑶序@冬竹子（翔）",
+  "private": true,
+  "type": "commonjs",
+  "main": "index.js",
+  "engines": {
+    "node": ">=22.13.0"
+  }
+}

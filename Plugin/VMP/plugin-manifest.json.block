@@ -1,0 +1,19 @@
+{
+  "manifestVersion": "1.0.0",
+  "name": "VMP",
+  "displayName": "VMP 模型供应商管理",
+  "version": "0.1.0-pre.1",
+  "description": "VCP Model Providers — 第三方模型供应商管理插件。管理扩展供应商、模型目录及连接状态，保留原生模型渠道。",
+  "author": "瑶序@冬竹子（翔）",
+  "pluginType": "service",
+  "entryPoint": {
+    "type": "nodejs",
+    "script": "index.js"
+  },
+  "communication": {
+    "protocol": "direct",
+    "timeout": 5000
+  },
+  "hasApiRoutes": false,
+  "capabilities": {}
+}

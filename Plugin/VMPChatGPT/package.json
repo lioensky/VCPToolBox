@@ -1,0 +1,13 @@
+{
+  "name": "vmp-chatgpt",
+  "version": "0.1.0-pre.2",
+  "private": true,
+  "description": "VMP ChatGPT 订阅 — ChatGPT Subscription Provider for VCPToolBox (zero external dependencies)",
+  "author": "瑶序@冬竹子（翔）",
+  "type": "commonjs",
+  "main": "index.js",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "dependencies": {}
+}

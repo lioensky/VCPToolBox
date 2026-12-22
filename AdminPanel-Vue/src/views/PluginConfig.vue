@@ -16,7 +16,7 @@
           {{ pluginData.enabled ? '禁用插件' : '启用插件' }}
         </UiButton>
         <UiButton
-          v-if="pluginData"
+          v-if="pluginData && !customPanel"
           type="button"
           variant="secondary"
           @click="savePluginConfig"
@@ -29,9 +29,10 @@
       </UiPageActions>
     </Teleport>
 
-    <p v-if="pluginName" class="description">配置插件：{{ pluginName }}</p>
+    <p v-if="pluginName && !customPanel" class="description">配置插件：{{ pluginName }}</p>
 
-    <div v-if="pluginData" class="plugin-config-container">
+    <component v-if="customPanel" :is="customPanel" :key="pluginName" />
+    <div v-else-if="pluginData" class="plugin-config-container">
       <form @submit.prevent="savePluginConfig">
         <div class="plugin-metadata-section">
           <div class="plugin-metadata-heading">
@@ -442,6 +443,7 @@
 import { computed, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useRoute } from 'vue-router'
+import { localPluginPanel } from '@/pluginPanels'
 import { pluginApi, jevRegistryApi, type JevRegistryEntry } from '@/api'
 import PluginJevDeclaration from '@/components/plugins/PluginJevDeclaration.vue'
 import BaseModal from '@/components/ui/BaseModal.vue'
@@ -483,6 +485,11 @@ const {
   invocationCommands
 } = storeToRefs(pluginConfigStore)
 const isDistributedPlugin = computed(() => Boolean(pluginData.value?.isDistributed))
+const customPanel = computed(() => {
+  const plugin = pluginData.value
+  if (!plugin || plugin.manifest.name !== pluginName.value) return undefined
+  return localPluginPanel(plugin)
+})
 const isReadmeOpen = ref(false)
 const isReadmeLoading = ref(false)
 const readmeFileName = ref('')

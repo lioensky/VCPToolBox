@@ -904,6 +904,17 @@ app.use(specialModelRouter);
 
 
 
+// Optional third-party model extension. Native providers do not depend on it.
+function resolveVmpModelExtension() {
+    try {
+        const service = pluginManager.getServiceModule("VMP");
+        const extension = service?.getModelExtension?.();
+        if (!extension || typeof extension.extendCatalog !== "function" ||
+            typeof extension.bindExtension !== "function") return null;
+        return extension;
+    } catch { return null; }
+}
+
 app.get('/v1/models', async (req, res) => {
     const { default: fetch } = await import('node-fetch');
     const appendSemanticRouterModels = (modelsData) => {
@@ -963,6 +974,39 @@ app.get('/v1/models', async (req, res) => {
 
                 modelsData = appendSemanticRouterModels(modelsData);
 
+                // Only append to a successful, complete native catalog.
+                // Never route the native upstream request through an extension.
+                let vmpExtended = false;
+                const extension = resolveVmpModelExtension();
+                if (extension && apiResponse.status === 200 &&
+                    !apiResponse.redirected && Array.isArray(modelsData?.data) &&
+                    modelsData.has_more !== true && !modelsData.next &&
+                    !apiResponse.headers.get("link") && !res.destroyed) {
+                    const controller = new AbortController();
+                    const cancel = () => controller.abort();
+                    req.once("aborted", cancel);
+                    res.once("close", cancel);
+                    try {
+                        const extended = await extension.extendCatalog(
+                            modelsData, req, controller.signal
+                        );
+                        if (controller.signal.aborted || res.destroyed) return;
+                        if (extended !== modelsData && Array.isArray(extended?.data) &&
+                            extended.data.length > modelsData.data.length &&
+                            modelsData.data.every((item, i) => extended.data[i] === item) &&
+                            resolveVmpModelExtension() === extension) {
+                            modelsData = extended;
+                            vmpExtended = true;
+                        }
+                    } catch {
+                        if (controller.signal.aborted || res.destroyed) return;
+                        // Provider errors leave the original directory available.
+                    } finally {
+                        req.removeListener("aborted", cancel);
+                        res.removeListener("close", cancel);
+                    }
+                }
+
                 // 设置响应头
                 res.status(apiResponse.status);
                 apiResponse.headers.forEach((value, name) => {
@@ -972,6 +1016,11 @@ app.get('/v1/models', async (req, res) => {
                 });
 
                 // 发送修改后的响应
+                if (vmpExtended) {
+                    res.setHeader("Cache-Control", "private, no-store");
+                    res.removeHeader("ETag");
+                    res.removeHeader("Last-Modified");
+                }
                 res.json(modelsData);
                 return;
             } catch (parseError) {
@@ -1207,6 +1256,7 @@ app.post('/v1/interrupt', (req, res) => {
 
 
 const chatCompletionHandler = new ChatCompletionHandler({
+    resolveVmpModelExtension,
     apiUrl,
     apiKey,
     modelRedirectHandler,

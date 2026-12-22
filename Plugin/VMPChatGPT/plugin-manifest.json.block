@@ -1,0 +1,30 @@
+{
+  "manifestVersion": "1.0.0",
+  "name": "VMPChatGPT",
+  "displayName": "VMP ChatGPT 订阅",
+  "version": "0.1.0-pre.1",
+  "description": "第三方 VMP 供应商插件。通过 Sign in with ChatGPT 使用本人授权的 ChatGPT 套餐。需要 VMP 模型供应商管理。",
+  "author": "瑶序@冬竹子（翔）",
+  "pluginType": "service",
+  "entryPoint": {
+    "type": "nodejs",
+    "script": "index.js"
+  },
+  "communication": {
+    "protocol": "direct",
+    "timeout": 5000
+  },
+  "hasApiRoutes": false,
+  "vmpProvider": {
+    "version": 1,
+    "providerId": "chatgpt-plan"
+  },
+  "configSchema": {
+    "VMP_FREEZE_DYNAMIC_IN_LOOP": {
+      "type": "boolean",
+      "description": "工具循环内冻结首轮动态提示与记忆托盘内容，防止第 2 轮工具续写刷新托盘击穿 Prompt Cache；每轮新用户提问仍正常全量刷新。",
+      "default": true
+    }
+  },
+  "capabilities": {}
+}

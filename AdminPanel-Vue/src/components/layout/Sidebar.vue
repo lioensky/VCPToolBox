@@ -43,7 +43,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, onMounted } from "vue";
+import { localPluginPanel } from "@/pluginPanels";
 import { useRoute } from "vue-router";
 import { stripAppRouterBase } from "@/app/routes/base";
 import { useAppStore, type NavItem } from "@/stores/app";
@@ -75,7 +76,27 @@ const emit = defineEmits<{
 const route = useRoute();
 const appStore = useAppStore();
 
-const navItems = computed(() => appStore.navItems);
+const navItems = computed<NavItem[]>(() => {
+  const items = [...appStore.navItems];
+  const anchor = items.findIndex(item => item.target === "plugins");
+  if (anchor < 0) return items;
+  const entries = appStore.plugins.filter(plugin => localPluginPanel(plugin))
+    .map<NavItem>(plugin => ({
+      target: "plugin-" + plugin.manifest.name + "-config",
+      pluginName: plugin.manifest.name,
+      label: appStore.getPluginDisplayName(plugin.manifest.name),
+      icon: plugin.manifest.icon || "extension",
+      enabled: true,
+    }));
+  items.splice(anchor + 1, 0, ...entries);
+  return items;
+});
+
+onMounted(() => {
+  void appStore.ensurePluginsLoaded().catch(() => {
+    // An unavailable optional plugin list cannot hide native navigation.
+  });
+});
 const plugins = computed(() => appStore.plugins);
 const isExpandedState = computed(
   () => !props.isSidebarCollapsed || props.isHoveringSidebar
@@ -92,7 +113,10 @@ const filteredNavItems = computed(() => {
   }
 
   const matchedCoreNav = filterCategorizedNavItems(navItems.value, searchTerm);
-  const matchedPlugins = buildPluginSearchItems(searchTerm);
+  const targets = new Set(matchedCoreNav.map(item => item.target));
+  const matches = buildPluginSearchItems(searchTerm)
+    .filter(item => !item.target || !targets.has(item.target));
+  const matchedPlugins = matches.some(item => item.target) ? matches : [];
 
   if (matchedPlugins.length === 0) {
     return matchedCoreNav;
@@ -177,13 +201,14 @@ function buildPluginSearchItems(searchTerm: string): NavItem[] {
 }
 
 function buildPinnedPluginItems(): NavItem[] {
-  if (appStore.pinnedPlugins.length === 0) {
+  const pinned = appStore.pinnedPlugins.filter(plugin => !localPluginPanel(plugin));
+  if (pinned.length === 0) {
     return [];
   }
 
   return [
     { category: "固定插件" },
-    ...appStore.pinnedPlugins.map<NavItem>((plugin) => ({
+    ...pinned.map<NavItem>((plugin) => ({
       target: `plugin-${plugin.manifest.name}-config`,
       label: appStore.getPluginDisplayName(plugin.manifest.name),
       icon: plugin.manifest.icon || "extension",
