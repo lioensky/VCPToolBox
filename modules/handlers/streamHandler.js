@@ -1289,7 +1289,10 @@ class StreamHandler {
       // 执行 Archery 调用
       const archeryLogs = await Promise.all(archeryCalls.map(async (toolCall, index) => {
         try {
-          const result = await toolExecutor.execute(toolCall, clientIp, currentMessagesForLoop, { sourceServerName: this.context.sourceServerName });
+          const result = await toolExecutor.execute(toolCall, clientIp, currentMessagesForLoop, {
+            sourceServerName: this.context.sourceServerName,
+            vcpIntentContext: requestPreprocessorConfig?.vcpIntentContext || null
+          });
           const isError = !result.success || (result.raw && this.context.isToolResultError(result.raw));
 
           if (isError) {
@@ -1423,7 +1426,10 @@ class StreamHandler {
       loopKeepAliveTimer.unref?.();
       let toolResults;
       try {
-        toolResults = await toolExecutor.executeAll(normalCalls, clientIp, currentMessagesForLoop, { sourceServerName: this.context.sourceServerName });
+        toolResults = await toolExecutor.executeAll(normalCalls, clientIp, currentMessagesForLoop, {
+          sourceServerName: this.context.sourceServerName,
+          vcpIntentContext: requestPreprocessorConfig?.vcpIntentContext || null
+        });
       } catch (toolExecErr) {
         clearInterval(loopKeepAliveTimer);
         throw toolExecErr;
@@ -1485,7 +1491,8 @@ class StreamHandler {
         );
         currentMessagesForLoop = await _refreshRagBlocksIfNeeded(currentMessagesForLoop, {
           lastAiMessage: currentAIContentForLoop,
-          toolResultsText: toolResultsTextForRAG
+          toolResultsText: toolResultsTextForRAG,
+          vcpIntentContext: requestPreprocessorConfig?.vcpIntentContext || null
         }, pluginManager, DEBUG_MODE);
       }
 

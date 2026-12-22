@@ -4,6 +4,7 @@ const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
 const { createHash, randomUUID } = require('node:crypto');
+const { resolveLatestIntentMessage } = require('../../modules/messageProcessor.js');
 
 const DAY_MS = 86400000;
 const DEFAULT_AUTO_SYNC = Object.freeze({
@@ -406,22 +407,36 @@ class VCPTimeLine {
         return TimelinePlaceholderProcessor.parsePlaceholder(match, this.config);
     }
 
-    findLatestRealMessage(messages, role) {
+    findLatestRealMessage(messages, role, pluginConfig = {}, excludeIndex = -1) {
+        if (!Array.isArray(messages)) return '';
+        if (role === 'user') {
+            // 不传恒等 sanitize，保留内置 stripSystemNotificationBlocks，避免纯 [系统通知] 块被误认成有效提问
+            return resolveLatestIntentMessage(messages, {
+                vcpIntentContext: pluginConfig?.vcpIntentContext || null
+            }).rawContent;
+        }
         for (let index = messages.length - 1; index >= 0; index--) {
+            if (index === excludeIndex) continue;
             const message = messages[index];
             if (message?.role !== role) continue;
             const text = this.extractText(message.content);
             if (!text.trim()) continue;
-            if (role === 'user' && /^\s*\[系统(?:通知|提示)/.test(text)) continue;
             return text;
         }
         return '';
     }
 
-    async buildQueryContext(messages) {
+    async buildQueryContext(messages, pluginConfig = {}) {
         if (!this.contextBridge) return { queryVector: null, userText: '', aiText: '' };
-        const userText = this.contextBridge.sanitize(this.findLatestRealMessage(messages, 'user'), 'user');
-        const aiText = this.contextBridge.sanitize(this.findLatestRealMessage(messages, 'assistant'), 'assistant');
+        const intent = resolveLatestIntentMessage(messages, {
+            vcpIntentContext: pluginConfig?.vcpIntentContext || null,
+            sanitize: (text, role) => this.contextBridge.sanitize(text, role)
+        });
+        const userText = intent.sanitizedContent || '';
+        const aiText = this.contextBridge.sanitize(
+            this.findLatestRealMessage(messages, 'assistant', pluginConfig, intent.index),
+            'assistant'
+        );
         const [userVector, aiVector] = await Promise.all([
             userText ? this.contextBridge.embedText(userText, { contextRole: 'user' }) : null,
             aiText ? this.contextBridge.embedText(aiText, { contextRole: 'assistant' }) : null
@@ -555,7 +570,7 @@ class VCPTimeLine {
         return sections.join('\n\n');
     }
 
-    async processMessages(messages) {
+    async processMessages(messages, pluginConfig = {}) {
         // RAG 已基于原始声明统一调度并回填，绝不扫描其召回正文。
         if (this.isTimelineManagedByRag?.()) return messages;
         if (!this.config.enabled || !Array.isArray(messages)) return messages;
@@ -579,7 +594,7 @@ class VCPTimeLine {
         }
 
         const needsQuery = [...declarations.keys()].some(kind => kind !== 'Summary');
-        const queryContext = needsQuery ? await this.buildQueryContext(messages) : null;
+        const queryContext = needsQuery ? await this.buildQueryContext(messages, pluginConfig) : null;
         const injections = new Map();
         for (const [kind, declaration] of declarations) {
             const agentName = this.safeAgentName(declaration.agentName);

@@ -1,4 +1,9 @@
 const { projectContextEmbeddingInput } = require('./contextEmbeddingInput');
+const {
+    computeSurvivingIntentBindings,
+    recordPostReplaceIntentHash,
+    matchVerifiedIntent
+} = require('./vcpIntentContext');
 // modules/messageProcessor.js
 const fsSync = require('fs');
 const fs = fsSync.promises;
@@ -207,9 +212,17 @@ function isMetaThinkingV3Message(message) {
     return lines.length > 0 && lines.every(line => VCP_META_THINKING_V3_LINE_REGEX.test(line));
 }
 
-function findLastRealUserMessage(messages, options = {}) {
-    if (!Array.isArray(messages)) {
-        return { index: -1, rawContent: '', sanitizedContent: '' };
+function resolveLatestIntentMessage(messages, options = {}) {
+    const emptyResult = {
+        index: -1,
+        message: null,
+        rawContent: '',
+        sanitizedContent: '',
+        source: 'none',
+        speakerName: null
+    };
+    if (!Array.isArray(messages) || messages.length === 0) {
+        return emptyResult;
     }
 
     const sanitizer = typeof options.sanitize === 'function' ? options.sanitize : null;
@@ -217,11 +230,53 @@ function findLastRealUserMessage(messages, options = {}) {
     const skipEmptySystemPrompt = options.skipEmptySystemPrompt !== false;
     const skipSystemInvitation = options.skipSystemInvitation !== false;
     const skipToolPayload = options.skipToolPayload !== false;
+    const vcpIntentContext = options.vcpIntentContext || null;
+    const scanEnd = Number.isInteger(options.endIndex)
+        ? Math.min(options.endIndex, messages.length - 1)
+        : messages.length - 1;
+    if (scanEnd < 0) {
+        return emptyResult;
+    }
+
+    // 存活位置锁定始终针对完整 messages，避免 _refreshRagBlocksIfNeeded 传入 endIndex 时跨界错认
+    const survivingBindings = vcpIntentContext
+        ? computeSurvivingIntentBindings(vcpIntentContext, messages, { allowStripContextTail: true })
+        : null;
+    const usedFallbackEntries = survivingBindings ? new Set() : null;
 
     let fallbackFormulaCandidate = null;
 
-    for (let index = messages.length - 1; index >= 0; index--) {
+    for (let index = scanEnd; index >= 0; index--) {
         const message = messages[index];
+
+        // 必须先判已认证 plugin_intent 再看 fallbackFormulaCandidate，防止裸公式压过真派工
+        if (survivingBindings && message && message.role === 'assistant') {
+            const verifiedEntry = matchVerifiedIntent(
+                vcpIntentContext,
+                index,
+                message,
+                survivingBindings,
+                usedFallbackEntries,
+                { allowStripContextTail: true }
+            );
+            if (verifiedEntry) {
+                const rawContent = verifiedEntry.strippedOrigText;
+                const sanitizedContent = sanitizer
+                    ? sanitizer(rawContent, 'user')
+                    : stripSystemNotificationBlocks(rawContent);
+                if (sanitizedContent && sanitizedContent.trim()) {
+                    return {
+                        index,
+                        message,
+                        rawContent,
+                        sanitizedContent: sanitizedContent.trim(),
+                        source: 'plugin_intent',
+                        speakerName: verifiedEntry.speakerName
+                    };
+                }
+            }
+        }
+
         // 若已在最新轮捕获到无标记纯公式用户发言，遇 assistant 即达轮次边界，不得越轮回退到旧轮用户发言
         if (fallbackFormulaCandidate && message && message.role === 'assistant') {
             return fallbackFormulaCandidate;
@@ -259,7 +314,9 @@ function findLastRealUserMessage(messages, options = {}) {
             index,
             message,
             rawContent,
-            sanitizedContent: sanitizedContent.trim()
+            sanitizedContent: sanitizedContent.trim(),
+            source: 'user',
+            speakerName: null
         };
 
         // 无显式 __vcpMetaThinkingV3__ 标记但匹配纯公式形态：
@@ -275,7 +332,26 @@ function findLastRealUserMessage(messages, options = {}) {
         return candidate;
     }
 
-    return fallbackFormulaCandidate || { index: -1, rawContent: '', sanitizedContent: '' };
+    return fallbackFormulaCandidate || emptyResult;
+}
+
+function findLastRealUserMessage(messages, options = {}) {
+    if (!Array.isArray(messages)) {
+        return { index: -1, rawContent: '', sanitizedContent: '' };
+    }
+    const result = resolveLatestIntentMessage(messages, {
+        ...options,
+        vcpIntentContext: null
+    });
+    if (result.index === -1) {
+        return { index: -1, rawContent: '', sanitizedContent: '' };
+    }
+    return {
+        index: result.index,
+        message: result.message,
+        rawContent: result.rawContent,
+        sanitizedContent: result.sanitizedContent
+    };
 }
 
 function throwIfContextAborted(context) {
@@ -514,12 +590,16 @@ async function resolveDynamicFoldProtocol(foldObj, context, placeholderKey) {
         }
 
         const contextMessages = context.messages || [];
-        const lastUserMessage = findLastRealUserMessage(contextMessages, {
+        const lastUserMessage = resolveLatestIntentMessage(contextMessages, {
+            vcpIntentContext: context.vcpIntentContext || null,
             sanitize: typeof ragPlugin.sanitizeForEmbedding === 'function'
                 ? ragPlugin.sanitizeForEmbedding.bind(ragPlugin)
                 : null
         });
-        const lastAiMessageIndex = contextMessages.findLastIndex(m => m.role === 'assistant');
+        // 仅排除意图自身下标（不改成 < index），保住 Flowlock 与 AA 委托的 30% AI 进展向量
+        const lastAiMessageIndex = contextMessages.findLastIndex(
+            (m, idx) => m.role === 'assistant' && idx !== lastUserMessage.index
+        );
 
         let userContent = lastUserMessage.sanitizedContent || '';
         let aiContent = null;
@@ -847,7 +927,14 @@ function applyDetectorsToMessages(messages, context = {}) {
         return messages;
     }
 
-    return messages.map((message) => {
+    const hasSuperDetectors = Array.isArray(context.superDetectors) && context.superDetectors.length > 0;
+    const intentCtx = hasSuperDetectors ? (context.vcpIntentContext || null) : null;
+    const survivingBindings = intentCtx
+        ? computeSurvivingIntentBindings(intentCtx, messages, { allowStripContextTail: true })
+        : null;
+    const usedFallbackEntries = survivingBindings ? new Set() : null;
+
+    return messages.map((message, msgIndex) => {
         const newMessage = JSON.parse(JSON.stringify(message));
         if (message && message.__vcpMetaThinkingV3__) {
             Object.defineProperty(newMessage, '__vcpMetaThinkingV3__', {
@@ -869,6 +956,18 @@ function applyDetectorsToMessages(messages, context = {}) {
                 }
                 return part;
             });
+        }
+
+        if (intentCtx && message && message.role === 'assistant') {
+            recordPostReplaceIntentHash(
+                intentCtx,
+                msgIndex,
+                message,
+                newMessage,
+                survivingBindings,
+                usedFallbackEntries,
+                { allowStripContextTail: true }
+            );
         }
 
         return newMessage;
@@ -1312,6 +1411,7 @@ module.exports = {
     isMetaThinkingV3Message,
     stripSystemNotificationBlocks,
     findLastRealUserMessage,
+    resolveLatestIntentMessage,
     resolveDynamicFoldProtocol,
     resolveStaticFoldLite,
     resolveStaticFoldFull

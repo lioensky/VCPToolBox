@@ -26,7 +26,7 @@ const RAGResultFormatter = require('./RAGResultFormatter.js');
 const BM25QueryOptimizer = require('./BM25QueryOptimizer.js');
 const { projectContextEmbeddingInput } = require('../../modules/contextEmbeddingInput');
 const {
-    findLastRealUserMessage,
+    resolveLatestIntentMessage,
     isBetaSystemUserText,
     isMetaThinkingV3Message,
     isSystemNotificationText
@@ -1034,7 +1034,8 @@ class RAGDiaryPlugin {
     async processMessages(messages, pluginConfig) {
         const run = () => this.timelineProcessor.processMessages(
             messages,
-            workingMessages => this._processMessagesWithMemoScope(workingMessages, pluginConfig)
+            workingMessages => this._processMessagesWithMemoScope(workingMessages, pluginConfig),
+            pluginConfig
         );
         return typeof this.vectorDBManager?.withMemoObservationScope === 'function'
             ? this.vectorDBManager.withMemoObservationScope(run)
@@ -1057,9 +1058,10 @@ class RAGDiaryPlugin {
             // 📝 纯文本快速路径：
             // 当虚拟 system 消息仅包含 {{xx日记本}} / {{xx日记本::LastN}} / {{xx日记本::BM25}} 直接引入占位符时，
             // 直接由底层纯文本处理器接管，避免进入上下文向量更新、查询向量化、EPA/TagMemo 等语义管线。
-            // ::BM25 的查询输入严格使用“最新真实 user 发言 + sanitizeForEmbedding 净化后”的文本，
-            // 与主 RAG 链路中的 userContent 口径保持一致，不拼接历史 user 消息。
-            const directLatestUserMessage = findLastRealUserMessage(messages, {
+            // ::BM25 与主 RAG 链路统一使用最新真实意图（含 TopicSponsor / CreateFlowlockTopic）
+            // + sanitizeForEmbedding 净化后的文本，并在本请求内复用同一份解析结果。
+            const directLatestUserMessage = resolveLatestIntentMessage(messages, {
+                vcpIntentContext: pluginConfig?.vcpIntentContext || null,
                 sanitize: this.sanitizeForEmbedding.bind(this)
             });
             const directTextResult = await this.directDiaryTextProcessor.tryProcessMessages(messages, {
@@ -1131,31 +1133,30 @@ class RAGDiaryPlugin {
                 return messages;
             }
 
+            // 2. 准备共享资源 (V3.3: 精准上下文提取；复用上方已解析的最新意图)
+            // 仅排除意图自身下标（不改成 < index），保住 Flowlock 与 AA 委托的 30% AI 进展向量
+            const lastUserMessage = directLatestUserMessage;
+            const lastUserMessageIndex = lastUserMessage.index;
+            const lastAiMessageIndex = messages.findLastIndex(
+                (m, idx) => m.role === 'assistant' && idx !== lastUserMessageIndex
+            );
+            const assistantMessageCount = messages.filter(m => m.role === 'assistant').length;
+
             // 仅在确实存在 RAG / 记忆 / 元思考占位符时构建上下文向量。
             // CONTEXT_VECTOR_ALLOW_API_HISTORY=false 只禁止 API 请求，并不会自动省略缓存扫描，
             // 因此该门控必须放在调用方，才能让普通请求真正走零开销快速路径。
             throwIfRagAborted();
             const contextVectorsSnapshot = await this.contextVectorManager.updateContext(messages, {
                 allowApi: this.contextVectorAllowApi,
-                signal
+                signal,
+                resolvedLastIntentIndex: lastUserMessageIndex,
+                resolvedLastAiIndex: lastAiMessageIndex
             });
 
             // V2 折叠同步同样只服务于记忆链路，避免普通请求重复扫描全部 assistant 历史。
             if (this.foldingStore) {
                 this._syncContextToFoldingStore(messages);
             }
-
-            // 2. 准备共享资源 (V3.3: 精准上下文提取)
-            // 始终寻找最后一个用户消息和最后一个AI消息，以避免注入污染。
-            // V3.4: 跳过特殊的 "系统邀请指令" user 消息
-            // 🧪 BETA: 同时跳过通过 BETA 通道识别为占位符承载体的 user 消息（[系统xxx]，但 [系统通知] 除外）
-            // ✅ 统一修复：如果独立 [系统通知] 块清理后为空，继续向前寻找真正 user 输入。
-            const lastUserMessage = findLastRealUserMessage(messages, {
-                sanitize: this.sanitizeForEmbedding.bind(this)
-            });
-            const lastUserMessageIndex = lastUserMessage.index;
-            const lastAiMessageIndex = messages.findLastIndex(m => m.role === 'assistant');
-            const assistantMessageCount = messages.filter(m => m.role === 'assistant').length;
 
             let userContent = lastUserMessage.sanitizedContent || '';
             let aiContent = null;
@@ -1171,40 +1172,25 @@ class RAGDiaryPlugin {
             const hasValidUserMessage = lastUserMessageIndex > -1 && !!userContent?.trim();
             const isFreshTimeConversationStart = hasValidUserMessage && assistantMessageCount < 3;
 
-            // V3.1: userContent 已由 findLastRealUserMessage 通过统一 sanitizer 净化；
+            // V3.1: userContent 已由 resolveLatestIntentMessage 通过统一 sanitizer 净化；
             // 这里仅保留 assistant 净化，避免重复处理并确保独立 [系统通知] 空块不会被误当作查询。
-            // 🌟 V6: 解析并剥离 AI 锚点 (Ghost Nodes)
+            // 🌟 V6: 解析并剥离 AI / 派工锚点 (Ghost Nodes)，使用 matchAll + Set 去重避免 /g lastIndex 残留
             const anchorRegex = /(?:\[@(!)?([^\]】]+)\]|【@(!)?([^\]】]+)】)/g;
-            const hardTagNames = [];
-            const softTagNames = [];
-            let anchorMatch;
-
-            if (aiContent) {
-                // 在净化之前提取锚点信息
-                let tempAiContent = aiContent;
-                while ((anchorMatch = anchorRegex.exec(tempAiContent)) !== null) {
+            const hardTagSet = new Set();
+            const softTagSet = new Set();
+            const collectGhostAnchors = (text) => {
+                if (!text || typeof text !== 'string') return;
+                for (const anchorMatch of text.matchAll(anchorRegex)) {
                     const tagName = (anchorMatch[2] ?? anchorMatch[4]).trim();
                     if (Array.from(tagName).length > 25) continue; // 防幻觉截断
-
-                    // 🌟 屏蔽示例标签
-                    if (tagName === 'tag' || tagName === 'tag名称') continue;
-
-                    if (anchorMatch[1] || anchorMatch[3]) hardTagNames.push(tagName);
-                    else softTagNames.push(tagName);
+                    if (tagName === 'tag' || tagName === 'tag名称') continue; // 屏蔽示例标签
+                    if (anchorMatch[1] || anchorMatch[3]) hardTagSet.add(tagName);
+                    else softTagSet.add(tagName);
                 }
+            };
 
-                // 🌟 V4.3 修改：不再从原始消息中擦除 @tag，允许 AI 在后续上下文中看到自己生成的标签以维持思想连贯性
-                /*
-                if (lastAiMessageIndex > -1) {
-                    const aiMsg = messages[lastAiMessageIndex];
-                    if (typeof aiMsg.content === 'string') {
-                        aiMsg.content = aiMsg.content.replace(anchorRegex, '').trim();
-                    } else if (Array.isArray(aiMsg.content)) {
-                        const textPart = aiMsg.content.find(p => p.type === 'text');
-                        if (textPart) textPart.text = textPart.text.replace(anchorRegex, '').trim();
-                    }
-                }
-                */
+            if (aiContent) {
+                collectGhostAnchors(aiContent);
 
                 const originalAiContent = aiContent;
                 aiContent = this.sanitizeForEmbedding(aiContent, 'assistant');
@@ -1212,6 +1198,12 @@ class RAGDiaryPlugin {
                     console.log('[RAGDiaryPlugin] AI content was sanitized (HTML + Emoji removed).');
                 }
             }
+            // 纯 AI 派工首轮 aiContent 为 null，仍需独立收集派工正文里的 Ghost 锚点（不参与重复向量化）
+            if (lastUserMessage.source === 'plugin_intent') {
+                collectGhostAnchors(lastUserMessage.rawContent);
+            }
+            const hardTagNames = Array.from(hardTagSet);
+            const softTagNames = Array.from(softTagSet);
 
             // 准备幽灵节点（并发请求，提升速度）
             const [hardGhostObjects, softGhostObjects] = await Promise.all([
@@ -1285,8 +1277,17 @@ class RAGDiaryPlugin {
 
             // 🌟 Tagmemo V4: 获取上下文分段 (Segments)
             // 结合当前查询向量和历史主题分段，形成"霰弹枪"查询阵列
+            const resolvedIndices = {
+                resolvedLastIntentIndex: lastUserMessageIndex,
+                resolvedLastAiIndex: lastAiMessageIndex
+            };
             const historySegments = this.shotgunHistoryEnabled === false
-                ? [] : this.contextVectorManager.segmentContext(messages, 0.70, contextVectorsSnapshot?.snapshotVectorByHash || null);
+                ? [] : this.contextVectorManager.segmentContext(
+                    messages,
+                    0.70,
+                    contextVectorsSnapshot?.snapshotVectorByHash || null,
+                    resolvedIndices
+                );
             if (historySegments.length > 0) {
                 console.log(`[RAGDiaryPlugin] Tagmemo V4: Detected ${historySegments.length} history segments.`);
             }
@@ -1338,7 +1339,12 @@ class RAGDiaryPlugin {
             requestCache.v3HistorySegments = Array.isArray(historySegments) && historySegments.length > 0
                 ? historySegments
                 : (hasMetaThinkingV3Placeholder && typeof this.contextVectorManager?.segmentContext === 'function'
-                    ? (this.contextVectorManager.segmentContext(messages, 0.70, contextVectorsSnapshot?.snapshotVectorByHash || null) || [])
+                    ? (this.contextVectorManager.segmentContext(
+                        messages,
+                        0.70,
+                        contextVectorsSnapshot?.snapshotVectorByHash || null,
+                        resolvedIndices
+                    ) || [])
                     : []);
             if (this.riverThinkingConfig?.enabled && targetSystemMessageIndices.some(index =>
                 /\[\[VCP元思考[^\]]*\]\]/.test(this._extractTextFromContent(messages[index].content))

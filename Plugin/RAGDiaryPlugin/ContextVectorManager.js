@@ -204,8 +204,12 @@ class ContextVectorManager {
         };
 
         // 识别最后的消息索引以进行排除（排除最后一轮真实用户消息和最后 AI 消息）
-        const lastUserIndex = messages.findLastIndex((m, idx) => m.role === 'user' && !this._isVirtualSystemUser(m, messages, idx));
-        const lastAiIndex = messages.findLastIndex(m => m.role === 'assistant');
+        const lastUserIndex = Number.isInteger(options.resolvedLastIntentIndex)
+            ? options.resolvedLastIntentIndex
+            : messages.findLastIndex((m, idx) => m.role === 'user' && !this._isVirtualSystemUser(m, messages, idx));
+        const lastAiIndex = Number.isInteger(options.resolvedLastAiIndex)
+            ? options.resolvedLastAiIndex
+            : messages.findLastIndex(m => m.role === 'assistant');
 
         const tasks = messages.map(async (msg, index) => {
             // 排除逻辑：系统消息、最后一个用户消息、最后一个 AI 消息
@@ -503,10 +507,14 @@ class ContextVectorManager {
      * @param {number} similarityThreshold - 分段阈值，低于此值则断开 (默认 0.70)
      * @returns {Array<{vector: Float32Array, text: string, role: string, range: [number, number]}>}
      */
-    segmentContext(messages, similarityThreshold = 0.70, snapshotVectorByHash = null) {
+    segmentContext(messages, similarityThreshold = 0.70, snapshotVectorByHash = null, resolvedIndices = null) {
         // 1. 重新遍历消息，按原始顺序对齐向量并排除最后一轮
-        const lastUserIndex = messages.findLastIndex((m, idx) => m.role === 'user' && !this._isVirtualSystemUser(m, messages, idx));
-        const lastAiIndex = messages.findLastIndex(m => m.role === 'assistant');
+        const lastUserIndex = Number.isInteger(resolvedIndices?.resolvedLastIntentIndex)
+            ? resolvedIndices.resolvedLastIntentIndex
+            : messages.findLastIndex((m, idx) => m.role === 'user' && !this._isVirtualSystemUser(m, messages, idx));
+        const lastAiIndex = Number.isInteger(resolvedIndices?.resolvedLastAiIndex)
+            ? resolvedIndices.resolvedLastAiIndex
+            : messages.findLastIndex(m => m.role === 'assistant');
 
         const sequence = [];
         messages.forEach((msg, index) => {
