@@ -171,6 +171,8 @@ export interface WatcherConfig {
   stabilityMs?: number
   /** 同一 generation 内最多执行的稳定采样次数。 */
   stabilityRetries?: number
+  /** 是否监听目录/文件改名并触发 dir_reconcile 事件（opt-in，默认 false）。 */
+  detectDirectoryRenames?: boolean
 }
 export declare class VexusColdKnowledge {
   constructor(database: string, dimension: number, model: string)
@@ -288,7 +290,9 @@ export declare class NativeKnowledgeRuntime {
    * 文件系统扫描在 N-API 后台任务中执行，数据库删除统一提交到
    * NativeKnowledgeRuntime 所属的 SQLite Write Actor。
    */
-  cleanupDatabaseOrphans(dbPath: string, rootPath: string, storePath?: string | undefined | null): Promise<unknown>
+  cleanupDatabaseOrphans(dbPath: string, rootPath: string, storePath?: string | undefined | null, optionsJson?: string | undefined | null): Promise<unknown>
+  /** 运行期目录/文件改名对账（tracked_task 后台线程执行）。 */
+  reconcileKnowledgeRenames(dbPath: string, rootPath: string, storePath?: string | undefined | null, optionsJson?: string | undefined | null): Promise<unknown>
   /**
    * 在 Rust Read Pool 中确认当前 pairwise 模型已有健康缓存后，
    * 通过 Write Actor 删除旧模型签名的 pairwise 数值。

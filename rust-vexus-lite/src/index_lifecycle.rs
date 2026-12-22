@@ -233,6 +233,19 @@ impl Task for IndexCheckpointTask {
                     let diary = diary_name.as_deref().ok_or_else(|| {
                         "Diary checkpoint requires diaryName".to_string()
                     })?;
+                    let has_live_files: bool = connection
+                        .query_row(
+                            "SELECT EXISTS(SELECT 1 FROM files WHERE diary_name = ?1)",
+                            rusqlite::params![diary],
+                            |row| row.get::<_, bool>(0),
+                        )
+                        .map_err(|error| format!("Check diary live files failed: {}", error))?;
+                    if !has_live_files {
+                        return Err(format!(
+                            "KBM_INDEX_NOT_READY: Diary '{}' has no live files",
+                            diary
+                        ));
+                    }
                     let active = connection
                         .query_row(
                             "SELECT generation, slot, dimension, model_sig, chunk_count \
@@ -901,6 +914,10 @@ struct RestoreResult {
     replayed: bool,
     rebuilt: bool,
     skipped_invalid_vectors: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    skipped: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
 }
 
 fn load_endorsed_index(
@@ -1045,6 +1062,36 @@ impl Task for IndexRestoreTask {
         let diary_name = self.diary_name.clone();
         let model_sig = self.model_sig.clone();
         let scope = self.scope;
+        if scope == IndexScope::Diary {
+            let diary = diary_name
+                .as_deref()
+                .ok_or_else(|| Error::from_reason("Diary restore requires diaryName".to_string()))?;
+            let diary_check = diary.to_string();
+            let has_live_files: bool = with_registered_read_transaction(&db_path, move |connection| {
+                connection
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM files WHERE diary_name = ?1)",
+                        rusqlite::params![diary_check],
+                        |row| row.get::<_, bool>(0),
+                    )
+                    .map_err(|error| format!("Check diary live files failed: {}", error))
+            })
+            .map_err(Error::from_reason)?;
+            if !has_live_files {
+                return serde_json::to_string(&RestoreResult {
+                    restored: false,
+                    vector_count: 0,
+                    generation: 0,
+                    slot: String::new(),
+                    replayed: false,
+                    rebuilt: false,
+                    skipped_invalid_vectors: 0,
+                    skipped: Some(true),
+                    reason: Some("DIARY_EMPTY".to_string()),
+                })
+                .map_err(|error| Error::from_reason(format!("Encode restore result failed: {}", error)));
+            }
+        }
         let snapshot: (
             i64,
             String,
@@ -1398,6 +1445,8 @@ impl Task for IndexRestoreTask {
             replayed,
             rebuilt,
             skipped_invalid_vectors,
+            skipped: None,
+            reason: None,
         })
         .map_err(|error| Error::from_reason(format!("Encode restore result failed: {}", error)))
     }

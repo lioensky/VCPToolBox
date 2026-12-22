@@ -1055,6 +1055,8 @@ pub struct WatcherConfig {
     pub stability_ms: Option<u32>,
     /// 同一 generation 内最多执行的稳定采样次数。
     pub stability_retries: Option<u32>,
+    /// 是否监听目录/文件改名并触发 dir_reconcile 事件（opt-in，默认 false）。
+    pub detect_directory_renames: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1104,6 +1106,245 @@ fn watcher_path_allowed(
     knowledge_path_allowed(relative, allowed_extensions, ignore_folders, ignore_prefixes, ignore_suffixes)
 }
 
+const WATCH_RENAME_TEMP_SUFFIXES: [&str; 7] = [
+    ".tmp",
+    ".swp",
+    ".swx",
+    "~",
+    ".bak",
+    ".part",
+    ".crdownload",
+];
+const BUILTIN_IGNORED_DIRS: [&str; 5] = ["node_modules", ".git", "dist", "target", "image"];
+
+fn is_ignored_dir_name(name: &str, ignore_folders: &HashSet<String>) -> bool {
+    name.starts_with('.') || BUILTIN_IGNORED_DIRS.contains(&name) || ignore_folders.contains(name)
+}
+
+fn dir_rename_path_candidate(
+    path: &Path,
+    root_path: &Path,
+    ignore_folders: &HashSet<String>,
+) -> bool {
+    let Ok(relative) = path.strip_prefix(root_path) else {
+        return false;
+    };
+    if relative.as_os_str().is_empty()
+        || relative
+            .components()
+            .any(|component| !matches!(component, std::path::Component::Normal(_)))
+    {
+        return false;
+    }
+    let parts: Vec<_> = relative.iter().map(|part| part.to_string_lossy()).collect();
+    // Respect upstream RiverFix reserved top-level directory.
+    if riverfix::reserved(parts[0].as_ref()) {
+        return false;
+    }
+    if parts
+        .iter()
+        .any(|part| is_ignored_dir_name(part.as_ref(), ignore_folders))
+    {
+        return false;
+    }
+    let leaf = parts.last().map(|part| part.as_ref()).unwrap_or("");
+    let lower = leaf.to_lowercase();
+    !WATCH_RENAME_TEMP_SUFFIXES
+        .iter()
+        .any(|suffix| lower.ends_with(suffix))
+}
+
+fn is_real_directory(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .map(|metadata| metadata.file_type().is_dir())
+        .unwrap_or(false)
+}
+
+fn dir_rename_trigger_allowed(
+    event: &Event,
+    root_path: &Path,
+    ignore_folders: &HashSet<String>,
+) -> bool {
+    match event.kind {
+        EventKind::Create(_) => event
+            .paths
+            .iter()
+            .any(|path| dir_rename_path_candidate(path, root_path, ignore_folders) && is_real_directory(path)),
+        EventKind::Remove(notify::event::RemoveKind::Folder) => event
+            .paths
+            .iter()
+            .any(|path| dir_rename_path_candidate(path, root_path, ignore_folders)),
+        EventKind::Modify(notify::event::ModifyKind::Name(mode)) => match mode {
+            notify::event::RenameMode::Both if event.paths.len() >= 2 => {
+                let from = &event.paths[0];
+                let to = &event.paths[1];
+                let from_ok = dir_rename_path_candidate(from, root_path, ignore_folders);
+                let to_ok = dir_rename_path_candidate(to, root_path, ignore_folders);
+                (from_ok && is_real_directory(from))
+                    || (to_ok && is_real_directory(to))
+                    || (from_ok && to_ok)
+            }
+            notify::event::RenameMode::From => event
+                .paths
+                .iter()
+                .any(|path| dir_rename_path_candidate(path, root_path, ignore_folders)),
+            notify::event::RenameMode::To => event
+                .paths
+                .iter()
+                .any(|path| dir_rename_path_candidate(path, root_path, ignore_folders) && is_real_directory(path)),
+            _ => event.paths.iter().any(|path| {
+                dir_rename_path_candidate(path, root_path, ignore_folders)
+                    && (is_real_directory(path) || !path.exists())
+            }),
+        },
+        _ => false,
+    }
+}
+
+pub(crate) struct WalkedKnowledgeFile {
+    pub(crate) absolute_path: PathBuf,
+    pub(crate) relative_path: String,
+    pub(crate) size: u64,
+    pub(crate) modified_ms: u128,
+}
+
+pub(crate) struct WalkKnowledgeResult {
+    pub(crate) files: Vec<WalkedKnowledgeFile>,
+    pub(crate) scan_complete: bool,
+    pub(crate) root_error: Option<String>,
+}
+
+pub(crate) fn walk_knowledge_tree<F>(
+    root_path: &Path,
+    allowed_extensions: &HashSet<String>,
+    ignore_folders: &HashSet<String>,
+    ignore_prefixes: &[String],
+    ignore_suffixes: &[String],
+    mut should_continue: F,
+) -> WalkKnowledgeResult
+where
+    F: FnMut() -> bool,
+{
+    let mut files = Vec::new();
+    let mut stack = vec![root_path.to_path_buf()];
+    let mut scan_complete = true;
+    let mut is_root = true;
+
+    while let Some(directory) = stack.pop() {
+        if !should_continue() {
+            return WalkKnowledgeResult {
+                files,
+                scan_complete: false,
+                root_error: None,
+            };
+        }
+        let dir_is_root = is_root;
+        let entries = match std::fs::read_dir(&directory) {
+            Ok(entries) => entries,
+            Err(error) => {
+                if dir_is_root {
+                    return WalkKnowledgeResult {
+                        files,
+                        scan_complete: false,
+                        root_error: Some(format!(
+                            "Failed to read knowledge root {}: {}",
+                            directory.to_string_lossy(),
+                            error
+                        )),
+                    };
+                }
+                scan_complete = false;
+                eprintln!(
+                    "[VexusWatcher] Scan skipped directory {}: {}",
+                    directory.to_string_lossy(),
+                    error
+                );
+                continue;
+            }
+        };
+        is_root = false;
+
+        for entry_result in entries {
+            let entry = match entry_result {
+                Ok(entry) => entry,
+                Err(error) => {
+                    scan_complete = false;
+                    eprintln!(
+                        "[VexusWatcher] Scan skipped an entry in {}: {}",
+                        directory.to_string_lossy(),
+                        error
+                    );
+                    continue;
+                }
+            };
+            if !should_continue() {
+                return WalkKnowledgeResult {
+                    files,
+                    scan_complete: false,
+                    root_error: None,
+                };
+            }
+            let path = entry.path();
+            let metadata = match entry.metadata() {
+                Ok(metadata) => metadata,
+                Err(error) => {
+                    scan_complete = false;
+                    eprintln!(
+                        "[VexusWatcher] Scan skipped metadata for {}: {}",
+                        path.to_string_lossy(),
+                        error
+                    );
+                    continue;
+                }
+            };
+            if metadata.is_dir() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if is_ignored_dir_name(&name, ignore_folders)
+                    || (dir_is_root && riverfix::reserved(&name))
+                {
+                    continue;
+                }
+                stack.push(path);
+                continue;
+            }
+            if !metadata.is_file() {
+                continue;
+            }
+            let Ok(relative) = path.strip_prefix(root_path) else {
+                continue;
+            };
+            if !knowledge_path_allowed(
+                relative,
+                allowed_extensions,
+                ignore_folders,
+                ignore_prefixes,
+                ignore_suffixes,
+            ) {
+                continue;
+            }
+            let relative_path = relative.to_string_lossy().replace('\\', "/");
+            let modified_ms = metadata
+                .modified()
+                .ok()
+                .and_then(|value| value.duration_since(UNIX_EPOCH).ok())
+                .map(|value| value.as_millis())
+                .unwrap_or(0);
+            files.push(WalkedKnowledgeFile {
+                absolute_path: path,
+                relative_path,
+                size: metadata.len(),
+                modified_ms,
+            });
+        }
+    }
+
+    WalkKnowledgeResult {
+        files,
+        scan_complete,
+        root_error: None,
+    }
+}
+
 /// Shared lexical filter: also works for deleted paths, without filesystem I/O.
 pub(crate) fn knowledge_path_allowed(
     relative: &Path,
@@ -1122,8 +1363,7 @@ pub(crate) fn knowledge_path_allowed(
     let diary = if parts.len() > 1 { parts[0].as_ref() } else { "Root" };
     if riverfix::reserved(diary) { return false; }
     if parts.iter().take(parts.len().saturating_sub(1)).any(|part| {
-        part.starts_with('.') || ["node_modules", ".git", "dist", "target", "image"].contains(&part.as_ref())
-            || folders.contains(part.as_ref())
+        is_ignored_dir_name(part.as_ref(), folders)
     }) || folders.contains(diary) {
         return false;
     }
@@ -1231,110 +1471,43 @@ fn emit_initial_watch_events(
     // 整次扫描使用开始时的代际。扫描期间到来的 notify 必须具有更高代际，
     // 不能因为扫描较晚访问某一路径就覆盖该路径的新事件。
     let scan_generation = generation_counter.fetch_add(1, Ordering::AcqRel) + 1;
-    let mut stack = vec![root_path.to_path_buf()];
+    let walked = walk_knowledge_tree(
+        root_path,
+        allowed_extensions,
+        ignore_folders,
+        ignore_prefixes,
+        ignore_suffixes,
+        || running.load(Ordering::Acquire),
+    );
+    if !running.load(Ordering::Acquire) {
+        return;
+    }
+    let scan_complete = walked.scan_complete;
     let mut seen_paths = HashSet::new();
-    let mut scan_complete = true;
-    while let Some(directory) = stack.pop() {
+    for entry in walked.files {
         if !running.load(Ordering::Acquire) {
             return;
         }
-        let entries = match std::fs::read_dir(&directory) {
-            Ok(entries) => entries,
-            Err(error) => {
-                scan_complete = false;
-                eprintln!(
-                    "[VexusWatcher] Initial scan skipped directory {}: {}",
-                    directory.to_string_lossy(),
-                    error
-                );
-                continue;
-            }
-        };
-
-        for entry_result in entries {
-            let entry = match entry_result {
-                Ok(entry) => entry,
-                Err(error) => {
-                    scan_complete = false;
-                    eprintln!(
-                        "[VexusWatcher] Initial scan skipped an entry in {}: {}",
-                        directory.to_string_lossy(),
-                        error
-                    );
-                    continue;
-                }
-            };
-            if !running.load(Ordering::Acquire) {
-                return;
-            }
-            let path = entry.path();
-            let metadata = match entry.metadata() {
-                Ok(metadata) => metadata,
-                Err(error) => {
-                    scan_complete = false;
-                    eprintln!(
-                        "[VexusWatcher] Initial scan skipped metadata for {}: {}",
-                        path.to_string_lossy(),
-                        error
-                    );
-                    continue;
-                }
-            };
-            if metadata.is_dir() {
-                let name = entry.file_name().to_string_lossy().to_string();
-                if name == "node_modules"
-                    || name == ".git"
-                    || name == "dist"
-                    || name == "target"
-                    || name == "image"
-                    || name.starts_with('.')
-                {
-                    continue;
-                }
-                stack.push(path);
-                continue;
-            }
-            if !metadata.is_file()
-                || !watcher_path_allowed(
-                    &path,
-                    root_path,
-                    allowed_extensions,
-                    ignore_folders,
-                    ignore_prefixes,
-                    ignore_suffixes,
-                )
-            {
-                continue;
-            }
-
-            let normalized_path = path.to_string_lossy().replace('\\', "/");
-            seen_paths.insert(PathBuf::from(&normalized_path));
-            let generation = scan_generation;
-            let modified_ms = metadata
-                .modified()
-                .ok()
-                .and_then(|value| value.duration_since(UNIX_EPOCH).ok())
-                .map(|value| value.as_millis())
-                .unwrap_or(0);
-            if !enqueue_scan_event(
-                events,
-                overflowed,
-                running,
-                WatchEvent {
-                    event: "add".to_string(),
-                    path: normalized_path,
-                    generation: generation as i64,
-                    stable: true,
-                    size: metadata.len().min(i64::MAX as u64) as i64,
-                    mtime_ms: modified_ms.min(i64::MAX as u128) as i64,
-                    emitted_at: SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .map(|value| value.as_millis().min(i64::MAX as u128) as i64)
-                        .unwrap_or(0),
-                },
-            ) {
-                return;
-            }
+        let normalized_path = entry.absolute_path.to_string_lossy().replace('\\', "/");
+        seen_paths.insert(PathBuf::from(&normalized_path));
+        if !enqueue_scan_event(
+            events,
+            overflowed,
+            running,
+            WatchEvent {
+                event: "add".to_string(),
+                path: normalized_path,
+                generation: scan_generation as i64,
+                stable: true,
+                size: entry.size.min(i64::MAX as u64) as i64,
+                mtime_ms: entry.modified_ms.min(i64::MAX as u128) as i64,
+                emitted_at: SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|value| value.as_millis().min(i64::MAX as u128) as i64)
+                    .unwrap_or(0),
+            },
+        ) {
+            return;
         }
     }
 
@@ -1415,6 +1588,7 @@ pub struct VexusWatcher {
     generation_counter: Arc<AtomicU64>,
     events: Arc<Mutex<VecDeque<WatchEvent>>>,
     overflowed: Arc<AtomicBool>,
+    dir_reconcile_requested: Arc<AtomicBool>,
     scan_config: Arc<Mutex<Option<WatchScanConfig>>>,
     worker_handles: Arc<Mutex<Vec<thread::JoinHandle<()>>>>,
     reconcile_handle: Arc<Mutex<Option<thread::JoinHandle<()>>>>,
@@ -1436,6 +1610,7 @@ impl VexusWatcher {
                 WATCH_EVENT_QUEUE_CAPACITY,
             ))),
             overflowed: Arc::new(AtomicBool::new(false)),
+            dir_reconcile_requested: Arc::new(AtomicBool::new(false)),
             scan_config: Arc::new(Mutex::new(None)),
             worker_handles: Arc::new(Mutex::new(Vec::new())),
             reconcile_handle: Arc::new(Mutex::new(None)),
@@ -1473,6 +1648,8 @@ impl VexusWatcher {
         let generation_counter = self.generation_counter.clone();
         let events = self.events.clone();
         let overflowed = self.overflowed.clone();
+        let dir_reconcile_requested = self.dir_reconcile_requested.clone();
+        let detect_directory_renames = config.detect_directory_renames.unwrap_or(false);
         let worker_handles = self.worker_handles.clone();
         let callback_worker_handles = worker_handles.clone();
         let running = self.running.clone();
@@ -1493,8 +1670,10 @@ impl VexusWatcher {
         let callback_generation_counter = generation_counter.clone();
         let callback_events = events.clone();
         let callback_overflowed = overflowed.clone();
+        let callback_dir_reconcile = dir_reconcile_requested.clone();
         running.store(true, Ordering::Release);
         overflowed.store(false, Ordering::Release);
+        dir_reconcile_requested.store(false, Ordering::Release);
         if let Ok(mut generations) = path_generations.lock() {
             generations.clear();
         }
@@ -1514,6 +1693,15 @@ impl VexusWatcher {
                         EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_)
                     ) {
                         return;
+                    }
+                    if detect_directory_renames
+                        && dir_rename_trigger_allowed(
+                            &event,
+                            &root_path_buf_clone,
+                            &callback_ignore_folders,
+                        )
+                    {
+                        callback_dir_reconcile.store(true, Ordering::Release);
                     }
 
                     for path in event.paths {
@@ -1946,6 +2134,7 @@ impl VexusWatcher {
             events.clear();
         }
         self.overflowed.store(false, Ordering::Release);
+        self.dir_reconcile_requested.store(false, Ordering::Release);
         if let Ok(mut scan_config) = self.scan_config.lock() {
             *scan_config = None;
         }
@@ -1954,29 +2143,51 @@ impl VexusWatcher {
         Ok(())
     }
 
+    pub(crate) fn current_generation(&self) -> u64 {
+        self.generation_counter.load(Ordering::Acquire)
+    }
+
     #[napi]
     pub fn drain_events(&self, max_events: u32) -> Vec<WatchEvent> {
         let limit = (max_events as usize).clamp(1, WATCH_EVENT_QUEUE_CAPACITY);
         let mut output = Vec::new();
+        let root_path_string = || {
+            self.scan_config
+                .lock()
+                .ok()
+                .and_then(|config| {
+                    config
+                        .as_ref()
+                        .map(|value| value.root_path.to_string_lossy().replace('\\', "/"))
+                })
+                .unwrap_or_default()
+        };
+        let now_ms = || {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|value| value.as_millis().min(i64::MAX as u128) as i64)
+                .unwrap_or(0)
+        };
         if self.overflowed.swap(false, Ordering::AcqRel) {
+            self.dir_reconcile_requested.store(false, Ordering::Release);
             output.push(WatchEvent {
                 event: "overflow".to_string(),
-                path: self
-                    .scan_config
-                    .lock()
-                    .ok()
-                    .and_then(|config| config.as_ref().map(|value| {
-                        value.root_path.to_string_lossy().replace('\\', "/")
-                    }))
-                    .unwrap_or_default(),
+                path: root_path_string(),
                 generation: self.generation_counter.load(Ordering::Acquire) as i64,
                 stable: true,
                 size: 0,
                 mtime_ms: 0,
-                emitted_at: SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map(|value| value.as_millis().min(i64::MAX as u128) as i64)
-                    .unwrap_or(0),
+                emitted_at: now_ms(),
+            });
+        } else if self.dir_reconcile_requested.swap(false, Ordering::AcqRel) {
+            output.push(WatchEvent {
+                event: "dir_reconcile".to_string(),
+                path: root_path_string(),
+                generation: self.generation_counter.load(Ordering::Acquire) as i64,
+                stable: true,
+                size: 0,
+                mtime_ms: 0,
+                emitted_at: now_ms(),
             });
         }
         let Ok(mut queue) = self.events.lock() else {
@@ -2088,6 +2299,84 @@ mod watcher_reconciliation_tests {
     }
 
     #[test]
+    fn dir_rename_trigger_respects_hidden_root_riverfix_and_atomic_tmp_save() {
+        let root = Path::new("/home/spike/.local/dailynote");
+        let ignored = HashSet::from([String::from("VCP论坛")]);
+
+        // Atomic tmp -> md save must NOT trigger dir_reconcile.
+        let tmp_save = Event {
+            kind: EventKind::Modify(notify::event::ModifyKind::Name(
+                notify::event::RenameMode::Both,
+            )),
+            paths: vec![
+                root.join("Nova/note.md.tmp"),
+                root.join("Nova/note.md"),
+            ],
+            attrs: Default::default(),
+        };
+        assert!(!dir_rename_trigger_allowed(&tmp_save, root, &ignored));
+
+        // Upstream RiverFix reserved top-level folder must NOT trigger dir_reconcile.
+        for riverfix_path in ["RiverFix/a.md", "riverfix ./sub", "RiverFix"] {
+            let riverfix_evt = Event {
+                kind: EventKind::Modify(notify::event::ModifyKind::Name(
+                    notify::event::RenameMode::From,
+                )),
+                paths: vec![root.join(riverfix_path)],
+                attrs: Default::default(),
+            };
+            assert!(!dir_rename_trigger_allowed(&riverfix_evt, root, &ignored));
+        }
+
+        // Normal file rename inside hidden root (.local) MUST trigger.
+        let file_rename = Event {
+            kind: EventKind::Modify(notify::event::ModifyKind::Name(
+                notify::event::RenameMode::Both,
+            )),
+            paths: vec![root.join("Nova/old.md"), root.join("Nova/new.md")],
+            attrs: Default::default(),
+        };
+        assert!(dir_rename_trigger_allowed(&file_rename, root, &ignored));
+
+        // Ignored folder rename must NOT trigger.
+        let ignored_rename = Event {
+            kind: EventKind::Modify(notify::event::ModifyKind::Name(
+                notify::event::RenameMode::From,
+            )),
+            paths: vec![root.join("VCP论坛/sub")],
+            attrs: Default::default(),
+        };
+        assert!(!dir_rename_trigger_allowed(&ignored_rename, root, &ignored));
+
+        // Folder with dot (e.g. 2026.12) MUST trigger on From.
+        let dotted_dir = Event {
+            kind: EventKind::Modify(notify::event::ModifyKind::Name(
+                notify::event::RenameMode::From,
+            )),
+            paths: vec![root.join("Nova/2026.12")],
+            attrs: Default::default(),
+        };
+        assert!(dir_rename_trigger_allowed(&dotted_dir, root, &ignored));
+    }
+
+    #[test]
+    fn drain_events_merges_dir_reconcile_into_overflow() {
+        let watcher = VexusWatcher::new();
+        watcher.overflowed.store(true, Ordering::Release);
+        watcher.dir_reconcile_requested.store(true, Ordering::Release);
+        let events = watcher.drain_events(16);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].event, "overflow");
+        assert!(!watcher.dir_reconcile_requested.load(Ordering::Acquire));
+
+        watcher.dir_reconcile_requested.store(true, Ordering::Release);
+        let events = watcher.drain_events(16);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].event, "dir_reconcile");
+        assert!(!watcher.dir_reconcile_requested.load(Ordering::Acquire));
+    }
+
+    #[test]
     fn native_watcher_reconciles_repeatedly_and_releases_handles() {
         let dir = TestDirectory::new();
         let watcher = VexusWatcher::new();
@@ -2101,6 +2390,7 @@ mod watcher_reconciliation_tests {
             debounce_ms: Some(25),
             stability_ms: Some(25),
             stability_retries: Some(2),
+            detect_directory_renames: None,
         }).unwrap();
 
         let wait_for_missing = |expected: &str| {

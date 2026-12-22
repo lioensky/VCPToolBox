@@ -196,10 +196,10 @@ impl Task for GlobalTagSearchTask {
     }
 }
 
-struct RegisteredDiaryIndex {
+pub(crate) struct RegisteredDiaryIndex {
     index: Arc<crate::index_handle::IndexHandle>,
     content_revision: Arc<AtomicU64>,
-    generation: u64,
+    pub(crate) generation: u64,
     dimension: u32,
 }
 
@@ -2677,7 +2677,7 @@ pub struct NativeKnowledgeRuntime {
     memo_runtime: Arc<MemoRuntime>,
     global_tag_index: Arc<crate::index_handle::IndexHandle>,
     global_tag_content_revision: Arc<AtomicU64>,
-    diaries: RwLock<HashMap<String, RegisteredDiaryIndex>>,
+    diaries: Arc<RwLock<HashMap<String, RegisteredDiaryIndex>>>,
     registry_generation: AtomicU64,
     accepting_queries: AtomicBool,
     storage: Mutex<Option<SqliteStorageEngine>>,
@@ -2796,7 +2796,7 @@ impl NativeKnowledgeRuntime {
             memo_runtime: tag_index.memo_runtime.clone(),
             global_tag_index: tag_index.index.clone(),
             global_tag_content_revision: tag_index.content_revision.clone(),
-            diaries: RwLock::new(HashMap::new()),
+            diaries: Arc::new(RwLock::new(HashMap::new())),
             registry_generation: AtomicU64::new(0),
             accepting_queries: AtomicBool::new(true),
             storage: Mutex::new(None),
@@ -3661,6 +3661,7 @@ impl NativeKnowledgeRuntime {
         db_path: String,
         root_path: String,
         store_path: Option<String>,
+        options_json: Option<String>,
     ) -> Result<AsyncTask<TrackedTask<OrphanCleanupTask>>> {
         if !self.accepting_queries.load(Ordering::Acquire) {
             return Err(Error::from_reason(
@@ -3677,6 +3678,43 @@ impl NativeKnowledgeRuntime {
             db_path,
             root_path,
             store_path,
+            options_json,
+        }))
+    }
+
+    /// 运行期目录/文件改名对账：短暂读取 watcher generation 后立即释放 watcher 锁，
+    /// 扫描、配对、单事务提交与驻留索引摘除全部在 tracked_task 后台线程完成。
+    #[napi]
+    pub fn reconcile_knowledge_renames(
+        &self,
+        db_path: String,
+        root_path: String,
+        store_path: Option<String>,
+        options_json: Option<String>,
+    ) -> Result<AsyncTask<TrackedTask<crate::ingestion::RenameReconcileTask>>> {
+        if !self.accepting_queries.load(Ordering::Acquire) {
+            return Err(Error::from_reason(
+                "NativeKnowledgeRuntime is shutting down".to_string(),
+            ));
+        }
+        if db_path.trim().is_empty() || root_path.trim().is_empty() {
+            return Err(Error::from_reason(
+                "reconcileKnowledgeRenames requires dbPath and rootPath".to_string(),
+            ));
+        }
+        let scan_generation = {
+            let guard = self.watcher.lock().map_err(|_| {
+                Error::from_reason("NativeKnowledgeRuntime watcher lock poisoned".to_string())
+            })?;
+            guard.as_ref().map(|watcher| watcher.current_generation())
+        };
+        Ok(self.tracked_task(crate::ingestion::RenameReconcileTask {
+            db_path,
+            root_path,
+            store_path,
+            options_json,
+            scan_generation,
+            diaries: Arc::clone(&self.diaries),
         }))
     }
 
@@ -5449,7 +5487,7 @@ mod tests {
             memo_runtime: index.memo_runtime.clone(),
             global_tag_index: index.index.clone(),
             global_tag_content_revision: index.content_revision.clone(),
-            diaries: RwLock::new(HashMap::new()),
+            diaries: Arc::new(RwLock::new(HashMap::new())),
             registry_generation: AtomicU64::new(0),
             accepting_queries: AtomicBool::new(true),
             storage: Mutex::new(None),
@@ -5662,7 +5700,7 @@ mod light_memo_idle_tests {
             dimension: 2, memo_runtime: index.memo_runtime.clone(),
             global_tag_index: index.index.clone(),
             global_tag_content_revision: index.content_revision.clone(),
-            diaries: RwLock::new(HashMap::new()), registry_generation: AtomicU64::new(0),
+            diaries: Arc::new(RwLock::new(HashMap::new())), registry_generation: AtomicU64::new(0),
             accepting_queries: AtomicBool::new(true), storage: Mutex::new(None),
             watcher: Mutex::new(None), tasks: Arc::new(TaskLifecycle::default()),
             global_chunks: Arc::new(Mutex::new(Some(

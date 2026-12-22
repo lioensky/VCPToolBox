@@ -11,6 +11,7 @@ class DiaryMetadataCache {
         this.getEmbeddingConfig = options.getEmbeddingConfig;
         this.nameVectorCache = options.nameVectorCache || new Map();
         this.dateIndexCache = options.dateIndexCache || new Map();
+        this.dateIndexGeneration = 0;
         this.logPrefix = options.logPrefix || 'KnowledgeBase';
     }
 
@@ -62,8 +63,11 @@ class DiaryMetadataCache {
         if (this.dateIndexCache.has(diaryName)) {
             return this.dateIndexCache.get(diaryName);
         }
+        const generation = this.dateIndexGeneration;
         const items = await this.buildDateIndex(diaryName);
-        this.dateIndexCache.set(diaryName, items);
+        if (this.dateIndexGeneration === generation) {
+            this.dateIndexCache.set(diaryName, items);
+        }
         if (items.length > 0) {
             console.log(
                 `[${this.logPrefix}] 🗓️ Diary date index cached for ` +
@@ -79,7 +83,10 @@ class DiaryMetadataCache {
     }
 
     invalidateDateIndex(diaryName) {
-        if (diaryName) this.dateIndexCache.delete(diaryName);
+        if (diaryName) {
+            this.dateIndexGeneration += 1;
+            this.dateIndexCache.delete(diaryName);
+        }
     }
 
     async getNameVector(diaryName) {

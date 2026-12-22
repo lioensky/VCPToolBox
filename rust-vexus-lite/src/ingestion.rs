@@ -4,7 +4,12 @@ use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+static RENAME_PLACEHOLDER_SEQ: AtomicU64 = AtomicU64::new(0);
+const RENAME_PLACEHOLDER_MARKER: &str = ":vcp-rename:";
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1964,12 +1969,945 @@ pub(crate) struct OrphanCleanupResult {
     pub(crate) affected_diaries: Vec<String>,
     pub(crate) empty_diaries: Vec<String>,
     pub(crate) pending_asset_cleanup: Vec<String>,
+    pub(crate) renamed_files: usize,
+    pub(crate) renamed_diaries: Vec<String>,
 }
 
 pub struct OrphanCleanupTask {
     pub(crate) db_path: String,
     pub(crate) root_path: String,
     pub(crate) store_path: Option<String>,
+    pub(crate) options_json: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct RenameReconcileOptionsRaw {
+    extensions: Option<Vec<String>>,
+    ignore_folders: Option<Vec<String>>,
+    ignore_prefixes: Option<Vec<String>>,
+    ignore_suffixes: Option<Vec<String>>,
+}
+
+struct RenameReconcileOptions {
+    allowed_extensions: HashSet<String>,
+    ignore_folders: HashSet<String>,
+    ignore_prefixes: Vec<String>,
+    ignore_suffixes: Vec<String>,
+}
+
+impl RenameReconcileOptions {
+    fn from_json(options_json: Option<&str>) -> Result<Self> {
+        let raw: RenameReconcileOptionsRaw = match options_json {
+            Some(text) if !text.trim().is_empty() => serde_json::from_str(text).map_err(|error| {
+                Error::from_reason(format!("Invalid rename reconcile options JSON: {}", error))
+            })?,
+            _ => RenameReconcileOptionsRaw::default(),
+        };
+        let allowed_extensions = raw
+            .extensions
+            .unwrap_or_else(|| vec!["md".to_string(), "txt".to_string()])
+            .into_iter()
+            .map(|ext| ext.trim().trim_start_matches('.').to_lowercase())
+            .filter(|ext| !ext.is_empty())
+            .collect();
+        let ignore_folders = raw.ignore_folders.unwrap_or_default().into_iter().collect();
+        Ok(Self {
+            allowed_extensions,
+            ignore_folders,
+            ignore_prefixes: raw.ignore_prefixes.unwrap_or_default(),
+            ignore_suffixes: raw.ignore_suffixes.unwrap_or_default(),
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+struct DbFileSnapshot {
+    id: i64,
+    path: String,
+    diary_name: String,
+    checksum: Option<String>,
+    mtime: Option<i64>,
+    size: Option<i64>,
+}
+
+#[derive(Debug, Clone)]
+struct DiskFileCandidate {
+    relative_path: String,
+    absolute_path: String,
+    size: i64,
+    mtime_ms: i64,
+    checksum: String,
+}
+
+#[derive(Debug, Clone)]
+struct RenameCandidatePair {
+    db: DbFileSnapshot,
+    disk: DiskFileCandidate,
+    new_diary: String,
+}
+
+struct RenamePlan {
+    pairs: Vec<RenameCandidatePair>,
+    unpaired_added: Vec<String>,
+    unpaired_deleted_db: Vec<DbFileSnapshot>,
+    modified_paths: Vec<String>,
+    skipped_reason: Option<String>,
+}
+
+struct AppliedRenames {
+    renamed_file_ids: HashSet<i64>,
+    renamed_old_paths: Vec<String>,
+    renamed_files: usize,
+    renamed_diaries: HashSet<String>,
+    cross_diary_diaries: HashSet<String>,
+    unpaired_added: Vec<String>,
+    unpaired_deleted: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RemovedDiaryIndex {
+    diary_name: String,
+    generation: u64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RenameReconcileResult {
+    renamed_files: usize,
+    renamed_diaries: Vec<String>,
+    renamed_old_paths: Vec<String>,
+    removed_diary_indices: Vec<RemovedDiaryIndex>,
+    unpaired_added: Vec<String>,
+    unpaired_deleted: Vec<String>,
+    modified_paths: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scan_generation: Option<u64>,
+    facts_changed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    skipped_reason: Option<String>,
+}
+
+pub struct RenameReconcileTask {
+    pub(crate) db_path: String,
+    pub(crate) root_path: String,
+    pub(crate) store_path: Option<String>,
+    pub(crate) options_json: Option<String>,
+    pub(crate) scan_generation: Option<u64>,
+    pub(crate) diaries: Arc<RwLock<HashMap<String, crate::knowledge_runtime::RegisteredDiaryIndex>>>,
+}
+
+fn derive_diary_name_from_relative(relative_path: &str) -> String {
+    match relative_path.split_once('/') {
+        Some((first, _)) if !first.is_empty() => first.to_string(),
+        _ => "Root".to_string(),
+    }
+}
+
+fn normalize_abs_path(path: &std::path::Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
+fn read_disk_utf8_md5_and_stats(
+    path: &std::path::Path,
+) -> std::result::Result<Option<(i64, i64, String)>, String> {
+    let metadata = match std::fs::metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("Stat '{}' failed: {}", path.display(), error)),
+    };
+    if !metadata.is_file() {
+        return Ok(None);
+    }
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("Read '{}' failed: {}", path.display(), error)),
+    };
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        return Ok(None);
+    };
+    let mtime_ms = metadata
+        .modified()
+        .ok()
+        .and_then(|value| value.duration_since(UNIX_EPOCH).ok())
+        .map(|value| value.as_millis().min(i64::MAX as u128) as i64)
+        .unwrap_or(0);
+    let size = metadata.len().min(i64::MAX as u64) as i64;
+    let checksum = format!("{:x}", md5::compute(text.as_bytes()));
+    Ok(Some((size, mtime_ms, checksum)))
+}
+
+fn compute_rename_plan(
+    db_path: &str,
+    root_path: &std::path::Path,
+    options: &RenameReconcileOptions,
+    fail_closed_unreadable_db_paths: bool,
+) -> std::result::Result<RenamePlan, String> {
+    let file_rows: Vec<DbFileSnapshot> = with_registered_read(db_path, |connection| {
+        let mut statement = connection
+            .prepare("SELECT id, path, diary_name, checksum, mtime, size FROM files ORDER BY path")
+            .map_err(|error| format!("Prepare rename reconcile file scan failed: {}", error))?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok(DbFileSnapshot {
+                    id: row.get(0)?,
+                    path: row.get(1)?,
+                    diary_name: row.get(2)?,
+                    checksum: row.get(3)?,
+                    mtime: row.get(4)?,
+                    size: row.get(5)?,
+                })
+            })
+            .map_err(|error| format!("Query rename reconcile file scan failed: {}", error))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|error| format!("Decode rename reconcile file scan failed: {}", error))
+    })?;
+
+    for row in &file_rows {
+        let relative = std::path::Path::new(&row.path);
+        if relative
+            .components()
+            .any(|component| !matches!(component, std::path::Component::Normal(_)))
+        {
+            return Err("KNOWLEDGE_STORE_INVALID_FILE_PATH".to_string());
+        }
+    }
+
+    let walked = crate::walk_knowledge_tree(
+        root_path,
+        &options.allowed_extensions,
+        &options.ignore_folders,
+        &options.ignore_prefixes,
+        &options.ignore_suffixes,
+        || true,
+    );
+    if let Some(root_error) = walked.root_error {
+        return Ok(RenamePlan {
+            pairs: Vec::new(),
+            unpaired_added: Vec::new(),
+            unpaired_deleted_db: Vec::new(),
+            modified_paths: Vec::new(),
+            skipped_reason: Some(root_error),
+        });
+    }
+
+    let mut disk_by_rel: HashMap<String, &crate::WalkedKnowledgeFile> =
+        HashMap::with_capacity(walked.files.len());
+    for entry in &walked.files {
+        if entry.relative_path.contains(RENAME_PLACEHOLDER_MARKER) {
+            continue;
+        }
+        disk_by_rel.insert(entry.relative_path.clone(), entry);
+    }
+
+    let mut db_paths = HashSet::with_capacity(file_rows.len());
+    let mut missing_db: Vec<DbFileSnapshot> = Vec::new();
+    let mut modified_paths: Vec<String> = Vec::new();
+    for row in file_rows {
+        if crate::riverfix::reserved(&row.path) {
+            continue;
+        }
+        db_paths.insert(row.path.clone());
+        if let Some(disk_entry) = disk_by_rel.get(&row.path) {
+            let disk_size = disk_entry.size.min(i64::MAX as u64) as i64;
+            let disk_mtime = disk_entry.modified_ms.min(i64::MAX as u128) as i64;
+            if row.size != Some(disk_size) || row.mtime != Some(disk_mtime) {
+                modified_paths.push(normalize_abs_path(&disk_entry.absolute_path));
+            }
+            continue;
+        }
+        let candidate = root_path.join(&row.path);
+        match std::fs::metadata(&candidate) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                missing_db.push(row);
+            }
+            Ok(_) => {}
+            Err(error) => {
+                if fail_closed_unreadable_db_paths {
+                    return Err(format!("Orphan cleanup file verification deferred: {}", error));
+                }
+                eprintln!(
+                    "[KBM] Rename reconcile skipped unreadable DB path {}: {}",
+                    row.path, error
+                );
+            }
+        }
+    }
+
+    let mut added_disk: Vec<DiskFileCandidate> = Vec::new();
+    let mut unpaired_added: Vec<String> = Vec::new();
+    let mut added_entries: Vec<_> = walked.files.iter().collect();
+    added_entries.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
+    for entry in added_entries {
+        if entry.relative_path.contains(RENAME_PLACEHOLDER_MARKER)
+            || db_paths.contains(&entry.relative_path)
+        {
+            continue;
+        }
+        let abs = normalize_abs_path(&entry.absolute_path);
+        match read_disk_utf8_md5_and_stats(&entry.absolute_path) {
+            Ok(Some((size, mtime_ms, checksum))) => {
+                added_disk.push(DiskFileCandidate {
+                    relative_path: entry.relative_path.clone(),
+                    absolute_path: abs,
+                    size,
+                    mtime_ms,
+                    checksum,
+                });
+            }
+            Ok(None) => {
+                // Invalid UTF-8 or vanished/non-regular file: leave as normal add.
+                unpaired_added.push(abs);
+            }
+            Err(error) => {
+                eprintln!("[KBM] Rename reconcile skipped reading {}: {}", abs, error);
+                unpaired_added.push(abs);
+            }
+        }
+    }
+
+    // Count (size, checksum) multiplicity so size==0 only matches when unique on both sides.
+    let mut missing_counts: HashMap<(i64, String), usize> = HashMap::new();
+    for db in &missing_db {
+        if let (Some(size), Some(checksum)) = (db.size, db.checksum.as_ref()) {
+            *missing_counts.entry((size, checksum.clone())).or_insert(0) += 1;
+        }
+    }
+    let mut added_counts: HashMap<(i64, String), usize> = HashMap::new();
+    for disk in &added_disk {
+        *added_counts
+            .entry((disk.size, disk.checksum.clone()))
+            .or_insert(0) += 1;
+    }
+
+    let mut matched_missing = vec![false; missing_db.len()];
+    let mut matched_added = vec![false; added_disk.len()];
+    let mut pairs: Vec<RenameCandidatePair> = Vec::new();
+
+    // Tier 1: exact (size, mtime_ms, checksum)
+    for (mi, db) in missing_db.iter().enumerate() {
+        let (Some(size), Some(mtime), Some(checksum)) = (db.size, db.mtime, db.checksum.as_ref())
+        else {
+            continue;
+        };
+        let key = (size, checksum.clone());
+        let zero_unique = size > 0
+            || (missing_counts.get(&key).copied().unwrap_or(0) == 1
+                && added_counts.get(&key).copied().unwrap_or(0) == 1);
+        let candidate_idx = added_disk
+            .iter()
+            .enumerate()
+            .filter(|(ai, disk)| {
+                !matched_added[*ai]
+                    && disk.relative_path != db.path
+                    && disk.size == size
+                    && disk.mtime_ms == mtime
+                    && disk.checksum == *checksum
+                    && zero_unique
+            })
+            .map(|(ai, _)| ai)
+            .next();
+        if let Some(ai) = candidate_idx {
+            matched_missing[mi] = true;
+            matched_added[ai] = true;
+            let disk = added_disk[ai].clone();
+            let new_diary = derive_diary_name_from_relative(&disk.relative_path);
+            pairs.push(RenameCandidatePair {
+                db: db.clone(),
+                disk,
+                new_diary,
+            });
+        }
+    }
+
+    // Tier 2: exact (size, checksum) fallback
+    for (mi, db) in missing_db.iter().enumerate() {
+        if matched_missing[mi] {
+            continue;
+        }
+        let (Some(size), Some(checksum)) = (db.size, db.checksum.as_ref()) else {
+            continue;
+        };
+        let key = (size, checksum.clone());
+        let zero_unique = size > 0
+            || (missing_counts.get(&key).copied().unwrap_or(0) == 1
+                && added_counts.get(&key).copied().unwrap_or(0) == 1);
+        if !zero_unique {
+            continue;
+        }
+        let candidate_idx = added_disk
+            .iter()
+            .enumerate()
+            .filter(|(ai, disk)| {
+                !matched_added[*ai]
+                    && disk.relative_path != db.path
+                    && disk.size == size
+                    && disk.checksum == *checksum
+            })
+            .map(|(ai, _)| ai)
+            .next();
+        if let Some(ai) = candidate_idx {
+            matched_missing[mi] = true;
+            matched_added[ai] = true;
+            let disk = added_disk[ai].clone();
+            let new_diary = derive_diary_name_from_relative(&disk.relative_path);
+            pairs.push(RenameCandidatePair {
+                db: db.clone(),
+                disk,
+                new_diary,
+            });
+        }
+    }
+
+    let mut unpaired_deleted_db = Vec::new();
+    for (mi, db) in missing_db.into_iter().enumerate() {
+        if !matched_missing[mi] {
+            unpaired_deleted_db.push(db);
+        }
+    }
+    for (ai, disk) in added_disk.into_iter().enumerate() {
+        if !matched_added[ai] {
+            unpaired_added.push(disk.absolute_path);
+        }
+    }
+
+    Ok(RenamePlan {
+        pairs,
+        unpaired_added,
+        unpaired_deleted_db,
+        modified_paths,
+        skipped_reason: None,
+    })
+}
+
+fn apply_rename_plan_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    root_path: &std::path::Path,
+    plan: &RenamePlan,
+    now: i64,
+) -> std::result::Result<AppliedRenames, String> {
+    let push_deleted_if_absent = |out: &mut Vec<String>, rel: &str| {
+        let abs = root_path.join(rel);
+        if matches!(
+            std::fs::metadata(&abs),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound
+        ) {
+            out.push(normalize_abs_path(&abs));
+        }
+    };
+    let mut verified: Vec<RenameCandidatePair> = Vec::new();
+    let mut extra_unpaired_added: Vec<String> = plan.unpaired_added.clone();
+    let mut extra_unpaired_deleted: Vec<String> = Vec::new();
+
+    let batch_targets: HashSet<&str> = plan
+        .pairs
+        .iter()
+        .map(|p| p.disk.relative_path.as_str())
+        .collect();
+    for pair in &plan.pairs {
+        let current_row: Option<(String, String, Option<String>, Option<i64>, Option<i64>)> = tx
+            .query_row(
+                "SELECT path, diary_name, checksum, mtime, size FROM files WHERE id = ?1",
+                [pair.db.id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+            )
+            .optional()
+            .map_err(|error| format!("Verify rename source row failed: {}", error))?;
+        let Some((cur_path, cur_diary, cur_checksum, cur_mtime, cur_size)) = current_row else {
+            extra_unpaired_added.push(pair.disk.absolute_path.clone());
+            continue;
+        };
+        if cur_path != pair.db.path
+            || cur_diary != pair.db.diary_name
+            || cur_checksum != pair.db.checksum
+            || cur_mtime != pair.db.mtime
+            || cur_size != pair.db.size
+        {
+            extra_unpaired_added.push(pair.disk.absolute_path.clone());
+            continue;
+        }
+        let old_path_abs = root_path.join(&pair.db.path);
+        let old_valid = match std::fs::metadata(&old_path_abs) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+            Ok(_) if batch_targets.contains(pair.db.path.as_str()) => {
+                // Chain (A->B->C) or swap (A<->B): another pair's new file now occupies old_path.
+                match read_disk_utf8_md5_and_stats(&old_path_abs) {
+                    Ok(Some((size, mtime_ms, checksum))) => {
+                        Some(size) != pair.db.size
+                            || Some(mtime_ms) != pair.db.mtime
+                            || Some(checksum) != pair.db.checksum
+                    }
+                    _ => false,
+                }
+            }
+            _ => false,
+        };
+        if !old_valid {
+            extra_unpaired_added.push(pair.disk.absolute_path.clone());
+            continue;
+        }
+        let new_matches = match read_disk_utf8_md5_and_stats(&root_path.join(&pair.disk.relative_path))
+        {
+            Ok(Some((size, mtime_ms, checksum))) => {
+                size == pair.disk.size
+                    && mtime_ms == pair.disk.mtime_ms
+                    && checksum == pair.disk.checksum
+            }
+            _ => false,
+        };
+        if !new_matches {
+            extra_unpaired_added.push(pair.disk.absolute_path.clone());
+            push_deleted_if_absent(&mut extra_unpaired_deleted, &pair.db.path);
+            continue;
+        }
+        verified.push(pair.clone());
+    }
+
+    // Fixed-point prune pairs whose target path is occupied by a row NOT vacated in this batch.
+    loop {
+        let vacated: HashSet<String> = verified.iter().map(|p| p.db.path.clone()).collect();
+        let mut next = Vec::with_capacity(verified.len());
+        let mut pruned = false;
+        for pair in verified {
+            let occupier: Option<i64> = tx
+                .query_row(
+                    "SELECT id FROM files WHERE path = ?1",
+                    [&pair.disk.relative_path],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|error| format!("Check rename target collision failed: {}", error))?;
+            if occupier.is_some() && !vacated.contains(&pair.disk.relative_path) {
+                extra_unpaired_added.push(pair.disk.absolute_path);
+                push_deleted_if_absent(&mut extra_unpaired_deleted, &pair.db.path);
+                pruned = true;
+            } else {
+                next.push(pair);
+            }
+        }
+        verified = next;
+        if !pruned {
+            break;
+        }
+    }
+
+    // Re-verify unpaired_deleted candidates inside the lock so JS never deletes a concurrent recreate.
+    for db in &plan.unpaired_deleted_db {
+        let still_exists: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM files WHERE id = ?1 AND path = ?2)",
+                params![db.id, &db.path],
+                |row| row.get(0),
+            )
+            .map_err(|error| format!("Verify unpaired delete row failed: {}", error))?;
+        if !still_exists {
+            continue;
+        }
+        push_deleted_if_absent(&mut extra_unpaired_deleted, &db.path);
+    }
+
+    let target_paths: HashSet<String> = verified
+        .iter()
+        .map(|p| p.disk.relative_path.clone())
+        .collect();
+    let pid = std::process::id();
+    // Step 0: stage any row whose current path is another pair's target so Step 1
+    // cannot hit UNIQUE(files.path) on chains (A->B->C) or cycles (A<->B).
+    for pair in &verified {
+        if target_paths.contains(&pair.db.path) {
+            let seq = RENAME_PLACEHOLDER_SEQ.fetch_add(1, Ordering::Relaxed);
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|value| value.as_nanos())
+                .unwrap_or(0);
+            let placeholder = format!(
+                "{}{}:{}:{}:{}",
+                RENAME_PLACEHOLDER_MARKER, pid, nanos, seq, pair.db.id
+            );
+            tx.execute(
+                "UPDATE files SET path = ?1 WHERE id = ?2",
+                params![placeholder, pair.db.id],
+            )
+            .map_err(|error| format!("Stage rename placeholder failed: {}", error))?;
+        }
+    }
+
+    // Step 1: update files in place (preserving id, chunks, file_tags, and all triggers).
+    let mut renamed_file_ids = HashSet::with_capacity(verified.len());
+    let mut renamed_old_paths = Vec::with_capacity(verified.len());
+    let mut renamed_diaries = HashSet::new();
+    let mut cross_diary_diaries = HashSet::new();
+    for pair in &verified {
+        tx.execute(
+            "UPDATE files SET path = ?1, diary_name = ?2, mtime = ?3, updated_at = ?4 WHERE id = ?5",
+            params![
+                &pair.disk.relative_path,
+                &pair.new_diary,
+                pair.disk.mtime_ms,
+                now,
+                pair.db.id
+            ],
+        )
+        .map_err(|error| format!("Update renamed file row failed: {}", error))?;
+        renamed_file_ids.insert(pair.db.id);
+        renamed_old_paths.push(normalize_abs_path(&root_path.join(&pair.db.path)));
+        renamed_diaries.insert(pair.db.diary_name.clone());
+        renamed_diaries.insert(pair.new_diary.clone());
+        if pair.db.diary_name != pair.new_diary {
+            cross_diary_diaries.insert(pair.db.diary_name.clone());
+            cross_diary_diaries.insert(pair.new_diary.clone());
+        }
+    }
+
+    // Step 2: two-step kbm_file_versions UPSERT (never UPDATE path).
+    for pair in &verified {
+        let cur_old_v: i64 = tx
+            .query_row(
+                "SELECT version FROM kbm_file_versions WHERE path = ?1",
+                [&pair.db.path],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| format!("Read old rename file version failed: {}", error))?
+            .unwrap_or(0)
+            .max(0);
+        tx.execute(
+            "INSERT INTO kbm_file_versions(
+                path, version, exists_flag, checksum, mtime, size, updated_at
+             ) VALUES (?1, ?2, 0, NULL, NULL, NULL, ?3)
+             ON CONFLICT(path) DO UPDATE SET
+                version = excluded.version,
+                exists_flag = 0,
+                checksum = NULL,
+                mtime = NULL,
+                size = NULL,
+                updated_at = excluded.updated_at",
+            params![&pair.db.path, cur_old_v.saturating_add(1), now],
+        )
+        .map_err(|error| format!("Tombstone old rename file version failed: {}", error))?;
+    }
+    for pair in &verified {
+        let cur_new_v: i64 = tx
+            .query_row(
+                "SELECT version FROM kbm_file_versions WHERE path = ?1",
+                [&pair.disk.relative_path],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| format!("Read new rename file version failed: {}", error))?
+            .unwrap_or(0)
+            .max(0);
+        tx.execute(
+            "INSERT INTO kbm_file_versions(
+                path, version, exists_flag, checksum, mtime, size, updated_at
+             ) VALUES (?1, ?2, 1, ?3, ?4, ?5, ?6)
+             ON CONFLICT(path) DO UPDATE SET
+                version = excluded.version,
+                exists_flag = 1,
+                checksum = excluded.checksum,
+                mtime = excluded.mtime,
+                size = excluded.size,
+                updated_at = excluded.updated_at",
+            params![
+                &pair.disk.relative_path,
+                cur_new_v.saturating_add(1),
+                &pair.disk.checksum,
+                pair.disk.mtime_ms,
+                pair.disk.size,
+                now
+            ],
+        )
+        .map_err(|error| format!("Publish new rename file version failed: {}", error))?;
+    }
+
+    // Step 3: unconditionally invalidate cross-diary affected diaries that still have live files.
+    // Must NOT reuse set_index_state() because its WHERE facts_generation guard would NO-OP.
+    if !verified.is_empty() {
+        for diary in &cross_diary_diaries {
+            let has_live: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM files WHERE diary_name = ?1)",
+                    [diary],
+                    |row| row.get(0),
+                )
+                .map_err(|error| format!("Check live files for renamed diary failed: {}", error))?;
+            if has_live {
+                tx.execute(
+                    "INSERT INTO kbm_index_states(
+                        scope, state, facts_generation, applied_generation, updated_at
+                     ) VALUES (?1, 'invalid', 0, 0, ?2)
+                     ON CONFLICT(scope) DO UPDATE SET
+                        state = 'invalid',
+                        facts_generation = 0,
+                        applied_generation = 0,
+                        updated_at = excluded.updated_at",
+                    params![format!("diary:{}", diary), now],
+                )
+                .map_err(|error| format!("Invalidate renamed diary index state failed: {}", error))?;
+            }
+        }
+    }
+
+    extra_unpaired_added.sort();
+    extra_unpaired_added.dedup();
+    extra_unpaired_deleted.sort();
+    extra_unpaired_deleted.dedup();
+
+    Ok(AppliedRenames {
+        renamed_file_ids,
+        renamed_old_paths,
+        renamed_files: verified.len(),
+        renamed_diaries,
+        cross_diary_diaries,
+        unpaired_added: extra_unpaired_added,
+        unpaired_deleted: extra_unpaired_deleted,
+    })
+}
+
+fn retire_empty_diaries_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    now: i64,
+) -> std::result::Result<Vec<String>, String> {
+    let mut empty_diaries = Vec::new();
+    {
+        let mut stmt = tx
+            .prepare(
+                "SELECT diary_name FROM chunk_index_baselines
+                 WHERE diary_name NOT IN (SELECT DISTINCT diary_name FROM files)
+                 UNION
+                 SELECT substr(scope, 7) FROM kbm_index_states
+                 WHERE scope LIKE 'diary:%'
+                   AND substr(scope, 7) NOT IN (SELECT DISTINCT diary_name FROM files)",
+            )
+            .map_err(|error| format!("Prepare empty diaries scan failed: {}", error))?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|error| format!("Query empty diaries failed: {}", error))?;
+        for row in rows {
+            let d = row.map_err(|error| error.to_string())?;
+            if !d.trim().is_empty() {
+                empty_diaries.push(d);
+            }
+        }
+    }
+    for diary in &empty_diaries {
+        tx.execute(
+            "INSERT OR IGNORE INTO kbm_pending_diary_asset_cleanup(diary_name,created_at)
+             VALUES (?1,?2)",
+            params![diary, now],
+        )
+        .map_err(|error| format!("Queue diary asset cleanup failed: {}", error))?;
+    }
+    if !empty_diaries.is_empty() {
+        tx.execute(
+            "DELETE FROM chunk_index_baseline_entries
+             WHERE diary_name NOT IN (SELECT DISTINCT diary_name FROM files)",
+            [],
+        )
+        .map_err(|error| format!("Prune empty diary baseline entries failed: {}", error))?;
+        tx.execute(
+            "DELETE FROM chunk_index_baselines
+             WHERE diary_name NOT IN (SELECT DISTINCT diary_name FROM files)",
+            [],
+        )
+        .map_err(|error| format!("Prune empty diary baselines failed: {}", error))?;
+        tx.execute(
+            "DELETE FROM kbm_index_states
+             WHERE scope LIKE 'diary:%'
+               AND substr(scope, 7) NOT IN (SELECT DISTINCT diary_name FROM files)",
+            [],
+        )
+        .map_err(|error| format!("Prune empty diary index states failed: {}", error))?;
+    }
+    Ok(empty_diaries)
+}
+
+fn flush_pending_diary_asset_cleanup(
+    db_path: &str,
+    store_path: Option<&String>,
+) -> Result<Vec<String>> {
+    let pending = with_registered_read(db_path, |connection| {
+        let mut statement = connection
+            .prepare(
+                "SELECT diary_name FROM kbm_pending_diary_asset_cleanup ORDER BY diary_name",
+            )
+            .map_err(|error| error.to_string())?;
+        let rows = statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|error| error.to_string())?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|error| error.to_string())
+    })
+    .map_err(Error::from_reason)?;
+    let mut pending_asset_cleanup = Vec::new();
+    for diary in pending {
+        let still_alive = with_registered_read(db_path, |connection| {
+            connection
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM chunk_index_baselines WHERE diary_name=?1)
+                        OR EXISTS(SELECT 1 FROM files WHERE diary_name=?1)",
+                    [&diary],
+                    |row| row.get::<_, bool>(0),
+                )
+                .map_err(|error| error.to_string())
+        })
+        .map_err(Error::from_reason)?;
+        let complete = still_alive
+            || store_path
+                .filter(|store| !store.trim().is_empty())
+                .map(|store| remove_diary_assets(std::path::Path::new(store), &diary))
+                .unwrap_or(false);
+        if complete {
+            with_registered_write(db_path, move |tx| {
+                tx.execute(
+                    "DELETE FROM kbm_pending_diary_asset_cleanup WHERE diary_name=?1",
+                    [&diary],
+                )
+                .map_err(|error| error.to_string())?;
+                Ok(WriteReceipt {
+                    operation: "ack_diary_asset_cleanup".into(),
+                    database_generation: 0,
+                    facts_changed: false,
+                })
+            })
+            .map_err(Error::from_reason)?;
+        } else {
+            pending_asset_cleanup.push(diary);
+        }
+    }
+    Ok(pending_asset_cleanup)
+}
+
+impl Task for RenameReconcileTask {
+    type Output = String;
+    type JsValue = String;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        let options = RenameReconcileOptions::from_json(self.options_json.as_deref())?;
+        let root_path = std::path::PathBuf::from(&self.root_path);
+        let plan = Arc::new(
+            compute_rename_plan(&self.db_path, &root_path, &options, false)
+                .map_err(Error::from_reason)?,
+        );
+        if let Some(reason) = &plan.skipped_reason {
+            return serde_json::to_string(&RenameReconcileResult {
+                renamed_files: 0,
+                renamed_diaries: Vec::new(),
+                renamed_old_paths: Vec::new(),
+                removed_diary_indices: Vec::new(),
+                unpaired_added: Vec::new(),
+                unpaired_deleted: Vec::new(),
+                modified_paths: Vec::new(),
+                scan_generation: self.scan_generation,
+                facts_changed: false,
+                skipped_reason: Some(reason.clone()),
+            })
+            .map_err(|error| {
+                Error::from_reason(format!("Encode rename reconcile result failed: {}", error))
+            });
+        }
+
+        let _publication_guard =
+            crate::publication_gate::acquire(&self.db_path, &[String::from("*")])
+                .map_err(Error::from_reason)?;
+        let plan_for_tx = Arc::clone(&plan);
+        let root_for_tx = root_path.clone();
+        let details = Arc::new(Mutex::new(None));
+        let details_ref = Arc::clone(&details);
+        let _receipt = with_registered_write(&self.db_path, move |tx| {
+            let now = current_time_ms();
+            let applied = apply_rename_plan_in_tx(tx, &root_for_tx, &plan_for_tx, now)?;
+            let empty_diaries = retire_empty_diaries_in_tx(tx, now)?;
+            let facts_changed = applied.renamed_files > 0;
+            details_ref
+                .lock()
+                .map_err(|_| "Rename reconcile details lock poisoned".to_string())?
+                .replace((applied, empty_diaries));
+            Ok(WriteReceipt {
+                operation: "reconcile_knowledge_renames".to_string(),
+                database_generation: 0,
+                facts_changed,
+            })
+        })
+        .map_err(Error::from_reason)?;
+
+        let (applied, empty_diaries) = details
+            .lock()
+            .map_err(|_| Error::from_reason("Rename reconcile details lock poisoned"))?
+            .take()
+            .ok_or_else(|| Error::from_reason("Rename reconcile completed without details"))?;
+
+        // Remove resident diary indices AFTER COMMIT and BEFORE releasing publication_gate("*"),
+        // dropping heavy index handles only after both locks are released.
+        let mut evicted_handles = Vec::new();
+        let mut removed_diary_indices = Vec::new();
+        {
+            let mut registry = self
+                .diaries
+                .write()
+                .map_err(|_| Error::from_reason("Diary registry write lock poisoned"))?;
+            let mut evict_names: HashSet<String> = empty_diaries.into_iter().collect();
+            evict_names.extend(applied.cross_diary_diaries.iter().cloned());
+            for name in evict_names {
+                if let Some(removed) = registry.remove(&name) {
+                    removed_diary_indices.push(RemovedDiaryIndex {
+                        diary_name: name,
+                        generation: removed.generation,
+                    });
+                    evicted_handles.push(removed);
+                }
+            }
+        }
+        removed_diary_indices.sort_by(|a, b| a.diary_name.cmp(&b.diary_name));
+
+        match flush_pending_diary_asset_cleanup(&self.db_path, self.store_path.as_ref()) {
+            Ok(pending) if !pending.is_empty() => {
+                eprintln!(
+                    "[KBM] Rename reconcile deferred diary asset cleanup for {} diary(ies); durable outbox will retry.",
+                    pending.len()
+                );
+            }
+            Ok(_) => {}
+            Err(error) => {
+                // Phase B has already committed and evicted resident diary handles.
+                // Never abort Phase C JS cache cleanup for a retryable outbox error.
+                eprintln!(
+                    "[KBM] Rename reconcile diary asset cleanup failed (will retry from durable outbox): {}",
+                    error
+                );
+            }
+        }
+        drop(_publication_guard);
+        drop(evicted_handles);
+
+        let mut renamed_diaries: Vec<String> = applied.renamed_diaries.into_iter().collect();
+        renamed_diaries.sort();
+        let mut modified_paths = plan.modified_paths.clone();
+        modified_paths.sort();
+        modified_paths.dedup();
+        let facts_changed = applied.renamed_files > 0;
+        serde_json::to_string(&RenameReconcileResult {
+            renamed_files: applied.renamed_files,
+            renamed_diaries,
+            renamed_old_paths: applied.renamed_old_paths,
+            removed_diary_indices,
+            unpaired_added: applied.unpaired_added,
+            unpaired_deleted: applied.unpaired_deleted,
+            modified_paths,
+            scan_generation: self.scan_generation,
+            facts_changed,
+            skipped_reason: None,
+        })
+        .map_err(|error| {
+            Error::from_reason(format!("Encode rename reconcile result failed: {}", error))
+        })
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output)
+    }
 }
 
 // Only fixed, hashed diary asset names may be removed. Never remove directories.
@@ -2000,64 +2938,46 @@ impl Task for OrphanCleanupTask {
 
     fn compute(&mut self) -> Result<Self::Output> {
         let root_path = std::path::PathBuf::from(&self.root_path);
-        let file_rows: Vec<(i64, String, String)> = with_registered_read(
-            &self.db_path,
-            |connection| {
-                let mut statement = connection
-                    .prepare("SELECT id, path, diary_name FROM files")
-                    .map_err(|error| {
-                        format!("Prepare orphan cleanup file scan failed: {}", error)
-                    })?;
-                let rows = statement
-                    .query_map([], |row| {
-                        Ok((
-                            row.get::<_, i64>(0)?,
-                            row.get::<_, String>(1)?,
-                            row.get::<_, String>(2)?,
-                        ))
-                    })
-                    .map_err(|error| {
-                        format!("Query orphan cleanup file scan failed: {}", error)
-                    })?;
-                rows.collect::<rusqlite::Result<Vec<_>>>()
-                    .map_err(|error| {
-                        format!("Decode orphan cleanup file scan failed: {}", error)
-                    })
-            },
-        )
-        .map_err(Error::from_reason)?;
-
-        let mut missing_files = Vec::new();
-        for (file_id, relative_path, _diary_name) in file_rows {
-            let relative = std::path::Path::new(&relative_path);
-            if relative.components().any(|component| {
-                !matches!(component, std::path::Component::Normal(_))
-            }) {
-                return Err(Error::from_reason("KNOWLEDGE_STORE_INVALID_FILE_PATH"));
-            }
-            let candidate = root_path.join(&relative_path);
-            match std::fs::metadata(&candidate) {
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    missing_files.push(file_id);
-                }
-                Ok(_) => {}
-                Err(error) => return Err(Error::from_reason(format!(
-                    "Orphan cleanup file verification deferred: {}", error
-                ))),
-            }
-        }
+        let options = RenameReconcileOptions::from_json(self.options_json.as_deref())?;
+        let rename_plan = Arc::new(
+            compute_rename_plan(&self.db_path, &root_path, &options, true)
+                .map_err(Error::from_reason)?,
+        );
+        let missing_files: Vec<i64> = if rename_plan.skipped_reason.is_some() {
+            return Err(Error::from_reason(format!(
+                "Orphan cleanup file verification deferred: {}",
+                rename_plan
+                    .skipped_reason
+                    .as_deref()
+                    .unwrap_or("root unreadable")
+            )));
+        } else {
+            rename_plan
+                .pairs
+                .iter()
+                .map(|p| p.db.id)
+                .chain(rename_plan.unpaired_deleted_db.iter().map(|d| d.id))
+                .collect()
+        };
 
         let _publication_guard = crate::publication_gate::acquire(&self.db_path, &[String::from("*")]).map_err(Error::from_reason)?;
         let missing_files_for_write = missing_files.clone();
+        let rename_plan_for_write = Arc::clone(&rename_plan);
+        let root_for_write = root_path.clone();
         let mut invalid_diaries = HashSet::new();
         let affected_diaries_for_write = Arc::new(Mutex::new(None));
         let affected_diaries_for_write_ref = Arc::clone(&affected_diaries_for_write);
         let _receipt = with_registered_write(&self.db_path, move |tx| {
+            let now_tx = current_time_ms();
+            let applied = apply_rename_plan_in_tx(tx, &root_for_write, &rename_plan_for_write, now_tx)?;
             let orphan_chunks;
             let orphan_file_tags;
             let mut deleted_files = 0usize;
 
             for file_id in &missing_files_for_write {
+                if applied.renamed_file_ids.contains(file_id) {
+                    continue;
+                }
                 let relative_path: String = tx
                     .query_row(
                         "SELECT path FROM files WHERE id = ?1",
@@ -2208,72 +3128,43 @@ impl Task for OrphanCleanupTask {
             }
 
             // 找出已彻底无任何文件残留的消亡日记本，级联清理其基线与作用域状态
-            let mut empty_diaries = Vec::new();
-            {
-                let mut stmt = tx
-                    .prepare(
-                        "SELECT diary_name FROM chunk_index_baselines
-                         WHERE diary_name NOT IN (SELECT DISTINCT diary_name FROM files)
-                         UNION
-                         SELECT substr(scope, 7) FROM kbm_index_states
-                         WHERE scope LIKE 'diary:%'
-                           AND substr(scope, 7) NOT IN (SELECT DISTINCT diary_name FROM files)",
-                    )
-                    .map_err(|error| format!("Prepare empty diaries scan failed: {}", error))?;
-                let rows = stmt
-                    .query_map([], |row| row.get::<_, String>(0))
-                    .map_err(|error| format!("Query empty diaries failed: {}", error))?;
-                for row in rows {
-                    let d = row.map_err(|error| error.to_string())?;
-                    if !d.trim().is_empty() {
-                        empty_diaries.push(d);
-                    }
-                }
-            }
-            for diary in &empty_diaries {
-                tx.execute(
-                    "INSERT OR IGNORE INTO kbm_pending_diary_asset_cleanup(diary_name,created_at)
-                     VALUES (?1,?2)",
-                    params![diary, now],
-                ).map_err(|error| format!("Queue diary asset cleanup failed: {}", error))?;
-            }
-            if !empty_diaries.is_empty() {
-                tx.execute(
-                    "DELETE FROM chunk_index_baseline_entries
-                     WHERE diary_name NOT IN (SELECT DISTINCT diary_name FROM files)",
-                    [],
-                )
-                .map_err(|error| format!("Prune empty diary baseline entries failed: {}", error))?;
-                tx.execute(
-                    "DELETE FROM chunk_index_baselines
-                     WHERE diary_name NOT IN (SELECT DISTINCT diary_name FROM files)",
-                    [],
-                )
-                .map_err(|error| format!("Prune empty diary baselines failed: {}", error))?;
-                tx.execute(
-                    "DELETE FROM kbm_index_states
-                     WHERE scope LIKE 'diary:%'
-                       AND substr(scope, 7) NOT IN (SELECT DISTINCT diary_name FROM files)",
-                    [],
-                )
-                .map_err(|error| format!("Prune empty diary index states failed: {}", error))?;
-            }
+            let empty_diaries = retire_empty_diaries_in_tx(tx, now)?;
+            let renamed_files = applied.renamed_files;
+            let renamed_diaries = applied.renamed_diaries;
+            invalid_diaries.extend(renamed_diaries.iter().cloned());
 
             affected_diaries_for_write_ref
                 .lock()
                 .map_err(|_| "Orphan cleanup details lock poisoned".to_string())?
-                .replace((orphan_chunks, orphan_file_tags, deleted_files, invalid_diaries, empty_diaries));
+                .replace((
+                    orphan_chunks,
+                    orphan_file_tags,
+                    deleted_files,
+                    invalid_diaries,
+                    empty_diaries,
+                    renamed_files,
+                    renamed_diaries,
+                ));
             Ok(WriteReceipt {
                 operation: "cleanup_database_orphans".to_string(),
                 database_generation: 0,
                 facts_changed: deleted_files > 0
                     || orphan_chunks > 0
-                    || orphan_file_tags > 0,
+                    || orphan_file_tags > 0
+                    || renamed_files > 0,
             })
         })
         .map_err(Error::from_reason)?;
 
-        let (orphan_chunks, orphan_file_tags, deleted_files, affected_diaries, mut empty_diaries) = affected_diaries_for_write
+        let (
+            orphan_chunks,
+            orphan_file_tags,
+            deleted_files,
+            affected_diaries,
+            mut empty_diaries,
+            renamed_files,
+            renamed_diaries,
+        ) = affected_diaries_for_write
             .lock()
             .map_err(|_| Error::from_reason("Orphan cleanup details lock poisoned"))?
             .take()
@@ -2281,47 +3172,15 @@ impl Task for OrphanCleanupTask {
 
         // The publication gate remains held across filesystem removal and acknowledgement.
         // A crash at any point leaves an idempotent task for the next startup.
-        let pending = with_registered_read(&self.db_path, |connection| {
-            let mut statement = connection.prepare(
-                "SELECT diary_name FROM kbm_pending_diary_asset_cleanup ORDER BY diary_name",
-            ).map_err(|error| error.to_string())?;
-            let rows = statement.query_map([], |row| row.get::<_, String>(0))
-                .map_err(|error| error.to_string())?;
-            rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|error| error.to_string())
-        }).map_err(Error::from_reason)?;
-        let mut pending_asset_cleanup = Vec::new();
-        for diary in pending {
-            let has_new_baseline = with_registered_read(&self.db_path, |connection| {
-                connection.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM chunk_index_baselines WHERE diary_name=?1)",
-                    [&diary], |row| row.get::<_, bool>(0),
-                ).map_err(|error| error.to_string())
-            }).map_err(Error::from_reason)?;
-            let complete = has_new_baseline || self.store_path.as_ref()
-                .filter(|store| !store.trim().is_empty())
-                .map(|store| remove_diary_assets(std::path::Path::new(store), &diary))
-                .unwrap_or(false);
-            if complete {
-                with_registered_write(&self.db_path, move |tx| {
-                    tx.execute(
-                        "DELETE FROM kbm_pending_diary_asset_cleanup WHERE diary_name=?1",
-                        [&diary],
-                    ).map_err(|error| error.to_string())?;
-                    Ok(WriteReceipt {
-                        operation: "ack_diary_asset_cleanup".into(),
-                        database_generation: 0,
-                        facts_changed: false,
-                    })
-                }).map_err(Error::from_reason)?;
-            } else {
-                pending_asset_cleanup.push(diary);
-            }
-        }
+        let pending_asset_cleanup =
+            flush_pending_diary_asset_cleanup(&self.db_path, self.store_path.as_ref())?;
 
         let mut affected_diaries: Vec<String> = affected_diaries.into_iter().collect();
         affected_diaries.sort();
         empty_diaries.sort();
         empty_diaries.dedup();
+        let mut renamed_diaries: Vec<String> = renamed_diaries.into_iter().collect();
+        renamed_diaries.sort();
         serde_json::to_string(&OrphanCleanupResult {
             missing_files: deleted_files,
             orphan_chunks,
@@ -2329,6 +3188,8 @@ impl Task for OrphanCleanupTask {
             affected_diaries,
             empty_diaries,
             pending_asset_cleanup,
+            renamed_files,
+            renamed_diaries,
         })
         .map_err(|error| Error::from_reason(format!(
             "Encode orphan cleanup result failed: {}",
@@ -2563,7 +3424,7 @@ mod audit_orphan_tests {
             Ok(WriteReceipt { operation: "fixture".into(), database_generation: 0, facts_changed: true })
         }).unwrap();
         std::fs::write(root.join("live.txt"), "live").unwrap();
-        OrphanCleanupTask { db_path: db.clone(), root_path: root.to_string_lossy().into_owned(), store_path: None }
+        OrphanCleanupTask { db_path: db.clone(), root_path: root.to_string_lossy().into_owned(), store_path: None, options_json: None }
             .compute().unwrap();
         let state: (String, i64, i64) = storage.read(|connection| {
             connection.query_row(
@@ -2572,6 +3433,517 @@ mod audit_orphan_tests {
             ).map_err(|error| error.to_string())
         }).unwrap();
         assert_eq!(state, ("invalid".into(), 2, 1));
+        storage.shutdown().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod rename_reconcile_tests {
+    use super::*;
+
+    fn file_meta(path: &std::path::Path) -> (i64, i64, String) {
+        read_disk_utf8_md5_and_stats(path).unwrap().unwrap()
+    }
+
+    #[test]
+    fn failed_rename_verification_does_not_emit_delete_for_recreated_old_path() {
+        let root = std::env::temp_dir().join(format!(
+            "kbm-rename-recreate-{}-{}",
+            std::process::id(),
+            current_time_ms()
+        ));
+        std::fs::create_dir_all(root.join("Old")).unwrap();
+        std::fs::create_dir_all(root.join("Blocked")).unwrap();
+        let old_file = root.join("Old/note.md");
+        let new_file = root.join("Blocked/note.md");
+        std::fs::write(&old_file, "recreated old content").unwrap();
+        std::fs::write(&new_file, "target content").unwrap();
+        let (old_size, old_mtime, old_hash) = file_meta(&old_file);
+        let (new_size, new_mtime, new_hash) = file_meta(&new_file);
+        let other_src = root.join("Other/src.md");
+        std::fs::create_dir_all(root.join("Other")).unwrap();
+        std::fs::write(&other_src, "different content").unwrap();
+        let (other_size, other_mtime, other_hash) = file_meta(&other_src);
+
+        let db = root.join("test.sqlite").to_string_lossy().into_owned();
+        let (storage, _) = crate::storage::SqliteStorageEngine::open_and_init(
+            &db,
+            crate::storage::StorageOptions::default(),
+        )
+        .unwrap();
+        storage
+            .submit_write(move |tx| {
+                tx.execute(
+                    "INSERT INTO files(id, path, diary_name, checksum, mtime, size)
+                     VALUES (10, 'Old/note.md', 'Old', 'stale-hash', 1, 5),
+                            (11, 'Blocked/note.md', 'Blocked', 'occupier', 1, 1),
+                            (12, 'Other/src.md', 'Other', ?1, ?2, ?3)",
+                    params![other_hash, other_mtime, other_size],
+                )
+                .map_err(|e| e.to_string())?;
+                Ok(WriteReceipt {
+                    operation: "fixture".into(),
+                    database_generation: 0,
+                    facts_changed: true,
+                })
+            })
+            .unwrap();
+
+        let root_tx = root.clone();
+        let plan = RenamePlan {
+            pairs: vec![
+                RenameCandidatePair {
+                    db: DbFileSnapshot {
+                        id: 10,
+                        path: "Old/note.md".into(),
+                        diary_name: "Old".into(),
+                        checksum: Some("stale-hash".into()),
+                        mtime: Some(1),
+                        size: Some(5),
+                    },
+                    disk: DiskFileCandidate {
+                        relative_path: "Blocked/note.md".into(),
+                        absolute_path: normalize_abs_path(&new_file),
+                        size: new_size,
+                        mtime_ms: new_mtime,
+                        checksum: new_hash,
+                    },
+                    new_diary: "Blocked".into(),
+                },
+                RenameCandidatePair {
+                    // Targets Old/note.md so old_valid passes for row 10 and hits the collision pruner.
+                    db: DbFileSnapshot {
+                        id: 12,
+                        path: "Other/src.md".into(),
+                        diary_name: "Other".into(),
+                        checksum: Some("x".into()),
+                        mtime: Some(1),
+                        size: Some(1),
+                    },
+                    disk: DiskFileCandidate {
+                        relative_path: "Old/note.md".into(),
+                        absolute_path: normalize_abs_path(&old_file),
+                        size: old_size,
+                        mtime_ms: old_mtime,
+                        checksum: old_hash,
+                    },
+                    new_diary: "Old".into(),
+                },
+            ],
+            unpaired_added: Vec::new(),
+            unpaired_deleted_db: Vec::new(),
+            modified_paths: Vec::new(),
+            skipped_reason: None,
+        };
+        let old_abs = normalize_abs_path(&old_file);
+        storage
+            .submit_write(move |tx| {
+                let applied = apply_rename_plan_in_tx(tx, &root_tx, &plan, current_time_ms())?;
+                assert_eq!(applied.renamed_files, 0);
+                // old_path exists on disk, so it MUST NOT be returned as unpaired_deleted.
+                assert!(!applied.unpaired_deleted.contains(&old_abs));
+                Ok(WriteReceipt {
+                    operation: "verify_no_false_delete".into(),
+                    database_generation: 0,
+                    facts_changed: false,
+                })
+            })
+            .unwrap();
+
+        storage.shutdown().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn orphan_cleanup_rescues_renamed_directory_preserving_id_and_chunks() {
+        let root = std::env::temp_dir().join(format!(
+            "kbm-rename-rescue-{}-{}",
+            std::process::id(),
+            current_time_ms()
+        ));
+        let new_dir = root.join("Nova的日常");
+        std::fs::create_dir_all(&new_dir).unwrap();
+        let file_path = new_dir.join("note.txt");
+        let content = "hello rename world";
+        std::fs::write(&file_path, content).unwrap();
+        let (size, mtime_ms, checksum) = file_meta(&file_path);
+
+        let db = root.join("test.sqlite").to_string_lossy().into_owned();
+        let (storage, _) = crate::storage::SqliteStorageEngine::open_and_init(
+            &db,
+            crate::storage::StorageOptions::default(),
+        )
+        .unwrap();
+        let old_rel = "Nova/note.txt";
+        let checksum_tx = checksum.clone();
+        storage
+            .submit_write(move |tx| {
+                tx.execute(
+                    "INSERT INTO files(id, path, diary_name, checksum, mtime, size)
+                     VALUES (777, ?1, 'Nova', ?2, ?3, ?4)",
+                    params![old_rel, checksum_tx, mtime_ms, size],
+                )
+                .map_err(|error| error.to_string())?;
+                tx.execute(
+                    "INSERT INTO chunks(id, file_id, chunk_index, content)
+                     VALUES (9001, 777, 0, ?1)",
+                    params![content],
+                )
+                .map_err(|error| error.to_string())?;
+                tx.execute(
+                    "INSERT INTO kbm_file_versions(path, version, exists_flag, checksum, mtime, size, updated_at)
+                     VALUES (?1, 1, 1, ?2, ?3, ?4, 0)",
+                    params![old_rel, checksum_tx, mtime_ms, size],
+                )
+                .map_err(|error| error.to_string())?;
+                tx.execute(
+                    "INSERT INTO kbm_index_states VALUES ('diary:Nova', 'recovering', 1, 0, NULL, 0)",
+                    [],
+                )
+                .map_err(|error| error.to_string())?;
+                Ok(WriteReceipt {
+                    operation: "fixture".into(),
+                    database_generation: 0,
+                    facts_changed: true,
+                })
+            })
+            .unwrap();
+
+        let raw = OrphanCleanupTask {
+            db_path: db.clone(),
+            root_path: root.to_string_lossy().into_owned(),
+            store_path: None,
+            options_json: None,
+        }
+        .compute()
+        .unwrap();
+        let receipt: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(receipt["renamedFiles"], 1);
+        assert_eq!(receipt["missingFiles"], 0);
+        assert_eq!(receipt["emptyDiaries"], serde_json::json!(["Nova"]));
+
+        storage
+            .read(|conn| {
+                let row: (i64, String, String, i64, i64) = conn
+                    .query_row(
+                        "SELECT id, path, diary_name, mtime, size FROM files WHERE id = 777",
+                        [],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                    )
+                    .map_err(|e| e.to_string())?;
+                assert_eq!(
+                    row,
+                    (777, "Nova的日常/note.txt".into(), "Nova的日常".into(), mtime_ms, size)
+                );
+                let chunk_count: i64 = conn
+                    .query_row("SELECT COUNT(*) FROM chunks WHERE id = 9001 AND file_id = 777", [], |r| r.get(0))
+                    .map_err(|e| e.to_string())?;
+                assert_eq!(chunk_count, 1);
+                let old_ver: (i64, i64) = conn
+                    .query_row("SELECT version, exists_flag FROM kbm_file_versions WHERE path = 'Nova/note.txt'", [], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .map_err(|e| e.to_string())?;
+                assert_eq!(old_ver, (2, 0));
+                let new_ver: (i64, i64) = conn
+                    .query_row("SELECT version, exists_flag FROM kbm_file_versions WHERE path = 'Nova的日常/note.txt'", [], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .map_err(|e| e.to_string())?;
+                assert_eq!(new_ver, (1, 1));
+                let old_state: Option<String> = conn
+                    .query_row("SELECT state FROM kbm_index_states WHERE scope = 'diary:Nova'", [], |r| r.get(0))
+                    .optional()
+                    .map_err(|e| e.to_string())?;
+                assert_eq!(old_state, None);
+                let new_state: (String, i64, i64) = conn
+                    .query_row("SELECT state, facts_generation, applied_generation FROM kbm_index_states WHERE scope = 'diary:Nova的日常'", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                    .map_err(|e| e.to_string())?;
+                assert_eq!(new_state.0, "invalid");
+                assert!(new_state.1 > 0);
+                assert_eq!(new_state.2, 0);
+                Ok(())
+            })
+            .unwrap();
+
+        storage.shutdown().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn runtime_rename_handles_modified_and_apply_handles_swap_cycle() {
+        let root = std::env::temp_dir().join(format!(
+            "kbm-rename-swap-{}-{}",
+            std::process::id(),
+            current_time_ms()
+        ));
+        std::fs::create_dir_all(root.join("A")).unwrap();
+        std::fs::create_dir_all(root.join("B")).unwrap();
+        std::fs::create_dir_all(root.join("Mod")).unwrap();
+        std::fs::create_dir_all(root.join("Moved")).unwrap();
+        std::fs::write(root.join("A/note.md"), "content B").unwrap();
+        std::fs::write(root.join("B/note.md"), "content A").unwrap();
+        std::fs::write(root.join("Mod/edit.md"), "updated body!").unwrap();
+        std::fs::write(root.join("Moved/single.md"), "moved single").unwrap();
+        let (sa, ma, ca) = file_meta(&root.join("B/note.md"));
+        let (sb, mb, cb) = file_meta(&root.join("A/note.md"));
+        let (sm, mm, cm) = file_meta(&root.join("Moved/single.md"));
+
+        let db = root.join("test.sqlite").to_string_lossy().into_owned();
+        let (storage, _) = crate::storage::SqliteStorageEngine::open_and_init(
+            &db,
+            crate::storage::StorageOptions::default(),
+        )
+        .unwrap();
+        let ca_tx = ca.clone();
+        let cb_tx = cb.clone();
+        storage
+            .submit_write(move |tx| {
+                tx.execute(
+                    "INSERT INTO files(id, path, diary_name, checksum, mtime, size)
+                     VALUES (1, 'A/note.md', 'A', ?1, ?2, ?3),
+                            (2, 'B/note.md', 'B', ?4, ?5, ?6),
+                            (3, 'Mod/edit.md', 'Mod', 'oldhash', 1, 3),
+                            (4, 'Orig/single.md', 'Orig', ?7, ?8, ?9)",
+                    params![ca_tx, ma, sa, cb_tx, mb, sb, cm, mm, sm],
+                )
+                .map_err(|e| e.to_string())?;
+                Ok(WriteReceipt {
+                    operation: "fixture".into(),
+                    database_generation: 0,
+                    facts_changed: true,
+                })
+            })
+            .unwrap();
+
+        // 1) Runtime task detects moved file + modifiedPaths
+        let raw = RenameReconcileTask {
+            db_path: db.clone(),
+            root_path: root.to_string_lossy().into_owned(),
+            store_path: None,
+            options_json: None,
+            scan_generation: Some(42),
+            diaries: Arc::new(RwLock::new(HashMap::new())),
+        }
+        .compute()
+        .unwrap();
+        let receipt: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(receipt["renamedFiles"], 1);
+        assert_eq!(receipt["scanGeneration"], 42);
+        assert_eq!(receipt["factsChanged"], true);
+        let modified = receipt["modifiedPaths"].as_array().unwrap();
+        assert_eq!(modified.len(), 1);
+        assert!(modified.iter().any(|v| v.as_str().unwrap().ends_with("Mod/edit.md")));
+
+        // 2) Transaction engine safely executes cyclic A <-> B swap using temp placeholder
+        let root_tx = root.clone();
+        let plan = RenamePlan {
+            pairs: vec![
+                RenameCandidatePair {
+                    db: DbFileSnapshot {
+                        id: 1,
+                        path: "A/note.md".into(),
+                        diary_name: "A".into(),
+                        checksum: Some(ca.clone()),
+                        mtime: Some(ma),
+                        size: Some(sa),
+                    },
+                    disk: DiskFileCandidate {
+                        relative_path: "B/note.md".into(),
+                        absolute_path: normalize_abs_path(&root.join("B/note.md")),
+                        size: sa,
+                        mtime_ms: ma,
+                        checksum: ca,
+                    },
+                    new_diary: "B".into(),
+                },
+                RenameCandidatePair {
+                    db: DbFileSnapshot {
+                        id: 2,
+                        path: "B/note.md".into(),
+                        diary_name: "B".into(),
+                        checksum: Some(cb.clone()),
+                        mtime: Some(mb),
+                        size: Some(sb),
+                    },
+                    disk: DiskFileCandidate {
+                        relative_path: "A/note.md".into(),
+                        absolute_path: normalize_abs_path(&root.join("A/note.md")),
+                        size: sb,
+                        mtime_ms: mb,
+                        checksum: cb,
+                    },
+                    new_diary: "A".into(),
+                },
+            ],
+            unpaired_added: Vec::new(),
+            unpaired_deleted_db: Vec::new(),
+            modified_paths: Vec::new(),
+            skipped_reason: None,
+        };
+        storage
+            .submit_write(move |tx| {
+                let applied = apply_rename_plan_in_tx(tx, &root_tx, &plan, current_time_ms())?;
+                assert_eq!(applied.renamed_files, 2);
+                Ok(WriteReceipt {
+                    operation: "swap_test".into(),
+                    database_generation: 0,
+                    facts_changed: true,
+                })
+            })
+            .unwrap();
+
+        storage
+            .read(|conn| {
+                let p1: String = conn.query_row("SELECT path FROM files WHERE id = 1", [], |r| r.get(0)).map_err(|e| e.to_string())?;
+                let p2: String = conn.query_row("SELECT path FROM files WHERE id = 2", [], |r| r.get(0)).map_err(|e| e.to_string())?;
+                let p4: String = conn.query_row("SELECT path FROM files WHERE id = 4", [], |r| r.get(0)).map_err(|e| e.to_string())?;
+                assert_eq!(p1, "B/note.md");
+                assert_eq!(p2, "A/note.md");
+                assert_eq!(p4, "Moved/single.md");
+                let va: (i64, i64) = conn.query_row("SELECT version, exists_flag FROM kbm_file_versions WHERE path = 'A/note.md'", [], |r| Ok((r.get(0)?, r.get(1)?))).map_err(|e| e.to_string())?;
+                let vb: (i64, i64) = conn.query_row("SELECT version, exists_flag FROM kbm_file_versions WHERE path = 'B/note.md'", [], |r| Ok((r.get(0)?, r.get(1)?))).map_err(|e| e.to_string())?;
+                assert_eq!(va, (2, 1));
+                assert_eq!(vb, (2, 1));
+                Ok(())
+            })
+            .unwrap();
+
+        storage.shutdown().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn runtime_rename_handles_non_cyclic_chain_without_unique_collision() {
+        let root = std::env::temp_dir().join(format!(
+            "kbm-rename-chain-{}-{}",
+            std::process::id(),
+            current_time_ms()
+        ));
+        std::fs::create_dir_all(root.join("B")).unwrap();
+        std::fs::create_dir_all(root.join("C")).unwrap();
+        std::fs::write(root.join("B/note.md"), "content A").unwrap();
+        std::fs::write(root.join("C/note.md"), "content B").unwrap();
+        let (sa, ma, ca) = file_meta(&root.join("B/note.md"));
+        let (sb, mb, cb) = file_meta(&root.join("C/note.md"));
+
+        let db = root.join("test.sqlite").to_string_lossy().into_owned();
+        let (storage, _) = crate::storage::SqliteStorageEngine::open_and_init(
+            &db,
+            crate::storage::StorageOptions::default(),
+        )
+        .unwrap();
+        let ca_tx = ca.clone();
+        let cb_tx = cb.clone();
+        storage
+            .submit_write(move |tx| {
+                tx.execute(
+                    "INSERT INTO files(id, path, diary_name, checksum, mtime, size)
+                     VALUES (1, 'A/note.md', 'A', ?1, ?2, ?3),
+                            (2, 'B/note.md', 'B', ?4, ?5, ?6)",
+                    params![ca_tx, ma, sa, cb_tx, mb, sb],
+                )
+                .map_err(|e| e.to_string())?;
+                Ok(WriteReceipt {
+                    operation: "fixture".into(),
+                    database_generation: 0,
+                    facts_changed: true,
+                })
+            })
+            .unwrap();
+
+        let root_tx = root.clone();
+        let plan = RenamePlan {
+            pairs: vec![
+                RenameCandidatePair {
+                    db: DbFileSnapshot {
+                        id: 1,
+                        path: "A/note.md".into(),
+                        diary_name: "A".into(),
+                        checksum: Some(ca.clone()),
+                        mtime: Some(ma),
+                        size: Some(sa),
+                    },
+                    disk: DiskFileCandidate {
+                        relative_path: "B/note.md".into(),
+                        absolute_path: normalize_abs_path(&root.join("B/note.md")),
+                        size: sa,
+                        mtime_ms: ma,
+                        checksum: ca,
+                    },
+                    new_diary: "B".into(),
+                },
+                RenameCandidatePair {
+                    db: DbFileSnapshot {
+                        id: 2,
+                        path: "B/note.md".into(),
+                        diary_name: "B".into(),
+                        checksum: Some(cb.clone()),
+                        mtime: Some(mb),
+                        size: Some(sb),
+                    },
+                    disk: DiskFileCandidate {
+                        relative_path: "C/note.md".into(),
+                        absolute_path: normalize_abs_path(&root.join("C/note.md")),
+                        size: sb,
+                        mtime_ms: mb,
+                        checksum: cb,
+                    },
+                    new_diary: "C".into(),
+                },
+            ],
+            unpaired_added: Vec::new(),
+            unpaired_deleted_db: Vec::new(),
+            modified_paths: Vec::new(),
+            skipped_reason: None,
+        };
+        storage
+            .submit_write(move |tx| {
+                let applied = apply_rename_plan_in_tx(tx, &root_tx, &plan, current_time_ms())?;
+                assert_eq!(applied.renamed_files, 2);
+                Ok(WriteReceipt {
+                    operation: "chain_test".into(),
+                    database_generation: 0,
+                    facts_changed: true,
+                })
+            })
+            .unwrap();
+
+        storage
+            .read(|conn| {
+                let p1: String = conn
+                    .query_row("SELECT path FROM files WHERE id = 1", [], |r| r.get(0))
+                    .map_err(|e| e.to_string())?;
+                let p2: String = conn
+                    .query_row("SELECT path FROM files WHERE id = 2", [], |r| r.get(0))
+                    .map_err(|e| e.to_string())?;
+                assert_eq!(p1, "B/note.md");
+                assert_eq!(p2, "C/note.md");
+                let va: (i64, i64) = conn
+                    .query_row(
+                        "SELECT version, exists_flag FROM kbm_file_versions WHERE path = 'A/note.md'",
+                        [],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .map_err(|e| e.to_string())?;
+                let vb: (i64, i64) = conn
+                    .query_row(
+                        "SELECT version, exists_flag FROM kbm_file_versions WHERE path = 'B/note.md'",
+                        [],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .map_err(|e| e.to_string())?;
+                let vc: (i64, i64) = conn
+                    .query_row(
+                        "SELECT version, exists_flag FROM kbm_file_versions WHERE path = 'C/note.md'",
+                        [],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .map_err(|e| e.to_string())?;
+                assert_eq!(va, (1, 0));
+                assert_eq!(vb, (2, 1));
+                assert_eq!(vc, (1, 1));
+                Ok(())
+            })
+            .unwrap();
+
         storage.shutdown().unwrap();
         std::fs::remove_dir_all(root).unwrap();
     }

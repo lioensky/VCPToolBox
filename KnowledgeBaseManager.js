@@ -9,6 +9,17 @@ const { AsyncLocalStorage } = require('node:async_hooks');
 
 // 单轮请求拥有共享观测；异步读出只借用句柄，不得提前释放。
 const memoObservationScope = new AsyncLocalStorage();
+
+function buildReconcileOptionsJson(config) {
+    return JSON.stringify({
+        extensions: Array.isArray(config?.extensions) && config.extensions.length > 0
+            ? config.extensions
+            : ['md', 'txt'],
+        ignoreFolders: config?.ignoreFolders || [],
+        ignorePrefixes: config?.ignorePrefixes || [],
+        ignoreSuffixes: config?.ignoreSuffixes || []
+    });
+}
 const { getEmbeddingsBatch } = require('./EmbeddingUtils');
 const { chunkText, getTokenCount } = require('./TextChunker');
 const { chunkMaxTokens, chunkOverlapTokens, inputMaxTokens } = require('./modules/embeddingTokenBudget');
@@ -232,6 +243,11 @@ class KnowledgeBaseManager {
         this.pendingDeletes = new Set();
         this.deleteBatchTimer = null;
         this.isProcessingDeletes = false;
+        this.reconcileActive = false;
+        this._reconcileTimer = null;
+        this._inFlightReconcile = null;
+        this._reconcileQueued = false;
+        this._reconcileDebounceMs = 1000;
         this.tagMemoEngine = null;
         this.tagMemoV10Engine = null;
         this.riverMemoEngine = null;
@@ -434,6 +450,7 @@ class KnowledgeBaseManager {
                 || typeof this.nativeKnowledgeRuntime.checkpointGlobalTagIndex !== 'function'
                 || typeof this.nativeKnowledgeRuntime.checkpointDiaryIndex !== 'function'
                 || typeof this.nativeKnowledgeRuntime.checkpointGlobalChunkIndex !== 'function'
+                || typeof this.nativeKnowledgeRuntime.reconcileKnowledgeRenames !== 'function'
             ) {
                 throw new Error(
                     'NativeKnowledgeRuntime storage ABI unavailable; rebuild rust-vexus-lite'
@@ -989,6 +1006,7 @@ this.tagMemoV10Engine = new TagMemoV10Engine(
         try {
             if (this.watcher) {
                 await this.fileWatcher.stop();
+                await this._stopPendingReconcile({ awaitInFlight: false });
                 console.error('[KnowledgeBase] 🛑 File watcher stopped to prevent retry storms against a corrupt SQLite database.');
             }
         } catch (watchErr) {
@@ -1083,10 +1101,12 @@ this.tagMemoV10Engine = new TagMemoV10Engine(
             throw error;
         }
 
+        const reconcileOptionsJson = buildReconcileOptionsJson(this.config);
         const raw = await this.nativeKnowledgeRuntime.cleanupDatabaseOrphans(
             this.dbPath,
             this.config.rootPath,
-            this.config.storePath
+            this.config.storePath,
+            reconcileOptionsJson
         );
         const result = typeof raw === 'string' ? JSON.parse(raw) : raw;
         const affectedDiaries = Array.isArray(result?.affectedDiaries)
@@ -1105,6 +1125,14 @@ this.tagMemoV10Engine = new TagMemoV10Engine(
             )]
             : [];
 
+        const renamedDiaries = Array.isArray(result?.renamedDiaries)
+            ? [...new Set(
+                result.renamedDiaries
+                    .map(value => String(value || '').trim())
+                    .filter(Boolean)
+            )]
+            : [];
+
         const pendingAssetCleanup = Array.isArray(result?.pendingAssetCleanup)
             ? result.pendingAssetCleanup
             : [];
@@ -1117,11 +1145,21 @@ this.tagMemoV10Engine = new TagMemoV10Engine(
 
         // Rust owns retirement, disk removal and durable retry under the publication gate.
         // JavaScript only invalidates its lightweight date cache.
+        const invalidateDateCache = diaryName => {
+            if (typeof this.invalidateDiaryDateIndex === 'function') {
+                this.invalidateDiaryDateIndex(diaryName);
+            } else {
+                this.diaryDateIndexCache.delete(diaryName);
+            }
+        };
         for (const diaryName of affectedDiaries) {
-            this.diaryDateIndexCache.delete(diaryName);
+            invalidateDateCache(diaryName);
         }
         for (const diaryName of emptyDiaries) {
-            this.diaryDateIndexCache.delete(diaryName);
+            invalidateDateCache(diaryName);
+        }
+        for (const diaryName of renamedDiaries) {
+            invalidateDateCache(diaryName);
         }
 
         const missingFiles = Math.max(
@@ -1136,17 +1174,23 @@ this.tagMemoV10Engine = new TagMemoV10Engine(
             0,
             Math.floor(Number(result?.orphanFileTags) || 0)
         );
+        const renamedFiles = Math.max(
+            0,
+            Math.floor(Number(result?.renamedFiles) || 0)
+        );
 
         if (
             missingFiles > 0
             || orphanChunks > 0
             || orphanFileTags > 0
+            || renamedFiles > 0
             || affectedDiaries.length > 0
             || emptyDiaries.length > 0
         ) {
             console.warn(
                 `[KnowledgeBase] 🧹 Rust startup cleanup complete. ` +
-                `Removed ${missingFiles} missing file record(s), ` +
+                `Renamed ${renamedFiles} file(s), ` +
+                `removed ${missingFiles} missing file record(s), ` +
                 `${orphanChunks} orphan chunk(s), ` +
                 `${orphanFileTags} orphan file-tag relation(s), ` +
                 `touched ${affectedDiaries.length} diary index(es), ` +
@@ -1160,8 +1204,239 @@ this.tagMemoV10Engine = new TagMemoV10Engine(
             orphanFileTags,
             affectedDiaries,
             emptyDiaries,
-            pendingAssetCleanup
+            pendingAssetCleanup,
+            renamedFiles,
+            renamedDiaries
         };
+    }
+
+    _buildReconcileOptionsJson() {
+        return buildReconcileOptionsJson(this.config);
+    }
+
+    async _stopPendingReconcile({ awaitInFlight = true } = {}) {
+        if (this._reconcileTimer) {
+            clearTimeout(this._reconcileTimer);
+            this._reconcileTimer = null;
+        }
+        this._reconcileQueued = false;
+        if (awaitInFlight && this._inFlightReconcile) {
+            await this._inFlightReconcile;
+        }
+    }
+
+    runReconcile(reason = 'dir_reconcile', options = {}) {
+        if (this._shuttingDown || this.databaseCorruptionDetected) {
+            return Promise.resolve(null);
+        }
+        if (typeof this.nativeKnowledgeRuntime?.reconcileKnowledgeRenames !== 'function') {
+            return Promise.resolve(null);
+        }
+        const defaultDelay = reason === 'overflow' ? 0 : (this._reconcileDebounceMs ?? 1000);
+        const delayMs = Number.isFinite(options.debounceMs) ? Math.max(0, options.debounceMs) : defaultDelay;
+
+        if (this._inFlightReconcile) {
+            this._reconcileQueued = true;
+            return this._inFlightReconcile;
+        }
+        if (this._reconcileTimer) {
+            clearTimeout(this._reconcileTimer);
+            this._reconcileTimer = null;
+        }
+        const run = () => {
+            this._reconcileTimer = null;
+            if (this._shuttingDown || this.databaseCorruptionDetected) {
+                return Promise.resolve(null);
+            }
+            const promise = this._executeReconcile(reason).finally(() => {
+                if (this._inFlightReconcile === promise) {
+                    this._inFlightReconcile = null;
+                }
+                if (this._reconcileQueued && !this._shuttingDown && !this.databaseCorruptionDetected) {
+                    this._reconcileQueued = false;
+                    this.runReconcile('follow_up');
+                }
+            });
+            this._inFlightReconcile = promise;
+            return promise;
+        };
+        if (delayMs === 0) {
+            return run();
+        }
+        this._reconcileTimer = setTimeout(() => {
+            void run();
+        }, delayMs);
+        this._reconcileTimer.unref?.();
+        return null;
+    }
+
+    async _executeReconcile(reason = 'dir_reconcile') {
+        const waitStartedAt = Date.now();
+        const maxWaitMs = 120000;
+        let lastRecoveryTail = null;
+        while (true) {
+            if (this._shuttingDown || this.databaseCorruptionDetected) {
+                return null;
+            }
+            if (Date.now() - waitStartedAt >= maxWaitMs) {
+                console.warn(`[KnowledgeBase] Rename reconcile (${reason}) timed out waiting for idle.`);
+                return null;
+            }
+            if (
+                this.isProcessing
+                || this.isProcessingDeletes
+                || this.externalMutationActive
+                || this.indexRecoveryActive
+                || this.reconcileActive
+            ) {
+                this.touchActivity?.();
+                await new Promise(resolve => setTimeout(resolve, 25));
+                continue;
+            }
+            const recoveryTail = this._indexRecoveryTail;
+            if (recoveryTail && recoveryTail !== lastRecoveryTail) {
+                lastRecoveryTail = recoveryTail;
+                this.touchActivity?.();
+                await recoveryTail.catch(() => {});
+                continue;
+            }
+            break;
+        }
+        if (this._shuttingDown || this.databaseCorruptionDetected) {
+            return null;
+        }
+
+        this.reconcileActive = true;
+        this.touchActivity?.();
+        let shouldFlushDeletes = false;
+        let shouldFlushFiles = false;
+        try {
+            const raw = await this.nativeKnowledgeRuntime.reconcileKnowledgeRenames(
+                this.dbPath,
+                this.config.rootPath,
+                this.config.storePath,
+                this._buildReconcileOptionsJson()
+            );
+            this.touchActivity?.();
+            const result = typeof raw === 'string' ? JSON.parse(raw) : raw;
+            if (!result || result.skippedReason) {
+                if (result?.skippedReason) {
+                    console.warn(`[KnowledgeBase] Rename reconcile (${reason}) skipped: ${result.skippedReason}`);
+                }
+                return result || null;
+            }
+
+            // Phase C: pure synchronous JS cache cleanup matching exact removed generations.
+            const removedDiaryIndices = Array.isArray(result.removedDiaryIndices)
+                ? result.removedDiaryIndices
+                : [];
+            for (const entry of removedDiaryIndices) {
+                const diaryName = String(entry?.diaryName || '').trim();
+                const generation = Number(entry?.generation);
+                if (!diaryName) continue;
+                const currentGen = this.nativeDiaryIndexGenerations.get(diaryName);
+                if (Number.isFinite(generation) && currentGen === generation) {
+                    this.nativeDiaryIndexGenerations.delete(diaryName);
+                    this.diaryIndices.delete(diaryName);
+                    this.diaryIndexLastUsed.delete(diaryName);
+                    const timer = this.saveTimers.get(diaryName);
+                    if (timer) {
+                        clearTimeout(timer);
+                        this.saveTimers.delete(diaryName);
+                    }
+                }
+            }
+
+            const renamedDiaries = Array.isArray(result.renamedDiaries)
+                ? [...new Set(result.renamedDiaries.map(d => String(d || '').trim()).filter(Boolean))]
+                : [];
+            for (const diaryName of renamedDiaries) {
+                if (typeof this.invalidateDiaryDateIndex === 'function') {
+                    this.invalidateDiaryDateIndex(diaryName);
+                } else {
+                    this.diaryDateIndexCache.delete(diaryName);
+                }
+            }
+
+            // Clear pendingDeletes for renamed old paths so a queued delete cannot wipe the rescued record.
+            const renamedOldPaths = Array.isArray(result.renamedOldPaths)
+                ? result.renamedOldPaths
+                : [];
+            const clearedOldPaths = [];
+            for (const rawPath of renamedOldPaths) {
+                const absPath = path.resolve(rawPath);
+                if (this.pendingDeletes.delete(absPath)) {
+                    clearedOldPaths.push(absPath);
+                }
+            }
+            if (clearedOldPaths.length > 0) {
+                this.databaseCoordinator?.notifyDeletedFilePaths?.(clearedOldPaths);
+            }
+
+            // Only enqueue unpaired paths while NOT shutting down.
+            if (!this._shuttingDown && !this.databaseCorruptionDetected) {
+                const scanGen = Number(result.scanGeneration);
+                const hasScanGen = Number.isSafeInteger(scanGen) && scanGen > 0;
+                const isStale = absPath => hasScanGen
+                    && scanGen <= (this.watcherPathGenerations.get(absPath) || 0);
+
+                const unpairedDeleted = Array.isArray(result.unpairedDeleted) ? result.unpairedDeleted : [];
+                for (const rawPath of unpairedDeleted) {
+                    const absPath = path.resolve(rawPath);
+                    if (isStale(absPath)) continue;
+                    this.pendingFiles.delete(absPath);
+                    this._vectorRepairFiles?.delete(absPath);
+                    this.pendingDeletes.add(absPath);
+                    shouldFlushDeletes = true;
+                }
+
+                const addOrModified = [
+                    ...(Array.isArray(result.unpairedAdded) ? result.unpairedAdded : []),
+                    ...(Array.isArray(result.modifiedPaths) ? result.modifiedPaths : [])
+                ];
+                for (const rawPath of addOrModified) {
+                    const absPath = path.resolve(rawPath);
+                    if (isStale(absPath)) continue;
+                    this.pendingDeletes.delete(absPath);
+                    this.pendingFiles.add(absPath);
+                    shouldFlushFiles = true;
+                }
+            }
+
+            if (Number(result.renamedFiles) > 0) {
+                console.log(
+                    `[KnowledgeBase] 🔄 Rename reconcile (${reason}) updated ${result.renamedFiles} file(s) ` +
+                    `in place across ${renamedDiaries.length} diary(ies) (0 Embedding API calls).`
+                );
+            }
+            return result;
+        } catch (error) {
+            console.error(`[KnowledgeBase] Rename reconcile (${reason}) failed:`, error?.message || error);
+            return null;
+        } finally {
+            this.reconcileActive = false;
+            this.touchActivity?.();
+            if (!this._shuttingDown && !this.databaseCorruptionDetected) {
+                if ((shouldFlushDeletes || this.pendingDeletes.size > 0) && !this.isProcessingDeletes) {
+                    if (this.deleteBatchTimer) {
+                        clearTimeout(this.deleteBatchTimer);
+                        this.deleteBatchTimer = null;
+                    }
+                    if (this.pendingDeletes.size > 0) {
+                        this._flushDeleteBatch();
+                    }
+                }
+                if ((shouldFlushFiles || this.pendingFiles.size > 0) && !this.isProcessing) {
+                    if (this.batchTimer) {
+                        clearTimeout(this.batchTimer);
+                        this.batchTimer = null;
+                    }
+                    if (this.pendingFiles.size > 0) {
+                        this._flushBatch();
+                    }
+                }
+            }
+        }
     }
 
     _deletePersistedDiaryIndex(diaryName, options = {}) {
@@ -3924,6 +4199,7 @@ this.tagMemoV10Engine = new TagMemoV10Engine(
             // 先停止文件事件和新一轮批处理，保持 NativeKnowledgeRuntime 可用，
             // 让已接纳的外部变更、删除提交和索引恢复能够正常完成。
             await this.fileWatcher.stop();
+            await this._stopPendingReconcile({ awaitInFlight: true });
             if (this.ragParamsWatcherPoller) {
                 clearInterval(this.ragParamsWatcherPoller);
                 this.ragParamsWatcherPoller = null;

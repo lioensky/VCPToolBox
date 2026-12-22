@@ -137,7 +137,8 @@ test('startup facade delegates disk cleanup to native runtime with store path', 
         diaryDateIndexCache: new Map([['Gone', {}]]),
         nativeKnowledgeRuntime: {
             async cleanupDatabaseOrphans(...args) {
-                assert.deepEqual(args, ['fixture.sqlite', 'notes', 'vectors']);
+                assert.deepEqual(args.slice(0, 3), ['fixture.sqlite', 'notes', 'vectors']);
+                assert.equal(typeof args[3], 'string');
                 return { emptyDiaries: ['Gone'], pendingAssetCleanup: ['Gone'] };
             }
         },

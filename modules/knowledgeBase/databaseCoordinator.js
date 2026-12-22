@@ -161,6 +161,7 @@ class DatabaseCoordinator {
             || (!options.allowJsDeleteProcessing && owner.isProcessingDeletes)
             || (!options.allowExternalMutation && owner.externalMutationActive)
             || owner.indexRecoveryActive
+            || owner.reconcileActive
             || owner.dbHealthState === 'recovering'
         ) {
             if (
@@ -197,7 +198,8 @@ class DatabaseCoordinator {
                     + `${Date.now() - startedAt}ms (${reason}) (processing=${owner.isProcessing}, `
                     + `deletes=${owner.isProcessingDeletes}, `
                     + `externalMutation=${owner.externalMutationOwner || 'none'}, `
-                    + `recovery=${owner.indexRecoveryActive}).`
+                    + `recovery=${owner.indexRecoveryActive}, `
+                    + `reconciling=${Boolean(owner.reconcileActive)}).`
                 );
             }
             await this.delay(pollMs);

@@ -82,6 +82,9 @@ class IndexRepository {
             index
         );
         const result = typeof raw === 'string' ? JSON.parse(raw) : raw;
+        if (result?.skipped === true && result?.reason === 'DIARY_EMPTY') {
+            return null;
+        }
         if (!result || result.restored !== true) {
             throw new Error(
                 `Invalid Rust diary restore receipt for "${normalized}"`
@@ -223,7 +226,10 @@ class IndexRepository {
             this.config.dimension,
             capacity
         );
-        await this.restoreDiaryIndex(diaryName, index, capacity);
+        const receipt = await this.restoreDiaryIndex(diaryName, index, capacity);
+        if (!receipt) {
+            return null;
+        }
 
         try {
             this.diaryIndices.set(diaryName, index);
@@ -277,7 +283,10 @@ class IndexRepository {
                         return this.diaryIndices.get(name);
                     }
                     const index = await this._executeLoadIndex(name);
-                    this.diaryIndices.set(name, index);
+                    if (!index) {
+                        this.lastUsed.delete(name);
+                        return null;
+                    }
                     await this.ensureDiaryDateIndex(name);
                     return index;
                 } finally {
@@ -315,7 +324,10 @@ class IndexRepository {
 
         const normalized = String(diaryName).trim();
         try {
-            await this.restoreDiaryIndex(normalized, index, capacity);
+            const receipt = await this.restoreDiaryIndex(normalized, index, capacity);
+            if (!receipt) {
+                return null;
+            }
             this.diaryIndices.set(normalized, index);
             this.onDiaryIndexPublished(normalized, index);
             return index;
@@ -344,6 +356,9 @@ class IndexRepository {
         const normalized = String(diaryName).trim();
         try {
             const receipt = await this.restoreDiaryIndex(normalized, index);
+            if (!receipt) {
+                return 0;
+            }
             this.diaryIndices.set(normalized, index);
             this.onDiaryIndexPublished(normalized, index);
             return Number(receipt?.vectorCount) || 0;
@@ -572,8 +587,34 @@ class IndexRepository {
         if (this.tagIndex) names.add('global_tags');
         for (const timer of this.saveTimers.values()) clearTimeout(timer);
         this.saveTimers.clear();
-        for (const name of names) await this.saveToDisk(name);
-        await this.publishGlobalChunkBaseline();
+        for (const name of names) {
+            try {
+                await this.saveToDisk(name);
+            } catch (error) {
+                const msg = error?.message || String(error);
+                if (
+                    msg.includes('KBM_INDEX_NOT_READY:')
+                    || msg.includes('Native diary index is not registered:')
+                ) {
+                    console.log(
+                        `[${this.logPrefix}] Skipped shutdown save for retired/unready index "${name}": ${msg}`
+                    );
+                } else {
+                    console.error(
+                        `[${this.logPrefix}] Failed to save index "${name}" during shutdown:`,
+                        msg
+                    );
+                }
+            }
+        }
+        try {
+            await this.publishGlobalChunkBaseline();
+        } catch (error) {
+            console.warn(
+                `[${this.logPrefix}] Failed to publish global chunk baseline during shutdown:`,
+                error?.message || error
+            );
+        }
     }
 }
 

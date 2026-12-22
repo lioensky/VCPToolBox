@@ -58,7 +58,7 @@ async _flushDeleteBatch() {
             this.externalMutationDeleteBatchDeferred = true;
             return;
         }
-        if (this.indexRecoveryActive) {
+        if (this.indexRecoveryActive || this.reconcileActive) {
             return;
         }
         this.isProcessingDeletes = true;
@@ -116,7 +116,7 @@ async _flushBatch() {
             this.externalMutationBatchDeferred = true;
             return;
         }
-        if (this.indexRecoveryActive) {
+        if (this.indexRecoveryActive || this.reconcileActive) {
             return;
         }
         const now = Date.now();

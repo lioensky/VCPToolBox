@@ -67,9 +67,15 @@ class KnowledgeBaseFileWatcher {
             const payload = typeof jsonPayload === 'string'
                 ? JSON.parse(jsonPayload) : jsonPayload;
             const { event, path: filePath } = payload;
-            if (event === 'overflow') {
-                owner.riverFixCatalog?.notify();
-                this._reconcileAfterOverflow();
+            if (event === 'overflow' || event === 'dir_reconcile') {
+                if (event === 'overflow') {
+                    owner.riverFixCatalog?.notify();
+                }
+                if (typeof this.owner?.runReconcile === 'function') {
+                    this.owner.runReconcile(event);
+                } else {
+                    this._reconcileAfterOverflow();
+                }
                 return;
             }
             if (!filePath || typeof filePath !== 'string') {
@@ -262,6 +268,7 @@ class KnowledgeBaseFileWatcher {
             // Startup uses the single reconciliation below, including indexed
             // paths for missing-file detection. Do not also launch a native scan.
             initialScan: false,
+            detectDirectoryRenames: true,
             debounceMs: parseInt(
                 process.env.KNOWLEDGEBASE_WATCH_DEBOUNCE_MS,
                 10
