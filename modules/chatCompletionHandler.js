@@ -921,7 +921,11 @@ class ChatCompletionHandler {
     // 请求独享，PluginManager 浅拷贝配置时仍保留此对象引用。
     requestPreprocessorConfig.tavernInteraction = {};
     const isOriginalRequestStreaming = originalBody.stream === true;
-    const responseCacheKey = this.responseReplayCache.buildKey(toolScope ? `${clientIp}:${toolScope.sourceServerId}` : clientIp, id);
+    const vmpRequestedModel = originalBody.model;
+        const vmpReserved = typeof vmpRequestedModel === "string" &&
+            vmpRequestedModel.trim().toLowerCase().startsWith("vmp/");
+        let vmpRequestBinding = null;
+        const responseCacheKey = vmpReserved ? null : this.responseReplayCache.buildKey(toolScope ? `${clientIp}:${toolScope.sourceServerId}` : clientIp, id);
 
     if (responseCacheKey && this.responseReplayCache.replay(responseCacheKey, req, res)) {
       return;
@@ -931,7 +935,7 @@ class ChatCompletionHandler {
     const loopCompactionPrompt = consumeLoopCompactionPrompt(originalBody.messages);
     // 话题主工作的首页（VCPChat 随请求带来）：出站附方向卡，压缩存档附首页。
     const projectHome = createProjectHome(vcpchatExtensions?.projectHome);
-    const loopCompaction = createLoopCompaction({
+    const loopCompaction = vmpReserved ? null : createLoopCompaction({
       model: originalBody.model, requestId: id, chat: vcpchatExtensions?.loopCompaction, prompt: loopCompactionPrompt,
       checkpointAppendix: projectHome?.checkpointAppendix,
     });
@@ -1067,7 +1071,25 @@ class ChatCompletionHandler {
       : 0;
 
     try {
-      if (originalBody.model) {
+      if (vmpReserved) {
+                throwIfRequestAborted();
+                const extension = this.config.resolveVmpModelExtension?.();
+                if (!extension || typeof extension.bindExtension !== "function") {
+                    throw new Error("VMP_EXTENSION_UNAVAILABLE");
+                }
+                vmpRequestBinding = await extension.bindExtension({
+                    req, model: vmpRequestedModel, signal: abortController.signal,
+                    semanticModelRouter, modelRedirectHandler, agentDelegation, occurrence
+                });
+                throwIfRequestAborted();
+                if (!vmpRequestBinding ||
+                    typeof vmpRequestBinding.transport !== "function" ||
+                    typeof vmpRequestBinding.release !== "function" ||
+                    this.config.resolveVmpModelExtension?.() !== extension ||
+                    originalBody.model !== vmpRequestedModel) {
+                    throw new Error("VMP_EXTENSION_BINDING_FAILED");
+                }
+            } else if (originalBody.model) {
         const originalModel = originalBody.model;
         const isSemanticRoutingModel = semanticModelRouter && typeof semanticModelRouter.isRoutingModel === 'function'
           ? semanticModelRouter.isRoutingModel(originalModel)
@@ -1153,7 +1175,7 @@ class ChatCompletionHandler {
       // 2) 在变量替换前完成，使后续的 SarPrompt、ChinaModel 等模型相关注入能针对真实路由模型生效。
       let semanticRoutePlan = null;
       let semanticModelFallbackCandidates = null;
-      if (semanticModelRouter && typeof semanticModelRouter.isRoutingModel === 'function' && semanticModelRouter.isRoutingModel(originalBody.model)) {
+      if (!vmpReserved && semanticModelRouter && typeof semanticModelRouter.isRoutingModel === 'function' && semanticModelRouter.isRoutingModel(originalBody.model)) {
         semanticRoutePlan = await semanticModelRouter.resolveRoute({
           requestedModel: originalBody.model,
           messages: tavernProcessedMessages,
@@ -1467,7 +1489,22 @@ class ChatCompletionHandler {
       });
 
       const willStreamResponse = isOriginalRequestStreaming;
-      const nativeTools = resolveNativeVcpTools(originalBody, vcpchatExtensions, vcpToolUseForbidden);
+      let nativeTools;
+      if (!vmpReserved) {
+        nativeTools = resolveNativeVcpTools(originalBody, vcpchatExtensions, vcpToolUseForbidden);
+      } else if (vmpRequestBinding.toolMode === "text-only") {
+        const nativeKeys = ["tools", "tool_choice", "parallel_tool_calls", "functions", "function_call"];
+        if (nativeKeys.some(key => Object.hasOwn(originalBody, key)) ||
+            (vcpchatExtensions && Object.hasOwn(vcpchatExtensions, "hostedNativeFc"))) {
+          throw new Error("VMP_NATIVE_TOOLS_UNSUPPORTED");
+        }
+        // No native debug injection. VCP text tools remain host-managed.
+        nativeTools = { body: originalBody, owned: false, explicitlyHosted: false };
+      } else if (vmpRequestBinding.toolMode === "explicit-native") {
+        nativeTools = resolveNativeVcpTools(originalBody, vcpchatExtensions, vcpToolUseForbidden, "false");
+      } else {
+        throw new Error("VMP_TOOL_MODE_UNAVAILABLE");
+      }
       originalBody = nativeTools.body;
       let finalUpstreamBody = projectToolBatchForUpstream({ ...originalBody, stream: willStreamResponse });
       // 断点压缩：新的一句也是断点。过压缩线就和首轮一起发存档；过等待线先等存档拼好再发，消息改了就重建首轮请求。
@@ -1506,7 +1543,20 @@ class ChatCompletionHandler {
       throwIfRequestAborted();
       await writeDebugLog('LogOutputAfterProcessing', finalUpstreamBody);
 
-      const sendUpstream = projectHome?.wrapFetch(fetchUpstreamWithUsage) || fetchUpstreamWithUsage;
+      const sendBoundUpstream = vmpReserved
+        ? (_nativeUrl, options) => {
+            throwIfRequestAborted();
+            if (originalBody.model !== vmpRequestedModel ||
+                typeof options?.body !== "string") {
+                throw new Error("VMP_REQUEST_CHANGED");
+            }
+            return vmpRequestBinding.transport(null, {
+                body: options.body,
+                signal: options.signal ?? abortController.signal
+            });
+        }
+        : fetchUpstreamWithUsage;
+      const sendUpstream = projectHome?.wrapFetch(sendBoundUpstream) || sendBoundUpstream;
       let firstAiAPIResponse = await sendUpstream(
         `${apiUrl}/v1/chat/completions`,
         {
@@ -1824,6 +1874,10 @@ class ChatCompletionHandler {
     } finally {
       stopCompactionKeepAlive();
       // 断点压缩：回复结束（正常、失败、中止都到这里），记日志；交接闸门忙时这一句不算它的。
+      if (vmpRequestBinding) {
+        try { vmpRequestBinding.release(); }
+        catch { console.warn("[VMP] Request release failed."); }
+      }
       loopCompaction?.atBreakpoint({ kind: 'reply_end', gateBusy: gateBusyAt({ handoffGate }) });
       loopCompaction?.noteReplyEnd();
       if (!interactionOutcomeAccepted) interactionCompletion?.fail();
