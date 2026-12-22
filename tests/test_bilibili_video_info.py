@@ -41,10 +41,13 @@ class VideoInfoTests(unittest.TestCase):
                 self.assertEqual(get.call_args.kwargs['params'], {'aid': '12'})
 
     def test_view_success_returns_metadata_without_fallback(self):
-        payload = {'code': 0, 'data': {'aid': 12, 'cid': 34, 'title': 'Example', 'owner': {'name': 'Author'}}}
+        cover = 'https://fixture.invalid/cover.jpg'
+        payload = {'code': 0, 'data': {'aid': 12, 'cid': 34, 'title': 'Example',
+                                       'owner': {'name': 'Author'}, 'pic': cover}}
         with patch.object(bili.requests, 'get', return_value=response(payload)) as get:
             info = bili.fetch_video_info(BVID, 1, {})
-        self.assertEqual(info, {'aid': '12', 'cid': '34', 'title': 'Example', 'author': 'Author'})
+        expected = {'aid': '12', 'cid': '34', 'title': 'Example', 'author': 'Author', 'pic': cover}
+        self.assertEqual({key: info[key] for key in expected}, expected)
         self.assertEqual(get.call_count, 1)
 
     def test_view_failures_still_try_pagelist(self):

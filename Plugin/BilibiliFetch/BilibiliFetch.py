@@ -2337,50 +2337,23 @@ def sanitize_filename(name: str, max_length: int = 80) -> str:
 
     return safe_name.rstrip(' .') or 'untitled'
 
-def get_accessible_url(local_path: str, include_key: bool = False) -> str:
-    """Constructs an accessible URL for the image server.
+def _snapshot_root() -> str:
+    root = get_config_priority('PROJECT_BASE_PATH', ['PROJECT_BASE_PATH'])
+    if not root:
+        root = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..')
+    return os.path.abspath(os.path.join(root, 'image', 'bilibili'))
 
-    凭据防线（硬约束）：本函数**永不**生成带图床密钥的 /pw=<Image_Key>/ 链接。
-    include_key 参数仅为向后兼容保留，传 True 也只得不得密钥的路径：
-    VCP 宿主的 Plugin.js::_sanitizeToolResultForAi 会把含受保护凭据的整包
-    工具回执直接拦成 error，而图片本身已走 Base64 image_url 直送模型。
-    """
-    var_http_url = get_config_priority('VarHttpUrl', ['VAR_HTTP_URL', 'VarHttpUrl'], 'http://localhost')
-    var_https_url = get_config_priority('VarHttpsUrl', ['VAR_HTTPS_URL', 'VarHttpsUrl'], '')
-    use_public_url = str(get_config_priority('USE_PUBLIC_URL', ['USE_PUBLIC_URL'], 'false')).strip().lower() in ('true', '1')
-    server_port = get_config_priority('PORT', ['SERVER_PORT', 'PORT'], '6005')
-    image_key = get_config_priority('Image_Key', ['IMAGESERVER_IMAGE_KEY', 'Image_Key'])
-    project_base_path = get_config_priority('PROJECT_BASE_PATH', ['PROJECT_BASE_PATH'])
-    if not project_base_path:
-        script_dir = os.path.dirname(os.path.abspath(__file__))
-        project_base_path = os.path.abspath(os.path.join(script_dir, '..', '..'))
 
-    public_base = str(var_https_url or var_http_url or '').strip().rstrip('/')
-    base_url = str(var_http_url or '').strip().rstrip('/')
-    has_base_config = bool(public_base) if use_public_url else bool(base_url and server_port)
-
-    if has_base_config and image_key and project_base_path:
-        # Calculate relative path from PROJECT_BASE_PATH/image/
-        try:
-            norm_local = os.path.abspath(os.path.normpath(local_path))
-            norm_base = os.path.abspath(os.path.normpath(os.path.join(project_base_path, 'image')))
-
-            # 防止异常路径通过 ".." 逃逸图片根目录。
-            if os.path.commonpath([norm_local, norm_base]) != norm_base:
-                raise ValueError(f"Image path is outside image root: {norm_local}")
-
-            rel_path = os.path.relpath(norm_local, norm_base).replace('\\', '/')
-            # URL 路径必须按 UTF-8 百分号编码；仅保留目录分隔符。
-            encoded_rel_path = urllib.parse.quote(rel_path, safe='/')
-            # 只返回不含密钥的相对路径（include_key 已废弃，绝不拼回 /pw=）
-            return f"/images/{encoded_rel_path}"
-        except Exception as e:
-            logging.error(f"Error calculating relative path for URL: {e}")
-
-    # Fallback URI 同样需要编码空格、Unicode 和 URL 保留字符。
-    file_path = os.path.abspath(local_path).replace("\\", "/")
-    prefix = "file://" if file_path.startswith('/') else "file:///"
-    return prefix + urllib.parse.quote(file_path, safe='/:')
+def get_accessible_url(local_path: str, include_key: bool = False) -> str | None:
+    """只给出图床内的快照路径。保留旧参数，回执始终省略凭据和本机路径。"""
+    folder = os.path.realpath(_snapshot_root())
+    try:
+        relative = os.path.relpath(os.path.realpath(local_path), folder).replace('\\', '/')
+    except (OSError, ValueError):
+        return None
+    if relative == '..' or relative.startswith('../'):
+        return None
+    return '/images/bilibili/' + urllib.parse.quote(relative, safe='/')
 
 
 # ---------- 视觉取样工具（统一入口：cover / points / range / overview） ----------
@@ -2466,11 +2439,7 @@ def parse_snapshot_spec(raw) -> dict:
 
 def resolve_image_dir(bvid: str, video_title: str | None = None) -> str:
     """统一解析图片落盘目录，带回退，防止路径逃逸。"""
-    project_base_path = get_config_priority('PROJECT_BASE_PATH', ['PROJECT_BASE_PATH'])
-    if not project_base_path:
-        script_dir = os.path.dirname(os.path.abspath(__file__))
-        project_base_path = os.path.abspath(os.path.join(script_dir, '..', '..'))
-    bilibili_root = os.path.abspath(os.path.join(project_base_path, 'image', 'bilibili'))
+    bilibili_root = _snapshot_root()
     safe_directory = sanitize_filename(bvid, max_length=64)
     img_dir = os.path.abspath(os.path.join(bilibili_root, safe_directory))
     try:
@@ -2483,7 +2452,7 @@ def resolve_image_dir(bvid: str, video_title: str | None = None) -> str:
         os.makedirs(img_dir, exist_ok=True)
     except Exception as exc:
         logging.error(f'Error creating image directory {img_dir}: {exc}')
-        img_dir = os.path.join(project_base_path, 'image', 'bilibili', bvid)
+        img_dir = os.path.join(bilibili_root, bvid)
         os.makedirs(img_dir, exist_ok=True)
     return img_dir
 
@@ -2999,10 +2968,40 @@ def build_visual_bundle(spec: dict, *, bvid, aid, cid, headers, shot_data, durat
     return {'frames': frames, 'mode': mode, 'note': note, 'resolution': resolution}
 
 
+MAX_SNAPSHOT_IMAGES = 10
+
+
+def _snapshot_attachments(frames, mode, image_offset):
+    """只给实际发出的图片编号；批量调用共用图片顺序和上限。"""
+    import base64
+    images, references = [], []
+    for ts, frame_path in frames:
+        if image_offset + len(images) >= MAX_SNAPSHOT_IMAGES:
+            break
+        try:
+            with open(frame_path, 'rb') as fh:
+                raw = fh.read()
+        except Exception as exc:
+            logging.error(f'snapshot packaging failed: {type(exc).__name__}')
+            continue
+        url = 'data:image/jpeg;base64,' + base64.b64encode(raw).decode('ascii')
+        images.append({'type': 'image_url', 'image_url': {'url': url}})
+        path = get_accessible_url(frame_path)
+        if path:
+            label = f'{ts:g}s' if mode == 'points' else '封面' if mode == 'cover' else '分镜'
+            references.append(f'图 {image_offset + len(images)}（{label}）：{path}')
+    if references:
+        references.append('回复配图时优先用客户端提供的附件引用。使用 VCP 图床时，将已有图床地址从 /images/ 开始的部分替换为所选路径，把完整地址填入 img 标签的 src。缺少前缀时请勿猜测地址。')
+    if len(images) < len(frames):
+        references.append(f'本次实际附图 {len(images)}/{len(frames)} 张。')
+    return images, '\n'.join(references)
+
+
 def process_bilibili_enhanced(video_input: str, lang_code: str | None = None, danmaku_num: int = 0,
                               comment_num: int = 0, snapshot_at_times: list | None = None,
                               need_subs: bool | None = None, need_pbp: bool | None = None,
-                              hd_snapshot: bool = False, sub_range: str | None = None):
+                              hd_snapshot: bool = False, sub_range: str | None = None,
+                              *, image_offset: int = 0):
     """视频内容获取主入口。
 
     snapshots 语义（统一视觉取样，零模式爆炸）：
@@ -3033,7 +3032,7 @@ def process_bilibili_enhanced(video_input: str, lang_code: str | None = None, da
             cheese_ref[0], cheese_ref[1], lang_code=lang_code, danmaku_num=danmaku_num,
             comment_num=comment_num, snapshot_at_times=snapshot_at_times,
             need_subs=need_subs, need_pbp=need_pbp, hd_snapshot=hd_snapshot,
-            sub_range=sub_range,
+            sub_range=sub_range, image_offset=image_offset,
         )
 
     ep_id = extract_bangumi_ep(resolved_url)
@@ -3187,18 +3186,9 @@ def process_bilibili_enhanced(video_input: str, lang_code: str | None = None, da
                 snapshot_text += f"\n{note}"
             if resolution:
                 snapshot_text += f"\n抽帧分辨率：{resolution}"
-        for ts, frame_path in frames:
-            try:
-                import base64
-                with open(frame_path, 'rb') as fh:
-                    b64_url = 'data:image/jpeg;base64,' + base64.b64encode(fh.read()).decode('ascii')
-                images_to_add.append({
-                    'type': 'image_url',
-                    'image_url': {'url': b64_url},
-                    '_snapshot_time': ts,
-                })
-            except Exception as exc:
-                logging.error(f"snapshot packaging failed for {frame_path}: {exc}")
+        images_to_add, references = _snapshot_attachments(frames, mode, image_offset)
+        if references:
+            snapshot_text += '\n' + references
         if not frames and not snapshot_text:
             snapshot_text = "\n\n【视频快照】未能取到画面帧（可能被风控或流地址失效）。"
         # 回执头用的骨架摘要：空档 / 高密段 / 建议 zoom 格
@@ -3274,16 +3264,7 @@ def process_bilibili_enhanced(video_input: str, lang_code: str | None = None, da
         return {"content": [{"type": "text", "text": full_text}]}
 
     full_text += "\n\n【快照使用提示】\n以下快照已作为多模态图片提供，可直接结合画面理解视频；需要更清晰的小字或细节时，用 snapshots 传对应秒数做 1080P 单点精看。"
-    MAX_MULTIMODAL_IMAGES = 10
-    if len(images_to_add) > MAX_MULTIMODAL_IMAGES:
-        logging.info(f"Multimodal images capped to top {MAX_MULTIMODAL_IMAGES} to prevent context overflow.")
-    capped_images = images_to_add[:MAX_MULTIMODAL_IMAGES]
-    return {
-        "content": [
-            {"type": "text", "text": full_text},
-            *[{"type": "image_url", "image_url": img["image_url"]} for img in capped_images],
-        ]
-    }
+    return {"content": [{"type": "text", "text": full_text}, *images_to_add]}
 
 
 def search_bilibili(keyword: str, search_type: str = "video", page: int = 1) -> dict:
@@ -3948,6 +3929,7 @@ def _build_cheese_visual_bundle(spec: dict, *, ep_id, aid, cid, headers: dict, s
         path = fetch_cover_image(cover_url, img_dir, f'ep_{ep_id}', headers)
         if path:
             frames = [(0.0, path)]
+            mode = 'cover'
         precomposed = True
         if short_enough:
             note = '课堂未提供 videoshot 雪碧图，pugv 视频流抽帧也未成功，已降级返回封面/提示。'
@@ -3963,7 +3945,7 @@ def process_cheese_enhanced(kind: str, identifier: str, lang_code: str | None = 
                             danmaku_num: int = 0, comment_num: int = 0,
                             snapshot_at_times: list | None = None, need_subs: bool | None = None,
                             need_pbp: bool | None = None, hd_snapshot: bool = False,
-                            sub_range: str | None = None):
+                            sub_range: str | None = None, *, image_offset: int = 0):
     """B 站课堂入口：kind='season' → 课程信息+完整目录；kind='episode' → 单节课时。"""
     spec = parse_snapshot_spec(snapshot_at_times)
     is_secondary_visual = spec.get('mode') in ('points', 'range', 'cover')
@@ -4110,14 +4092,9 @@ def process_cheese_enhanced(kind: str, identifier: str, lang_code: str | None = 
                 snapshot_text += f'\n{note}'
             if resolution:
                 snapshot_text += f'\n抽帧分辨率：{resolution}'
-            for _ts, frame_path in frames:
-                try:
-                    import base64
-                    with open(frame_path, 'rb') as fh:
-                        b64_url = 'data:image/jpeg;base64,' + base64.b64encode(fh.read()).decode('ascii')
-                    images_to_add.append({'type': 'image_url', 'image_url': {'url': b64_url}})
-                except Exception as exc:
-                    logging.error(f'cheese snapshot packaging failed: {type(exc).__name__}')
+            images_to_add, references = _snapshot_attachments(frames, mode, image_offset)
+            if references:
+                snapshot_text += '\n' + references
         else:
             snapshot_text = '\n\n【课堂画面采样】未取到画面帧。'
             if note:
@@ -4136,17 +4113,10 @@ def process_cheese_enhanced(kind: str, identifier: str, lang_code: str | None = 
         return {'content': [{'type': 'text', 'text': full_text}]}
     full_text += ('\n\n【快照使用提示】\n以上课堂画面采样已作为多模态图片提供；'
                   '需要更清晰的小字时，可用 snapshots 传对应秒数重试。')
-    MAX_MULTIMODAL_IMAGES = 10
-    capped_images = images_to_add[:MAX_MULTIMODAL_IMAGES]
-    return {
-        'content': [
-            {'type': 'text', 'text': full_text},
-            *[{'type': 'image_url', 'image_url': img['image_url']} for img in capped_images],
-        ]
-    }
+    return {'content': [{'type': 'text', 'text': full_text}, *images_to_add]}
 
 
-def handle_single_request(data: dict):
+def handle_single_request(data: dict, *, image_offset: int = 0):
     """Handles a single request dictionary and returns the result data."""
     valid_actions = {'fetch_video', 'search', 'get_up_videos'}
     command = data.get('command')
@@ -4227,7 +4197,11 @@ def handle_single_request(data: dict):
         if sub_range is not None:
             sub_range = str(sub_range).strip() or None
 
-        return process_bilibili_enhanced(url, lang_code=lang, danmaku_num=danmaku_num, comment_num=comment_num, snapshot_at_times=snapshot_at_times, need_subs=need_subs, need_pbp=need_pbp, hd_snapshot=hd_snapshot, sub_range=sub_range)
+        return process_bilibili_enhanced(
+            url, lang_code=lang, danmaku_num=danmaku_num, comment_num=comment_num,
+            snapshot_at_times=snapshot_at_times, need_subs=need_subs, need_pbp=need_pbp,
+            hd_snapshot=hd_snapshot, sub_range=sub_range, image_offset=image_offset,
+        )
 
 if __name__ == "__main__":
     input_data_raw = sys.stdin.read()
@@ -4256,12 +4230,12 @@ if __name__ == "__main__":
                 indices = ['']
 
             # 批量调用共享图片上限，避免多个任务合并后撑爆多模态请求体。
-            remaining_images = 10
+            remaining_images = MAX_SNAPSHOT_IMAGES
             for idx in indices:
                 # Extract parameters for this index
                 sub_data = {k.replace(idx, ''): v for k, v in input_data.items() if k.endswith(idx)}
                 try:
-                    res = handle_single_request(sub_data)
+                    res = handle_single_request(sub_data, image_offset=MAX_SNAPSHOT_IMAGES - remaining_images)
                     content.append({"type": "text", "text": f"--- 任务 {idx} 结果 ---"})
                     if isinstance(res, dict) and isinstance(res.get("content"), list):
                         for part in res["content"]:
