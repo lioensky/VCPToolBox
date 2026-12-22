@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const {
     DEFAULT_HEARTBEAT_DELAY_SECONDS,
+    normalizeFlowlockHeartbeatPrompt,
     parseFlowlockDirectives,
     stripProtocolDirectives
 } = require('../Plugin/AgentAssistant/flowlockProtocol.js');
@@ -229,4 +230,23 @@ test('未闭合 VCP 结果块保护到回复结尾以适配流式截断', () => 
 
     assert.equal(parsed.action, 'continue');
     assert.equal(parsed.isFlowlockProtocol, false);
+});
+
+test('normalizeFlowlockHeartbeatPrompt 对齐前端补齐系统提示前缀且不重复添加', () => {
+    assert.equal(
+        normalizeFlowlockHeartbeatPrompt('检查第一阶段结果并继续。'),
+        '[系统提示:] 检查第一阶段结果并继续。'
+    );
+    assert.equal(
+        normalizeFlowlockHeartbeatPrompt('  [系统提示:]心流锁仍在运行  '),
+        '[系统提示:]心流锁仍在运行'
+    );
+    assert.equal(
+        normalizeFlowlockHeartbeatPrompt('   '),
+        '[系统提示:]'
+    );
+    assert.equal(
+        normalizeFlowlockHeartbeatPrompt(null),
+        '[系统提示:]'
+    );
 });

@@ -1,6 +1,7 @@
 'use strict';
 
 const DEFAULT_HEARTBEAT_DELAY_SECONDS = 2;
+const FLOWLOCK_SYSTEM_PROMPT_PREFIX = '[系统提示:]';
 
 const PROTECTED_REGION_MARKERS = [
     {
@@ -182,9 +183,23 @@ function parseFlowlockDirectives(text) {
     };
 }
 
+/**
+ * 规范化心跳提示词。若内容已经以 [系统提示:] 开头则保持不变，
+ * 否则补充前缀，避免后端将 Flowlock 心跳识别为普通 user 发言。
+ */
+function normalizeFlowlockHeartbeatPrompt(prompt) {
+    const normalized = typeof prompt === 'string' ? prompt.trim() : '';
+    if (/^\[系统提示:\]/.test(normalized)) {
+        return normalized;
+    }
+    return `${FLOWLOCK_SYSTEM_PROMPT_PREFIX}${normalized ? ` ${normalized}` : ''}`;
+}
+
 module.exports = {
     DEFAULT_HEARTBEAT_DELAY_SECONDS,
+    FLOWLOCK_SYSTEM_PROMPT_PREFIX,
     maskProtectedProtocolRegions,
+    normalizeFlowlockHeartbeatPrompt,
     parseFlowlockDirectives,
     stripProtocolDirectives
 };
