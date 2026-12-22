@@ -67,7 +67,7 @@ fn decode(bytes:&[u8],id:&str,dim:usize)->Result<(WitnessIndex,String),String>{
         if row.is_empty(){return Err("RF_EMPTY_ROW".into());}
         for (t,w) in row {
             count+=1;
-            if count>65536 || w<=0.0 {return Err("RF_INVALID_IMAGE".into());}
+            if count>65536 || w==0.0 {return Err("RF_INVALID_IMAGE".into());}
             index.link(s,t,w)?;
             used.insert(t);
         }
@@ -145,6 +145,20 @@ mod tests {
         let shared=held[0].vectors.iter().filter(|(k,v)|std::sync::Arc::ptr_eq(v,&held[1].vectors[k])).count();
         assert_eq!(shared,if std::env::var_os("RF_MEM_SHARE").is_some(){n}else{0});
         println!("held");pause();std::hint::black_box(&held);
+    }
+    #[test]
+    fn signed_cold_witness() {
+        let mut img = sample();
+        img.rows.get_mut(&7).unwrap().insert(9, -0.25);
+        let bytes = codec().serialize(&img).unwrap();
+        let (idx, _) = decode(&bytes, &key(&bytes), 2).unwrap();
+        assert_eq!(idx.link_weight(7, 9), Some(-0.25));
+        assert!(idx.best([7].into_iter(), 0.9, |t,_| {assert_ne!(t,9); 0.8}).is_none());
+        for (t,w) in [(9,-1.1),(9,0.0),(-1,-0.5),(9,f64::NAN)] {
+            img.rows.get_mut(&7).unwrap().insert(t,w);
+            let bytes = codec().serialize(&img).unwrap();
+            assert!(decode(&bytes,&key(&bytes),2).is_err());
+        }
     }
     #[test]
     fn cold_witness_math(){

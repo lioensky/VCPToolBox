@@ -117,11 +117,11 @@ impl Task for ProbeTask {
                 let local=obs.probe_copy(release);
                 let raw=crate::rivermemo_topology_v3::run_native_with_observation(&self.runtime,db,&self.base,&input.to_string(),Some(&local))?;
                 let result:serde_json::Value=serde_json::from_str(&raw).map_err(err)?;
-                Ok(result["results"].as_array().ok_or("RF_PROBE_OUTPUT")?.iter().map(|x|serde_json::json!([x["chunkId"],x["rank"],x["score"],x["topologyV3"]["genusGate"],x["topologyV3"]["fixWitnesses"]])).collect())
+                Ok(result["results"].as_array().ok_or("RF_PROBE_OUTPUT")?.iter().map(|x|serde_json::json!([x["chunkId"],x["rank"],x["score"],x["topologyV3"]["genusGate"],x["topologyV3"]["fixWitnesses"],x["topologyV3"]["fixCounter"],x["topologyV3"]["genusGateBeforeCounter"]])).collect())
             };
             let baseline=run(obs.release.clone())?;
             let candidate=run(Arc::new(Snapshot{generation:obs.release.generation,id:Some(self.id.clone()),index}))?;
-            Ok(serde_json::json!({"mode":"fixedPool","baseSig":self.base,"generation":obs.release.generation,"controlId":obs.release.id,"candidateId":self.id,"baseline":baseline,"candidate":candidate}).to_string())
+            Ok(serde_json::json!({"mode":"fixedPool","columns":["chunkId","rank","score","genusGate","witnesses","fixCounter","genusGateBeforeCounter"],"baseSig":self.base,"generation":obs.release.generation,"controlId":obs.release.id,"candidateId":self.id,"baseline":baseline,"candidate":candidate}).to_string())
         }).map_err(Error::from_reason)
     }
     fn resolve(&mut self,_:Env,v:String)->NapiResult<String>{Ok(v)}

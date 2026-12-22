@@ -50,7 +50,7 @@ pub(crate) fn parse(text: &str) -> Result<Document, String> {
         let (body,weight) = if let Some(prefix)=value.strip_suffix(']') {
             let (b,w)=prefix.rsplit_once('[').ok_or_else(bad)?;
             let w=w.trim().parse::<f64>().map_err(|_|bad())?;
-            if !(0.0..=2.0).contains(&w) { return Err(bad()); }
+            if !(-1.0..=2.0).contains(&w) { return Err(bad()); }
             (b.trim(),if w==0.0 {0.0} else {w})
         } else { (value,1.0) };
         let both=body.contains('↔');
@@ -88,14 +88,14 @@ impl WitnessIndex {
     #[cfg(test)]
     pub(crate) fn insert(&mut self,s:i64,t:i64,w:f64,v:Vec<f32>,dim:usize)->Result<(),String>{
         // Negative targets are asset-local semantic slots, not Tag IDs.
-        if s<=0 || t==0 || s==t || !(0.0..=2.0).contains(&w) {return Err("RF_BAD_EDGE".into());}
+        if s<=0 || t==0 || s==t || !(-1.0..=2.0).contains(&w) {return Err("RF_BAD_EDGE".into());}
         if w==0.0 {return Ok(());}
         if self.vectors.get(&t).is_some_and(|old|old.0!=v) {return Err("RF_CONFLICT".into());}
         self.vectors.insert(t,memory::intern("probe",v,dim)?);
         self.link(s,t,w)
     }
     fn link(&mut self,s:i64,t:i64,w:f64)->Result<(),String>{
-        if s<=0 || t==0 || s==t || !w.is_finite() || w<=0. || w>2. || !self.vectors.contains_key(&t) {return Err("RF_BAD_EDGE".into());}
+        if s<=0 || t==0 || s==t || !(-1.0..=2.0).contains(&w) || w==0.0 || (w<0.0 && t<0) || !self.vectors.contains_key(&t) {return Err("RF_BAD_EDGE".into());}
         if self.rows.get(&s).and_then(|r|r.get(&t)).is_some_and(|old|*old!=w) {return Err("RF_CONFLICT".into());}
         self.rows.entry(s).or_default().insert(t,w);
         Ok(())
@@ -107,6 +107,7 @@ impl WitnessIndex {
         for s in ids {
             let Some(row)=self.rows.get(&s) else {continue};
             for (&t,&w) in row {
+                if w < 0.0 { continue; }
                 let c=similarity(t,&self.vectors[&t].0);
                 if !c.is_finite() || c<=original {continue;}
                 // Compare all witnesses against the SAME baseline. Never chain gains.
@@ -127,12 +128,13 @@ mod tests {
     fn parse_adjacent_only(){
         let d=parse("\u{feff}Title: x\r\nLink: 甲 → 乙 → 丙 [2]\nLink: 甲 → 乙 [2]\nLink: 丁 ↔ 乙 [0]").unwrap();
         assert_eq!(d.edges.len(),4);
+        assert_eq!(parse("Title:x\nLink:A→B [-1]").unwrap().edges[0].weight, -1.0);
         assert!(d.edges.iter().any(|e|e.lines==[2,3]));
         assert_eq!(parse("Title:x\nLink:A → B").unwrap().edges[0].weight,1.0);
     }
     #[test]
     fn fail_closed(){
-        for l in ["A→A","A→","A→B [NaN]","A→B [2.1]","A→B [-1]","A→B ↔ C","A→B\nLink:A→B [0]","A→B\nTag:x"] {assert!(parse(&format!("Title:x\nLink:{l}")).is_err());}
+        for l in ["A→A","A→","A→B [NaN]","A→B [2.1]","A→B [-1.01]","A→B ↔ C","A→B\nLink:A→B [0]","A→B\nTag:x"] {assert!(parse(&format!("Title:x\nLink:{l}")).is_err());}
         assert!(reserved("riverFIX/sub/x.md") && !reserved("RiverFixNotes/x.txt"));
     }
     #[test]

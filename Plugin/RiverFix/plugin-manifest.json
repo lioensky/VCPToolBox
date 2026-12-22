@@ -6,7 +6,7 @@
     {"commandIdentifier":"Status","invocation":{"command":"Status"},"description":"查询一致性和代号"},
     {"commandIdentifier":"List","invocation":{"command":"List"},"description":"列出共享关系文件和摘要"},
     {"commandIdentifier":"Read","invocation":{"command":"Read"},"description":"读取 path 相对路径"},
-    {"commandIdentifier":"Write","invocation":{"command":"Write"},"description":"新建 path，text 为完整关系文档"},
+    {"commandIdentifier":"Write","invocation":{"command":"Write"},"description":"新建 path，text 为完整关系文档。Link: 源 → 目标 [-0.25]；权重 [-1,2]，0 禁用。负边要求目标为真实 Tag，整句精确焦点、有属门且候选含源时撤销自然属门授权；候选也含目标则保护。"},
     {"commandIdentifier":"Edit","invocation":{"command":"Edit"},"description":"path、expectedHash，text 或唯一 target 与 replace"},
     {"commandIdentifier":"Delete","invocation":{"command":"Delete"},"description":"删除 path，必填 expectedHash"},
     {"commandIdentifier":"Refresh","invocation":{"command":"Refresh"},"description":"冻结全目录，fill=true 补齐缺失目标向量"},

@@ -1782,6 +1782,7 @@ fn branch_confidence(topology: &TopologyOutput, mode: &str) -> f64 {
 #[derive(Clone, Default)]
 struct GenusEvidence {
     fix: Vec<(i64,crate::riverfix::Evidence)>,
+    counter: Option<CounterWitness>,
     // The weakest parent affinity determines the conjunction.
     limiting: Option<(i64, f64, Option<(usize, f64)>, f64)>,
     missing_parent: Option<i64>,
@@ -1839,13 +1840,40 @@ fn genus_for_parents(curve: &Curve, input: &NativeInput, vectors: &TagVectorPool
     result
 }
 
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CounterWitness {
+    source_id: i64,
+    target_id: i64,
+    weight: f64,
+    natural_gate: f64,
+    protected: bool,
+}
+
 impl GenusEvidence {
+    // Capture G before positive witnesses. Resolve the hop override only once gate() is read.
+    fn capture_counter(&mut self, fix: &crate::riverfix::WitnessIndex, tags: &[TagData], focus: Option<i64>) {
+        let Some(target_id) = focus.filter(|id| *id > 0) else { return };
+        let Some((source_id, weight)) = tags.iter().filter_map(|tag| {
+            fix.link_weight(tag.id, target_id).filter(|w| *w < 0.0).map(|w| (tag.id, w))
+        }).min_by(|a,b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0))) else { return };
+        self.counter = Some(CounterWitness { source_id, target_id, weight,
+            natural_gate: self.base_gate(), protected: tags.iter().any(|tag| tag.id == target_id) });
+    }
     fn base_gate(&self) -> f64 {
         self.limiting.as_ref().map_or(1.0, |p| clamp01((p.3 - 0.50) / 0.22))
     }
 
-    fn gate(&self) -> f64 {
+    fn before_counter(&self) -> f64 {
         if self.exact_focus_target.is_some() { 1.0 } else { self.base_gate() }
+    }
+
+    fn gate(&self) -> f64 {
+        let live = self.before_counter();
+        let Some(c) = self.counter.filter(|c| !c.protected) else { return live };
+        let natural = if self.exact_focus_target.is_some() { 1.0 } else { c.natural_gate };
+        // live = G + (1-G)P. Only revoke G*N, never the positive increment.
+        clamp01(live + natural * c.weight)
     }
 }
 
@@ -3230,6 +3258,7 @@ pub(crate) fn run_native_with_observation(
                 evaluate_observables(&curve, &geometry, &input, &workspace, visible, &cosines,
                     &query_and_seed_tag_vectors);
             if !fix.is_empty() && observables.genus.limiting.is_some() {
+                observables.genus.capture_counter(fix, &curve.tags, input.calibration.exact_focus_id);
                 let mut combined = GenusEvidence::default().limiting;
                 for &id in &input.calibration.superseded_ids {
                     let Some(mut p) = genus_for_parents(&curve,&input,&query_and_seed_tag_vectors,&cosines,&[id]).limiting else { continue };
@@ -3397,6 +3426,10 @@ pub(crate) fn run_native_with_observation(
                     }
                     trace["genusGate"] = serde_json::json!(genus.limiting.map(|_| genus.gate()));
                     trace["genusGateBeforeFocus"] = serde_json::json!(genus.limiting.map(|_| genus.base_gate()));
+                    if let Some(c) = genus.counter {
+                        trace["fixCounter"] = serde_json::json!(c);
+                        trace["genusGateBeforeCounter"] = serde_json::json!(genus.before_counter());
+                    }
                     trace["genusExactFocusTargetId"] = serde_json::json!(genus.exact_focus_target);
                     trace["genusMissingParentId"] = serde_json::json!(genus.missing_parent);
                     if !genus.fix.is_empty() {trace["fixWitnesses"]=serde_json::json!(genus.fix);}
@@ -3872,6 +3905,93 @@ mod stoploss_tests {
             seed_nodes: 7, reached_nodes: 23, emergent_nodes: 16, complete_observation: true }
     }
 
+    // Compare live gate settlement to the analytical single-axis reference.
+    mod signed_link_lab {
+        use super::*;
+
+        fn evidence(a: f64, hop: bool) -> GenusEvidence {
+            GenusEvidence { limiting: Some((1, 0.0, None, a)),
+                exact_focus_target: hop.then_some(2), ..Default::default() }
+        }
+
+        // Both signs spend a fraction of the available gate interval. Positive
+        // authority is inferred from the legacy witness, NOT from raw w.
+        fn settle(base: f64, positive: f64, negative: f64, independent: f64) -> f64 {
+            independent.max(base + (1.0 - base) * positive - base * negative)
+        }
+
+        #[test]
+        fn legacy_positive_and_signed_bounds() {
+            for i in 0..=100 {
+                let a = i as f64 / 100.0;
+                let g = evidence(a, false).gate();
+                for c in [0.45, 0.6, 0.8, 1.0] {
+                    for w in [0.0, 0.25, 1.0, 1.5, 2.0] {
+                        let mut idx = crate::riverfix::WitnessIndex::default();
+                        idx.insert(1, 2, w, vec![1.0], 1).unwrap();
+                        let live = idx.best([1].into_iter(), a, |_, _| c).map_or(a, |e| e.affinity);
+                        let expected = evidence(live, false).gate();
+                        let pos = if g < 1.0 { (expected - g) / (1.0 - g) } else { 0.0 };
+                        assert!((0.0..=1.0).contains(&pos));
+                        assert!((settle(g, pos, 0.0, 0.0) - expected).abs() < 1e-12);
+                        let mut prev = expected;
+                        for n in [0.0, 0.25, 0.5, 1.0] {
+                            let value = settle(g, pos, n, 0.0);
+                            assert!(value >= -1e-12 && value <= prev + 1e-12);
+                            prev = value;
+                        }
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn signed_exact_scope_and_positive_increment() {
+            let mut idx = crate::riverfix::WitnessIndex::default();
+            for (s,w) in [(7,-0.25),(8,-1.0),(6,-1.0)] { idx.insert(s,9,w,vec![1.0],1).unwrap(); }
+            for (ids,focus,expected) in [(vec![7],None,1.0),(vec![7],Some(10),1.0),
+                (vec![7,9],Some(9),1.0),(vec![7,7],Some(9),0.75),(vec![8,6,7],Some(9),0.0)] {
+                let mut e = evidence(0.61,false);
+                let tags: Vec<_> = ids.into_iter().map(|id| tag(id,vec![1.0,0.0])).collect();
+                e.capture_counter(&idx,&tags,focus);
+                e.exact_focus_target = Some(7);
+                assert_eq!(e.gate(),expected);
+                if expected == 0.0 { assert_eq!(e.counter.unwrap().source_id,6); }
+            }
+            let mut e = evidence(0.61,false);
+            e.capture_counter(&idx,&[tag(8,vec![1.0,0.0])],Some(9));
+            e.limiting.as_mut().unwrap().3 = 0.72;
+            assert!((e.gate()-0.5).abs()<1e-12);
+        }
+
+        #[test]
+        fn huawei_gate_vs_affinity() {
+            let mut input: NativeInput = serde_json::from_value(serde_json::json!({
+                "query":{"vector":[1,0]}, "queryState":{}, "config":{}
+            })).unwrap();
+            input.calibration.differentia_vector = vec![1.0, 0.0];
+            input.calibration.differentia_confidence = 0.5;
+            let candidate = curve(vec![]);
+            let read = |e: &GenusEvidence| gated_field_resonance(&candidate, &input, 0.0, e, 0.5).0;
+            let a = 0.8217206631703646;
+            for hop in [false, true] {
+                let natural = evidence(a, hop);
+                let scaled = evidence(a * 0.75, hop);
+                let g = settle(natural.gate(), 0.0, 0.25, 0.0);
+                let mut idx = crate::riverfix::WitnessIndex::default();
+                idx.insert(7,9,-0.25,vec![1.0],1).unwrap();
+                let mut shadow = evidence(a, hop);
+                shadow.capture_counter(&idx, &[tag(7,vec![1.0,0.0])], Some(9));
+                assert_eq!(shadow.gate(),g);
+                eprintln!("hop={hop} baseline={:.6} affinity={:.6} local={:.6}", read(&natural), read(&scaled), read(&shadow));
+                assert_eq!(read(&natural), 0.625);
+                assert!((read(&shadow) - 0.5625).abs() < 1e-12);
+                if hop { assert_eq!(read(&scaled), read(&natural)); }
+                else { assert!(read(&scaled) < read(&shadow)); }
+                assert_eq!(settle(natural.gate(), 0.0, 0.25, 1.0), 1.0);
+            }
+        }
+    }
     #[test]
     fn differentia_mixing_cap_controls_query_blend() {
         for (config, expected) in [

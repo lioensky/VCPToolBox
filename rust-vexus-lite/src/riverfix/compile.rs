@@ -69,6 +69,8 @@ pub(super) fn compile(db:&Connection, mut docs:Manifest, dim:usize, model:Option
     });
     fingerprint.update(serde_json::to_vec(&sources).map_err(|e|e.to_string())?);
     let cached=model.is_some() && db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='fix_semantic_vectors' AND type='table')",[],|r|r.get::<_,bool>(0)).map_err(sql)?;
+    let exact_only: BTreeSet<_> = edges.iter().filter(|(_, (w,_))| *w < 0.0)
+        .map(|((_,t),_)| t.as_str()).collect();
     let mut slots=BTreeMap::new();
     let mut tags=BTreeMap::new();
     let mut index=WitnessIndex::default();
@@ -79,6 +81,7 @@ pub(super) fn compile(db:&Connection, mut docs:Manifest, dim:usize, model:Option
         let (id,ver,raw)=match row {
             Some((id,ver,Some(raw))) if id>0 => (id,ver,raw),
             _=>{
+                if exact_only.contains(name.as_str()) { return Err(format!("RF_NEGATIVE_REQUIRES_TAG:{name}")); }
                 let raw=if cached {db.query_row("SELECT vector FROM fix_semantic_vectors WHERE model=?1 AND dimension=?2 AND name=?3",rusqlite::params![model,dim,name],|r|r.get::<_,Vec<u8>>(0)).optional().map_err(sql)?} else {None};
                 let Some(raw)=raw else {missing.push(name);continue};
                 let slot=-(slots.len() as i64)-1;

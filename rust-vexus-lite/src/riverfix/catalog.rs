@@ -24,10 +24,8 @@ fn stage(tx:&Transaction<'_>,path:&str,expected:u32,text:Option<&str>)->Result<u
         CREATE TABLE IF NOT EXISTS fix_revisions(
         path TEXT COLLATE NOCASE NOT NULL, revision INTEGER NOT NULL, digest TEXT, body TEXT,
         created_at INTEGER NOT NULL DEFAULT (unixepoch()), PRIMARY KEY(path,revision));
-        CREATE TABLE IF NOT EXISTS fix_edges(
-        path TEXT COLLATE NOCASE NOT NULL, revision INTEGER NOT NULL, source TEXT NOT NULL,
-        target TEXT NOT NULL, weight REAL NOT NULL CHECK(weight BETWEEN 0 AND 2), lines TEXT NOT NULL,
-        PRIMARY KEY(path,revision,source,target));").map_err(|e|e.to_string())?;
+        ").map_err(|e|e.to_string())?;
+    ensure_signed_edges(tx).map_err(|e|e.to_string())?;
     let old=tx.query_row("SELECT path,revision,digest FROM fix_documents WHERE path=?1",[path],|r|Ok((r.get::<_,String>(0)?,r.get::<_,u32>(1)?,r.get::<_,Option<String>>(2)?))).optional().map_err(|e|e.to_string())?;
     let (name,rev,digest)=old.unwrap_or_else(||(path.to_owned(),0,None));
     if name!=path {return Err("RF_PATH_COLLISION".into());}
@@ -43,6 +41,25 @@ fn stage(tx:&Transaction<'_>,path:&str,expected:u32,text:Option<&str>)->Result<u
     }
     tx.execute("INSERT INTO fix_documents(path,revision,digest) VALUES(?1,?2,?3) ON CONFLICT(path) DO UPDATE SET revision=excluded.revision,digest=excluded.digest",params![path,next,hash]).map_err(|e|e.to_string())?;
     Ok(next)
+}
+
+const EDGE_DDL: &str = "CREATE TABLE fix_edges(
+        path TEXT COLLATE NOCASE NOT NULL, revision INTEGER NOT NULL, source TEXT NOT NULL,
+        target TEXT NOT NULL, weight REAL NOT NULL CHECK(weight BETWEEN -1 AND 2), lines TEXT NOT NULL,
+        PRIMARY KEY(path,revision,source,target))";
+
+fn ensure_signed_edges(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    let ddl: Option<String> = tx.query_row("SELECT sql FROM sqlite_master WHERE type='table' AND name='fix_edges'", [], |r| r.get(0)).optional()?;
+    let Some(ddl) = ddl else { return tx.execute_batch(EDGE_DDL) };
+    if !ddl.contains("CHECK(weight BETWEEN 0 AND 2)") { return Ok(()); }
+    // Same write transaction as stage; retain historical revisions and custom indexes.
+    let extra = tx.prepare("SELECT sql FROM sqlite_master WHERE tbl_name='fix_edges' AND type IN ('index','trigger') AND sql IS NOT NULL")?
+        .query_map([], |r| r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    tx.execute_batch(&EDGE_DDL.replace("TABLE fix_edges(", "TABLE fix_edges_signed_new("))?;
+    tx.execute_batch("INSERT INTO fix_edges_signed_new SELECT path,revision,source,target,weight,lines FROM fix_edges;
+        DROP TABLE fix_edges; ALTER TABLE fix_edges_signed_new RENAME TO fix_edges;")?;
+    for sql in extra { tx.execute_batch(&sql)?; }
+    Ok(())
 }
 
 impl Task for CatalogTask {
@@ -114,6 +131,32 @@ impl Task for SyncTask {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn signed_migration_and_compile() {
+        let mut db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(&EDGE_DDL.replace("BETWEEN -1", "BETWEEN 0")).unwrap();
+        db.execute_batch("INSERT INTO fix_edges VALUES('old.md',1,'x','y',2,'[2]');
+            CREATE INDEX rf_test ON fix_edges(target);
+            CREATE TABLE tags(id INTEGER,name TEXT,vector_version INTEGER,vector BLOB);
+            CREATE TABLE files(id INTEGER,diary_name TEXT); CREATE TABLE file_tags(file_id INTEGER,tag_id INTEGER);
+            INSERT INTO files VALUES(1,'notes'); INSERT INTO file_tags VALUES(1,7);
+            INSERT INTO tags VALUES(7,'nova手机',1,NULL);").unwrap();
+        let text = "Title:test\nLink:nova手机 → 华为汽车 [-0.25]";
+        let tx = db.transaction().unwrap();
+        stage(&tx,"a.md",0,Some(text)).unwrap();
+        tx.rollback().unwrap();
+        assert!(db.execute("UPDATE fix_edges SET weight=-1", []).is_err());
+        let tx = db.transaction().unwrap();
+        stage(&tx,"a.md",0,Some(text)).unwrap();
+        assert_eq!(tx.query_row("SELECT weight FROM fix_edges INDEXED BY rf_test WHERE target='y'",[],|r|r.get::<_,f64>(0)).unwrap(),2.0);
+        let docs = vec![("a.md".into(),1,format!("{:x}",Sha256::digest(text.as_bytes())))];
+        let compile = || super::super::compile::compile(&tx,docs.clone(),1,None);
+        assert_eq!(compile().err().unwrap(),"RF_NEGATIVE_REQUIRES_TAG:华为汽车");
+        tx.execute("INSERT INTO tags VALUES(9,'华为汽车',1,X'0000803F')",[]).unwrap();
+        assert_eq!(compile().unwrap().0.link_weight(7,9),Some(-0.25));
+        assert!(tx.execute("UPDATE fix_edges SET weight=-1.1",[]).is_err());
+        tx.commit().unwrap();
+    }
     #[test]
     fn catalog_cas_and_revocation(){
         let mut db=rusqlite::Connection::open_in_memory().unwrap();
