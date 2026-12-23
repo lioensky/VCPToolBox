@@ -2344,8 +2344,12 @@ def get_dash_streams(bvid: str, cid: str, headers: dict, quality: str = 'scan') 
             return 0
 
     if quality == 'hd':
-        pool = [v for v in videos if 0 < _h(v) <= 1080] or videos
-        best = max(pool, key=lambda v: (_h(v), v.get('bandwidth') or 0))
+        # 竖屏 1080P 的高度是 1920，按短边选档。
+        def short_edge(v):
+            return min(_h(v), int(v.get('width') or _h(v)))
+        pool = [v for v in videos if 0 < short_edge(v) <= 1080]
+        best = (max(pool, key=lambda v: (short_edge(v), v.get('bandwidth') or 0))
+                if pool else min(videos, key=short_edge))
     else:
         pool = [v for v in videos if 240 <= _h(v) <= 480]
         if not pool:
@@ -3011,7 +3015,7 @@ def plan_range_times(start: float, end: float, target: int = 9) -> list:
 
 
 def build_visual_bundle(spec: dict, *, bvid, aid, cid, headers, shot_data, duration,
-                        hd_snapshot: bool, video_info: dict, img_dir: str,
+                        hd_snapshot: bool | None, video_info: dict, img_dir: str,
                         pbp_text: str = '', danmaku_times: list | tuple | None = None) -> dict:
     """统一视觉取样。返回 {frames, mode, note, resolution}。"""
     mode = spec.get('mode')
@@ -3029,31 +3033,34 @@ def build_visual_bundle(spec: dict, *, bvid, aid, cid, headers, shot_data, durat
 
     total = float(duration) if isinstance(duration, (int, float)) and duration else 0.0
     if mode == 'points':
-        points = list(spec.get('points') or [])
-        if hd_snapshot or not (shot_data and shot_data.get('image')):
-            stream, w, h = get_video_stream_url(bvid, cid, headers, quality='hd')
-            resolution = f'{w}x{h}' if w and h else ''
-            if stream:
-                frames = sample_stream_frames(stream, points, img_dir, bvid, headers, tag='hd_snapshot')
-            if not frames:
-                logging.warning('HD frame batch failed, refreshing stream once')
-                time.sleep(0.6)
-                stream2, w2, h2 = get_video_stream_url(bvid, cid, headers, quality='hd')
-                resolution = f'{w2}x{h2}' if w2 and h2 else resolution
-                if stream2:
-                    frames = sample_stream_frames(stream2, points, img_dir, bvid, headers, tag='hd_retry')
-            if not frames and shot_data and shot_data.get('image'):
-                frames = slice_videoshot(shot_data, points, img_dir, bvid)
-                note = '视频流抽帧失败（疑似 CDN 限流），已回退 B站雪碧图；如需高清请稍后重试'
-        else:
+        points = spec['points']
+        has_sheet = bool(shot_data and shot_data.get('image'))
+        if hd_snapshot is False and has_sheet:
             frames = slice_videoshot(shot_data, points, img_dir, bvid)
-            if not frames:
-                stream, w, h = get_video_stream_url(bvid, cid, headers, quality='hd')
-                resolution = f'{w}x{h}' if w and h else ''
-                if stream:
-                    frames = sample_stream_frames(stream, points, img_dir, bvid, headers, tag='hd_snapshot')
-                    note = '雪碧图裁切失败，已回退视频流抽帧'
-        return {'frames': frames, 'mode': 'points', 'note': note, 'resolution': resolution}
+            if frames:
+                return {'frames': frames, 'mode': mode, 'note': 'B站进度条预览帧', 'resolution': ''}
+
+        # 缓存按分 P 和流尺寸隔离，避免登录后仍复用之前的低清帧。
+        for attempt in range(2):
+            if attempt:
+                time.sleep(0.6)
+            stream, w, h = get_video_stream_url(bvid, cid, headers, quality='hd')
+            if stream:
+                frames = sample_stream_frames(stream, points, img_dir, bvid, headers,
+                                              tag=f'hd_snapshot_{cid}_{w}x{h}')
+                if frames:
+                    break
+        captured = {ts for ts, _ in frames}
+        missing = [ts for ts in points if ts not in captured]
+        if missing and has_sheet and hd_snapshot is not False:
+            fallback = slice_videoshot(shot_data, missing, img_dir, bvid)
+            if fallback:
+                times = '、'.join(f'{ts:g}s' for ts, _ in fallback)
+                note = f'视频流抽帧失败，以下时间为回退的进度条预览帧：{times}。'
+                frames = sorted(frames + fallback, key=lambda item: item[0])
+        if len(frames) < len(points):
+            note += f'请求 {len(points)} 个时间点，取到 {len(frames)} 帧。'
+        return {'frames': frames, 'mode': mode, 'note': note, 'resolution': ''}
 
     if mode == 'overview':
         start, end = 0.0, total
@@ -3157,18 +3164,31 @@ def build_visual_bundle(spec: dict, *, bvid, aid, cid, headers, shot_data, durat
 
 
 MAX_SNAPSHOT_IMAGES = 10
+POINT_PREVIEW_EDGE = 960
 
 
-def _snapshot_attachments(frames, mode, image_offset):
+def _snapshot_attachments(frames, mode, image_offset, *, preview_points=False):
     """只给实际发出的图片编号；批量调用共用图片顺序和上限。"""
     import base64
-    images, references = [], []
+    images, references, sizes = [], [], []
+    has_preview = False
     for ts, frame_path in frames:
         if image_offset + len(images) >= MAX_SNAPSHOT_IMAGES:
             break
         try:
             with open(frame_path, 'rb') as fh:
                 raw = fh.read()
+            if mode == 'points':
+                with Image.open(io.BytesIO(raw)) as image:
+                    label = f'{ts:g}s {image.width}x{image.height}'
+                    if preview_points and max(image.size) > POINT_PREVIEW_EDGE:
+                        image.thumbnail((POINT_PREVIEW_EDGE, POINT_PREVIEW_EDGE), Image.LANCZOS)
+                        preview = io.BytesIO()
+                        image.save(preview, 'JPEG', quality=90)
+                        raw = preview.getvalue()
+                        label += f'（内联 {image.width}x{image.height}）'
+                        has_preview = True
+                    sizes.append(label)
         except Exception as exc:
             logging.error(f'snapshot packaging failed: {type(exc).__name__}')
             continue
@@ -3179,7 +3199,11 @@ def _snapshot_attachments(frames, mode, image_offset):
             label = f'{ts:g}s' if mode == 'points' else '封面' if mode == 'cover' else '分镜'
             references.append(f'图 {image_offset + len(images)}（{label}）：{path}')
     if references:
-        references.append('回复配图时优先用客户端提供的附件引用。使用 VCP 图床时，将已有图床地址从 /images/ 开始的部分替换为所选路径，把完整地址填入 img 标签的 src。缺少前缀时请勿猜测地址。')
+        hint = ('内联图为预览，回复配图优先用以上路径对应的图床原图；缺少图床前缀时用客户端附件。'
+                if has_preview else '回复配图时优先用客户端提供的附件引用。')
+        references.append(hint + '使用 VCP 图床时，将已有图床地址从 /images/ 开始的部分替换为所选路径，把完整地址填入 img 标签的 src。缺少前缀时请勿猜测地址。')
+    if sizes:
+        references.insert(0, '；'.join(sizes))
     if len(images) < len(frames):
         references.append(f'本次实际附图 {len(images)}/{len(frames)} 张。')
     return images, '\n'.join(references)
@@ -3188,7 +3212,7 @@ def _snapshot_attachments(frames, mode, image_offset):
 def process_bilibili_enhanced(video_input: str, lang_code: str | None = None, danmaku_num: int = 0,
                               comment_num: int = 0, snapshot_at_times: list | None = None,
                               need_subs: bool | None = None, need_pbp: bool | None = None,
-                              hd_snapshot: bool = False, sub_range: str | None = None,
+                              hd_snapshot: bool | None = None, sub_range: str | None = None,
                               *, image_offset: int = 0):
     """视频内容获取主入口。
 
@@ -3196,7 +3220,7 @@ def process_bilibili_enhanced(video_input: str, lang_code: str | None = None, da
       "cover"            → 高清封面
       "all" / "overview" → 全片分镜网格（1 张图，带时间码）
       "45-49" / "0-300"  → 指定区间分镜网格
-      "10,60,120"        → 单点抽帧（HD 走 1080P 流，否则优先雪碧图）
+      "10,60,120"        → 单点默认高清取帧并内联预览；true 内联原图，false 优先雪碧图
 
     B 站课堂：url 为 `ss<season_id>` / `ep<ep_id>`、cheese 链接或指向课堂的短链时，
     自动进入课堂模式（课程季目录 / 单节课时拉流与 ASR）。
@@ -3219,7 +3243,7 @@ def process_bilibili_enhanced(video_input: str, lang_code: str | None = None, da
         return process_cheese_enhanced(
             cheese_ref[0], cheese_ref[1], lang_code=lang_code, danmaku_num=danmaku_num,
             comment_num=comment_num, snapshot_at_times=snapshot_at_times,
-            need_subs=need_subs, need_pbp=need_pbp, hd_snapshot=hd_snapshot,
+            need_subs=need_subs, need_pbp=need_pbp, hd_snapshot=bool(hd_snapshot),
             sub_range=sub_range, image_offset=image_offset,
         )
 
@@ -3290,6 +3314,14 @@ def process_bilibili_enhanced(video_input: str, lang_code: str | None = None, da
     images_to_add = []
     snapshot_text = ""
     vision_head_lines = []
+    if spec.get('mode') == 'points':
+        # 在启动 ffmpeg 前应用批量请求的剩余配额。
+        remaining = max(0, MAX_SNAPSHOT_IMAGES - image_offset)
+        spec['points'] = list(dict.fromkeys(spec['points']))
+        if len(spec['points']) > remaining:
+            vision_head_lines.append(f'本批次最多附 {MAX_SNAPSHOT_IMAGES} 张图，本次仅取前 {remaining} 个时间点。')
+            spec['points'] = spec['points'][:remaining]
+        wants_visual = bool(spec['points'])
     if wants_visual:
         img_dir = resolve_image_dir(bvid, video_title)
         bundle = build_visual_bundle(
@@ -3364,7 +3396,7 @@ def process_bilibili_enhanced(video_input: str, lang_code: str | None = None, da
                     snapshot_text += f"\n抽帧分辨率：{resolution}"
                     try:
                         if int(resolution.split('x')[1]) <= 480:
-                            snapshot_text += "（未配置 SESSDATA 时 B 站只给 480P，小字可能糊，可改用 snapshots=\"单点秒数\" 走 1080P 精看）"
+                            snapshot_text += "（未配置 SESSDATA 时 B 站只给 480P，小字可能糊，可传单点秒数和 hd_snapshot=true 精看）"
                     except (IndexError, ValueError):
                         pass
                 snapshot_text = _append_smart_lines(snapshot_text)
@@ -3374,11 +3406,12 @@ def process_bilibili_enhanced(video_input: str, lang_code: str | None = None, da
                 snapshot_text += f"\n{note}"
             if resolution:
                 snapshot_text += f"\n抽帧分辨率：{resolution}"
-        images_to_add, references = _snapshot_attachments(frames, mode, image_offset)
+        images_to_add, references = _snapshot_attachments(
+            frames, mode, image_offset, preview_points=hd_snapshot is None)
         if references:
             snapshot_text += '\n' + references
-        if not frames and not snapshot_text:
-            snapshot_text = "\n\n【视频快照】未能取到画面帧（可能被风控或流地址失效）。"
+        if not images_to_add:
+            snapshot_text += '\n未能取到画面帧。' + (note if not frames else '')
         # 回执头用的骨架摘要：空档 / 高密段 / 建议 zoom 格
         if smart_meta.get('max_gap') is not None:
             vision_head_lines.append(f"最长未采样空档：{smart_meta['max_gap']}s")
@@ -3392,13 +3425,13 @@ def process_bilibili_enhanced(video_input: str, lang_code: str | None = None, da
     else:
         shot = results['shot'] or {}
         index_list = shot.get('index') or []
-        if index_list and spec.get('mode') != 'none':
+        if index_list and spec.get('mode') is None:
             try:
                 cover_span = float(index_list[-1])
             except (TypeError, ValueError):
                 cover_span = 0.0
             snapshot_text = (f"\n\n【视频快照信息】\nB站已提供 {len(index_list)} 张预览帧，覆盖约 {cover_span:.0f}s。"
-                             f"需要画面时传 snapshots=\"all\"（全片分镜网格）、\"45-49\"（区间）或 \"10,60\"（单点精看）。")
+                             f"需要画面时传 snapshots=\"all\"（全片分镜网格）、\"45-49\"（区间）或 \"10,60\"（单点抽帧）。")
 
     text_parts = []
     metadata = []
@@ -3451,7 +3484,7 @@ def process_bilibili_enhanced(video_input: str, lang_code: str | None = None, da
     if not images_to_add:
         return {"content": [{"type": "text", "text": full_text}]}
 
-    full_text += "\n\n【快照使用提示】\n以下快照已作为多模态图片提供，可直接结合画面理解视频；需要更清晰的小字或细节时，用 snapshots 传对应秒数做 1080P 单点精看。"
+    full_text += "\n\n【快照使用提示】\n以下快照已作为多模态图片提供，可直接结合画面理解视频；精读小字时，传 snapshots 指定秒数并设 hd_snapshot=true 获取原图。"
     return {"content": [{"type": "text", "text": full_text}, *images_to_add]}
 
 
@@ -4375,10 +4408,11 @@ def handle_single_request(data: dict, *, image_offset: int = 0):
         else:
             need_pbp = bool(raw_need_pbp)
             
-        hd_snapshot = data.get('hd_snapshot', False)
+        hd_snapshot = data.get('hd_snapshot')
         if isinstance(hd_snapshot, str):
-            hd_snapshot = hd_snapshot.strip().lower() in ('true', '1', 'yes', 'on')
-        else:
+            value = hd_snapshot.strip().lower()
+            hd_snapshot = value in ('true', '1', 'yes', 'on') if value else None
+        elif hd_snapshot is not None:
             hd_snapshot = bool(hd_snapshot)
 
         sub_range = data.get('sub_range')

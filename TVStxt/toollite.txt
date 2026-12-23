@@ -96,7 +96,7 @@ sub_range:「始」(可选) 超长字幕续读区间（秒），如 '90-180' 或
 danmaku_num:「始」(可选) 弹幕数量，默认 0「末」,
 comment_num:「始」(可选) 评论数量，默认 0「末」,
 snapshots:「始」(可选) 不传默认音画同出(字幕+全片分镜) | 'none' | 'all' | '45-49'(区间分镜) | '10,60'(单点抽帧) | 'cover'「末」,
-hd_snapshot:「始」(可选) 默认 false；单点精看小字时传 true 开启 1080P 抽帧「末」,
+hd_snapshot:「始」(可选) 按秒截图默认高清取帧、内联预览；true 直接附原图精读小字，false 优先用进度条预览「末」,
 need_subs:「始」(可选) 初次获取/all 默认 true，单点/短区间/封面默认 false「末」,
 need_pbp:「始」(可选) 默认策略同 need_subs「末」
 
