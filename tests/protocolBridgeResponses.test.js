@@ -561,3 +561,80 @@ test('Gemini chat forwards standard text parts in turn order', async t => {
   ]);
   assert.equal(body.candidates[0].content.parts[0].text, 'ok');
 });
+
+test('user images reach chat completions from all three protocols', async t => {
+  let forwarded;
+  const app = createBridgeApp();
+  app.post('/v1/chat/completions', (req, res) => {
+    forwarded = req.body.messages;
+    res.json({ choices: [{ message: { content: 'ok' } }] });
+  });
+  const { server, port } = await listen(app);
+  const oldPort = process.env.PORT;
+  process.env.PORT = String(port);
+  t.after(async () => {
+    if (oldPort === undefined) delete process.env.PORT;
+    else process.env.PORT = oldPort;
+    await close(server);
+  });
+  const base = `http://127.0.0.1:${port}`;
+  const dataUrl = 'data:image/png;base64,iVBORw0KGgo=';
+  const image = { type: 'image_url', image_url: { url: dataUrl } };
+  const text = { type: 'text', text: 'What is this?' };
+
+  await t.test('Anthropic base64 and url sources', async () => {
+    const { response } = await requestJson(`${base}/v1/messages`, {
+      model: 'test',
+      max_tokens: 16,
+      messages: [
+        { role: 'user', content: [
+          { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'iVBORw0KGgo=' } },
+          { type: 'text', text: 'What is this?' }
+        ] },
+        { role: 'assistant', content: 'A cat.' },
+        { role: 'user', content: [{ type: 'image', source: { type: 'url', url: 'https://example.com/a.png' } }] }
+      ]
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(forwarded, [
+      { role: 'user', content: [image, text] },
+      { role: 'assistant', content: 'A cat.' },
+      { role: 'user', content: [{ type: 'image_url', image_url: { url: 'https://example.com/a.png' } }] }
+    ]);
+  });
+
+  for (const inlineData of [
+    { inlineData: { mimeType: 'image/png', data: 'iVBORw0KGgo=' } },
+    { inline_data: { mime_type: 'image/png', data: 'iVBORw0KGgo=' } }
+  ]) {
+    await t.test(`Gemini ${Object.keys(inlineData)[0]}`, async () => {
+      const { response } = await requestJson(`${base}/v1beta/models/test:generateContent`, {
+        contents: [
+          { role: 'user', parts: [{ text: 'What is this?' }, inlineData] },
+          { role: 'model', parts: [{ text: 'A cat.' }, inlineData] }
+        ]
+      });
+      assert.equal(response.status, 200);
+      // chat completions 的 assistant 消息不接受图片，模型历史仍只转发文本
+      assert.deepEqual(forwarded, [
+        { role: 'user', content: [text, image] },
+        { role: 'assistant', content: 'A cat.' }
+      ]);
+    });
+  }
+
+  await t.test('Responses input_image', async () => {
+    const { response } = await requestJson(`${base}/v1/responses`, {
+      model: 'test',
+      input: [{ type: 'message', role: 'user', content: [
+        { type: 'input_text', text: 'What is this?' },
+        { type: 'input_image', image_url: dataUrl, detail: 'low' }
+      ] }]
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(forwarded, [{
+      role: 'user',
+      content: [text, { type: 'image_url', image_url: { url: dataUrl, detail: 'low' } }]
+    }]);
+  });
+});
