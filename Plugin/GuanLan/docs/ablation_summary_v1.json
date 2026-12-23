@@ -1,5 +1,7 @@
 {
-  "schema_version": "1.0",
+  "schema_version": "1.1",
+  "calibrated_at": "2026-12-23",
+  "calibration_id": "2026-12-23-causality-t1-slots",
   "source_report": "docs/cross_cycle_ablation_report_20261219.md",
   "archive": {
     "daily_days": 718,
@@ -11,100 +13,111 @@
     "eval_days": 660,
     "hs300_eval_return_pct": 10.99,
     "simulation_groups": "150+",
-    "runtime_sec": 146.53
+    "runtime_sec": 229.33
   },
   "constitution": [
     {
       "id": "R1",
       "title": "趋势防追高硬红线：RSI6 ≤ 60",
       "status": "已上线",
-      "metric": "全期少亏 +22.97pp",
-      "detail": "RSI6 放宽至 70 以上三折全线崩盘（-44%～-70%/年）；收紧至 60 在 2024 (+13.26%) 与 2026 (-18.05%) 大幅跑赢旧线 65。"
+      "metric": "全期少亏 +10.32pp（三年分窗全优）",
+      "detail": "RSI6 放宽至 70 以上全期崩盘（-85.21%～-90.02%）；收紧至 60（-43.17%）在 2024 (+17.14%)、2025 (-26.44%) 与 2026 (-23.18%) 三个独立窗口全数跑赢旧线 65（-53.49%）。"
     },
     {
       "id": "R2",
-      "title": "左侧双轨升为主轨（分槽不互挤）",
+      "title": "左侧双轨升为主轨（3左+2右真分槽不互挤）",
       "status": "已上线",
-      "metric": "oversold +35.96% (超额+24.97pp)",
-      "detail": "三年牛熊中左侧均值回归全面领先右侧追突破（trend -36.18%），回撤与手续费拖累均仅约趋势轨一半。"
+      "metric": "oversold_prod +40.28% (回撤19.06%)",
+      "detail": "现行 5 门短期超跌内核全期 +40.28%（PF 1.29，费率 3.79%）；与趋势轨（RSI≤60 + stop_new）按 3 左 + 2 右独立分槽合成 dual_prod 得 +40.21%（回撤 29.29%，PF 1.14，费率 5.62%）。"
     },
     {
       "id": "R3",
       "title": "空头期趋势突破轨默认严停新仓",
       "status": "已上线",
-      "metric": "stop_new -15.72% vs 豁免 -36.18%",
-      "detail": "三证明豁免虽跑赢等量随机 P80（+9.89pp），但在空头期仍明显逊于严停新仓（差距 20.46pp）；机会研究转向左侧双轨。"
+      "metric": "stop_new -19.62% vs 三证明 -53.49% (+33.87pp)",
+      "detail": "消除前视与退出延迟后，三证明在 100 次等量随机对照中仅处 P53（随机均值 -53.03%，无显著增量）；空头严停新仓（-19.62%，回撤 49.62%）大幅占优。"
     },
     {
       "id": "R4",
-      "title": "维持固定目标 · 冻结 C 线动态追踪大改",
+      "title": "冻结 C 线 ATR 吊灯大改 · 拥挤复核保持只读",
       "status": "保持冻结",
-      "metric": "fixed_15 -36.18% vs 吊灯 -69%～-72%",
-      "detail": "RSI≥70 减半制造“胜率幻觉”（50.19% 胜率却亏 -55.51%），吊灯与 MA20 破位在高震荡 A 股中显著劣化。"
+      "metric": "3ATR吊灯 -57.17%～-70.74% / 拥挤减半 -15.75%",
+      "detail": "ATR 吊灯（-57.17%～-74.61%；RSI≤60+stop_new 下 3ATR 为 -70.74%）与 MA20 破位（-84.63%）显著劣化。修复 T+0 收盘退出延迟后，过热 RSI≤65 趋势流上的 RSI≥70 减半实为 -15.75%（撤回旧版因延迟 Bug 产生的“-55.51% 胜率幻觉”表述），但其换手费率达 8.73% 且仍为负收益，target_crowding_review 继续保持只读复核定位。"
     },
     {
       "id": "R5",
       "title": "小资金严控换手（5 元最低佣金摩擦）",
       "status": "已执行",
-      "metric": "2万高频拖累 18.98%",
-      "detail": "2 万本金跑高频趋势三年被最低佣金吃掉 18.98% 并跳过 449 次信号；优先低换手左侧策略（费率 3.50%–3.88%）。"
+      "metric": "2万高频拖累 21.05%",
+      "detail": "2 万本金跑高频趋势三年被最低佣金吃掉 21.05% 并跳过 304 次信号；优先低换手左侧策略（费率 3.79%）。"
     }
   ],
   "ablation": {
     "c1_bear_gate": {
-      "mc_random_mean_pct": -46.07,
-      "mc_random_p5_pct": -66.84,
-      "mc_random_p95_pct": -20.92,
-      "proof_all_3_pctile": 80,
+      "mc_random_mean_pct": -53.03,
+      "mc_random_p5_pct": -74.02,
+      "mc_random_p95_pct": -26.76,
+      "proof_all_3_pctile": 53,
       "rows": [
-        { "key": "stop_new", "label": "严停新仓", "return_pct": -15.72, "max_dd_pct": 56.03, "win_rate_pct": 33.52, "profit_factor": 0.97, "fee_pct": 7.32 },
-        { "key": "proof_moneyflow", "label": "仅资金流", "return_pct": -34.73, "max_dd_pct": 48.67, "win_rate_pct": 34.11, "profit_factor": 0.92, "fee_pct": 7.77 },
-        { "key": "proof_all_3", "label": "现行三证明", "return_pct": -36.18, "max_dd_pct": 48.18, "win_rate_pct": 33.25, "profit_factor": 0.92, "fee_pct": 7.69 },
-        { "key": "proof_sector", "label": "仅板块", "return_pct": -45.88, "max_dd_pct": 53.12, "win_rate_pct": 32.46, "profit_factor": 0.90, "fee_pct": 7.51 },
-        { "key": "proof_sector_flow", "label": "板块+资金流", "return_pct": -48.42, "max_dd_pct": 53.70, "win_rate_pct": 32.84, "profit_factor": 0.88, "fee_pct": 7.15 },
-        { "key": "proof_rs20_ma", "label": "仅RS20均线", "return_pct": -73.04, "max_dd_pct": 75.81, "win_rate_pct": 30.72, "profit_factor": 0.80, "fee_pct": 7.04 },
-        { "key": "none", "label": "不拦截", "return_pct": -73.04, "max_dd_pct": 75.81, "win_rate_pct": 30.72, "profit_factor": 0.80, "fee_pct": 7.04 }
+        { "key": "stop_new", "label": "严停新仓", "return_pct": -19.62, "max_dd_pct": 49.62, "win_rate_pct": 33.06, "profit_factor": 0.96, "fee_pct": 7.46 },
+        { "key": "proof_sector", "label": "仅板块", "return_pct": -47.54, "max_dd_pct": 59.18, "win_rate_pct": 33.18, "profit_factor": 0.91, "fee_pct": 8.28 },
+        { "key": "proof_sector_flow", "label": "板块+资金流", "return_pct": -53.27, "max_dd_pct": 58.77, "win_rate_pct": 32.22, "profit_factor": 0.87, "fee_pct": 7.17 },
+        { "key": "proof_all_3", "label": "现行三证明", "return_pct": -53.49, "max_dd_pct": 59.47, "win_rate_pct": 32.38, "profit_factor": 0.87, "fee_pct": 7.23 },
+        { "key": "proof_moneyflow", "label": "仅资金流", "return_pct": -55.09, "max_dd_pct": 62.20, "win_rate_pct": 32.13, "profit_factor": 0.85, "fee_pct": 7.30 },
+        { "key": "proof_rs20_ma", "label": "仅RS20均线", "return_pct": -57.14, "max_dd_pct": 66.57, "win_rate_pct": 32.47, "profit_factor": 0.87, "fee_pct": 7.90 },
+        { "key": "none", "label": "不拦截", "return_pct": -57.14, "max_dd_pct": 66.57, "win_rate_pct": 32.47, "profit_factor": 0.87, "fee_pct": 7.90 }
       ]
     },
     "c2_cycles": {
       "windows": [
-        { "label": "全周期 660d", "hs300": 10.99, "trend": -36.18, "oversold": 35.96, "quality_mispriced": 8.38 },
-        { "label": "2024 年", "hs300": 9.44, "trend": -10.26, "oversold": -1.49, "quality_mispriced": 1.06 },
-        { "label": "2025 年", "hs300": 21.19, "trend": 10.54, "oversold": 19.27, "quality_mispriced": 9.00 },
-        { "label": "2026 年", "hs300": -15.41, "trend": -43.59, "oversold": -10.13, "quality_mispriced": -27.47 }
+        { "label": "全周期 660d", "hs300": 10.99, "trend": -53.49, "oversold": 13.82, "quality_mispriced": 40.47 },
+        { "label": "2024 年", "hs300": 9.44, "trend": -11.78, "oversold": -0.36, "quality_mispriced": 34.14 },
+        { "label": "2025 年", "hs300": 21.19, "trend": -30.07, "oversold": 20.43, "quality_mispriced": 5.07 },
+        { "label": "2026 年", "hs300": -15.41, "trend": -45.65, "oversold": -3.26, "quality_mispriced": -22.27 }
       ],
       "full_detail": [
-        { "mode": "oversold", "label": "短期超跌 (oversold)", "return_pct": 35.96, "max_dd_pct": 23.83, "excess_pp": 24.97, "trades": 162, "win_rate_pct": 46.30, "fee_pct": 3.88 },
-        { "mode": "quality_mispriced", "label": "优质错杀 (quality_mispriced)", "return_pct": 8.38, "max_dd_pct": 21.60, "excess_pp": -2.61, "trades": 166, "win_rate_pct": 44.58, "fee_pct": 3.50 },
-        { "mode": "dual", "label": "旧混合抢槽 (dual)", "return_pct": -31.60, "max_dd_pct": 48.50, "excess_pp": -42.59, "trades": 412, "win_rate_pct": 33.50, "fee_pct": 8.12 },
-        { "mode": "trend", "label": "趋势突破 (trend)", "return_pct": -36.18, "max_dd_pct": 48.18, "excess_pp": -47.17, "trades": 412, "win_rate_pct": 33.25, "fee_pct": 7.69 }
+        { "mode": "quality_mispriced", "label": "优质错杀代理 (quality_mispriced, proof3)", "return_pct": 40.47, "max_dd_pct": 23.43, "excess_pp": 29.48, "trades": 165, "win_rate_pct": 52.73, "fee_pct": 4.59 },
+        { "mode": "oversold", "label": "短期超跌 (oversold, proof3)", "return_pct": 13.82, "max_dd_pct": 17.52, "excess_pp": 2.83, "trades": 101, "win_rate_pct": 49.50, "fee_pct": 2.14 },
+        { "mode": "dual", "label": "旧混合抢槽 (dual)", "return_pct": -47.64, "max_dd_pct": 53.82, "excess_pp": -58.63, "trades": 426, "win_rate_pct": 33.10, "fee_pct": 7.68 },
+        { "mode": "trend", "label": "趋势突破 (trend)", "return_pct": -53.49, "max_dd_pct": 59.47, "excess_pp": -64.48, "trades": 420, "win_rate_pct": 32.38, "fee_pct": 7.23 }
       ]
     },
     "c3_exits": [
-      { "mode": "fixed_15", "label": "fixed_15（现行固定 +15%/20d）", "return_pct": -36.18, "max_dd_pct": 48.18, "trades": 412, "win_rate_pct": 33.25, "profit_factor": 0.92, "avg_hold_d": 6.71, "fee_pct": 7.69 },
-      { "mode": "fixed_20", "label": "fixed_20（固定 +20%/20d）", "return_pct": -46.16, "max_dd_pct": 58.18, "trades": 370, "win_rate_pct": 29.46, "profit_factor": 0.89, "avg_hold_d": 7.61, "fee_pct": 6.60 },
-      { "mode": "crowding_partial", "label": "crowding_partial（RSI≥70 减半）", "return_pct": -55.51, "max_dd_pct": 62.86, "trades": 514, "win_rate_pct": 50.19, "profit_factor": 0.82, "avg_hold_d": 6.99, "fee_pct": 6.79 },
-      { "mode": "chandelier_2_5atr", "label": "chandelier_2_5atr（2.5 ATR 吊灯）", "return_pct": -69.00, "max_dd_pct": 76.04, "trades": 297, "win_rate_pct": 22.22, "profit_factor": 0.73, "avg_hold_d": 9.60, "fee_pct": 4.77 },
-      { "mode": "chandelier_3_0atr", "label": "chandelier_3_0atr（3.0 ATR 吊灯）", "return_pct": -71.51, "max_dd_pct": 77.91, "trades": 279, "win_rate_pct": 21.51, "profit_factor": 0.72, "avg_hold_d": 10.41, "fee_pct": 4.52 },
-      { "mode": "ma20_break", "label": "ma20_break（跌破 MA20）", "return_pct": -82.13, "max_dd_pct": 83.42, "trades": 344, "win_rate_pct": 18.60, "profit_factor": 0.60, "avg_hold_d": 8.02, "fee_pct": 4.99 }
+      { "mode": "crowding_partial", "label": "crowding_partial（RSI≥70 减半）", "return_pct": -15.75, "max_dd_pct": 40.43, "trades": 580, "win_rate_pct": 57.24, "profit_factor": 0.97, "avg_hold_d": 6.33, "fee_pct": 8.73 },
+      { "mode": "fixed_15", "label": "fixed_15（现行固定 +15%/20d）", "return_pct": -53.49, "max_dd_pct": 59.47, "trades": 420, "win_rate_pct": 32.38, "profit_factor": 0.87, "avg_hold_d": 6.56, "fee_pct": 7.23 },
+      { "mode": "fixed_20", "label": "fixed_20（固定 +20%/20d）", "return_pct": -56.22, "max_dd_pct": 63.26, "trades": 374, "win_rate_pct": 29.14, "profit_factor": 0.84, "avg_hold_d": 7.48, "fee_pct": 6.30 },
+      { "mode": "chandelier_3_0atr", "label": "chandelier_3_0atr（3.0 ATR 吊灯）", "return_pct": -57.17, "max_dd_pct": 70.85, "trades": 280, "win_rate_pct": 21.43, "profit_factor": 0.81, "avg_hold_d": 10.40, "fee_pct": 4.87 },
+      { "mode": "chandelier_2_5atr", "label": "chandelier_2_5atr（2.5 ATR 吊灯）", "return_pct": -74.61, "max_dd_pct": 80.42, "trades": 309, "win_rate_pct": 21.04, "profit_factor": 0.71, "avg_hold_d": 9.23, "fee_pct": 4.88 },
+      { "mode": "ma20_break", "label": "ma20_break（跌破 MA20）", "return_pct": -84.63, "max_dd_pct": 85.82, "trades": 355, "win_rate_pct": 17.18, "profit_factor": 0.60, "avg_hold_d": 7.71, "fee_pct": 5.16 }
     ],
     "c4_capital_tiers": [
-      { "label": "2万", "capital": 20000, "return_pct": -63.57, "max_dd_pct": 63.79, "skipped_cash": 449, "fee_pct": 18.98 },
-      { "label": "5万", "capital": 50000, "return_pct": -66.61, "max_dd_pct": 69.79, "skipped_cash": 87, "fee_pct": 10.39 },
-      { "label": "10万", "capital": 100000, "return_pct": -36.18, "max_dd_pct": 48.18, "skipped_cash": 15, "fee_pct": 7.69 },
-      { "label": "50万", "capital": 500000, "return_pct": -52.71, "max_dd_pct": 57.45, "skipped_cash": 0, "fee_pct": 6.34 },
-      { "label": "200万", "capital": 2000000, "return_pct": -52.16, "max_dd_pct": 57.14, "skipped_cash": 0, "fee_pct": 6.53 }
+      { "label": "2万", "capital": 20000, "return_pct": -61.59, "max_dd_pct": 65.19, "skipped_cash": 304, "fee_pct": 21.05 },
+      { "label": "5万", "capital": 50000, "return_pct": -65.12, "max_dd_pct": 69.82, "skipped_cash": 118, "fee_pct": 10.57 },
+      { "label": "10万", "capital": 100000, "return_pct": -53.49, "max_dd_pct": 59.47, "skipped_cash": 21, "fee_pct": 7.23 },
+      { "label": "50万", "capital": 500000, "return_pct": -67.64, "max_dd_pct": 71.57, "skipped_cash": 0, "fee_pct": 5.50 },
+      { "label": "200万", "capital": 2000000, "return_pct": -68.50, "max_dd_pct": 72.27, "skipped_cash": 0, "fee_pct": 5.56 }
     ],
     "c5_rsi_oos": [
-      { "label": "RSI≤60", "full": -13.21, "y2024": 13.26, "y2025": 4.92, "y2026": -18.05 },
-      { "label": "RSI≤65(旧)", "full": -36.18, "y2024": -10.26, "y2025": 10.54, "y2026": -43.59 },
-      { "label": "RSI≤70", "full": -89.52, "y2024": -43.79, "y2025": -64.54, "y2026": -48.84 },
-      { "label": "RSI≤75", "full": -88.33, "y2024": -46.50, "y2025": -54.95, "y2026": -57.96 },
-      { "label": "无上限", "full": -92.52, "y2024": -53.10, "y2025": -70.21, "y2026": -48.38 }
+      { "label": "RSI≤60", "full": -43.17, "y2024": 17.14, "y2025": -26.44, "y2026": -23.18 },
+      { "label": "RSI≤65(旧)", "full": -53.49, "y2024": -11.78, "y2025": -30.07, "y2026": -45.65 },
+      { "label": "RSI≤70", "full": -85.21, "y2024": -32.49, "y2025": -59.07, "y2026": -32.04 },
+      { "label": "RSI≤75", "full": -88.10, "y2024": -40.09, "y2025": -59.53, "y2026": -64.62 },
+      { "label": "无上限", "full": -90.02, "y2024": -48.08, "y2025": -74.48, "y2026": -51.66 }
+    ],
+    "c6_production_baseline": [
+      { "key": "oversold_prod_kernel_all_regimes_fixed15", "label": "短期超跌 5 门内核（全期放行·fixed_15）", "return_pct": 40.28, "ann_return_pct": 13.80, "max_dd_pct": 19.06, "trades": 150, "win_rate_pct": 46.00, "profit_factor": 1.29, "fee_pct": 3.79, "y2024": 17.71, "y2025": 21.80, "y2026": -2.48 },
+      { "key": "dual_prod_rsi60_trend_stop_left_active_fixed15", "label": "双轨真分槽（3左+2右·RSI≤60+stop_new）", "return_pct": 40.21, "ann_return_pct": 13.77, "max_dd_pct": 29.29, "trades": 229, "win_rate_pct": 39.74, "profit_factor": 1.14, "fee_pct": 5.62, "y2024": 20.12, "y2025": 28.01, "y2026": -2.66 },
+      { "key": "oversold_prod_kernel_all_regimes_ma20", "label": "短期超跌 5 门内核（MA20 退出）", "return_pct": 36.88, "ann_return_pct": 12.74, "max_dd_pct": 16.04, "trades": 306, "win_rate_pct": 49.67, "profit_factor": 1.29, "fee_pct": 7.56, "y2024": 30.11, "y2025": 11.69, "y2026": 3.55 },
+      { "key": "oversold_legacy_simplified_proof3_fixed15", "label": "旧简化超跌（proof_all_3）", "return_pct": 35.45, "ann_return_pct": 12.28, "max_dd_pct": 23.47, "trades": 162, "win_rate_pct": 46.30, "profit_factor": 1.22, "fee_pct": 3.87, "y2024": -1.44, "y2025": 17.30, "y2026": -9.92 },
+      { "key": "oversold_legacy_simplified_all_regimes_fixed15", "label": "旧简化超跌（全期放行）", "return_pct": 22.14, "ann_return_pct": 7.93, "max_dd_pct": 36.41, "trades": 213, "win_rate_pct": 42.25, "profit_factor": 1.10, "fee_pct": 4.61, "y2024": -10.79, "y2025": 4.63, "y2026": -15.76 },
+      { "key": "trend_prod_stop_new_rsi60_fixed15", "label": "趋势轨（RSI≤60+stop_new·fixed_15）", "return_pct": 14.80, "ann_return_pct": 5.41, "max_dd_pct": 38.68, "trades": 307, "win_rate_pct": 35.18, "profit_factor": 1.03, "fee_pct": 7.06, "y2024": 27.56, "y2025": -19.77, "y2026": 6.28 },
+      { "key": "qm_prod_kernel_all_regimes_fixed15", "label": "优质错杀代理（全期放行·无PIT财务）", "return_pct": -11.89, "ann_return_pct": -4.72, "max_dd_pct": 42.60, "trades": 178, "win_rate_pct": 44.94, "profit_factor": 0.90, "fee_pct": 4.12, "y2024": 23.28, "y2025": 9.43, "y2026": -32.61 },
+      { "key": "trend_prod_stop_new_rsi60_atr3", "label": "趋势轨（RSI≤60+stop_new·3ATR吊灯）", "return_pct": -70.74, "ann_return_pct": -37.45, "max_dd_pct": 75.93, "trades": 219, "win_rate_pct": 21.92, "profit_factor": 0.58, "fee_pct": 3.47, "y2024": -18.94, "y2025": -36.29, "y2026": -16.89 }
     ]
   },
   "limitations": [
-    "未模拟历史 ST/退市股名单、盘中滑点冲击及历史点时财报公告日（quality_mispriced 回测仅使用日频 PE/PB 滚动分位；线上版已接 ROE≥8% 与非银 ocf_to_or≥0.05）。",
-    "结论指向结构性机制优势（均值回归 vs 追突破、严控 RSI6 追高、5 元最低佣金摩擦），不应机械追求单点最优参数。"
+    "已于 2026-12-23 完成组合回测三项底层校准：① 消除开盘买入算仓读取当日收盘价的前视偏差（盘前 Step 0 先除权，统一按开盘价/停牌 pre_close 锁定批次槽位预算）；② 分离 T+1 卖出成交锁与 T+0 收盘退出信号生成（避免 T+0 破位延迟至 T+2 卖出）；③ dual_prod 改为 3 左 + 2 右真独立分槽配额，不再跨轨混排异量纲分数。",
+    "未模拟历史 ST/退市股名单、盘中滑点冲击及历史点时财报公告日（quality_mispriced 回测仅使用日频 PE/PB 滚动分位；在 proof_all_3 下 +40.47% 与全期放行下 -11.89% 的巨大反差说明该代理策略对路径与空头门控极度敏感，线上版必须依赖 ROE≥8% 与非银 ocf_to_or≥0.05 及公告核查）。",
+    "结论指向结构性机制优势（左侧均值回归 vs 右侧追突破、严控 RSI6 追高、空头严停新仓、5 元最低佣金摩擦），不应机械追求单点最优参数。"
   ]
 }

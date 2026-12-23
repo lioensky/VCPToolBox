@@ -9,7 +9,7 @@ Suites:
 - C3 (GL-DEC-X03): Paired exit comparison on identical entry stream (6 exits).
 - C4 (GL-DEC-X04): 5-tier capital scaling (20k / 50k / 100k / 500k / 2M).
 - C5 (Cross-Year Sensitivity Sweep): RSI6 upper-cap sweep (60/65/70/75/None) across 2024/2025/2026.
-- C6 (Batch 14 Production Baseline): Unified `gl_signal_kernel` left-side gates vs legacy simplified prototype.
+- C6 (Batch 14 Production Baseline): Unified `gl_signal_kernel` left-side gates vs legacy simplified prototype; open-price sizing, T+0 close exit signals & true dual_prod slots (2026-12-23).
 """
 from __future__ import annotations
 
@@ -80,6 +80,7 @@ class Position:
     target_price: float
     highest_price: float
     partial_sold: bool = False
+    track: str = "trend"
 
 
 @dataclass
@@ -89,6 +90,22 @@ class Order:
     reason: str
     score: float = 0.0
     sell_fraction: float = 1.0
+    track: str = "trend"
+
+
+def _open_mark_price(
+    code: str,
+    pos: Position,
+    day_bars: dict[str, tuple],
+    last_raw: dict[str, float],
+) -> float:
+    """Price known at market open (never intraday high/low/close)."""
+    bar = day_bars.get(code)
+    if bar is not None and bar[5] > 0:
+        return bar[0]
+    if bar is not None and bar[4] > 0:
+        return bar[4]
+    return last_raw.get(code, pos.raw_cost)
 
 
 def precompute_3y_features(
@@ -413,18 +430,28 @@ def simulate(
     stop_pct: float = DEFAULT_STOP_PCT,
     random_seed: int = 20261219,
     random_pass_rate: float = 0.0,
+    left_max_slots: int | None = None,
+    trend_max_slots: int | None = None,
+    include_trades: bool = False,
 ) -> dict:
     """Fast event-driven simulation consuming precomputed 3-year features."""
     days = bundle["days"]
     bars_all = bundle["bars_by_day"]
     by_day = pre["by_day"]
     rng = random.Random(random_seed) if bear_policy == "random_matched" else None
+    is_slotted = strategy_mode == "dual_prod"
+    if is_slotted:
+        l_cap = left_max_slots if left_max_slots is not None else (max_positions + 1) // 2
+        t_cap = trend_max_slots if trend_max_slots is not None else max(0, max_positions - l_cap)
+    else:
+        l_cap = t_cap = max_positions
 
     cash = float(initial_capital)
     positions: dict[str, Position] = {}
     pending: list[Order] = []
     last_raw: dict[str, float] = {}
     closed: list[dict] = []
+    fills: list[dict] = []
     eq_curve: list[float] = []
     hs_start = hs_end = None
 
@@ -459,7 +486,22 @@ def simulate(
                 hs_start = hsc
             hs_end = hsc
 
-        already_adj = set()
+        # Step 0: Apply overnight ex-right adjustments before open valuation or order execution
+        for code, pos in positions.items():
+            if pos.entry_day >= day:
+                continue
+            bar = day_bars.get(code)
+            if bar is None or bar[5] <= 0:
+                continue
+            ratio = pday["ex_open"].get(code, 1.0)
+            if ratio != 1.0:
+                pos.shares /= ratio
+                pos.raw_cost *= ratio
+                pos.stop_price *= ratio
+                pos.target_price *= ratio
+                pos.highest_price *= ratio
+                stats["ex_right_adj"] += 1
+
         next_pending: list[Order] = []
 
         # Execute pending sells & buys at open
@@ -479,15 +521,6 @@ def simulate(
                 next_pending.append(o)
                 continue
             op, _h, _l, _c, pre_c, _v, _a = bar
-            ratio = pday["ex_open"].get(o.ts_code, 1.0)
-            if ratio != 1.0:
-                pos.shares /= ratio
-                pos.raw_cost *= ratio
-                pos.stop_price *= ratio
-                pos.target_price *= ratio
-                pos.highest_price *= ratio
-                stats["ex_right_adj"] += 1
-            already_adj.add(o.ts_code)
             ld = round(pre_c * (1.0 - board_limit_pct(o.ts_code)), 2)
             if op <= ld + 0.005:
                 stats["deferred_limit_down"] += 1
@@ -509,7 +542,28 @@ def simulate(
             alloc_fee = pos.entry_fee * (s_qty / pos.shares)
             cost = s_qty * pos.raw_cost + alloc_fee
             pnl = (gross - fee) - cost
-            closed.append({"pnl": pnl, "hold": idx - pos.entry_idx, "reason": o.reason})
+            closed.append({
+                "ts_code": o.ts_code,
+                "entry_day": pos.entry_day,
+                "exit_day": day,
+                "shares": s_qty,
+                "price": op,
+                "pnl": pnl,
+                "hold": idx - pos.entry_idx,
+                "reason": o.reason,
+                "track": pos.track,
+            })
+            if include_trades:
+                fills.append({
+                    "side": "sell",
+                    "day": day,
+                    "ts_code": o.ts_code,
+                    "shares": s_qty,
+                    "price": op,
+                    "fee": fee,
+                    "reason": o.reason,
+                    "track": pos.track,
+                })
             if rem < 1e-6:
                 del positions[o.ts_code]
             else:
@@ -517,9 +571,21 @@ def simulate(
                 pos.entry_fee -= alloc_fee
                 pos.partial_sold = True
 
+        # Lock open-time equity & per-slot budget once across all buys in the same batch
+        eq_open = cash + sum(
+            p.shares * _open_mark_price(c, p, day_bars, last_raw)
+            for c, p in positions.items()
+        )
+        slot_budget = eq_open / max_positions if max_positions > 0 else 0.0
+
         for o in buys:
             if o.ts_code in positions or len(positions) >= max_positions:
                 continue
+            if is_slotted:
+                if o.track == "left" and sum(1 for p in positions.values() if p.track == "left") >= l_cap:
+                    continue
+                if o.track == "trend" and sum(1 for p in positions.values() if p.track == "trend") >= t_cap:
+                    continue
             bar = day_bars.get(o.ts_code)
             if bar is None or bar[5] <= 0:
                 stats["deferred_suspended"] += 1
@@ -529,11 +595,7 @@ def simulate(
             if op >= lu - 0.005:
                 stats["skipped_limit_up"] += 1
                 continue
-            eq_now = cash + sum(
-                p.shares * day_bars.get(c, (0, 0, 0, last_raw.get(c, p.raw_cost), 0, 0, 0))[3]
-                for c, p in positions.items()
-            )
-            budget = min(cash, eq_now / max_positions)
+            budget = min(cash, slot_budget)
             shares = int(budget // (op * 100.0)) * 100
             while shares >= 100 and (shares * op + calc_buy_fee(shares * op)) > cash:
                 shares -= 100
@@ -555,23 +617,25 @@ def simulate(
                 stop_price=op * (1.0 - stop_pct),
                 target_price=op * (1.20 if exit_mode == "fixed_20" else 1.15),
                 highest_price=op,
+                track=o.track,
             )
+            if include_trades:
+                fills.append({
+                    "side": "buy",
+                    "day": day,
+                    "ts_code": o.ts_code,
+                    "shares": float(shares),
+                    "price": op,
+                    "fee": fee,
+                    "reason": o.reason,
+                    "track": o.track,
+                })
         pending = next_pending
 
-        # Ex-right adjustment & high watermark for held positions
+        # Update high watermark for held positions
         for code, pos in positions.items():
             bar = day_bars.get(code)
-            if bar is None or bar[5] <= 0:
-                continue
-            ratio = pday["ex_open"].get(code, 1.0)
-            if ratio != 1.0 and pos.entry_day < day and code not in already_adj:
-                pos.shares /= ratio
-                pos.raw_cost *= ratio
-                pos.stop_price *= ratio
-                pos.target_price *= ratio
-                pos.highest_price *= ratio
-                stats["ex_right_adj"] += 1
-            if bar[1] > pos.highest_price:
+            if bar is not None and bar[5] > 0 and bar[1] > pos.highest_price:
                 pos.highest_price = bar[1]
 
         last_raw = pday["last_raw_close"]
@@ -592,7 +656,8 @@ def simulate(
         exit_feats = pday["exit_feats"]
 
         for code, pos in list(positions.items()):
-            if code in q_sells or pos.entry_day >= day:
+            # T+1 lock applies to sell execution at open, not close-of-day signal generation
+            if code in q_sells or pos.entry_day > day:
                 continue
             bar = day_bars.get(code)
             if bar is None or bar[5] <= 0:
@@ -601,14 +666,14 @@ def simulate(
             hd = idx - pos.entry_idx
             gain = (cl / pos.raw_cost) - 1.0 if pos.raw_cost > 0 else 0.0
             if cl <= pos.stop_price:
-                pending.append(Order("sell", code, "stop_loss"))
+                pending.append(Order("sell", code, "stop_loss", track=pos.track))
                 continue
             rsi6, atr_r, ma20_r = exit_feats.get(code, (None, None, 0.0))
             if exit_mode in ("fixed_15", "fixed_20"):
                 if cl >= pos.target_price:
-                    pending.append(Order("sell", code, exit_mode))
+                    pending.append(Order("sell", code, exit_mode, track=pos.track))
                 elif hd >= 20:
-                    pending.append(Order("sell", code, "time_20d"))
+                    pending.append(Order("sell", code, "time_20d", track=pos.track))
             elif exit_mode in ("chandelier_2_5atr", "chandelier_3_0atr"):
                 mult = 2.5 if exit_mode == "chandelier_2_5atr" else 3.0
                 if atr_r is not None:
@@ -616,57 +681,93 @@ def simulate(
                     if tr > pos.stop_price:
                         pos.stop_price = tr
                 if cl <= pos.stop_price:
-                    pending.append(Order("sell", code, exit_mode))
+                    pending.append(Order("sell", code, exit_mode, track=pos.track))
                 elif hd >= 30:
-                    pending.append(Order("sell", code, "time_30d"))
+                    pending.append(Order("sell", code, "time_30d", track=pos.track))
             elif exit_mode == "crowding_partial":
                 if not pos.partial_sold and rsi6 is not None and rsi6 >= 70.0 and gain >= 0.06 and pos.shares >= 200:
-                    pending.append(Order("sell", code, "crowding_50", sell_fraction=0.5))
+                    pending.append(Order("sell", code, "crowding_50", sell_fraction=0.5, track=pos.track))
                 elif pos.partial_sold and (cl < pos.highest_price * 0.95 or (ma20_r > 0 and cl < ma20_r)):
-                    pending.append(Order("sell", code, "trail_after_partial"))
+                    pending.append(Order("sell", code, "trail_after_partial", track=pos.track))
                 elif hd >= 25:
-                    pending.append(Order("sell", code, "time_25d"))
+                    pending.append(Order("sell", code, "time_25d", track=pos.track))
             elif exit_mode == "ma20_break":
                 if ma20_r > 0 and cl < ma20_r and hd >= 3:
-                    pending.append(Order("sell", code, "ma20_break"))
+                    pending.append(Order("sell", code, "ma20_break", track=pos.track))
                 elif hd >= 40:
-                    pending.append(Order("sell", code, "time_40d"))
+                    pending.append(Order("sell", code, "time_40d", track=pos.track))
 
-        # Entry signals: list of (code, score, rsi6, p_sec, p_rs, p_mf, bypass_bear)
-        if strategy_mode == "trend":
-            pool = [(*c, False) for c in pday["trend_raw"] if (rsi_cap is None or c[2] <= rsi_cap)]
-        elif strategy_mode == "oversold":
-            pool = [(*c, False) for c in pday["oversold_cands"]]
-        elif strategy_mode == "oversold_legacy":
-            pool = [(*c, False) for c in pday.get("oversold_legacy_cands", pday["oversold_cands"])]
-        elif strategy_mode == "quality_mispriced":
-            pool = [(*c, False) for c in pday["qm_cands"]]
-        elif strategy_mode == "dual_prod":
-            t_part = [(*c, False) for c in pday["trend_raw"] if (rsi_cap is None or c[2] <= rsi_cap)]
-            l_part = [(*c, True) for c in pday["oversold_cands"]]
-            pool = t_part + l_part
-        else:
-            t_part = [(*c, False) for c in pday["trend_raw"] if (rsi_cap is None or c[2] <= rsi_cap)]
-            pool = t_part + [(*c, False) for c in pday["oversold_cands"]]
-
+        # Entry signals
         is_bear = pday["regime"] == "bear"
-        elig = []
-        for code, score, _rsi, p_sec, p_rs, p_mf, bypass_bear in pool:
-            if code in positions or code in q_buys:
-                continue
-            stats["signals_total"] += 1
-            if is_bear and not bypass_bear:
-                stats["bear_signals"] += 1
-                if not _passes_bear_policy(bear_policy, p_sec, p_rs, p_mf, rng=rng, random_pass_rate=random_pass_rate):
-                    stats["skipped_bear"] += 1
-                    continue
-                stats["bear_passed"] += 1
-            elig.append(Order("buy", code, "entry", score=score))
+        if is_slotted:
+            # True independent slot allocation: rank inside each track, never compare heterogeneous scores
+            left_held = sum(1 for p in positions.values() if p.track == "left")
+            left_queued = sum(1 for o in pending if o.side == "buy" and o.track == "left")
+            trend_held = sum(1 for p in positions.values() if p.track == "trend")
+            trend_queued = sum(1 for o in pending if o.side == "buy" and o.track == "trend")
+            left_open = max(0, l_cap - left_held - left_queued)
+            trend_open = max(0, t_cap - trend_held - trend_queued)
 
-        elig.sort(key=lambda o: o.score, reverse=True)
-        slots = max(0, max_positions - len(positions))
-        if slots > 0:
-            pending.extend(elig[:slots])
+            left_elig: list[Order] = []
+            for code, score, _rsi, _p_sec, _p_rs, _p_mf in pday["oversold_cands"]:
+                if code in positions or code in q_buys:
+                    continue
+                stats["signals_total"] += 1
+                left_elig.append(Order("buy", code, "entry", score=score, track="left"))
+            left_elig.sort(key=lambda o: o.score, reverse=True)
+            chosen_left = left_elig[:left_open] if left_open > 0 else []
+            chosen_codes = {o.ts_code for o in chosen_left}
+
+            trend_elig: list[Order] = []
+            for code, score, rsi6, p_sec, p_rs, p_mf in pday["trend_raw"]:
+                if not (rsi_cap is None or rsi6 <= rsi_cap):
+                    continue
+                if code in positions or code in q_buys or code in chosen_codes:
+                    continue
+                stats["signals_total"] += 1
+                if is_bear:
+                    stats["bear_signals"] += 1
+                    if not _passes_bear_policy(bear_policy, p_sec, p_rs, p_mf, rng=rng, random_pass_rate=random_pass_rate):
+                        stats["skipped_bear"] += 1
+                        continue
+                    stats["bear_passed"] += 1
+                trend_elig.append(Order("buy", code, "entry", score=score, track="trend"))
+            trend_elig.sort(key=lambda o: o.score, reverse=True)
+            chosen_trend = trend_elig[:trend_open] if trend_open > 0 else []
+
+            pending.extend(chosen_left)
+            pending.extend(chosen_trend)
+        else:
+            # list of (code, score, rsi6, p_sec, p_rs, p_mf, bypass_bear, track)
+            if strategy_mode == "trend":
+                pool = [(*c, False, "trend") for c in pday["trend_raw"] if (rsi_cap is None or c[2] <= rsi_cap)]
+            elif strategy_mode == "oversold":
+                pool = [(*c, False, "left") for c in pday["oversold_cands"]]
+            elif strategy_mode == "oversold_legacy":
+                pool = [(*c, False, "left") for c in pday.get("oversold_legacy_cands", pday["oversold_cands"])]
+            elif strategy_mode == "quality_mispriced":
+                pool = [(*c, False, "left") for c in pday["qm_cands"]]
+            else:
+                t_part = [(*c, False, "trend") for c in pday["trend_raw"] if (rsi_cap is None or c[2] <= rsi_cap)]
+                pool = t_part + [(*c, False, "left") for c in pday["oversold_cands"]]
+
+            elig = []
+            for code, score, _rsi, p_sec, p_rs, p_mf, bypass_bear, trk in pool:
+                if code in positions or code in q_buys:
+                    continue
+                stats["signals_total"] += 1
+                if is_bear and not bypass_bear:
+                    stats["bear_signals"] += 1
+                    if not _passes_bear_policy(bear_policy, p_sec, p_rs, p_mf, rng=rng, random_pass_rate=random_pass_rate):
+                        stats["skipped_bear"] += 1
+                        continue
+                    stats["bear_passed"] += 1
+                elig.append(Order("buy", code, "entry", score=score, track=trk))
+
+            elig.sort(key=lambda o: o.score, reverse=True)
+            slots = max(0, max_positions - len(positions) - len(q_buys))
+            if slots > 0:
+                pending.extend(elig[:slots])
 
     # Summary stats
     n_days = len(eq_curve)
@@ -691,7 +792,7 @@ def simulate(
     avg_h = round(sum(t["hold"] for t in closed) / len(closed), 2) if closed else 0.0
     hs_ret = round((hs_end / hs_start - 1.0) * 100.0, 2) if (hs_start and hs_end) else 0.0
 
-    return {
+    result = {
         "trading_days": n_days,
         "final_equity": round(final_eq, 2),
         "total_return_pct": round(tot_ret, 2),
@@ -716,6 +817,10 @@ def simulate(
         "deferred_suspended": stats["deferred_suspended"],
         "ex_right_adj": stats["ex_right_adj"],
     }
+    if include_trades:
+        result["fills"] = fills
+        result["closed_details"] = closed
+    return result
 
 
 def _build_production_baseline_suite(bundle: dict, pre: dict) -> dict:

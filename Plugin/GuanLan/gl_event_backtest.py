@@ -1,4 +1,4 @@
-"""Pure-local event-driven A-share backtester (GuanLan v3.0 Phases 03-06).
+"""Pure-local event-driven A-share backtester (GuanLan v3.0 Phases 03-06; causality/T+1/dual_slotted calibrated 2026-12-23).
 
 Zero network access. Reads local `market_data/` daily snapshots via `kline_archive`,
 `daily_basic_*.json`, `hs300_daily_cache.json`, and `sw2021_members_cache.json`.
@@ -430,6 +430,21 @@ def precompute_daily_signals(
     }
 
 
+def _open_mark_price(
+    code: str,
+    pos: Position,
+    day_bars: dict[str, tuple],
+    last_raw_close: dict[str, float],
+) -> float:
+    """Return price known at market open (never intraday high/low/close)."""
+    bar = day_bars.get(code)
+    if bar is not None and bar[5] > 0:
+        return bar[0]
+    if bar is not None and bar[4] > 0:
+        return bar[4]
+    return last_raw_close.get(code, pos.raw_cost)
+
+
 def run_backtest(
     bundle: MarketBundle,
     *,
@@ -444,11 +459,19 @@ def run_backtest(
     min_mv_wan: float = 300000.0,
     min_avg_amount_k: float = 50000.0,
     precomputed: dict | None = None,
+    left_max_slots: int | None = None,
+    trend_max_slots: int | None = None,
 ) -> dict:
     """Run deterministic event-driven backtest over local MarketBundle."""
     cash = float(initial_capital)
     positions: dict[str, Position] = {}
     pending_orders: list[PendingOrder] = []
+    is_slotted = strategy_mode == "dual_slotted"
+    if is_slotted:
+        l_cap = left_max_slots if left_max_slots is not None else (max_positions + 1) // 2
+        t_cap = trend_max_slots if trend_max_slots is not None else max(0, max_positions - l_cap)
+    else:
+        l_cap = t_cap = max_positions
 
     use_pre = (
         precomputed is not None
@@ -501,9 +524,30 @@ def run_backtest(
             continue
         pday = precomputed["by_day"][day] if use_pre else None
 
+        # Step 0: Apply overnight ex-right adjustments before open valuation or order execution.
+        # Do NOT mutate last_raw_close here so use_pre=False Step C keeps its prior-close baseline.
+        if in_window and positions:
+            for code, pos in positions.items():
+                if pos.entry_day >= day:
+                    continue
+                bar = day_bars.get(code)
+                if bar is None or bar[5] <= 0:
+                    continue
+                ratio = (
+                    pday["ex_ratios_open"].get(code, 1.0)
+                    if use_pre
+                    else _compute_ex_ratio(last_raw_close.get(code), bar[4])
+                )
+                if ratio != 1.0:
+                    pos.shares /= ratio
+                    pos.raw_cost *= ratio
+                    pos.stop_price *= ratio
+                    pos.target_price *= ratio
+                    pos.highest_price *= ratio
+                    stats["ex_right_adjustments"] += 1
+
         # Step A: Execute pending orders from previous day's close at today's open
         next_pending: list[PendingOrder] = []
-        already_adjusted: set[str] = set()
         if in_window and pending_orders:
             # Sells first so freed cash can fund buys only on subsequent days (conservative)
             sells = [o for o in pending_orders if o.side == "sell"]
@@ -523,20 +567,6 @@ def run_backtest(
                     next_pending.append(order)
                     continue
                 op, _h, _l, _c, pre_c, _vol, _amt = bar
-                # Apply ex-right ratio before checking limit-down & executing
-                ratio = (
-                    pday["ex_ratios_open"].get(order.ts_code, 1.0)
-                    if use_pre
-                    else _compute_ex_ratio(last_raw_close.get(order.ts_code), pre_c)
-                )
-                if ratio != 1.0:
-                    pos.shares /= ratio
-                    pos.raw_cost *= ratio
-                    pos.stop_price *= ratio
-                    pos.target_price *= ratio
-                    pos.highest_price *= ratio
-                    stats["ex_right_adjustments"] += 1
-                already_adjusted.add(order.ts_code)
                 lim_pct = board_limit_pct(order.ts_code)
                 limit_down = round(pre_c * (1.0 - lim_pct), 2)
                 if op <= limit_down + 0.005:
@@ -578,6 +608,13 @@ def run_backtest(
                     pos.entry_fee -= alloc_entry_fee
                     pos.partial_sold = True
 
+            # Lock open-time equity & per-slot budget once across all buys in the same batch
+            eq_open = cash + sum(
+                p.shares * _open_mark_price(c, p, day_bars, last_raw_close)
+                for c, p in positions.items()
+            )
+            slot_budget = eq_open / max_positions if max_positions > 0 else 0.0
+
             # Execute buys
             for order in buys:
                 if order.ts_code in positions:
@@ -585,6 +622,13 @@ def run_backtest(
                 if len(positions) >= max_positions:
                     stats["skipped_max_positions"] += 1
                     continue
+                if is_slotted:
+                    if order.signal_tag == "oversold" and sum(1 for p in positions.values() if p.signal_tag == "oversold") >= l_cap:
+                        stats["skipped_max_positions"] += 1
+                        continue
+                    if order.signal_tag == "trend" and sum(1 for p in positions.values() if p.signal_tag == "trend") >= t_cap:
+                        stats["skipped_max_positions"] += 1
+                        continue
                 bar = day_bars.get(order.ts_code)
                 if bar is None or bar[5] <= 0:
                     stats["deferred_suspended"] += 1
@@ -596,11 +640,7 @@ def run_backtest(
                     stats["skipped_limit_up"] += 1
                     continue
 
-                slots_left = max(1, max_positions - len(positions))
-                target_budget = min(cash, (cash + sum(
-                    p.shares * day_bars.get(c, (0, 0, 0, last_raw_close.get(c, p.raw_cost), 0, 0, 0))[3]
-                    for c, p in positions.items()
-                )) / max_positions)
+                target_budget = min(cash, slot_budget)
                 # Ensure fee-inclusive whole 100-share lots
                 shares = int(target_budget // (op * 100.0)) * 100
                 while shares >= 100 and (shares * op + calc_buy_fee(shares * op)) > cash:
@@ -630,24 +670,11 @@ def run_backtest(
                 )
         pending_orders = next_pending
 
-        # Step B: Apply ex-right adjustment to held positions not already adjusted on sell
+        # Step B: Update high watermark for held positions (ex-right already applied in Step 0)
         for code, pos in positions.items():
             bar = day_bars.get(code)
             if bar is None or bar[5] <= 0:
                 continue
-            ratio = (
-                pday["ex_ratios_open"].get(code, 1.0)
-                if use_pre
-                else _compute_ex_ratio(last_raw_close.get(code), bar[4])
-            )
-            # Only adjust if entered strictly before today and not adjusted by a partial sell today
-            if ratio != 1.0 and pos.entry_day < day and code not in already_adjusted:
-                pos.shares /= ratio
-                pos.raw_cost *= ratio
-                pos.stop_price *= ratio
-                pos.target_price *= ratio
-                pos.highest_price *= ratio
-                stats["ex_right_adjustments"] += 1
             if bar[1] > pos.highest_price:
                 pos.highest_price = bar[1]
 
@@ -730,9 +757,9 @@ def run_backtest(
         queued_sells = {o.ts_code for o in pending_orders if o.side == "sell"}
         queued_buys = {o.ts_code for o in pending_orders if o.side == "buy"}
 
-        # Exits
+        # Exits (T+1 lock applies to execution at open, not close-of-day signal generation)
         for code, pos in list(positions.items()):
-            if code in queued_sells or pos.entry_day >= day:
+            if code in queued_sells or pos.entry_day > day:
                 continue
             bar = day_bars.get(code)
             if bar is None or bar[5] <= 0:
@@ -787,6 +814,8 @@ def run_backtest(
             hs_rs20 = pday["hs_rs20"]
             candidates = []
             cand_rs20: dict[str, float] = {}
+            slotted_oversold: list[PendingOrder] = []
+            slotted_trend: list[PendingOrder] = []
             if strategy_mode == "trend":
                 for code, score, rs20 in pday["trend_cands"]:
                     if code in positions or code in queued_buys:
@@ -799,6 +828,18 @@ def run_backtest(
                         continue
                     candidates.append(PendingOrder("buy", code, "entry_oversold", day, signal_tag="oversold", score=score))
                     cand_rs20[code] = rs20
+            elif strategy_mode == "dual_slotted":
+                for code, score, rs20 in pday["oversold_cands"]:
+                    if code in positions or code in queued_buys:
+                        continue
+                    slotted_oversold.append(PendingOrder("buy", code, "entry_oversold", day, signal_tag="oversold", score=score))
+                    cand_rs20[code] = rs20
+                for code, score, rs20 in pday["trend_cands"]:
+                    if code in positions or code in queued_buys:
+                        continue
+                    slotted_trend.append(PendingOrder("buy", code, "entry_trend", day, signal_tag="trend", score=score))
+                    cand_rs20[code] = rs20
+                candidates = slotted_oversold + slotted_trend
             else:
                 for code, tag, score, rs20 in pday["dual_cands"]:
                     if code in positions or code in queued_buys:
@@ -824,6 +865,8 @@ def run_backtest(
             # Scan candidate entries
             candidates = []
             cand_rs20 = {}
+            slotted_oversold = []
+            slotted_trend = []
             for code, bar in day_bars.items():
                 if code in positions or code in queued_buys:
                     continue
@@ -849,14 +892,14 @@ def run_backtest(
                     continue
 
                 is_trend = (
-                    strategy_mode in ("trend", "dual")
+                    strategy_mode in ("trend", "dual", "dual_slotted")
                     and ma5 > ma20 > ma60
                     and ac[-1] > ma5
                     and rsi6 <= 65.0
                     and am[-1] >= 1.1 * avg_amt
                 )
                 is_oversold = (
-                    strategy_mode in ("oversold", "dual")
+                    strategy_mode in ("oversold", "dual", "dual_slotted")
                     and rsi6 < 25.0
                     and am[-1] >= 0.8 * avg_amt
                     and (ac[-1] / ac[-6] - 1.0 <= -0.05 if ac[-6] > 0 else False)
@@ -864,38 +907,84 @@ def run_backtest(
                 if not (is_trend or is_oversold):
                     continue
 
-                tag = "trend" if is_trend else "oversold"
-                score = rs20 if is_trend else (25.0 - rsi6) / 100.0
-                candidates.append(PendingOrder("buy", code, f"entry_{tag}", day, signal_tag=tag, score=score))
-                cand_rs20[code] = rs20
+                if is_slotted:
+                    if is_oversold:
+                        os_score = (25.0 - rsi6) / 100.0
+                        slotted_oversold.append(PendingOrder("buy", code, "entry_oversold", day, signal_tag="oversold", score=os_score))
+                    if is_trend:
+                        slotted_trend.append(PendingOrder("buy", code, "entry_trend", day, signal_tag="trend", score=rs20))
+                    cand_rs20[code] = rs20
+                else:
+                    tag = "trend" if is_trend else "oversold"
+                    score = rs20 if is_trend else (25.0 - rsi6) / 100.0
+                    candidates.append(PendingOrder("buy", code, f"entry_{tag}", day, signal_tag=tag, score=score))
+                    cand_rs20[code] = rs20
+            if is_slotted:
+                candidates = slotted_oversold + slotted_trend
 
         # Apply weak-market filter & track full denominator
-        stats["signals_generated"] += len(candidates)
-        filtered_candidates: list[PendingOrder] = []
-        for cand in candidates:
+        def _passes_weak(cand: PendingOrder) -> bool:
             if regime == "bear" and weak_market_policy != "none":
                 if weak_market_policy == "stop_new":
-                    stats["skipped_weak_market"] += 1
-                    continue
-                elif weak_market_policy == "sector_top_third":
+                    return False
+                if weak_market_policy == "sector_top_third":
                     l1 = bundle.stock_to_l1.get(cand.ts_code)
-                    if l1 not in top_sectors:
-                        stats["skipped_weak_market"] += 1
-                        continue
-                elif weak_market_policy == "stock_rs20":
-                    rs20 = cand_rs20[cand.ts_code]
-                    if rs20 < hs_rs20 + 0.05:
-                        stats["skipped_weak_market"] += 1
-                        continue
-            filtered_candidates.append(cand)
+                    return l1 in top_sectors
+                if weak_market_policy == "stock_rs20":
+                    return cand_rs20[cand.ts_code] >= hs_rs20 + 0.05
+            return True
 
-        filtered_candidates.sort(key=lambda o: o.score, reverse=True)
-        # Queue top-N candidates up to open slots (do not flood queue beyond max_positions)
-        open_slots = max(0, max_positions - len(positions))
-        if open_slots > 0:
-            pending_orders.extend(filtered_candidates[:open_slots])
-        elif filtered_candidates:
-            stats["skipped_max_positions"] += len(filtered_candidates)
+        stats["signals_generated"] += len(candidates)
+        if is_slotted:
+            left_held = sum(1 for p in positions.values() if p.signal_tag == "oversold")
+            left_queued = sum(1 for o in pending_orders if o.side == "buy" and o.signal_tag == "oversold")
+            trend_held = sum(1 for p in positions.values() if p.signal_tag == "trend")
+            trend_queued = sum(1 for o in pending_orders if o.side == "buy" and o.signal_tag == "trend")
+            left_open = max(0, l_cap - left_held - left_queued)
+            trend_open = max(0, t_cap - trend_held - trend_queued)
+
+            filt_left: list[PendingOrder] = []
+            for cand in slotted_oversold:
+                if _passes_weak(cand):
+                    filt_left.append(cand)
+                else:
+                    stats["skipped_weak_market"] += 1
+            filt_left.sort(key=lambda o: o.score, reverse=True)
+            chosen_left = filt_left[:left_open] if left_open > 0 else []
+            chosen_left_codes = {o.ts_code for o in chosen_left}
+
+            filt_trend: list[PendingOrder] = []
+            for cand in slotted_trend:
+                if cand.ts_code in chosen_left_codes:
+                    continue
+                if _passes_weak(cand):
+                    filt_trend.append(cand)
+                else:
+                    stats["skipped_weak_market"] += 1
+            filt_trend.sort(key=lambda o: o.score, reverse=True)
+            chosen_trend = filt_trend[:trend_open] if trend_open > 0 else []
+
+            if len(filt_left) > left_open:
+                stats["skipped_max_positions"] += len(filt_left) - left_open
+            if len(filt_trend) > trend_open:
+                stats["skipped_max_positions"] += len(filt_trend) - trend_open
+            pending_orders.extend(chosen_left)
+            pending_orders.extend(chosen_trend)
+        else:
+            filtered_candidates: list[PendingOrder] = []
+            for cand in candidates:
+                if _passes_weak(cand):
+                    filtered_candidates.append(cand)
+                else:
+                    stats["skipped_weak_market"] += 1
+
+            filtered_candidates.sort(key=lambda o: o.score, reverse=True)
+            # Queue top-N candidates up to open slots (do not flood queue beyond max_positions)
+            open_slots = max(0, max_positions - len(positions) - len(queued_buys))
+            if open_slots > 0:
+                pending_orders.extend(filtered_candidates[:open_slots])
+            elif filtered_candidates:
+                stats["skipped_max_positions"] += len(filtered_candidates)
 
     # Compute summary metrics
     final_equity = equity_curve[-1][1] if equity_curve else float(initial_capital)
