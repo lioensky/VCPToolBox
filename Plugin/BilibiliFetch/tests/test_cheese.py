@@ -358,10 +358,10 @@ class TestCheeseAudioFetch(unittest.TestCase):
                '?e=1&upsig=abc&deadline=2')
         candidates = bf._cdn_mirror_urls(url)
         hosts = [urllib.parse.urlsplit(c).hostname for c in candidates]
-        self.assertEqual(hosts[0], 'upos-sz-mirrorcos.bilivideo.com')
-        self.assertIn('upos-sz-mirrorali.bilivideo.com', hosts)
+        self.assertEqual(hosts[0], 'upos-sz-mirror08c.bilivideo.com')
         self.assertIn('upos-sz-mirrorhw.bilivideo.com', hosts)
-        self.assertIn('upos-sz-mirror08c.bilivideo.com', hosts)
+        self.assertIn('upos-sz-mirrorcos.bilivideo.com', hosts)
+        self.assertIn('upos-sz-mirrorali.bilivideo.com', hosts)
         self.assertIn('upos-sz-mirrorcosov.bilivideo.com', hosts)
         for candidate in candidates:
             self.assertIn('upsig=abc', candidate)
@@ -370,7 +370,7 @@ class TestCheeseAudioFetch(unittest.TestCase):
     def test_cdn_mirror_candidates_for_akam_and_domestic(self):
         akam = 'https://upos-hz-mirrorakam.akamaized.net/a/b.m4s?upsig=1'
         hosts = [urllib.parse.urlsplit(c).hostname for c in bf._cdn_mirror_urls(akam)]
-        self.assertEqual(hosts[0], 'upos-sz-mirrorcos.bilivideo.com')
+        self.assertEqual(hosts[0], 'upos-sz-mirror08c.bilivideo.com')
         self.assertIn('upos-hz-mirrorakam.akamaized.net', hosts)
 
         domestic = 'https://upos-sz-mirrorcos.bilivideo.com/a/b.m4s?upsig=1'
@@ -391,7 +391,7 @@ class TestCheeseAudioFetch(unittest.TestCase):
         ]}}
         candidates = bf._dash_audio_candidates(data)
         first_host = urllib.parse.urlsplit(candidates[0]).hostname
-        self.assertEqual(first_host, 'upos-sz-mirrorcos.bilivideo.com')
+        self.assertEqual(first_host, 'upos-sz-mirror08c.bilivideo.com')
         self.assertTrue(candidates[0].endswith('/lo.m4s'))
         self.assertTrue(any(c.endswith('/lo2.m4s') for c in candidates))
         self.assertTrue(any(c.endswith('/hi.m4s') for c in candidates))

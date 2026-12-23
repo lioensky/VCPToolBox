@@ -499,5 +499,155 @@ class TestReceiptAndTranscode(unittest.TestCase):
         self.assertEqual(cmd[cmd.index('-b:a') + 1], '32k')
 
 
+class TestCustomTimeoutsAndCdnSelection(unittest.TestCase):
+    """自定义下载/转码/请求超时、海外节点开关、自定义节点与 DASH Range 并发。"""
+
+    def test_cdn_empty_custom_uses_domestic_default_when_overseas_false(self):
+        cfg = {'ASR_CDN_HOSTS': '', 'ASR_CDN_USE_OVERSEAS': 'false'}
+        url = 'https://upos-sz-mirrorcosov.bilivideo.com/upgcxcode/1/2/a.m4s?upsig=1'
+        with patch.object(bf, 'get_config_priority', side_effect=lambda k, env_keys=None, default='': cfg.get(k, default)):
+            hosts = [bf.urllib.parse.urlsplit(u).hostname for u in bf._cdn_mirror_urls(url)]
+        self.assertEqual(hosts[:4], list(bf.ASR_CDN_DOMESTIC_HOSTS))
+        self.assertEqual(hosts[-1], 'upos-sz-mirrorcosov.bilivideo.com')
+
+    def test_cdn_empty_custom_uses_overseas_default_when_overseas_true(self):
+        cfg = {'ASR_CDN_HOSTS': '', 'ASR_CDN_USE_OVERSEAS': 'true'}
+        url = 'https://upos-sz-mirrorcos.bilivideo.com/upgcxcode/1/2/a.m4s?upsig=1'
+        with patch.object(bf, 'get_config_priority', side_effect=lambda k, env_keys=None, default='': cfg.get(k, default)):
+            hosts = [bf.urllib.parse.urlsplit(u).hostname for u in bf._cdn_mirror_urls(url)]
+        self.assertEqual(hosts[:4], list(bf.ASR_CDN_OVERSEAS_HOSTS))
+        self.assertIn('upos-sz-mirrorcos.bilivideo.com', hosts)
+        for domestic in bf.ASR_CDN_DOMESTIC_HOSTS:
+            self.assertIn(domestic, hosts)
+
+    def test_cdn_custom_hosts_override_default_and_normalize_entries(self):
+        cfg = {
+            'ASR_CDN_HOSTS': 'https://upos-sz-mirrorhw.bilivideo.com/path, upos-sz-mirror08c.bilivideo.com, invalid host, upos-sz-mirrorhw.bilivideo.com',
+            'ASR_CDN_USE_OVERSEAS': 'true',
+        }
+        url = 'https://upos-sz-mirrorcosov.bilivideo.com/upgcxcode/1/2/a.m4s?upsig=1'
+        with patch.object(bf, 'get_config_priority', side_effect=lambda k, env_keys=None, default='': cfg.get(k, default)):
+            hosts = [bf.urllib.parse.urlsplit(u).hostname for u in bf._cdn_mirror_urls(url)]
+        self.assertEqual(hosts[:2], ['upos-sz-mirrorhw.bilivideo.com', 'upos-sz-mirror08c.bilivideo.com'])
+        self.assertEqual(len(hosts), len(set(hosts)))
+        self.assertIn('upos-hz-mirrorakam.akamaized.net', hosts)
+        self.assertIn('upos-sz-mirrorcosov.bilivideo.com', hosts)
+
+    def test_custom_timeouts_parsing_and_invalid_fallback(self):
+        cfg = {
+            'ASR_DOWNLOAD_TIMEOUT': '85',
+            'ASR_DASH_PHASE_BUDGET_SEC': '30',
+            'ASR_TRANSCODE_TIMEOUT': '60',
+            'ASR_REQUEST_TIMEOUT': '110',
+        }
+        with patch.object(bf, 'get_config_priority', side_effect=lambda k, env_keys=None, default='': cfg.get(k, default)):
+            t = bf._get_asr_timeouts()
+        self.assertEqual(t['download'], 85.0)
+        self.assertEqual(t['dash'], 30.0)
+        self.assertEqual(t['transcode'], 60.0)
+        self.assertEqual(t['request'], 110.0)
+        self.assertTrue(t['has_custom_stage'])
+        self.assertTrue(t['has_custom_dash'])
+
+        # 非法值回退默认值，且 dash 预算不超过 download 超时
+        bad_cfg = {
+            'ASR_DOWNLOAD_TIMEOUT': '15',
+            'ASR_DASH_PHASE_BUDGET_SEC': '99',
+            'ASR_TRANSCODE_TIMEOUT': '-5',
+            'ASR_REQUEST_TIMEOUT': 'abc',
+        }
+        with patch.object(bf, 'get_config_priority', side_effect=lambda k, env_keys=None, default='': bad_cfg.get(k, default)):
+            t2 = bf._get_asr_timeouts()
+        self.assertEqual(t2['download'], 15.0)
+        self.assertEqual(t2['dash'], 15.0)
+        self.assertEqual(t2['transcode'], bf.ASR_FFMPEG_TIMEOUT)
+        self.assertEqual(t2['request'], bf.ASR_API_TIMEOUT)
+
+    def test_transcribe_core_respects_custom_stage_timeouts(self):
+        cfg = {
+            'ASR_DOWNLOAD_TIMEOUT': '80',
+            'ASR_TRANSCODE_TIMEOUT': '55',
+            'ASR_REQUEST_TIMEOUT': '120',
+        }
+        captured = {}
+
+        def fake_fetch(work_dir, deadline):
+            captured['dl_budget'] = deadline - time.monotonic()
+            return [os.path.join(work_dir, 'a.bin')]
+
+        def fake_transcode(files, out_path, work_dir, deadline):
+            captured['tc_budget'] = deadline - time.monotonic()
+            with open(out_path, 'wb') as fh:
+                fh.write(b'ID3')
+            return True
+
+        def fake_request(mp3_path, api_url, api_key, model, deadline):
+            captured['req_budget'] = deadline - time.monotonic()
+            return 'hello world'
+
+        with tempfile.TemporaryDirectory() as td, \
+             patch.object(bf, '_asr_cache_dir', return_value=td), \
+             patch.object(bf, '_get_asr_config', return_value=_asr_config()), \
+             patch.object(bf, 'get_config_priority', side_effect=lambda k, env_keys=None, default='': cfg.get(k, default)), \
+             patch.object(bf, '_transcode_audio_to_mp3', side_effect=fake_transcode), \
+             patch.object(bf, '_request_asr_transcription', side_effect=fake_request):
+            result = bf._transcribe_audio_core('BVcustom', '9', {}, 60, fake_fetch)
+        self.assertIsNotNone(result)
+        self.assertGreater(captured['dl_budget'], 75.0)
+        self.assertGreater(captured['tc_budget'], 50.0)
+        self.assertGreater(captured['req_budget'], 115.0)
+
+    def test_dash_large_audio_probes_and_uses_range_workers(self):
+        probed_size = bf.ASR_PARALLEL_MIN_BYTES + 1024
+        with tempfile.TemporaryDirectory() as td:
+            out = os.path.join(td, 'dash.bin')
+            with patch.object(bf, '_probe_range_size', return_value=(206, probed_size)) as probe, \
+                 patch.object(bf, '_download_url_ranges', return_value=True) as ranges, \
+                 patch.object(bf.requests, 'get') as get:
+                ok = bf._download_url_to_file('https://cdn.example/a.m4s', out,
+                                              {'User-Agent': 'UA'}, time.monotonic() + 20,
+                                              total_size=0, allow_range_probe=True)
+        self.assertTrue(ok)
+        probe.assert_called_once()
+        ranges.assert_called_once()
+        self.assertTrue(ranges.call_args.kwargs.get('probe_checked'))
+        self.assertEqual(ranges.call_args.args[4], probed_size)
+        get.assert_not_called()
+
+    def test_dash_probe_http_error_fails_fast_without_second_get(self):
+        with tempfile.TemporaryDirectory() as td:
+            out = os.path.join(td, 'dash.bin')
+            with patch.object(bf, '_probe_range_size', return_value=(567, 0)) as probe, \
+                 patch.object(bf.requests, 'get') as get:
+                ok = bf._download_url_to_file('https://cdn.example/a.m4s', out,
+                                              {'User-Agent': 'UA'}, time.monotonic() + 20,
+                                              total_size=0, allow_range_probe=True)
+        self.assertFalse(ok)
+        probe.assert_called_once()
+        get.assert_not_called()
+
+    def test_download_first_candidate_caps_single_attempt_and_enables_dash_probe(self):
+        seen = []
+
+        def fake_download(url, out_path, headers, deadline, total_size=0, **kwargs):
+            seen.append((url, deadline - time.monotonic(), kwargs.get('allow_range_probe')))
+            return url.endswith('/fast.m4s')
+
+        with tempfile.TemporaryDirectory() as td, \
+             patch.object(bf, '_download_url_to_file', side_effect=fake_download):
+            res = bf._download_first_candidate(
+                ['https://cdn.example/slow.m4s', 'https://cdn.example/fast.m4s'],
+                td, 'dash', {'User-Agent': 'UA'}, time.monotonic() + 25.0,
+            )
+        self.assertIsNotNone(res)
+        self.assertEqual(len(seen), 2)
+        # 首个候选受单次上限约束（<= 15s），不会把整段 25s 一次吃光
+        self.assertLessEqual(seen[0][1], 15.5)
+        self.assertTrue(seen[0][2])
+        # 末位候选拿到剩余全部时间
+        self.assertGreater(seen[1][1], 20.0)
+        self.assertTrue(seen[1][2])
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)
