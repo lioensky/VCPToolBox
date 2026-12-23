@@ -19,7 +19,13 @@
     "USE_PUBLIC_URL": "string(可选)，是否使用公网地址返回图片/文件URL，true 使用 VarHttpsUrl（不带端口，适用于反代），false 使用 VarHttpUrl:端口（局域网），默认 false",
     "ASR_API_URL": "string(可选)，ASR 语音转写兜底接口地址（OpenAI 兼容 /v1/audio/transcriptions），默认 https://api.moark.com/v1/audio/transcriptions",
     "ASR_API_KEY": "string(可选)，ASR 接口 Bearer 密钥；未配置时静默跳过 ASR 兜底。仅写入插件目录 config.env（权限 600）或环境变量，绝不写入源码/日志/回执",
-    "ASR_MODEL": "string(可选)，ASR 模型名，默认 SenseVoiceSmall（长音频免切片，稳落 180s 同步超时内；不建议 whisper-large-v3-turbo / GLM-ASR）"
+    "ASR_MODEL": "string(可选)，ASR 模型名，默认 SenseVoiceSmall（长音频免切片，稳落 180s 同步超时内；不建议 whisper-large-v3-turbo / GLM-ASR）",
+    "ASR_DOWNLOAD_TIMEOUT": "string(可选)，ASR 音频下载阶段总超时预算（秒），默认 60",
+    "ASR_DASH_PHASE_BUDGET_SEC": "string(可选)，ASR DASH 纯音频下载阶段预算（秒），默认 25（避免过早放弃小体积 DASH 回退 durl）",
+    "ASR_TRANSCODE_TIMEOUT": "string(可选)，ASR FFmpeg 转码超时（秒），默认 45（兼容别名 ASR_FFMPEG_TIMEOUT）",
+    "ASR_REQUEST_TIMEOUT": "string(可选)，ASR 转写接口请求超时（秒），默认 90（兼容别名 ASR_API_TIMEOUT）",
+    "ASR_CDN_USE_OVERSEAS": "string(可选)，ASR_CDN_HOSTS 为空时是否优先使用海外默认 CDN 节点（true/false），默认 false（使用国内默认节点）",
+    "ASR_CDN_HOSTS": "string(可选)，自定义 B 站 CDN 节点域名（逗号分隔，如 upos-sz-mirror08c.bilivideo.com）；为空时按 ASR_CDN_USE_OVERSEAS 决定使用国内默认或海外默认"
   },
   "capabilities": {
     "invocationCommands": [

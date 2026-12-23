@@ -563,7 +563,8 @@ ASR_DEFAULT_API_URL = 'https://api.moark.com/v1/audio/transcriptions'
 ASR_DEFAULT_MODEL = 'SenseVoiceSmall'
 ASR_CACHE_DIRNAME = '.asr_cache'
 ASR_TOTAL_BUDGET_SEC = 150.0
-ASR_DASH_PHASE_BUDGET_SEC = 6.0
+ASR_DOWNLOAD_TIMEOUT = 60.0
+ASR_DASH_PHASE_BUDGET_SEC = 25.0
 _ASR_TRACE = ContextVar('asr_trace', default=None)
 
 
@@ -591,12 +592,22 @@ ASR_MAX_SEGMENT_CHARS = 80
 # pugv playurl 只接受 fnval=16（DASH）；fnval=1/0/platform=html5 实测均返回 -400 not dash，
 # 所以课堂不跑 durl 回退，只在 DASH 音频候选上做「海外节点 → 国内 UPOS 镜像」的 host 替换。
 CHEESE_DASH_PHASE_BUDGET_SEC = 20.0
-CHEESE_CDN_MIRROR_HOSTS = (
+# 默认国内 UPOS 镜像（优先较稳定的 08c / hw，再回退 cos / ali）
+ASR_CDN_DOMESTIC_HOSTS = (
+    'upos-sz-mirror08c.bilivideo.com',
+    'upos-sz-mirrorhw.bilivideo.com',
     'upos-sz-mirrorcos.bilivideo.com',
     'upos-sz-mirrorali.bilivideo.com',
-    'upos-sz-mirrorhw.bilivideo.com',
-    'upos-sz-mirror08c.bilivideo.com',
 )
+# 默认海外 CDN 镜像（优先 Akamai，再回退 aliov / hwov / cosov）
+ASR_CDN_OVERSEAS_HOSTS = (
+    'upos-hz-mirrorakam.akamaized.net',
+    'upos-sz-mirroraliov.bilivideo.com',
+    'upos-sz-mirrorhwov.bilivideo.com',
+    'upos-sz-mirrorcosov.bilivideo.com',
+)
+# 向后兼容旧常量名
+CHEESE_CDN_MIRROR_HOSTS = ASR_CDN_DOMESTIC_HOSTS
 # 超长课时保护：单次同步调用只有 60s，长音频下载+转码+上传+转写很容易撞线。
 # 超过该时长直接跳过单次 ASR 并给出人话提示，避免整单卡死。
 CHEESE_ASR_SINGLE_SHOT_MAX_SEC = 2100
@@ -608,6 +619,83 @@ _ASR_SPECIAL_TOKEN_RE = re.compile(r'<\|[^|>]*\|>')
 _ASR_EMOJI_RE = re.compile(
     '[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\uFE0F\u200D\u20E3]'
 )
+
+
+_CDN_HOST_RE = re.compile(r'^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$')
+
+
+def _parse_positive_float(raw, default: float) -> tuple[float, bool]:
+    """解析正数秒值；空值或非法值回退默认值，并返回是否命中有效自定义值。"""
+    text = str(raw).strip() if raw is not None else ''
+    if not text:
+        return (default, False)
+    try:
+        value = float(text)
+    except (TypeError, ValueError):
+        return (default, False)
+    if not math.isfinite(value) or value <= 0:
+        return (default, False)
+    return (value, True)
+
+
+def _parse_bool_flag(raw, default: bool = False) -> bool:
+    text = str(raw).strip().lower() if raw is not None else ''
+    if text in ('true', '1', 'yes', 'on'):
+        return True
+    if text in ('false', '0', 'no', 'off'):
+        return False
+    return default
+
+
+def _parse_cdn_hosts(raw) -> list:
+    """解析逗号/分号/空白分隔的自定义 CDN 域名列表（支持带协议前缀，自动去重校验）。"""
+    text = str(raw).strip() if raw is not None else ''
+    if not text:
+        return []
+    hosts = []
+    for token in re.split(r'[,;\s]+', text):
+        item = token.strip()
+        if not item:
+            continue
+        if '://' in item:
+            try:
+                item = urllib.parse.urlsplit(item).hostname or ''
+            except Exception:
+                continue
+        else:
+            item = item.split('/', 1)[0].split(':', 1)[0]
+        host = item.strip().lower().rstrip('.')
+        if host and _CDN_HOST_RE.match(host) and host not in hosts:
+            hosts.append(host)
+    return hosts
+
+
+def _get_asr_timeouts() -> dict:
+    """读取可自定义的 ASR 各阶段超时预算（秒）。"""
+    dl_raw = get_config_priority('ASR_DOWNLOAD_TIMEOUT', ['ASR_DOWNLOAD_TIMEOUT'], '')
+    dash_raw = get_config_priority('ASR_DASH_PHASE_BUDGET_SEC', ['ASR_DASH_PHASE_BUDGET_SEC'], '')
+    tc_raw = get_config_priority('ASR_TRANSCODE_TIMEOUT', ['ASR_TRANSCODE_TIMEOUT', 'ASR_FFMPEG_TIMEOUT'], '')
+    req_raw = get_config_priority('ASR_REQUEST_TIMEOUT', ['ASR_REQUEST_TIMEOUT', 'ASR_API_TIMEOUT'], '')
+
+    download_t, has_dl = _parse_positive_float(dl_raw, ASR_DOWNLOAD_TIMEOUT)
+    dash_t, has_dash = _parse_positive_float(dash_raw, ASR_DASH_PHASE_BUDGET_SEC)
+    transcode_t, has_tc = _parse_positive_float(tc_raw, ASR_FFMPEG_TIMEOUT)
+    request_t, has_req = _parse_positive_float(req_raw, ASR_API_TIMEOUT)
+    return {
+        'download': download_t,
+        'dash': min(dash_t, download_t),
+        'transcode': transcode_t,
+        'request': request_t,
+        'has_custom_stage': has_dl or has_tc or has_req,
+        'has_custom_dash': has_dash,
+    }
+
+
+def _get_asr_cdn_config() -> tuple:
+    """读取自定义 CDN 节点与海外节点偏好设置。"""
+    custom_raw = get_config_priority('ASR_CDN_HOSTS', ['ASR_CDN_HOSTS'], '')
+    overseas_raw = get_config_priority('ASR_CDN_USE_OVERSEAS', ['ASR_CDN_USE_OVERSEAS'], 'false')
+    return (_parse_cdn_hosts(custom_raw), _parse_bool_flag(overseas_raw, default=False))
 
 
 def _get_asr_config() -> tuple:
@@ -821,12 +909,14 @@ def _asr_stream_urls(item: dict) -> list:
 
 
 def _cdn_mirror_urls(url: str) -> list:
-    """把海外 CDN 节点（cosov / akam）展开为「原节点 + 国内 UPOS 镜像」候选。
+    """按自定义节点 / 海外节点开关展开 B 站 CDN 镜像候选列表。
 
-    实测课堂 DASH 音频会落到 upos-sz-mirrorcosov.bilivideo.com（567）或
-    upos-hz-mirrorakam.akamaized.net（403）。B 站签名不绑定 host，保持路径与
-    签名 query 不变、只换 host 即可回退到 upos-sz-mirrorcos / ali / hw / 08c。
-    非 B 站 CDN 域名原样返回，避免无意义请求。
+    规则：
+    1. 若配置了 ASR_CDN_HOSTS，优先按填写顺序尝试自定义节点，再追加默认节点池与原节点兜底；
+    2. 若 ASR_CDN_HOSTS 为空，按 ASR_CDN_USE_OVERSEAS 决定使用国内默认或海外默认节点池：
+       - false（默认）：优先国内默认 UPOS 镜像（海外源节点排后兜底，国内源节点优先）；
+       - true：优先海外默认节点池，末尾仍附带国内默认镜像兜底；
+    3. 非 B 站 CDN 域名原样返回，避免无意义请求。
     """
     if not isinstance(url, str) or '://' not in url:
         return [url]
@@ -840,10 +930,37 @@ def _cdn_mirror_urls(url: str) -> list:
     if not (host.endswith('.bilivideo.com') or host.endswith('.akamaized.net') or host.startswith('upos-')):
         return [url]
     label = host.split('.')[0]
-    # cosov / aliov 这类带 ov 的节点与 akamaized 是海外节点，优先试国内镜像。
+    # cosov / aliov 这类带 ov 的节点与 akamaized 是海外节点。
     overseas = ('ov' in label) or ('akamaized' in host)
-    mirrors = [m for m in CHEESE_CDN_MIRROR_HOSTS if m != host]
-    ordered = (mirrors + [host]) if overseas else ([host] + mirrors)
+    custom_hosts, use_overseas = _get_asr_cdn_config()
+
+    def _extend_unique(target: list, items):
+        for item in items:
+            if item and item not in target:
+                target.append(item)
+
+    ordered = []
+    if custom_hosts:
+        _extend_unique(ordered, custom_hosts)
+        if use_overseas:
+            _extend_unique(ordered, ASR_CDN_OVERSEAS_HOSTS)
+            _extend_unique(ordered, [host])
+            _extend_unique(ordered, ASR_CDN_DOMESTIC_HOSTS)
+        else:
+            _extend_unique(ordered, ASR_CDN_DOMESTIC_HOSTS)
+            _extend_unique(ordered, [host])
+    elif use_overseas:
+        _extend_unique(ordered, ASR_CDN_OVERSEAS_HOSTS)
+        _extend_unique(ordered, [host])
+        _extend_unique(ordered, ASR_CDN_DOMESTIC_HOSTS)
+    else:
+        if overseas:
+            _extend_unique(ordered, ASR_CDN_DOMESTIC_HOSTS)
+            _extend_unique(ordered, [host])
+        else:
+            _extend_unique(ordered, [host])
+            _extend_unique(ordered, ASR_CDN_DOMESTIC_HOSTS)
+
     candidates = []
     for new_host in ordered:
         if host in parts.netloc:
@@ -916,25 +1033,44 @@ def _safe_url_for_log(url) -> str:
         return '<url>'
 
 
-def _range_probe(url: str, headers: dict, deadline: float) -> bool:
-    """探测 CDN 是否支持 Range（仅拉 1 字节，避免不支持时并发拉回多份整文件）。"""
+def _probe_range_size(url: str, headers: dict, deadline: float) -> tuple:
+    """探测 CDN 是否支持 Range 并解析总大小（仅拉 1 字节）。
+
+    返回 (status_code, total_size)：
+    - 支持 Range 且有总长度时返回 (206, total_size)；
+    - 节点直接拒绝（如 403 / 567）时返回 (status_code, 0) 供上层快速失败；
+    - 异常或超时返回 (0, 0)。
+    """
     remaining = deadline - time.monotonic()
     if remaining <= 1.0:
-        return False
+        return (0, 0)
     timeout = (max(0.5, min(ASR_CONNECT_TIMEOUT, remaining)),
                max(1.0, min(8.0, remaining)))
     try:
         with requests.get(url, headers={**headers, 'Range': 'bytes=0-0'},
                           stream=True, timeout=timeout) as resp:
-            return getattr(resp, 'status_code', 0) == 206 and bool(resp.headers.get('Content-Range'))
+            status = getattr(resp, 'status_code', 0)
+            if status != 206:
+                return (status, 0)
+            content_range = resp.headers.get('Content-Range') or ''
+            match = re.match(r'bytes\s+\d+-\d+/(\d+)', content_range)
+            if match:
+                return (206, int(match.group(1)))
+            return (206, 0)
     except Exception:
-        return False
+        return (0, 0)
+
+
+def _range_probe(url: str, headers: dict, deadline: float) -> bool:
+    """探测 CDN 是否支持 Range（仅拉 1 字节，避免不支持时并发拉回多份整文件）。"""
+    status, total_size = _probe_range_size(url, headers, deadline)
+    return status == 206 and total_size > 0
 
 
 def _download_url_ranges(url: str, out_path: str, headers: dict, deadline: float,
-                         total_size: int) -> bool:
+                         total_size: int, *, probe_checked: bool = False) -> bool:
     """大文件分片并发下载（每个分片仍只用干净三头 + Range）。"""
-    if total_size <= 0 or not _range_probe(url, headers, deadline):
+    if total_size <= 0 or (not probe_checked and not _range_probe(url, headers, deadline)):
         return False
     workers = min(ASR_PARALLEL_WORKERS, max(2, total_size // (1024 * 1024)), total_size)
     workers = max(1, workers)
@@ -1014,10 +1150,18 @@ def _looks_like_error_body(head: bytes) -> bool:
 
 
 def _download_url_to_file(url: str, out_path: str, headers: dict, deadline: float,
-                          total_size: int = 0) -> bool:
+                          total_size: int = 0, *, allow_range_probe: bool = False) -> bool:
     if total_size >= ASR_PARALLEL_MIN_BYTES:
         if _download_url_ranges(url, out_path, headers, deadline, total_size):
             return True
+    elif total_size <= 0 and allow_range_probe:
+        probe_status, probed_size = _probe_range_size(url, headers, deadline)
+        if probe_status >= 400:
+            logging.warning(f"ASR audio probe failed ({probe_status}) from {_safe_url_for_log(url)}")
+            return False
+        if probed_size >= ASR_PARALLEL_MIN_BYTES:
+            if _download_url_ranges(url, out_path, headers, deadline, probed_size, probe_checked=True):
+                return True
     remaining = deadline - time.monotonic()
     if remaining <= 0.5:
         logging.info('ASR audio download skipped: budget exhausted')
@@ -1063,11 +1207,29 @@ def _download_url_to_file(url: str, out_path: str, headers: dict, deadline: floa
 def _download_first_candidate(urls: list, work_dir: str, prefix: str,
                               headers: dict, deadline: float,
                               total_size: int = 0) -> str | None:
+    is_dash = (prefix == 'dash')
+    allow_probe = is_dash and total_size <= 0
     for index, url in enumerate(urls):
-        if time.monotonic() >= deadline - 0.5:
+        now = time.monotonic()
+        remaining = deadline - now
+        if remaining <= 0.5:
             break
+        # 多个候选时为单次尝试设置时间上限，避免首个慢节点吃光整个阶段预算
+        if index < len(urls) - 1:
+            if is_dash:
+                attempt_cap = max(8.0, min(15.0, remaining * 0.5))
+            else:
+                attempt_cap = max(15.0, min(25.0, remaining * 0.55))
+            attempt_deadline = min(deadline, now + attempt_cap)
+        else:
+            attempt_deadline = deadline
         out_path = os.path.join(work_dir, f'{prefix}_{index}.bin')
-        if _download_url_to_file(url, out_path, headers, deadline, total_size=total_size):
+        if allow_probe:
+            ok = _download_url_to_file(url, out_path, headers, attempt_deadline,
+                                       total_size=total_size, allow_range_probe=True)
+        else:
+            ok = _download_url_to_file(url, out_path, headers, attempt_deadline, total_size=total_size)
+        if ok:
             return out_path
         try:
             if os.path.exists(out_path):
@@ -1078,14 +1240,16 @@ def _download_first_candidate(urls: list, work_dir: str, prefix: str,
 
 
 def _fetch_audio_files(get_playurl_data, headers: dict, work_dir: str, deadline: float,
-                       dash_phase_budget: float = ASR_DASH_PHASE_BUDGET_SEC,
+                       dash_phase_budget: float | None = None,
                        durl_fallback: bool = True) -> list | None:
-    """通用拉音：DASH 最低码率音频（含全部 backupUrl + 国内镜像）优先。
+    """通用拉音：DASH 最低码率音频（含全部 backupUrl + 镜像回退）优先。
 
     durl_fallback=True 时在 DASH 全失败后回退 fnval=1,qn=16（普通 BV）；
     课堂 pugv 只接受 fnval=16，传 durl_fallback=False 不再发注定 -400 的请求。
     """
     cdn_headers = _asr_cdn_headers(headers)
+    if dash_phase_budget is None:
+        dash_phase_budget = _get_asr_timeouts()['dash']
 
     dash_data = get_playurl_data({'fnval': 16, 'fourk': 0, 'qn': 64})
     dash_urls = _dash_audio_candidates(dash_data)
@@ -1159,7 +1323,9 @@ def _fetch_cheese_audio_files(aid, cid, ep_id, headers: dict,
     data = _cheese_playurl_data(aid, cid, ep_id, headers, {'fnval': 16, 'fourk': 0, 'qn': 64})
     dash_urls = _dash_audio_candidates(data)
     if dash_urls:
-        dash_deadline = min(deadline, time.monotonic() + CHEESE_DASH_PHASE_BUDGET_SEC)
+        timeouts = _get_asr_timeouts()
+        cheese_dash_budget = timeouts['dash'] if timeouts['has_custom_dash'] else CHEESE_DASH_PHASE_BUDGET_SEC
+        dash_deadline = min(deadline, time.monotonic() + cheese_dash_budget)
         path = _download_first_candidate(dash_urls, work_dir, 'dash', cdn_headers, dash_deadline)
         if path:
             return [path]
@@ -1205,7 +1371,8 @@ def _transcode_audio_to_mp3(files: list, out_path: str, work_dir: str, deadline:
         cmd += ['-i', files[0]]
     cmd += ['-vn', '-ac', '1', '-ar', '16000', '-b:a', '32k', out_path]
 
-    timeout = max(1.0, min(ASR_FFMPEG_TIMEOUT, remaining))
+    transcode_limit = _get_asr_timeouts()['transcode']
+    timeout = max(1.0, min(transcode_limit, remaining))
     try:
         kwargs = {'capture_output': True, 'timeout': timeout}
         if os.name == 'nt':
@@ -1249,8 +1416,11 @@ def _request_asr_transcription(mp3_path: str, api_url: str, api_key: str,
         _asr_note(status='缺少 httpx 依赖')
         return ''
 
+    request_limit = _get_asr_timeouts()['request']
+    write_timeout = max(10.0, min(45.0, request_limit))
+
     async def upload():
-        timeout = httpx.Timeout(connect=8, write=45, read=ASR_API_TIMEOUT, pool=5)
+        timeout = httpx.Timeout(connect=8, write=write_timeout, read=request_limit, pool=5)
         headers = {'Authorization': f'Bearer {api_key}', 'Accept': 'application/json'}
         async with httpx.AsyncClient(timeout=timeout) as client:
             with open(mp3_path, 'rb') as fh:
@@ -1283,7 +1453,7 @@ def _request_asr_transcription(mp3_path: str, api_url: str, api_key: str,
 
 
 def _transcribe_audio_core(cache_key: str, cid: str, headers: dict, duration,
-                           fetch_files, budget_sec: float = ASR_TOTAL_BUDGET_SEC,
+                           fetch_files, budget_sec: float | None = None,
                            max_duration=None) -> dict | None:
     """ASR 通用核心：缓存 → 时长闸门 → 拉音 → 转码 → ASR → 清洗/分段/落盘。
 
@@ -1311,27 +1481,45 @@ def _transcribe_audio_core(cache_key: str, cid: str, headers: dict, duration,
         _asr_note(status='未配置 ASR_API_KEY')
         return None
 
+    timeouts = _get_asr_timeouts()
     start = time.monotonic()
-    deadline = start + budget_sec
-    reserve = min(60.0, budget_sec * 0.4)
+    if budget_sec is not None:
+        total_deadline = start + budget_sec
+        reserve = min(60.0, budget_sec * 0.4)
+        download_deadline = total_deadline - reserve - min(30, budget_sec * 0.2)
+    else:
+        dl_t = timeouts['download']
+        tc_t = timeouts['transcode']
+        req_t = timeouts['request']
+        total_budget = (dl_t + tc_t + req_t) if timeouts['has_custom_stage'] else ASR_TOTAL_BUDGET_SEC
+        total_deadline = start + total_budget
+        download_deadline = min(start + dl_t, total_deadline)
     work_dir = tempfile.mkdtemp(prefix='bili_asr_')
     try:
         _asr_note(status='音频下载失败')
-        files = fetch_files(work_dir, deadline - reserve - min(30, budget_sec * 0.2))
+        files = fetch_files(work_dir, download_deadline)
         downloaded = time.monotonic()
         _asr_note(下载=f'{downloaded-start:.2f}s')
         if not files:
             return None
         mp3_path = os.path.join(work_dir, 'audio.mp3')
         _asr_note(status='转码失败或超时')
-        ok = _transcode_audio_to_mp3(files, mp3_path, work_dir, deadline - reserve)
+        if budget_sec is not None:
+            transcode_deadline = total_deadline - min(60.0, budget_sec * 0.4)
+        else:
+            transcode_deadline = min(downloaded + timeouts['transcode'], total_deadline)
+        ok = _transcode_audio_to_mp3(files, mp3_path, work_dir, transcode_deadline)
         encoded = time.monotonic()
         _asr_note(转码=f'{encoded-downloaded:.2f}s')
         if not ok:
             return None
+        if budget_sec is not None:
+            request_deadline = total_deadline
+        else:
+            request_deadline = min(encoded + timeouts['request'], total_deadline)
         _asr_note(status='请求失败', 音频=f'{os.path.getsize(mp3_path)/1024:.0f} KiB' if os.path.isfile(mp3_path) else '未知',
-                  请求前预算=f'{max(0,deadline-encoded):.1f}s')
-        raw_text = _request_asr_transcription(mp3_path, api_url, api_key, model, deadline)
+                  请求前预算=f'{max(0,request_deadline-encoded):.1f}s')
+        raw_text = _request_asr_transcription(mp3_path, api_url, api_key, model, request_deadline)
         _asr_note(请求=f'{time.monotonic()-encoded:.2f}s')
         if not raw_text:
             return None

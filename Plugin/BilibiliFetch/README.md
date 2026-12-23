@@ -68,9 +68,15 @@ HSV 环形色差 + 运动补偿 + 5 类跳变过滤 + 保序 DP 装箱 + 音频�
 | `ASR_API_URL` | OpenAI 兼容 `/v1/audio/transcriptions` 地址 | `https://api.moark.com/v1/audio/transcriptions` |
 | `ASR_API_KEY` | Bearer 密钥；未配置时静默跳过 ASR 兜底 | 无 |
 | `ASR_MODEL` | 转写模型 | `SenseVoiceSmall` |
+| `ASR_DOWNLOAD_TIMEOUT` | 音频下载阶段总超时预算（秒） | `60` |
+| `ASR_DASH_PHASE_BUDGET_SEC` | DASH 纯音频下载阶段预算（秒） | `25` |
+| `ASR_TRANSCODE_TIMEOUT` | FFmpeg 转码超时（秒，兼容 `ASR_FFMPEG_TIMEOUT`） | `45` |
+| `ASR_REQUEST_TIMEOUT` | ASR 接口请求/响应超时（秒，兼容 `ASR_API_TIMEOUT`） | `90` |
+| `ASR_CDN_USE_OVERSEAS` | `ASR_CDN_HOSTS` 为空时是否优先使用海外默认 CDN 节点（`true`/`false`） | `false`（国内默认） |
+| `ASR_CDN_HOSTS` | 自定义 B 站 CDN 节点域名（逗号分隔）；为空时按 `ASR_CDN_USE_OVERSEAS` 选择国内/海外默认，非空时优先按顺序尝试并在失败时回退默认节点 | 空 |
 
 实现要点：
-- **拉音链路**：DASH 最低码率音频（含全部 `backupUrl`）优先；全部失败自动回退 `fnval=1, qn=16` 的 `durl` 低清流。CDN 下载仅带 `User-Agent`、`Referer: https://www.bilibili.com/`、`Accept: */*`，不带 Cookie / Origin；durl 回退流是音画合一的较大 MP4（样本约 26MB），超过 4MB 时额外用 `Range` 分片并发下载以压缩耗时（仍不携带 Cookie / Origin）。
+- **拉音链路**：DASH 最低码率音频（含全部 `backupUrl` + 镜像回退）优先，支持通过 1 字节 Range 探测获取大小并在 `>= 4MB` 时开启 Range 分片并发下载，同时对单候选设置超时上限避免单个慢节点耗尽预算；全部失败自动回退 `fnval=1, qn=16` 的 `durl` 低清流。CDN 下载仅带 `User-Agent`、`Referer: https://www.bilibili.com/`、`Accept: */*`，不带 Cookie / Origin。
 - **v2.7.0 转码与超时**：安装 `httpx>=0.27,<1`。宿主 180s，单次 ASR 预算 150s，下载截止于第 60s，转码截止于第 90s（FFmpeg 最多 45s，16kHz 单声道 32kbps MP3）。连接/写入/读取分别为 8/45/90s，另按剩余时间取消请求。失败回执附阶段和耗时，不自动重发；临时音频用后清理。
 - **文本与格式**：清洗 SenseVoice 控制标签与情绪/事件 emoji；回执来源标注 `【字幕来源：ASR语音转写（SenseVoiceSmall）】`；按字符数在视频时长内分配估算时间戳，兼容现有超长截断与 `sub_range` 续读。
 - **本地缓存**：按 `bvid+cid` 落盘到 `.asr_cache/<bvid>_<cid>.json`（目录已忽略），同一无字幕视频二次调用或续读直接命中，不重复拉流转写。
