@@ -1,0 +1,58 @@
+# Private deployment configuration: never commit populated credentials.
+config.env
+config.env.*
+!config.env.example
+.env
+.env.*
+!.env.example
+
+# Python runtime artifacts.
+__pycache__/
+*.py[cod]
+
+# Local diagnostics, locks and backups.
+logs/
+probe_raw*.json
+*.log
+*.err
+*.lock
+*.tmp
+*.bak
+*.bak_*
+*.v3backup
+*.zip
+.ledger-recovery.json
+.*-ledger-recovery.json
+
+# Generated market data and paper evidence.
+market_data/
+paper_snapshots/
+harvest_state.json
+
+# Live ledgers are private runtime state.
+# Ignore rules do NOT untrack files already present in Git.
+account.json
+positions.json
+trades.json
+watchlist.json
+judgments.jsonl
+results.jsonl
+trades_annotations.json
+paper_account.json
+paper_positions.json
+paper_trades.jsonl
+risk_state.json
+alert_cooldowns.json
+real_booking_followup_state.json
+real_close_review_work.json
+real_exit_plans.jsonl
+real_lifecycle.jsonl
+reviews.jsonl
+decision_receipts.json
+decision_snapshots/
+blind_eval_ledger.jsonl
+blind_eval_protocol_v1.json
+
+# Publish synthetic examples under distinct *.example names.
+.ctrl_b_proposal_v1.json
+paper_sample_exclusions_v1.json

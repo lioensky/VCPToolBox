@@ -1,0 +1,30 @@
+{
+  "TUSHARE_TOKEN": {
+    "type": "string",
+    "description": "Tushare访问凭据；仅存本地私有配置，不提交、不记录值"
+  },
+  "BROKER_COMMISSION_STOCK": {
+    "type": "string",
+    "description": "股票佣金率；未配置时保持0.0002854，由Python验证有限值与范围"
+  },
+  "BROKER_COMMISSION_ETF": {
+    "type": "string",
+    "description": "ETF佣金率；未配置时保持0.00025，由Python验证有限值与范围"
+  },
+  "BROKER_MIN_COMMISSION": {
+    "type": "string",
+    "description": "单笔最低佣金，单位元；未配置时为5，由Python校验"
+  },
+  "GUANLAN_AGENT_NAME": {
+    "type": "string",
+    "description": "判断日记所属Agent；未配置时为观澜"
+  },
+  "GUANLAN_MODEL_VERSION": {
+    "type": "string",
+    "description": "判断模型版本；未配置时保持glm-5.3"
+  },
+  "GUANLAN_DIARY_DIR": {
+    "type": "string",
+    "description": "可选日记目录绝对路径；未配置或为空时由Agent名称派生"
+  }
+}
