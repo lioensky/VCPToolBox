@@ -1,0 +1,20 @@
+[
+  {
+    "symbol": "600036",
+    "report_period": "20260930",
+    "disclosed_on": "20261030",
+    "scope": "consolidated",
+    "metric": "loan_loss_provision_coverage_pct",
+    "value_pct": 389.39,
+    "source_url": "https://www.cninfo.com.cn/fulltextDisclosure?type=quarterlyReport&stockCode=600036"
+  },
+  {
+    "symbol": "603323",
+    "report_period": "20260930",
+    "disclosed_on": "20261029",
+    "scope": "consolidated",
+    "metric": "loan_loss_provision_coverage_pct",
+    "value_pct": 324.18,
+    "source_url": "https://www.cninfo.com.cn/fulltextDisclosure?type=quarterlyReport&stockCode=603323"
+  }
+]

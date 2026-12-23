@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<style>
+  :host, body {
+    margin: 0; padding: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+    color: #E2E8F0;
+    background: transparent;
+  }
+  .gl-widget {
+    width: 340px;
+    background: rgba(11, 17, 30, 0.92);
+    border: 1px solid rgba(56, 189, 248, 0.28);
+    border-radius: 14px;
+    padding: 14px;
+    backdrop-filter: blur(14px);
+    box-shadow: 0 12px 32px rgba(0,0,0,0.45);
+  }
+  .gl-w-head {
+    display: flex; justify-content: space-between; align-items: center;
+    margin-bottom: 10px;
+  }
+  .gl-w-title { font-size: 13px; font-weight: 700; color: #F8FAFC; display: flex; align-items: center; gap: 6px; }
+  .gl-w-badge {
+    font-size: 10px; padding: 1px 6px; border-radius: 999px;
+    background: rgba(56,189,248,0.16); color: #38BDF8;
+  }
+  .gl-w-btn {
+    border: 1px solid #334155; background: #111827; color: #94A3B8;
+    border-radius: 6px; padding: 2px 7px; font-size: 11px; cursor: pointer;
+  }
+  .gl-w-btn:hover { color: #38BDF8; border-color: #38BDF8; }
+  .gl-w-kpis { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 10px; }
+  .gl-w-kpi {
+    background: rgba(17, 24, 39, 0.9); border: 1px solid #1E293B;
+    border-radius: 8px; padding: 8px 10px;
+  }
+  .gl-w-lbl { font-size: 10px; color: #94A3B8; }
+  .gl-w-val {
+    font-family: ui-monospace, Consolas, monospace;
+    font-variant-numeric: tabular-nums;
+    font-size: 15px; font-weight: 700; margin-top: 2px;
+  }
+  .up { color: #F43F5E; }
+  .down { color: #10B981; }
+  .gl-w-list { display: flex; flex-direction: column; gap: 7px; }
+  .gl-w-row {
+    background: rgba(17, 24, 39, 0.85); border: 1px solid #1E293B;
+    border-radius: 8px; padding: 7px 9px;
+  }
+  .gl-w-row-top { display: flex; justify-content: space-between; font-size: 12px; font-weight: 600; }
+  .gl-w-row-sub { display: flex; justify-content: space-between; font-size: 10px; color: #94A3B8; margin-top: 3px; }
+  .gl-w-bar {
+    height: 4px; border-radius: 999px; margin-top: 5px;
+    background: linear-gradient(90deg, rgba(16,185,129,0.4), rgba(56,189,248,0.35), rgba(245,158,11,0.5));
+    position: relative;
+  }
+  .gl-w-pin {
+    position: absolute; top: -2.5px; width: 9px; height: 9px; border-radius: 50%;
+    background: #F8FAFC; border: 2px solid #38BDF8; transform: translateX(-50%);
+  }
+  .gl-w-foot {
+    margin-top: 10px; display: flex; justify-content: space-between; align-items: center;
+    font-size: 10px; color: #64748B;
+  }
+</style>
+</head>
+<body>
+  <div class="gl-widget">
+    <div class="gl-w-head">
+      <div class="gl-w-title">GuanLan 实盘雷达 <span class="gl-w-badge" id="gw-rf">系数 --</span></div>
+      <div style="display:flex;gap:4px;">
+        <button class="gl-w-btn" id="gw-refresh">⟳</button>
+        <button class="gl-w-btn" id="gw-open">终端 ↗</button>
+      </div>
+    </div>
+    <div class="gl-w-kpis">
+      <div class="gl-w-kpi">
+        <div class="gl-w-lbl">实盘总资产</div>
+        <div class="gl-w-val" id="gw-assets">--</div>
+      </div>
+      <div class="gl-w-kpi">
+        <div class="gl-w-lbl">总盈亏</div>
+        <div class="gl-w-val" id="gw-pnl">--</div>
+      </div>
+    </div>
+    <div class="gl-w-list" id="gw-list">
+      <div class="gl-w-row" style="text-align:center;color:#94A3B8;">加载持仓中…</div>
+    </div>
+    <div class="gl-w-foot">
+      <span id="gw-time">等待刷新</span>
+      <span>只读挂件 · 红涨绿跌</span>
+    </div>
+  </div>
+<script>
+(function () {
+  const BASE = (typeof location !== 'undefined' && location.origin && location.origin.startsWith('http'))
+    ? location.origin : 'http://127.0.0.1:6088';
+
+  async function apiGet(path) {
+    if (typeof vcpAPI !== 'undefined' && typeof vcpAPI.fetch === 'function') {
+      const r = await vcpAPI.fetch(path, { method: 'GET' });
+      return typeof r === 'string' ? JSON.parse(r) : (r?.json ? await r.json() : r);
+    }
+    const r = await fetch(BASE + path);
+    return r.json();
+  }
+
+  function cls(v) { return v > 0 ? 'up' : (v < 0 ? 'down' : ''); }
+  function fmt(v, d = 2) { return (v == null || isNaN(v)) ? '--' : Number(v).toFixed(d); }
+
+  async function refresh() {
+    try {
+      const [ov, real] = await Promise.all([
+        apiGet('/guanlan/api/overview'),
+        apiGet('/guanlan/api/real'),
+      ]);
+      const rf = ov?.market?.risk_factor;
+      document.getElementById('gw-rf').textContent = rf != null ? `系数 ${rf}` : '系数 --';
+      document.getElementById('gw-assets').textContent = ov?.real?.total_assets != null
+        ? '¥' + Number(ov.real.total_assets).toLocaleString('zh-CN', { minimumFractionDigits: 2 })
+        : '--';
+      const pnlEl = document.getElementById('gw-pnl');
+      const pnl = ov?.real?.total_pnl;
+      const pct = ov?.real?.total_pnl_pct;
+      pnlEl.className = 'gl-w-val ' + cls(pnl);
+      pnlEl.textContent = pnl != null ? `${pnl >= 0 ? '+' : ''}${fmt(pnl)} (${pct >= 0 ? '+' : ''}${fmt(pct)}%)` : '--';
+
+      const list = document.getElementById('gw-list');
+      const pos = real?.positions || [];
+      if (!pos.length) {
+        list.innerHTML = '<div class="gl-w-row" style="text-align:center;color:#94A3B8;">当前空仓</div>';
+      } else {
+        list.innerHTML = pos.slice(0, 5).map(p => {
+          const prog = Math.max(0, Math.min(100, p.range_progress_pct ?? 50));
+          return `
+            <div class="gl-w-row">
+              <div class="gl-w-row-top">
+                <span>${p.name || p.symbol} <span style="color:#64748B;font-size:10px;">${p.symbol}</span></span>
+                <span class="${cls(p.unrealized_pnl_pct)}">${fmt(p.live_price ?? p.cost)} (${p.unrealized_pnl_pct >= 0 ? '+' : ''}${fmt(p.unrealized_pnl_pct)}%)</span>
+              </div>
+              <div class="gl-w-row-sub">
+                <span>止损 ${fmt(p.effective_stop)}</span>
+                <span>目标 ${fmt(p.effective_target)}</span>
+              </div>
+              <div class="gl-w-bar"><div class="gl-w-pin" style="left:${prog}%"></div></div>
+            </div>`;
+        }).join('');
+      }
+      document.getElementById('gw-time').textContent = '更新 ' + new Date().toTimeString().slice(0, 8);
+    } catch (e) {
+      document.getElementById('gw-time').textContent = '连接失败，请确认 VCPToolBox 已运行';
+    }
+  }
+
+  document.getElementById('gw-refresh').addEventListener('click', refresh);
+  document.getElementById('gw-open').addEventListener('click', () => {
+    window.open(BASE + '/guanlan/', '_blank');
+  });
+  refresh();
+  setInterval(refresh, 30000);
+})();
+</script>
+</body>
+</html>

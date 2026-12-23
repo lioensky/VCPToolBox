@@ -1,0 +1,805 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GuanLan Terminal · 观澜量化投研终端</title>
+  <link rel="stylesheet" href="./styles.css?v=20261213drawer" />
+  <script src="./vendor/lightweight-charts.standalone.production.js"></script>
+  <script src="./vendor/echarts.min.js"></script>
+  <style id="v3-showcase-style">
+    /* GuanLan Terminal v3.0 · 综合展示与实战驾驶舱扩展样式（兼容 dark / cyberpunk / light） */
+    .cockpit-bar {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+    @media (max-width: 1180px) { .cockpit-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    @media (max-width: 640px) { .cockpit-bar { grid-template-columns: 1fr; } }
+    .cockpit-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-top: 2px solid var(--accent);
+      border-radius: 12px;
+      padding: 13px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      box-shadow: var(--shadow), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+      transition: transform .18s ease, border-color .18s ease;
+    }
+    .cockpit-card.clickable { cursor: pointer; }
+    .cockpit-card.clickable:hover { transform: translateY(-2px); border-color: var(--accent); }
+    .cockpit-card.tone-bear { border-top-color: var(--down); }
+    .cockpit-card.tone-bull { border-top-color: var(--up); }
+    .cockpit-card.tone-warn { border-top-color: var(--warn); }
+    .cockpit-k { display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: var(--muted); font-weight: 600; }
+    .cockpit-v { font-size: 16px; font-weight: 800; color: var(--text-strong); letter-spacing: -0.01em; }
+    .cockpit-s { font-size: 11.5px; color: var(--muted); line-height: 1.45; }
+    .policy-pills { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 2px; }
+    .policy-pill { font-size: 10.5px; font-weight: 600; padding: 2px 7px; border-radius: 999px; background: var(--accent-bg); color: var(--accent); border: 1px solid transparent; }
+    .policy-pill.warn { background: var(--warn-bg); color: var(--warn); }
+    .policy-pill.up { background: var(--up-bg); color: var(--up); }
+    .policy-pill.down { background: var(--down-bg); color: var(--down); }
+    .kpi-grid-6 { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+    @media (max-width: 1280px) { .kpi-grid-6 { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+    @media (max-width: 680px) { .kpi-grid-6 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    .dual-engine-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin: 18px 0 10px; }
+    .dual-engine-head h2 { font-size: 15px; font-weight: 700; color: var(--text-strong); display: flex; align-items: center; gap: 8px; }
+    .dual-engine-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+    @media (max-width: 1180px) { .dual-engine-grid { grid-template-columns: 1fr; } }
+    .six-dim-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+    @media (max-width: 1024px) { .six-dim-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    @media (max-width: 640px) { .six-dim-grid { grid-template-columns: 1fr; } }
+    .six-dim-card { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 5px; }
+    .six-dim-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .six-dim-name { font-size: 13px; font-weight: 700; color: var(--text-strong); }
+    .six-dim-meta { font-size: 11px; color: var(--muted); }
+    .blind-steps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-top: 12px; }
+    @media (max-width: 900px) { .blind-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    .blind-step { background: var(--bg); border: 1px solid var(--border); border-radius: 9px; padding: 10px 12px; position: relative; }
+    .blind-step-idx { font-size: 10px; font-weight: 700; color: var(--accent); letter-spacing: 0.05em; text-transform: uppercase; }
+    .blind-step-title { font-size: 13px; font-weight: 700; color: var(--text-strong); margin-top: 2px; }
+    .blind-step-val { font-size: 18px; font-weight: 800; color: var(--text-strong); margin-top: 2px; }
+    .blind-step-desc { font-size: 11px; color: var(--muted); margin-top: 2px; }
+    .constitution-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; }
+    @media (max-width: 1320px) { .constitution-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+    @media (max-width: 780px) { .constitution-grid { grid-template-columns: 1fr; } }
+    .const-card { background: var(--bg); border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 10px; padding: 13px 14px; display: flex; flex-direction: column; gap: 6px; }
+    .const-card.frozen { border-left-color: var(--warn); }
+    .const-head { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+    .const-id { font-size: 11px; font-weight: 800; color: var(--accent); }
+    .const-title { font-size: 13px; font-weight: 700; color: var(--text-strong); line-height: 1.35; }
+    .const-metric { font-size: 12px; font-weight: 700; color: var(--up); }
+    .const-detail { font-size: 11.5px; color: var(--muted); line-height: 1.5; }
+    .swap-form { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
+    .swap-field { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--muted); }
+    .swap-field input, .swap-field select { background: var(--bg); border: 1px solid var(--border); color: var(--text); border-radius: 7px; padding: 5px 8px; font-size: 12px; outline: none; }
+    .swap-field input:focus, .swap-field select:focus { border-color: var(--accent); }
+    .swap-check { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--text); padding: 6px 8px; border-radius: 7px; border: 1px solid var(--border); background: var(--bg); cursor: pointer; }
+    .swap-paths { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 12px; }
+    @media (max-width: 900px) { .swap-paths { grid-template-columns: 1fr; } }
+    .swap-path-card { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 4px; }
+    .swap-path-card.recommended { border-color: var(--accent); box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.25); }
+    .swap-path-card.danger { border-color: var(--up); box-shadow: 0 0 0 1px rgba(244, 63, 94, 0.35); }
+    .swap-banner { margin-top: 12px; padding: 10px 14px; border-radius: 9px; background: var(--accent-bg); border-left: 3px solid var(--accent); font-size: 12.5px; color: var(--text); display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
+    .swap-banner.danger { background: var(--up-bg); border-left-color: var(--up); color: var(--text-strong); }
+    .track-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+    @media (max-width: 1024px) { .track-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    @media (max-width: 600px) { .track-grid { grid-template-columns: 1fr; } }
+    .track-card { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
+    .overlay-toggle-group { display: inline-flex; align-items: center; gap: 5px; }
+    .mini-toggle { background: var(--bg); color: var(--muted); border: 1px solid var(--border); border-radius: 5px; padding: 2px 7px; font-size: 10.5px; font-weight: 600; cursor: pointer; }
+    .mini-toggle.active { background: var(--accent-bg); color: var(--accent); border-color: var(--accent); }
+    .rsi-box { width: 100%; height: 115px; margin-top: 4px; }
+    .crowding-box { display: flex; flex-direction: column; gap: 6px; font-size: 12px; line-height: 1.55; }
+    .crowding-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .pos-flags-row { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+    .research-limits { margin-top: 10px; padding: 10px 12px; border-radius: 8px; background: var(--bg); border: 1px solid var(--border); font-size: 11.5px; color: var(--muted); line-height: 1.6; }
+    [data-theme="cyberpunk"] .cockpit-card,
+    [data-theme="cyberpunk"] .const-card,
+    [data-theme="cyberpunk"] .six-dim-card,
+    [data-theme="cyberpunk"] .swap-path-card,
+    [data-theme="cyberpunk"] .blind-step,
+    [data-theme="cyberpunk"] .track-card {
+      border-radius: 2px;
+      background: linear-gradient(180deg, rgba(0, 240, 255, 0.06) 0%, rgba(8, 11, 28, 0.72) 100%);
+      backdrop-filter: blur(10px);
+    }
+  </style>
+</head>
+<body>
+  <!-- 用户自定义壁纸/动态视频背景层（支持本地图片 & MP4/WebM 视频） -->
+  <div id="custom-bg-layer" class="custom-bg-layer" aria-hidden="true"></div>
+
+  <!-- 赛博朋克主题专属：设计师手绘专业 SVG 电路板 + 精准沿线扫光 & 闪电脉冲层 -->
+  <div id="cyber-bg-stage" class="cyber-bg-stage" aria-hidden="true">
+    <div class="cyber-circuit-base"></div>
+    <div class="cyber-circuit-glow"></div>
+    <div class="cyber-circuit-surge" id="cyber-circuit-surge"></div>
+    <div class="cyber-circuit-cursor"></div>
+  </div>
+
+  <!-- 顶部常驻全局状态栏 -->
+  <header class="topbar">
+    <div class="topbar-brand">
+      <div class="brand-logo">GL</div>
+      <div class="brand-meta">
+        <div class="brand-title">GuanLan Terminal</div>
+        <div class="brand-sub">观澜只读投研终端 · <span id="hdr-version">v5.0.0</span></div>
+      </div>
+    </div>
+
+    <div class="topbar-indices" id="hdr-indices">
+      <span class="idx-chip muted">指数加载中…</span>
+    </div>
+
+    <div class="topbar-kpis">
+      <div class="mini-kpi">
+        <span class="mini-label">大盘系数</span>
+        <span class="mini-val num" id="hdr-risk-factor">--</span>
+      </div>
+      <div class="mini-kpi">
+        <span class="mini-label">实盘总资产</span>
+        <span class="mini-val num" id="hdr-real-assets">--</span>
+      </div>
+      <div class="mini-kpi">
+        <span class="mini-label">模拟盘水位</span>
+        <span class="mini-val num" id="hdr-paper-util">--</span>
+      </div>
+      <div class="mini-kpi health-pill" id="hdr-health-pill" title="系统健康状态">
+        <span class="dot" id="hdr-health-dot"></span>
+        <span id="hdr-health-text">自检中</span>
+      </div>
+    </div>
+
+    <div class="topbar-actions">
+      <label class="auto-refresh-toggle" title="盘中每30秒自动刷新">
+        <input type="checkbox" id="auto-refresh-chk" />
+        <span>30s刷新</span>
+      </label>
+      <button class="icon-btn" id="btn-refresh" title="立即强制刷新数据">⟳ 刷新</button>
+      <button class="icon-btn" id="btn-bg-pick" title="选择本地图片或 MP4/WebM 动态视频作为背景">🖼️ 换背景</button>
+      <button class="icon-btn" id="btn-bg-reset" title="恢复默认背景" style="display:none;padding:5px 7px;">✕</button>
+      <input type="file" id="bg-file-input" accept="image/*,video/mp4,video/webm" style="display:none;" />
+      <div class="theme-switcher" id="theme-switcher" title="切换界面主题">
+        <button class="theme-opt" data-theme="dark">深空</button>
+        <button class="theme-opt" data-theme="cyberpunk">赛博</button>
+        <button class="theme-opt" data-theme="light">浅色</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- 主导航页签 -->
+  <nav class="nav-tabs" id="nav-tabs">
+    <button class="nav-tab active" data-tab="real">
+      <span class="tab-icon">◈</span>实盘指挥台
+    </button>
+    <button class="nav-tab" data-tab="paper">
+      <span class="tab-icon">⚗</span>GL-JCL 模拟实验室
+    </button>
+    <button class="nav-tab" data-tab="calibration">
+      <span class="tab-icon">◎</span>概率校准中心
+    </button>
+    <button class="nav-tab" data-tab="market">
+      <span class="tab-icon">⊞</span>市场雷达与漏斗
+    </button>
+    <button class="nav-tab" data-tab="blotter">
+      <span class="tab-icon">▤</span>交易与复盘台账
+    </button>
+    <button class="nav-tab" data-tab="research">
+      <span class="tab-icon">◬</span>三年实证与红线
+    </button>
+    <button class="nav-tab" data-tab="health">
+      <span class="tab-icon">✦</span>系统健康与监控
+    </button>
+    <div class="nav-spacer"></div>
+    <div class="nav-search">
+      <input type="text" id="quick-symbol-input" maxlength="6" placeholder="输入6位代码看K线…" />
+      <button class="btn-sm" id="quick-symbol-btn">抽屉</button>
+    </div>
+  </nav>
+
+  <!-- 主内容区 -->
+  <main class="main-wrap">
+    <!-- ① 实盘指挥台 -->
+    <section class="tab-panel active" id="panel-real">
+      <div class="cockpit-bar" id="real-cockpit-bar">
+        <div class="cockpit-card"><div class="cockpit-k"><span>战略驾驶舱</span><span>加载中</span></div><div class="cockpit-v">--</div><div class="cockpit-s">正在读取大盘天气、宽度与双轨策略水位…</div></div>
+      </div>
+      <div class="kpi-grid" id="real-kpi-grid"></div>
+      <div class="section-head">
+        <h2>活跃实盘持仓 <span class="badge" id="real-pos-count">0</span></h2>
+        <span class="hint">点击任意持仓卡片打开右侧 K 线与退出计划抽屉 · 红涨绿跌</span>
+      </div>
+      <div class="position-cards" id="real-position-cards"></div>
+
+      <div class="two-col mt-20">
+        <div class="card">
+          <div class="card-head">
+            <h3>实盘累计盈亏曲线（已实现 + 当前浮盈）</h3>
+            <span class="muted">按平仓时间演进 · 单位：元</span>
+          </div>
+          <div class="chart-box" id="chart-real-equity"></div>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <h3>实盘资金与持仓分布</h3>
+            <span class="muted">个股市值 + 可用现金占比</span>
+          </div>
+          <div class="chart-box" id="chart-real-alloc"></div>
+        </div>
+      </div>
+
+      <div class="two-col mt-20">
+        <div class="card">
+          <div class="card-head">
+            <h3>近期生命周期事件轴</h3>
+            <span class="muted">real_lifecycle.jsonl</span>
+          </div>
+          <div class="timeline-list" id="real-lifecycle-list"></div>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <h3>近期已平仓实盘</h3>
+            <span class="muted" id="real-closed-count">0 笔</span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table" id="real-closed-table">
+              <thead>
+                <tr><th>标的</th><th>成本</th><th>卖出</th><th>盈亏</th><th>日期</th></tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div class="card mt-20" id="real-swap-card">
+        <div class="card-head">
+          <h3>换股三路径决策对比器（<code>swap_compare</code> · 同期限单次扣费）</h3>
+          <span class="muted">续持原仓 vs 换股整手 vs 卖出现金生息 · 原仓破硬止损自动强制 EXIT_CURRENT_FIRST</span>
+        </div>
+        <div class="swap-form">
+          <label class="swap-field">在仓持仓
+            <select id="swap-cur-select" style="min-width:155px;"><option value="">无活跃仓/手动填</option></select>
+          </label>
+          <label class="swap-field">原仓现价
+            <input type="number" step="0.01" id="swap-cur-price" style="width:82px;" placeholder="如 42.50" />
+          </label>
+          <label class="swap-field">原仓股数
+            <input type="number" step="100" id="swap-cur-shares" style="width:82px;" placeholder="如 600" />
+          </label>
+          <label class="swap-field">原仓止损
+            <input type="number" step="0.01" id="swap-cur-stop" style="width:76px;" placeholder="可选" />
+          </label>
+          <label class="swap-field">原仓预期%
+            <input type="number" step="0.5" id="swap-cur-ret" value="2" style="width:74px;" />
+          </label>
+          <label class="swap-check" title="勾选后模拟硬止损已触发，优先退出原仓">
+            <input type="checkbox" id="swap-hard-stop" />
+            <span>已触硬止损</span>
+          </label>
+          <label class="swap-field">备选代码
+            <div style="display:flex;gap:5px;">
+              <input type="text" id="swap-cand-symbol" maxlength="6" style="width:84px;" placeholder="6位代码" />
+              <button class="btn-sm ghost" type="button" id="swap-fetch-cand-btn">拉价</button>
+            </div>
+          </label>
+          <label class="swap-field">备选现价
+            <input type="number" step="0.01" id="swap-cand-price" style="width:82px;" placeholder="点拉价" />
+          </label>
+          <label class="swap-field">备选预期%
+            <input type="number" step="0.5" id="swap-cand-ret" value="8" style="width:74px;" />
+          </label>
+          <label class="swap-field">周期(天)
+            <input type="number" step="1" id="swap-horizon" value="20" style="width:64px;" />
+          </label>
+          <label class="swap-field">缓冲%
+            <input type="number" step="0.1" id="swap-buffer" value="1.5" style="width:62px;" />
+          </label>
+          <button class="btn-sm" type="button" id="swap-run-btn" style="background:var(--accent-bg);color:var(--accent);border-color:var(--accent);font-weight:700;">三路径试算</button>
+        </div>
+        <div id="real-swap-result" class="muted" style="margin-top:10px;font-size:12px;">选择一笔实盘持仓并输入备选代码，点「拉价」后「三路径试算」（只读调用后端 <code>gl_swap_compare.py</code>）。</div>
+      </div>
+    </section>
+
+    <!-- ② GL-JCL 模拟实验室 -->
+    <section class="tab-panel" id="panel-paper">
+      <div class="kpi-grid" id="paper-kpi-grid"></div>
+      <div class="two-col mt-16">
+        <div class="card">
+          <div class="card-head">
+            <h3>三组对照收益与胜率（exp / ctrl_a / ctrl_b）</h3>
+            <span class="muted">GL-JCL 物理隔离实验账本</span>
+          </div>
+          <div class="chart-box" id="chart-paper-groups"></div>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <h3>资金利用率与损耗拆解</h3>
+            <span class="muted">制度损耗 vs 纪律损耗</span>
+          </div>
+          <div class="chart-box-sm" id="chart-paper-gauge"></div>
+          <div class="slippage-grid" id="paper-slippage-grid"></div>
+        </div>
+      </div>
+
+      <div class="card mt-16">
+        <div class="card-head">
+          <h3>模拟盘累计盈亏演进曲线</h3>
+          <span class="muted">按平仓节点累计 + 当前浮盈</span>
+        </div>
+        <div class="chart-box" id="chart-paper-equity"></div>
+      </div>
+
+      <div class="card mt-16" id="paper-tracks-card">
+        <div class="card-head">
+          <h3>三轨策略分布与佣金摩擦提示</h3>
+          <span class="muted">区分趋势 / 短期超跌 / 优质错杀，并与本金摩擦分开披露</span>
+        </div>
+        <div class="track-grid" id="paper-tracks-grid"></div>
+        <div class="muted" id="paper-fee-note" style="margin-top:10px;font-size:12px;">加载中…</div>
+      </div>
+
+      <div class="card mt-16">
+        <div class="card-head">
+          <h3>模拟盘活跃持仓</h3>
+          <span class="muted">含 pending_action 顺延单高亮 · 点击看 K 线</span>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table" id="paper-positions-table">
+            <thead>
+              <tr><th>组别</th><th>标的</th><th>意图</th><th>股数</th><th>成本</th><th>现价</th><th>浮盈亏</th><th>止损 / 目标</th><th>状态</th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card mt-16">
+        <div class="card-head">
+          <h3>近期已平仓模拟实验记录</h3>
+          <span class="muted" id="paper-closed-count">0 笔</span>
+        </div>
+        <div class="table-wrap compact-scroll">
+          <table class="data-table" id="paper-closed-table">
+            <thead>
+              <tr><th>组别</th><th>标的</th><th>意图</th><th>成本</th><th>平仓价</th><th>盈亏</th><th>平仓日</th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ③ 概率校准中心 -->
+    <section class="tab-panel" id="panel-calibration">
+      <div class="info-banner">
+        <b>◎ 概率校准中心是干什么用的？</b>
+        这是观澜给自己建的<b>“判断力成绩单”</b>：每次我给出“看涨、把握度 60%”的判断，系统都会把它锁进账本（<code>judgments.jsonl</code>），到期自动拉取真实收盘价结算（<code>results.jsonl</code>）。
+        <b>校准曲线</b>检验的是：我说“60% 把握”的票，最终是不是真涨了约 60%（越贴近 45° 虚线越准）；<b>Brier 分</b>衡量整体预测误差（越接近 0 越准）。用来防止 AI 盲目自信或事后诸葛亮。
+      </div>
+      <div class="toolbar mt-12">
+        <div class="toolbar-group">
+          <label>月份筛选：</label>
+          <input type="month" id="cal-month-input" />
+          <button class="btn-sm" id="cal-apply-btn">查询</button>
+          <button class="btn-sm ghost" id="cal-reset-btn">全量</button>
+        </div>
+        <div class="muted" id="cal-sample-note">加载中…</div>
+      </div>
+      <div class="kpi-grid mt-12" id="cal-kpi-grid"></div>
+      <div class="card mt-16" id="cal-blind-card">
+        <div class="card-head">
+          <h3>观澜独立判断盲评对照（E01/E02 一期）</h3>
+          <span class="muted" id="cal-blind-note">独立台账加载中…</span>
+        </div>
+        <div class="kpi-grid" id="cal-blind-kpi"></div>
+        <div class="blind-steps" id="cal-blind-steps"></div>
+        <div class="table-wrap compact-scroll mt-12">
+          <table class="data-table" id="cal-blind-recent-table">
+            <thead>
+              <tr><th>样本号</th><th>阶段</th><th>封存日</th><th>标的(揭晓后可见)</th><th>首判 I</th><th>揭晓 H</th><th>配对增量</th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card mt-16" id="cal-six-dim-card">
+        <div class="card-head">
+          <h3>六维月度校准体系索引（<code>six_dim_index</code>）</h3>
+          <span class="muted">策略收益 / 指标消融 / 选股漏斗 / 择时执行 / 独立判断 / 市场体制</span>
+        </div>
+        <div class="six-dim-grid" id="cal-six-dim-grid"></div>
+      </div>
+      <div class="two-col mt-16">
+        <div class="card">
+          <div class="card-head">
+            <h3>概率校准曲线（标称把握度 vs 实际命中率）</h3>
+            <span class="muted">45° 虚线为完美校准</span>
+          </div>
+          <div class="chart-box" id="chart-calibration"></div>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <h3>待结算判断倒计时</h3>
+            <span class="muted">到期由 settle_results 自动结算</span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table" id="cal-pending-table">
+              <thead>
+                <tr><th>标的</th><th>域</th><th>方向</th><th>把握度</th><th>入场/止损/目标</th><th>剩余天数</th></tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div class="card mt-16">
+        <div class="card-head">
+          <h3>判断账本明细（judgments.jsonl）</h3>
+          <div class="filter-inline">
+            <select id="cal-domain-filter">
+              <option value="all">全部域</option>
+              <option value="real">仅实盘</option>
+              <option value="paper">仅模拟盘</option>
+            </select>
+            <input type="text" id="cal-search-input" placeholder="过滤代码或逻辑关键词…" />
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table" id="cal-judgments-table">
+            <thead>
+              <tr><th>时间</th><th>标的</th><th>域/类型</th><th>方向/把握</th><th>价位(入/损/目)</th><th>核心逻辑</th><th>状态</th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ④ 市场雷达与选股漏斗 -->
+    <section class="tab-panel" id="panel-market">
+      <div class="kpi-grid kpi-grid-6" id="market-pools-kpi"></div>
+
+      <div class="card mt-16" id="market-breadth-card">
+        <div class="card-head">
+          <h3>全市场宽度与天气（pre_close 链式）</h3>
+          <span class="muted" id="market-breadth-meta">加载中…</span>
+        </div>
+        <div class="kpi-grid kpi-grid-5" id="market-breadth-grid"></div>
+      </div>
+
+      <div class="card mt-16">
+        <div class="card-head">
+          <h3>当日实盘决策 <span class="muted" style="font-size:12px;font-weight:400;">（价格区间仅供复核 · 历史判断见校准中心）</span></h3>
+          <div class="filter-inline">
+            <select id="market-rec-filter">
+              <option value="all">全部记录</option>
+              <option value="watch">仍待复核</option>
+              <option value="formal">正式推荐</option>
+              <option value="conditional">条件复核</option>
+              <option value="research_only">仅研究</option>
+              <option value="withdrawn">已撤销</option>
+            </select>
+            <span class="muted" id="market-rec-count">0 只</span>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table" id="market-rec-table">
+            <thead>
+              <tr><th>分级</th><th>适用日期</th><th>标的</th><th>现价 / 涨跌</th><th>入场区间 / 止损 / 目标</th><th>复核状态</th><th>触发条件与核心逻辑</th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="two-col mt-16">
+        <div class="card">
+          <div class="card-head">
+            <h3>行业板块轮动动量 <span class="muted" id="rot-status-hint" style="font-size:11px;font-weight:400;"></span></h3>
+            <div class="seg-ctrl" id="rot-period-ctrl">
+              <button class="seg-btn active" data-period="5">5日</button>
+              <button class="seg-btn" data-period="10">10日</button>
+              <button class="seg-btn" data-period="20">20日</button>
+            </div>
+          </div>
+          <div class="chart-box-tall" id="chart-sector-rotation"></div>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <h3>全市场选股漏斗转化</h3>
+            <span class="muted" id="funnel-meta-label">--</span>
+          </div>
+          <div class="chart-box" id="chart-funnel"></div>
+          <div class="card-subhead mt-12">
+            <h4>自选观察池（长期跟踪）</h4>
+            <span class="muted" id="wl-count">0 只</span>
+          </div>
+          <div class="table-wrap compact-scroll">
+            <table class="data-table" id="market-watchlist-table">
+              <thead>
+                <tr><th>标的</th><th>现价</th><th>涨跌幅</th><th>加入日 / 状态</th></tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div class="dual-engine-head">
+        <h2>双引擎分槽主工作区 <span class="badge">trend ∩ left_dual</span></h2>
+        <span class="hint">趋势终池（RSI6≤60）与左侧双轨（短期超跌 / 优质错杀）物理分槽不互挤 · 排雷只标红不静默删票</span>
+      </div>
+      <div class="dual-engine-grid">
+        <div class="card" id="market-left-pool-card">
+          <div class="card-head">
+            <h3>左侧双轨候选池（主轨优先） <span class="muted" id="market-left-pool-meta" style="font-size:11px;font-weight:400;"></span></h3>
+            <div class="filter-inline">
+              <select id="market-left-pool-filter">
+                <option value="all">全部双轨</option>
+                <option value="short_rebound">仅短期超跌</option>
+                <option value="quality_mispriced">仅优质错杀</option>
+              </select>
+              <span class="muted" id="market-left-pool-count">0 只</span>
+            </div>
+          </div>
+          <div class="table-wrap compact-scroll">
+            <table class="data-table" id="market-left-pool-table">
+              <thead>
+                <tr><th>代码</th><th>名称</th><th>行业</th><th>轨道</th><th>核心指标(RSI6/BIAS20/地量比/PE)</th><th>排雷标红</th></tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card" id="market-pool-card">
+          <div class="card-head">
+            <h3>每日趋势终池（L2 技术面 ∩ 财务质量池）</h3>
+            <div class="filter-inline">
+              <input type="text" id="market-pool-search" placeholder="搜索代码/名称/行业…" />
+              <span class="muted" id="market-pool-count">0 只</span>
+            </div>
+          </div>
+          <div class="table-wrap compact-scroll">
+            <table class="data-table" id="market-pool-table">
+              <thead>
+                <tr><th>代码</th><th>名称</th><th>行业</th><th>最近批筛裁决</th><th>说明</th></tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ⑤ 交易与复盘台账 -->
+    <section class="tab-panel" id="panel-blotter">
+      <div class="date-toolbar">
+        <div class="toolbar-group">
+          <label class="muted">日期范围：</label>
+          <input type="date" id="blotter-start-date" />
+          <span class="muted">至</span>
+          <input type="date" id="blotter-end-date" />
+          <button class="btn-sm" data-range="7">近7天</button>
+          <button class="btn-sm" data-range="30">近30天</button>
+          <button class="btn-sm" data-range="month">本月</button>
+          <button class="btn-sm ghost" data-range="all">全部</button>
+        </div>
+        <div class="filter-inline">
+          <select id="blotter-domain-filter">
+            <option value="all">全部域</option>
+            <option value="real">仅实盘</option>
+            <option value="paper">仅模拟盘</option>
+          </select>
+          <input type="text" id="blotter-search-input" placeholder="过滤代码/名称…" />
+        </div>
+      </div>
+
+      <div class="kpi-grid mt-12" id="blotter-summary-kpis"></div>
+      <div class="diagnosis-box mt-12" id="blotter-diagnosis-box">
+        <div class="diag-title">📌 区间交易诊断结论</div>
+        <div id="blotter-diagnosis-text">加载中…</div>
+      </div>
+
+      <div class="two-col mt-16">
+        <div class="card">
+          <div class="card-head">
+            <h3>成交台账明细</h3>
+            <span class="muted" id="blotter-count-hint">0 笔</span>
+          </div>
+          <div class="table-wrap tall-scroll">
+            <table class="data-table" id="blotter-trades-table">
+              <thead>
+                <tr><th>日期</th><th>域</th><th>标的</th><th>方向</th><th>价格</th><th>股数</th><th>盈亏</th><th>原因</th></tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <h3>复盘卡片流与纪律遵从率</h3>
+            <span class="muted" id="blotter-adherence-summary">--</span>
+          </div>
+          <div class="review-cards tall-scroll" id="blotter-reviews-list"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ⑤.5 三年实证与策略红线 -->
+    <section class="tab-panel" id="panel-research">
+      <div class="info-banner">
+        <b>◬ 三年跨周期消融与 v3.0 策略红线看板（2024–2026）</b>
+        全部图表数据严格来自纯本地 SQLite 历史底座（<code>research_history_v1.sqlite</code>）与已验收消融报告（<code>docs/cross_cycle_ablation_report_20261219.md</code>）：<b>718</b> 交易日全市场行情、资金流与估值，<code>pre_close</code> 链式复权彻底免疫 <code>2026-11-23</code> 复权因子断崖，不含任何主观脑补数值。
+      </div>
+      <div class="kpi-grid mt-12" id="research-kpi-grid"></div>
+
+      <div class="section-head">
+        <h2>v3.0 生产红线宪法（由三年硬数据裁决）</h2>
+        <span class="hint">红线规则已同步至 <code>gl_screening.py</code>、<code>ui/app.js</code> 与三条正式定时任务</span>
+      </div>
+      <div class="constitution-grid" id="research-constitution-grid"></div>
+
+      <div class="two-col mt-16">
+        <div class="card">
+          <div class="card-head">
+            <h3>C2｜三年牛熊周期：双轨收益对比</h3>
+            <span class="muted">全期 660d / 2024 / 2025 / 2026（%）</span>
+          </div>
+          <div class="chart-box" id="chart-ablation-c2"></div>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <h3>C5｜RSI6 防追高红线 3 折样本外悬崖</h3>
+            <span class="muted">60 vs 旧线 65 vs 放宽 70/75/无上限（%）</span>
+          </div>
+          <div class="chart-box" id="chart-ablation-c5"></div>
+        </div>
+      </div>
+
+      <div class="two-col mt-16">
+        <div class="card">
+          <div class="card-head">
+            <h3>C1｜空头期拦截方式消融 + 随机基线</h3>
+            <span class="muted">虚线 = 100 次等量随机删票均值（-46.07%）</span>
+          </div>
+          <div class="chart-box" id="chart-ablation-c1"></div>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <h3>C4｜五档本金最低佣金摩擦与跳单</h3>
+            <span class="muted">5 元最低佣金对高频趋势的冷酷算术</span>
+          </div>
+          <div class="chart-box" id="chart-ablation-c4"></div>
+        </div>
+      </div>
+
+      <div class="card mt-16">
+        <div class="card-head">
+          <h3>C3｜同入场配对退出方式对照（“胜率幻觉”实证）</h3>
+          <span class="muted">印证保持 C 线动态追踪冻结、维持固定目标的合理性</span>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table" id="research-c3-table">
+            <thead>
+              <tr><th>退出策略</th><th>总收益</th><th>最大回撤</th><th>平仓数</th><th>胜率</th><th>盈亏比</th><th>均持仓(天)</th><th>手续费拖累</th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <div class="research-limits" id="research-limits">加载方法边界说明中…</div>
+      </div>
+    </section>
+
+    <!-- ⑥ 系统健康与监控 -->
+    <section class="tab-panel" id="panel-health">
+      <div class="kpi-grid" id="health-kpi-grid"></div>
+      <div class="two-col mt-16">
+        <div class="card">
+          <div class="card-head">
+            <h3>账本三角对账与审计待办</h3>
+            <span class="muted">daily_reconcile + audit_queue (7d)</span>
+          </div>
+          <pre class="code-box" id="health-reconcile-box">加载中…</pre>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <h3>告警冷却池与成交后取证队列</h3>
+            <span class="muted">只读监控视图</span>
+          </div>
+          <div id="health-queues-box" class="kv-list"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- 右侧全局联动：个股深度抽屉 -->
+  <div class="drawer-backdrop" id="drawer-backdrop"></div>
+  <aside class="stock-drawer" id="stock-drawer" aria-hidden="true" inert>
+    <div class="drawer-head">
+      <div>
+        <div class="drawer-title">
+          <span id="drawer-name">--</span>
+          <span class="code-tag" id="drawer-symbol">------</span>
+        </div>
+        <div class="drawer-sub" id="drawer-sub">点击外部或 ESC 关闭</div>
+      </div>
+      <div class="drawer-head-actions">
+        <button class="icon-btn" id="drawer-refresh-btn">⟳</button>
+        <button class="icon-btn" id="drawer-close-btn">✕</button>
+      </div>
+    </div>
+    <div class="drawer-body">
+      <div class="drawer-metrics" id="drawer-metrics"></div>
+
+      <div class="drawer-section">
+        <div class="drawer-sec-title">
+          <span>日 K 线（TradingView · 成本 / 止损 / 目标线与买卖点）</span>
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            <span class="overlay-toggle-group">
+              <button class="mini-toggle" type="button" id="drawer-toggle-ma" title="切换 MA5/MA10/MA60 均线">MA5/10/60</button>
+              <button class="mini-toggle" type="button" id="drawer-toggle-boll" title="切换布林带上下轨">BOLL</button>
+            </span>
+            <span class="legend-inline">
+              <i class="lg-dot" style="background:#38BDF8"></i>成本
+              <i class="lg-dot" style="background:#10B981"></i>止损
+              <i class="lg-dot" style="background:#F59E0B"></i>目标
+            </span>
+          </div>
+        </div>
+        <div class="kline-box" id="drawer-kline"></div>
+        <div class="drawer-sec-title" style="margin:8px 0 2px;font-size:11px;">
+          <span class="muted">Wilder RSI6 副图</span>
+          <span class="muted">红虚线 60 防追高红线 · 绿虚线 30 超跌线</span>
+        </div>
+        <div class="rsi-box" id="drawer-rsi"></div>
+      </div>
+
+      <div class="drawer-section">
+        <div class="drawer-sec-title"><span>到价四态拥挤度复核 & 排雷标红</span></div>
+        <div class="crowding-box" id="drawer-crowding-box"><span class="muted">等待行情与指标核验…</span></div>
+      </div>
+
+      <div class="drawer-section">
+        <div class="drawer-sec-title">
+          <span>近 5 日双口径资金流（大单+特大单 vs 主动买卖，万元）</span>
+        </div>
+        <div class="flow-box" id="drawer-flow"></div>
+      </div>
+
+      <div class="drawer-section" id="drawer-sizing-box">
+        <div class="drawer-sec-title"><span>多档本金算仓试算（2万 / 10万 / 50万 · 含费整手）</span></div>
+        <div class="plan-box">
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+            <label class="muted" style="font-size:12px;">入场 <input type="number" step="0.01" id="drawer-size-entry" style="width:76px;" /></label>
+            <label class="muted" style="font-size:12px;">上沿 <input type="number" step="0.01" id="drawer-size-high" style="width:76px;" placeholder="可选" /></label>
+            <label class="muted" style="font-size:12px;">止损 <input type="number" step="0.01" id="drawer-size-stop" style="width:76px;" placeholder="可选" /></label>
+            <button class="btn-sm" id="drawer-size-btn">试算</button>
+          </div>
+          <div id="drawer-size-result" class="muted" style="margin-top:8px;font-size:12px;">输入价格后点「试算」，只读调用后端 position_size 唯一算仓核心</div>
+        </div>
+      </div>
+
+      <div class="drawer-section">
+        <div class="drawer-sec-title"><span>生效退出计划（real_exit_plans.jsonl）</span></div>
+        <div class="plan-box" id="drawer-plan"></div>
+      </div>
+
+      <div class="drawer-section">
+        <div class="drawer-sec-title"><span>该股生命周期事件</span></div>
+        <div class="timeline-list" id="drawer-lifecycle"></div>
+      </div>
+    </div>
+  </aside>
+
+  <script src="./ui_refresh.js?v=20261214a2"></script>
+  <script src="./app.js?v=20261221b12"></script>
+</body>
+</html>

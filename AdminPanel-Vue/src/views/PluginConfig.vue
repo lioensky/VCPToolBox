@@ -16,7 +16,18 @@
           {{ pluginData.enabled ? '禁用插件' : '启用插件' }}
         </UiButton>
         <UiButton
-          v-if="pluginData && !customPanel"
+          v-if="canSwitchToConfig"
+          type="button"
+          variant="outline"
+          @click="customViewMode = showCustomPanel ? 'config' : 'panel'"
+        >
+          <template #leading>
+            <span class="material-symbols-outlined">{{ showCustomPanel ? 'tune' : 'dashboard' }}</span>
+          </template>
+          {{ showCustomPanel ? '插件配置' : '返回插件面板' }}
+        </UiButton>
+        <UiButton
+          v-if="pluginData && !showCustomPanel"
           type="button"
           variant="secondary"
           @click="savePluginConfig"
@@ -29,9 +40,9 @@
       </UiPageActions>
     </Teleport>
 
-    <p v-if="pluginName && !customPanel" class="description">配置插件：{{ pluginName }}</p>
+    <p v-if="pluginName && !showCustomPanel" class="description">配置插件：{{ pluginName }}</p>
 
-    <component v-if="customPanel" :is="customPanel" :key="pluginName" />
+    <component v-if="showCustomPanel" :is="customPanel" :key="pluginName" />
     <div v-else-if="pluginData" class="plugin-config-container">
       <form @submit.prevent="savePluginConfig">
         <div class="plugin-metadata-section">
@@ -490,6 +501,13 @@ const customPanel = computed(() => {
   if (!plugin || plugin.manifest.name !== pluginName.value) return undefined
   return localPluginPanel(plugin)
 })
+const customViewMode = ref<'panel' | 'config'>('panel')
+const canSwitchToConfig = computed(() =>
+  Boolean(customPanel.value && (hasConfigSchema.value || hasEnvContent.value))
+)
+const showCustomPanel = computed(() =>
+  Boolean(customPanel.value) && customViewMode.value === 'panel'
+)
 const isReadmeOpen = ref(false)
 const isReadmeLoading = ref(false)
 const readmeFileName = ref('')
@@ -599,6 +617,7 @@ function toNumberInputValue(value: unknown): number {
 watch(
   () => pluginName.value,
   () => {
+    customViewMode.value = 'panel'
     pluginConfigStore.loadPluginConfig(pluginName.value)
   },
   { immediate: true }

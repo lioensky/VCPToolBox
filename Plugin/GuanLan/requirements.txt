@@ -1,0 +1,7 @@
+akshare>=1.18.0
+pandas>=2.0.0
+numpy>=1.24.0
+filelock>=3.12.0
+requests>=2.31.0
+# Technical indicators backend (main.py degrades gracefully if absent):
+pandas-ta>=0.3.14b0
