@@ -159,7 +159,7 @@ def _compute_sqlite_percentiles(
         return {}
     pe_hist: dict[str, list[float]] = {c: [] for c in target_codes}
     pb_hist: dict[str, list[float]] = {c: [] for c in target_codes}
-    uri = f"file:{sqlite_path.as_posix()}?mode=ro"
+    uri = f"{sqlite_path.resolve().as_uri()}?mode=ro" # percent-encoded URI
     con = None
     try:
         con = sqlite3.connect(uri, uri=True, timeout=5.0)
@@ -268,7 +268,7 @@ def build_left_pool(
     if sq_path.is_file():
         con = None
         try:
-            con = sqlite3.connect(f"file:{sq_path.as_posix()}?mode=ro", uri=True, timeout=5.0)
+            con = sqlite3.connect(f"{sq_path.resolve().as_uri()}?mode=ro", uri=True, timeout=5.0)
             for ts, pe_ttm, pb in con.execute(
                 "SELECT ts_code, pe_ttm, pb FROM daily_basic WHERE trade_date = ?", (d,)
             ):
