@@ -3,7 +3,78 @@ const fs = require('fs').promises;
 const path = require('path');
 const dotenv = require('dotenv');
 
-module.exports = function(options) {
+function mergeAgentEntries(existingAgents, incomingAgents) {
+    if (!Array.isArray(incomingAgents)) return existingAgents;
+    if (!Array.isArray(existingAgents) || existingAgents.length === 0) return incomingAgents;
+
+    // AgentAssistant 以 chineseName 作为唯一索引主键（AGENTS[chineseName]），多个助手可共享同一 baseName。
+    // 因此优先按 chineseName 精确匹配；仅在 chineseName 未命中（如面板改名）且该 baseName 在旧配置中唯一出现 1 次时，才按 baseName 兜底匹配。
+    const byChineseName = new Map();
+    const byBaseName = new Map();
+    const baseNameCounts = new Map();
+
+    for (const item of existingAgents) {
+        if (!item || typeof item !== 'object') continue;
+        if (typeof item.chineseName === 'string' && item.chineseName.trim()) {
+            byChineseName.set(item.chineseName.trim(), item);
+        }
+        if (typeof item.baseName === 'string' && item.baseName.trim()) {
+            const upperBase = item.baseName.trim().toUpperCase();
+            baseNameCounts.set(upperBase, (baseNameCounts.get(upperBase) || 0) + 1);
+            byBaseName.set(upperBase, item);
+        }
+    }
+
+    const incomingChineseNames = new Set(
+        incomingAgents
+            .map(item => (item && typeof item.chineseName === 'string' ? item.chineseName.trim() : ''))
+            .filter(Boolean)
+    );
+    const claimedExisting = new Set();
+
+    return incomingAgents.map(incoming => {
+        if (!incoming || typeof incoming !== 'object') return incoming;
+        const incomingName = typeof incoming.chineseName === 'string' ? incoming.chineseName.trim() : '';
+        const incomingBase = typeof incoming.baseName === 'string' ? incoming.baseName.trim().toUpperCase() : '';
+
+        let matched = null;
+        if (incomingName && byChineseName.has(incomingName)) {
+            const candidate = byChineseName.get(incomingName);
+            if (!claimedExisting.has(candidate)) {
+                matched = candidate;
+            }
+        }
+        if (!matched && incomingBase && baseNameCounts.get(incomingBase) === 1) {
+            const candidate = byBaseName.get(incomingBase);
+            const candidateName = typeof candidate?.chineseName === 'string' ? candidate.chineseName.trim() : '';
+            if (candidate && !claimedExisting.has(candidate) && (!candidateName || !incomingChineseNames.has(candidateName))) {
+                matched = candidate;
+            }
+        }
+        if (!matched) return incoming;
+        claimedExisting.add(matched);
+        return { ...matched, ...incoming };
+    });
+}
+
+function mergeAgentAssistantConfig(existingConfig = {}, incomingConfig = {}) {
+    const safeExisting = existingConfig && typeof existingConfig === 'object' && !Array.isArray(existingConfig)
+        ? existingConfig
+        : {};
+    const safeIncoming = incomingConfig && typeof incomingConfig === 'object' && !Array.isArray(incomingConfig)
+        ? incomingConfig
+        : {};
+    const merged = {
+        ...safeExisting,
+        ...safeIncoming
+    };
+    if (Array.isArray(safeIncoming.agents)) {
+        merged.agents = mergeAgentEntries(safeExisting.agents, safeIncoming.agents);
+    }
+    return merged;
+}
+
+function createAgentAssistantRouter(options) {
     const router = express.Router();
     const ASSISTANT_DIR = path.join(__dirname, '..', '..', 'Plugin', 'AgentAssistant');
     const AGENT_ASSISTANT_CONFIG_FILE = path.join(ASSISTANT_DIR, 'config.json');
@@ -42,10 +113,7 @@ module.exports = function(options) {
             }
 
             const incomingConfig = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
-            const config = {
-                ...existingConfig,
-                ...incomingConfig
-            };
+            const config = mergeAgentAssistantConfig(existingConfig, incomingConfig);
             await fs.writeFile(AGENT_ASSISTANT_CONFIG_FILE, JSON.stringify(config, null, 4), 'utf-8');
 
             // 触发插件热重载
@@ -129,4 +197,7 @@ module.exports = function(options) {
     });
 
     return router;
-};
+}
+
+createAgentAssistantRouter.mergeAgentAssistantConfig = mergeAgentAssistantConfig;
+module.exports = createAgentAssistantRouter;
