@@ -919,30 +919,42 @@ def _sw_hist(code_si, tail_n=2):
 
 
 def _ak_sector_ranking():
-    """AKShare容灾: 获取行业板块涨跌排名(替代Tushare申万行业)"""
-    try:
-        df = safe_request(ak.stock_board_industry_name_em)
-        if df is None or df.empty:
-            return None
-
-        results = []
-        for _, row in df.iterrows():
-            name = str(row.get('板块名称', '')).strip()
-            pct = float(row.get('涨跌幅', 0) or 0)
-            if name:
-                results.append({'板块名称': name, '涨跌幅': round(pct, 2)})
-
-        if not results:
-            return None
-
+    """AKShare容灾: 获取行业板块涨跌排名(东财优先，同花顺THS兜底)"""
+    def _pack(results, source_label):
         results.sort(key=lambda x: x['涨跌幅'], reverse=True)
         return {
             '涨幅前3': results[:3],
             '跌幅前3': results[-3:],
-            '数据源': 'AKShare(东财行业)'
+            '数据源': source_label,
         }
+
+    try:
+        df = safe_request(ak.stock_board_industry_name_em)
+        if df is not None and not df.empty:
+            results = []
+            for _, row in df.iterrows():
+                name = str(row.get('板块名称', '')).strip()
+                pct = float(row.get('涨跌幅', 0) or 0)
+                if name:
+                    results.append({'板块名称': name, '涨跌幅': round(pct, 2)})
+            if results:
+                return _pack(results, 'AKShare(东财行业)')
     except Exception as e:
-        log(f'AKShare sector_ranking容灾失败: {e}')
+        log(f'AKShare sector_ranking(东财)容灾失败: {e}')
+
+    try:
+        df_ths = safe_request(ak.stock_board_industry_summary_ths)
+        if df_ths is not None and not df_ths.empty:
+            results = []
+            for _, row in df_ths.iterrows():
+                name = str(row.get('板块', '')).strip()
+                pct = _sf(row.get('涨跌幅'))
+                if name and pct is not None:
+                    results.append({'板块名称': name, '涨跌幅': round(pct, 2)})
+            if results:
+                return _pack(results, 'AKShare(同花顺行业)')
+    except Exception as e:
+        log(f'AKShare sector_ranking(同花顺THS)容灾失败: {e}')
     return None
 
 
@@ -1398,9 +1410,27 @@ def get_kline_with_indicators(symbol, days=120, include_bars=False, *,
                 / (0.015 * mean_deviation.replace(0, np.nan))
             ).round(2)
         else:
-            # 降级模式：填充 NaN
-            df['KDJ_K'] = np.nan; df['KDJ_D'] = np.nan; df['KDJ_J'] = np.nan
-            df['OBV'] = np.nan; df['ATR'] = np.nan; df['WR'] = np.nan; df['CCI'] = np.nan
+            # 纯 Python 兜底（零 numba / pandas-ta 依赖，兼容 NumPy 2.5+）
+            from gl_indicators import (
+                calc_atr_series_wilder,
+                calc_cci_series,
+                calc_kdj_series,
+                calc_obv_series,
+                calc_willr_series,
+            )
+            _h_list = high.tolist()
+            _l_list = low.tolist()
+            _c_list = close.tolist()
+            _v_list = volume.tolist()
+            _kdj_k, _kdj_d, _kdj_j = calc_kdj_series(_h_list, _l_list, _c_list, k_period=9, d_period=3, smooth_k=3)
+            df['KDJ_K'] = pd.Series(_kdj_k, index=df.index, dtype='float64')
+            df['KDJ_D'] = pd.Series(_kdj_d, index=df.index, dtype='float64')
+            df['KDJ_J'] = pd.Series(_kdj_j, index=df.index, dtype='float64')
+            df['OBV'] = pd.Series(calc_obv_series(_c_list, _v_list), index=df.index, dtype='float64')
+            _atr_s = pd.Series(calc_atr_series_wilder(_h_list, _l_list, _c_list, period=14), index=df.index, dtype='float64')
+            df['ATR'] = _atr_s.round(2)
+            df['WR'] = pd.Series(calc_willr_series(_h_list, _l_list, _c_list, length=14), index=df.index, dtype='float64')
+            df['CCI'] = pd.Series(calc_cci_series(_h_list, _l_list, _c_list, length=14), index=df.index, dtype='float64')
 
         latest = df.iloc[-1]
         rsi6_val = calc_rsi_wilder(close_list, period=6)
@@ -1423,8 +1453,8 @@ def get_kline_with_indicators(symbol, days=120, include_bars=False, *,
         kdj_k = _sf(latest.get('KDJ_K'))
         kdj_d = _sf(latest.get('KDJ_D'))
         kdj_j = _sf(latest.get('KDJ_J'))
-        kdj_judge = "未启用"
-        if _pta_avail and kdj_j is not None:
+        kdj_judge = "数据不足"
+        if kdj_j is not None and kdj_k is not None and kdj_d is not None:
             if kdj_j > 100: kdj_judge = "超买区(J>100)"
             elif kdj_j < 0: kdj_judge = "超卖区(J<0)"
             elif kdj_k > 80 and kdj_d > 80: kdj_judge = "高位区"
@@ -1432,13 +1462,13 @@ def get_kline_with_indicators(symbol, days=120, include_bars=False, *,
             else: kdj_judge = "中性区"
 
         wr_val = _sf(latest.get('WR'))
-        wr_judge = "未启用"
-        if _pta_avail and wr_val is not None:
+        wr_judge = "数据不足"
+        if wr_val is not None:
             wr_judge = "超买区" if wr_val > -20 else ("超卖区" if wr_val < -80 else "中性区")
 
         cci_val = _sf(latest.get('CCI'))
-        cci_judge = "未启用"
-        if _pta_avail and cci_val is not None:
+        cci_judge = "数据不足"
+        if cci_val is not None:
             cci_judge = "超买区" if cci_val > 100 else ("超卖区" if cci_val < -100 else "中性区")
 
         recent = []

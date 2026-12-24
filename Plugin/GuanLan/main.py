@@ -1778,7 +1778,7 @@ def _calc_atr_trailing_stop(symbol, current_stop, price, multiplier=2.5, hwm=Non
                 globals()["_PTA_AVAILABLE"] = True
             except ImportError:
                 globals()["_PTA_AVAILABLE"] = False
-        if not atr or atr <= 0 or not _PTA_AVAILABLE:
+        if not atr or atr <= 0:
             return current_stop
         if hwm and hwm > 0:
             anchor = max(hwm, price)
