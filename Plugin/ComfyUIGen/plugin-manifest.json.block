@@ -35,6 +35,11 @@
       "description": "ComfyUI 处于活跃排队或生图推进时的最大兜底等待分钟数（默认30分钟，长视频工作流可调至60-120，设为0则只要进程活跃永不超时）",
       "default": 30
     },
+    "COMFYUI_UPLOAD_SUBFOLDER": {
+      "type": "string",
+      "description": "图生图上传到 ComfyUI input 下的隔离去重子目录（默认 vcp，避免污染顶层 LoadImage 下拉列表；若需退回 input 根目录可设为 root 或 /）",
+      "default": "vcp"
+    },
     "USE_PUBLIC_URL": {
       "type": "string",
       "description": "（可选）是否使用公网地址返回图片/文件 URL：true=使用 VarHttpsUrl（不带端口，适用于反代），false=使用 VarHttpUrl:端口（局域网），默认 false",
