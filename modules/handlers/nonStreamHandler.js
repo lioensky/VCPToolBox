@@ -953,6 +953,10 @@ class NonStreamHandler {
       finalJsonResponse.vcp_incomplete = true;
       finalJsonResponse.vcp_context_budget = delegationBudgetStop;
     }
+    if (agentDelegation) {
+      // 正文是各轮回答的拼接，且默认不含工具结果；委托方需要知道最后一轮写了什么。
+      finalJsonResponse.vcp_final_turn = currentAIContentForClient;
+    }
     if (agentDelegation && lastSuccessfulAttemptModel) {
       finalJsonResponse.vcp_selected_model = lastSuccessfulAttemptModel;
       if (Array.isArray(semanticModelFallbackCandidates)) {

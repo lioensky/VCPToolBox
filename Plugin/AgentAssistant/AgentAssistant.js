@@ -1109,7 +1109,9 @@ async function executeDelegation(delegationId, agentConfig, taskPromptContent, t
             state.lastResponsePreview = truncateText(cleanedAssistantResponse);
             state.updatedAt = Date.now();
             activeDelegations.set(delegationId, state);
-            const flowlock = parseFlowlockDirectives(cleanedAssistantResponse);
+            const finalTurn = responseFromVCP.data?.vcp_final_turn;
+            const flowlock = parseFlowlockDirectives(cleanedAssistantResponse,
+                typeof finalTurn === 'string' ? removeVCPThinkingChain(finalTurn, responseModel) : undefined);
             if (flowlock.isFlowlockProtocol) {
                 if (state.flowlockProtocolMode !== 'flowlock') {
                     // 从兼容模式首次切换到严格 Flowlock 模式时，不继承旧模式的隐式活动状态。
@@ -1155,7 +1157,8 @@ async function executeDelegation(delegationId, agentConfig, taskPromptContent, t
                 break;
             }
 
-            if (flowlock.start) {
+            // 工具结果返回前写下的放弃或停止标记已失效，委托继续。
+            if (flowlock.start || flowlock.staleTerminal) {
                 state.flowlockActive = true;
             }
 

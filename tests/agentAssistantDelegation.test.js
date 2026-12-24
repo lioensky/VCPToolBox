@@ -4,6 +4,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const axios = require('axios');
+const NonStreamHandler = require('../modules/handlers/nonStreamHandler.js');
+const ToolCallParser = require('../modules/vcpLoop/toolCallParser.js');
 const asyncResultStore = require('../modules/asyncResultStore.js');
 const assistant = require('../Plugin/AgentAssistant/AgentAssistant.js');
 
@@ -25,7 +27,7 @@ function setup(t, { reply, delegationTimeout = 60000 }) {
     let round = 0;
     t.mock.method(axios, 'post', async (_url, body) => {
         const content = await reply(round++, body);
-        return { data: { choices: [{ message: { content } }] } };
+        return { data: typeof content === 'string' ? { choices: [{ message: { content } }] } : content };
     });
     assistant.initialize({ PORT: 1, Key: 'test' }, { pluginManager: {}, vcpLogFunctions: { pushVcpInfo() {} } });
     t.after(() => assistant.shutdown());
@@ -69,4 +71,37 @@ test('a queued delegation can be cancelled', async t => {
     release();
     await ctx.finished(2);
     assert.equal(ctx.callbacks.length, 2);
+});
+
+// 经由真实的非流式工具循环返回，工具结果不出现在正文中（ShowVCP 默认关闭）。
+async function runToolLoop(replies) {
+    const queue = [...replies];
+    const next = async () => ({
+        ok: true, status: 200,
+        arrayBuffer: async () => Buffer.from(JSON.stringify({ choices: [{ message: { role: 'assistant', content: queue.shift() }, finish_reason: 'stop' }] })),
+    });
+    const toolResult = () => ({ success: true, raw: 'ok', content: [{ type: 'text', text: '工具结果' }] });
+    let output;
+    const res = { writableEnded: false, destroyed: false, send(data) { output = JSON.parse(data.toString()); this.writableEnded = true; } };
+    await new NonStreamHandler({
+        apiUrl: 'http://upstream.invalid', apiKey: 'test', agentDelegation: true,
+        originalBody: { model: 'demo', requestId: 'r', messages: [{ role: 'user', content: '整理资料' }] },
+        abortController: new AbortController(), pluginManager: { messagePreprocessors: new Map() },
+        ToolCallParser, apiRetries: 1, apiRetryDelay: 0, clientIp: '127.0.0.1', maxVCPLoopNonStream: 5,
+        handoffGate: { isReady: () => false, wait: async () => {} },
+        toolExecutor: { execute: async () => toolResult(), executeAll: async calls => calls.map(toolResult) },
+        isToolResultError: () => false, fetchWithRetry: next, writeChatLog() {},
+    }).handle({}, res, await next());
+    return output;
+}
+
+test('a give-up marker written before the tool result does not end the delegation', async t => {
+    const request = '<<<[TOOL_REQUEST]>>>\ntool_name:「始」Demo「末」\n<<<[END_TOOL_REQUEST]>>>';
+    const first = await runToolLoop([`${request}\n没有收到工具返回。\n[[Flowlock::Fail]]`, '更正：结果已送达，继续处理。']);
+    assert.match(first.choices[0].message.content, /\[\[Flowlock::Fail\]\]/);
+    const ctx = setup(t, { reply: round => round === 0 ? first : '资料已整理。\n[[Flowlock::Complete]]' });
+    await ctx.submit();
+    await ctx.finished();
+    assert.equal(ctx.callbacks[0].status, 'Succeed');
+    assert.match(ctx.callbacks[0].message, /资料已整理/);
 });
