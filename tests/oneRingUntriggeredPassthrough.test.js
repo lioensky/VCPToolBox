@@ -31,3 +31,13 @@ test('MemoryThinkingTray output survives OneRing when OneRing is not triggered',
     const result = await oneRing.processMessages(moved, {});
     assert.ok(result.some(message => message.role === 'user' && String(message.content).includes('海鸥七三')));
 });
+
+test('a triggered request whose only user message is a system prompt keeps that message', async () => {
+    const result = await oneRing.processMessages([
+        system('你是测试助手。\n[[OneRing::EmptyViewTest::Chat]]'),
+        user('[系统提示:] 现在是早上，请向用户问好。'),
+    ], {});
+    assert.equal(result.length, 2);
+    assert.equal(result[1].content, '[系统提示:] 现在是早上，请向用户问好。');
+    assert.ok(!result[0].content.includes('[[OneRing::'));
+});
