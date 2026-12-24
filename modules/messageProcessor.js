@@ -8,7 +8,7 @@ const {
 const fsSync = require('fs');
 const fs = fsSync.promises;
 const path = require('path');
-const { resultPath } = require('./asyncResultStore');
+const { resultPath, readDelegationArchiveFallback } = require('./asyncResultStore');
 const { assertSafePath } = require('./safeFilePath');
 
 const warnedMissingVarTarKeys = new Set();
@@ -1495,7 +1495,11 @@ async function replaceOtherVariables(text, model, role, context) {
                     tempAsyncProcessedText = tempAsyncProcessedText.replace(placeholder, () => replacementText);
                 } catch (error) {
                     if (error.code === 'ENOENT') {
-                        const pendingMsg = `[任务 ${pluginName} (ID: ${requestId}) 结果待更新...]`;
+                        // 回调落盘失败时，归档 MD 是唯一已持久化的终态；仅在命中时兜底，
+                        // 其余异步插件与仍在运行中的派遣仍保持「结果待更新...」原语义。
+                        const archiveFallback = await readDelegationArchiveFallback(pluginName, requestId);
+                        const pendingMsg = archiveFallback
+                            || `[任务 ${pluginName} (ID: ${requestId}) 结果待更新...]`;
                         tempAsyncProcessedText = tempAsyncProcessedText.replace(placeholder, () => pendingMsg);
                     } else {
                         console.error(`[replaceOtherVariables] Error processing async placeholder ${placeholder}:`, error);

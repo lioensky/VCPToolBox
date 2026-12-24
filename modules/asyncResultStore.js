@@ -70,4 +70,36 @@ function createCallbackHandler({ root, pluginManager, broadcast, debug = false }
     };
 }
 
-module.exports = { validateResultId, resultPath, taskPath, writeJson, createCallbackHandler };
+// 回调失败兜底：AgentAssistant 在发 HTTP 回调之前已同步写好归档 MD。
+// 回调落盘失败时 VCPAsyncResults 里没有 JSON，占位符会永久停在「结果待更新...」。
+// 这里仅在 JSON 缺失时按 requestId 查找归档报告，解析终态并截断正文，避免把整份长报告灌回上下文。
+const DELEGATION_ARCHIVE_DIR = path.resolve(__dirname, '..', 'file', 'document', 'AgentTask');
+const ARCHIVE_FALLBACK_MAX_CHARS = 4000;
+const ARCHIVE_STATUS_BADGE = Object.freeze({
+    Succeed: '✅ 已完成',
+    Failed: '❌ 执行异常',
+    Stopped: '⏸️ 已停止',
+    Cancelled: '⏹️ 已取消'
+});
+
+async function readDelegationArchiveFallback(pluginName, requestId, archiveDir = DELEGATION_ARCHIVE_DIR) {
+    if (pluginName !== 'AgentAssistant') return null;
+    try { validateResultId(requestId); } catch { return null; }
+    let names;
+    try { names = await fs.readdir(archiveDir); } catch { return null; }
+    const name = names.find(entry => entry.endsWith(`_${requestId}.md`));
+    if (!name) return null;
+    let raw;
+    try { raw = await fs.readFile(path.join(archiveDir, name), 'utf8'); } catch { return null; }
+    const status = /\*\*任务状态:\*\*\s*([A-Za-z]+)/.exec(raw)?.[1];
+    const body = raw.split('## 最终执行结果')[1]?.trim();
+    if (!status || !body) return null;
+    const clipped = body.length > ARCHIVE_FALLBACK_MAX_CHARS
+        ? `${body.slice(0, ARCHIVE_FALLBACK_MAX_CHARS)}\n…（归档正文过长已截断）`
+        : body;
+    const shortId = String(requestId).split('-').pop();
+    const badge = ARCHIVE_STATUS_BADGE[status] || '📌 已回传';
+    return `**📋 委托任务回执** · ${badge} · #${shortId}\n\n${clipped}\n\n---\n> 归档兜底：回调未落盘，内容取自本地归档报告 ${name}`;
+}
+
+module.exports = { validateResultId, resultPath, taskPath, writeJson, createCallbackHandler, readDelegationArchiveFallback };
