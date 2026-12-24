@@ -1592,7 +1592,13 @@ async function startServer() {
         const code = typeof error.code === 'string' && /^[A-Z0-9_]+$/.test(error.code) ? error.code : 'INVALID_CONFIGURATION';
         console.warn(`[Server] HumanTool listener disabled (${code}); main service will continue.`);
     }
-    server = app.listen(port, () => {
+    server = app.listen(port, (error) => {
+        // Express 5 会把监听失败（如端口被占用）传给本回调。未监听成功的实例不能继续初始化，
+        // 否则会作为残留进程持有向量库和文件监听。
+        if (error) {
+            console.error(`[Server] 无法监听端口 ${port}（${error.code || error.message}），本实例退出。`);
+            process.exit(1);
+        }
         console.log(`中间层服务器正在监听端口 ${port}`);
 
 
