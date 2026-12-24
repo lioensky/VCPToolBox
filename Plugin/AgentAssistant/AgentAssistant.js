@@ -1003,15 +1003,14 @@ async function executeDelegation(delegationId, agentConfig, taskPromptContent, t
         // 我们对于代理任务也是一个持久会话，因此需要占线锁保护（纳入 try/finally 保证等锁期间取消或超时也能完整落盘回执且不误删他人占线锁）
         while (activeSessionLocks.has(lockKey)) {
             if (DEBUG_MODE) console.error(`[AgentAssistant Delegation] Wait for lock: ${lockKey}`);
+            activeDelegations.get(delegationId).status = 'queued';
             await sleepWithDelegationCancel(delegationId, 2000);
-            const waitingState = activeDelegations.get(delegationId);
-            if (!waitingState || Date.now() - waitingState.startTime > DELEGATION_TIMEOUT) {
-                throw new Error("Acquiring session lock timed out");
-            }
         }
 
         activeSessionLocks.add(lockKey);
         lockAcquired = true;
+        // 同一 Agent 的委托依次执行；排队时间不计入执行超时，从取得会话锁开始计时。
+        activeDelegations.get(delegationId).startTime = Date.now();
 
         const userTaskPromptContent = Array.isArray(taskPromptContent)
             ? [
