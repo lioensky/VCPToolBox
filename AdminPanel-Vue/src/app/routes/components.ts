@@ -15,6 +15,7 @@ export const APP_ROUTE_COMPONENTS = {
   "agent-timeline-manager": () => import("@/views/AgentTimeLineManager.vue"),
   "claw-mail-manager": () => import("@/views/ClawMailManager.vue"),
   "agent-emotion-manager": () => import("@/views/AgentEmotionManager.vue"),
+  "agent-soul-manager": () => import("@/views/AgentSoulManager.vue"),
   "forum-assistant-config": () => import("@/views/ForumAssistantConfig.vue"),
   "agent-scores": () => import("@/views/AgentScores.vue"),
   "toolbox-manager": () => import("@/views/ToolboxManager.vue"),

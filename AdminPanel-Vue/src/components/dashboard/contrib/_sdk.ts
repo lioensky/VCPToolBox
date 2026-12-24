@@ -32,6 +32,7 @@ import {
   newsApi,
   newApiMonitorApi,
   scheduleApi,
+  agentSoulV8Api,
 } from "@/api";
 
 // ─── 通用工具 / Composables ───────────────────────────────────────────
@@ -48,6 +49,7 @@ export type {
   NewApiMonitorQuery,
 } from "@/api/newapi-monitor";
 export type { Schedule } from "@/api/schedule";
+export type { OverviewResponse as SoulV8Overview, AgentOverviewItem as SoulV8AgentSummary } from "@/api/agentSoulV8";
 export type { NewsItem } from "@/types/api.news";
 export type {
   SystemResources,
@@ -115,6 +117,11 @@ export const cardSdk = {
   schedule: {
     getSchedules: scheduleApi.getSchedules,
     // 不暴露 createSchedule / deleteSchedule
+  },
+
+  /** AgentSoul 8.0 家人状态总览（只读） */
+  agentSoulV8: {
+    getOverview: agentSoulV8Api.getOverview,
   },
 
   /** 通用前端工具（轮询、请求封装、日志、URL 净化） */

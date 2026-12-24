@@ -29,6 +29,7 @@ export type AppRouteId =
   | "agent-timeline-manager"
   | "claw-mail-manager"
   | "agent-emotion-manager"
+  | "agent-soul-manager"
   | "forum-assistant-config"
   | "agent-scores"
   | "toolbox-manager"
@@ -59,6 +60,7 @@ export interface AppRouteMeta {
   title: string;
   icon?: string;
   requiresAuth: boolean;
+  requiresPlugin?: string;
   navGroup?: AppRouteGroup;
   showInSidebar: boolean;
 }
@@ -208,6 +210,17 @@ export const APP_ROUTE_MANIFEST: readonly AppRouteMeta[] = [
     title: "Agent 信箱",
     icon: "mark_email_unread",
     requiresAuth: true,
+    navGroup: "agentContent",
+    showInSidebar: true,
+  },
+  {
+    id: "agent-soul-manager",
+    routeName: "AgentSoulManager",
+    path: "/agent-soul-manager",
+    title: "AgentSoul 管理",
+    icon: "auto_stories",
+    requiresAuth: true,
+    requiresPlugin: "AgentSoul",
     navGroup: "agentContent",
     showInSidebar: true,
   },
@@ -532,13 +545,24 @@ export function getAppRouteTitle(routeId: AppRouteId): string {
   return getAppRouteMetaById(routeId).title;
 }
 
-export function buildSidebarNavItems(): AppNavItem[] {
+export function buildSidebarNavItems(options?: {
+  enabledPluginNames?: ReadonlySet<string>;
+  pluginsLoaded?: boolean;
+}): AppNavItem[] {
   const items: AppNavItem[] = [];
+  const enabledPluginNames = options?.enabledPluginNames;
+  const pluginsLoaded = options?.pluginsLoaded ?? false;
   let lastGroup: AppRouteGroup | undefined;
 
   for (const route of APP_ROUTE_MANIFEST) {
     if (!route.showInSidebar || !route.navGroup) {
       continue;
+    }
+
+    if (route.requiresPlugin) {
+      if (!pluginsLoaded || !enabledPluginNames?.has(route.requiresPlugin)) {
+        continue;
+      }
     }
 
     if (route.navGroup !== lastGroup) {

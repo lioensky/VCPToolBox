@@ -1,0 +1,196 @@
+{
+  "manifestVersion": "1.0.0",
+  "name": "AgentSoul",
+  "version": "8.0.0",
+  "displayName": "AgentSoul 8.0 · 岁月有痕",
+  "icon": "auto_stories",
+  "description": "VCP 原生融合精简版数字人格连续性与成长插件：有原因且会衰减的混合情绪、用户认知与纠偏、未完事项与情绪联动解除、单轮即焚药盒、经验成长、个人兴趣与作品档案、四源主动节律（心房/心室/回响/分享）。复用 DailyNote / RiverMemo / OneRing，默认零额外分析模型调用（可选开启闲时反刍与闲暇时光）。",
+  "author": "慈珩 & 冬竹子",
+  "pluginType": "hybridservice",
+  "requiresContextBridge": true,
+  "hasApiRoutes": false,
+  "entryPoint": {
+    "type": "nodejs",
+    "script": "index.js"
+  },
+  "communication": {
+    "protocol": "direct",
+    "timeout": 10000
+  },
+  "configSchema": {
+    "AGENTSOUL_ENABLED_AGENTS": {
+      "type": "string",
+      "description": "启用 AgentSoul 的成员名单（英文逗号分隔）；留空表示自动匹配所有包含 {{AgentSoul::成员名}} 的成员。",
+      "default": ""
+    },
+    "AGENTSOUL_CONTEXT_BUDGET": {
+      "type": "integer",
+      "description": "动态状态注入区域的字符预算（100~4096）。",
+      "default": 1100
+    },
+    "AGENTSOUL_DRIFT_CHECK_TURNS": {
+      "type": "integer",
+      "description": "人格自省轻提示的轮次间隔（设为 0 可关闭）。",
+      "default": 20
+    },
+    "AGENTSOUL_MENTION_COOLDOWN_HOURS": {
+      "type": "number",
+      "description": "同一未完事项再次提及的冷却小时数。",
+      "default": 4
+    },
+    "AGENTSOUL_PROACTIVE_ENABLED": {
+      "type": "boolean",
+      "description": "主动节律总开关（回响 / 分享 / 灵光 / 心跳），默认关闭。",
+      "default": false
+    },
+    "AGENTSOUL_QUIET_START": {
+      "type": "string",
+      "description": "免打扰开始时间（HH:mm）。",
+      "default": "23:00"
+    },
+    "AGENTSOUL_QUIET_END": {
+      "type": "string",
+      "description": "免打扰结束时间（HH:mm）。",
+      "default": "08:30"
+    },
+    "AGENTSOUL_DAILY_GLOBAL_LIMIT": {
+      "type": "integer",
+      "description": "全体成员每日主动交流上限次数。",
+      "default": 3
+    },
+    "AGENTSOUL_AGENT_COOLDOWN_HOURS": {
+      "type": "number",
+      "description": "单个成员两次主动交流之间的冷却小时数。",
+      "default": 6
+    },
+    "AGENTSOUL_SPARK_PROBABILITY": {
+      "type": "number",
+      "description": "灵光触发概率参数（0~1）。",
+      "default": 0.25
+    },
+    "AGENTSOUL_TICK_MINUTES": {
+      "type": "integer",
+      "description": "主动节律调度检查间隔（分钟）。",
+      "default": 30
+    },
+    "AGENTSOUL_DEBUG": {
+      "type": "boolean",
+      "description": "输出调试日志。",
+      "default": false
+    },
+    "AGENTSOUL_REFLECT_ENABLED": {
+      "type": "boolean",
+      "description": "闲时与日记反刍器开关（默认关闭；开启后将产生额外模型调用）。",
+      "default": false
+    },
+    "AGENTSOUL_REFLECT_MODEL": {
+      "type": "string",
+      "description": "反刍使用的模型名称；留空则继承 OneRing 或宿主默认配置。",
+      "default": ""
+    },
+    "AGENTSOUL_REFLECT_API_URL": {
+      "type": "string",
+      "description": "可选的自定义反刍模型服务地址。",
+      "default": ""
+    },
+    "AGENTSOUL_REFLECT_API_KEY": {
+      "type": "string",
+      "description": "可选的自定义反刍模型密钥（仅在本地 config.env 填写）。",
+      "default": ""
+    },
+    "AGENTSOUL_REFLECT_IDLE_MINUTES": {
+      "type": "integer",
+      "description": "对话静默多少分钟后允许触发闲时反刍。",
+      "default": 15
+    },
+    "AGENTSOUL_REFLECT_COOLDOWN_MINUTES": {
+      "type": "integer",
+      "description": "单成员两次反刍之间的冷却分钟数。",
+      "default": 30
+    },
+    "AGENTSOUL_REFLECT_CHECK_MINUTES": {
+      "type": "integer",
+      "description": "反刍器后台检查间隔（分钟）。",
+      "default": 5
+    },
+    "AGENTSOUL_REFLECT_NUDGE_TURNS": {
+      "type": "integer",
+      "description": "未主动记录状态时的轻提示轮次间隔。",
+      "default": 8
+    },
+    "AGENTSOUL_LEISURE_ENABLED": {
+      "type": "boolean",
+      "description": "闲暇时光总开关（自主探索、草稿创作与保底唤醒），默认关闭。",
+      "default": false
+    },
+    "AGENTSOUL_LEISURE_FLOOR_ENABLED": {
+      "type": "boolean",
+      "description": "启用闲暇时光后的低频保底唤醒开关。",
+      "default": true
+    },
+    "AGENTSOUL_LEISURE_FLOOR_HOURS": {
+      "type": "number",
+      "description": "闲暇时光保底唤醒间隔小时数。",
+      "default": 48
+    },
+    "AGENTSOUL_LEISURE_COOLDOWN_HOURS": {
+      "type": "number",
+      "description": "单成员两次闲暇唤醒之间的冷却小时数。",
+      "default": 24
+    },
+    "AGENTSOUL_LEISURE_DAILY_GLOBAL_LIMIT": {
+      "type": "integer",
+      "description": "全体成员每日闲暇唤醒总次数上限。",
+      "default": 2
+    },
+    "AGENTSOUL_LEISURE_BUSY_CHAT_MINUTES": {
+      "type": "integer",
+      "description": "真人对话结束后的避让分钟数。",
+      "default": 15
+    },
+    "AGENTSOUL_LEISURE_TICK_MINUTES": {
+      "type": "integer",
+      "description": "闲暇时光后台检查间隔（分钟）。",
+      "default": 30
+    },
+    "AGENTSOUL_LEISURE_SHARE_ENABLED": {
+      "type": "boolean",
+      "description": "是否允许闲暇活动完成后主动分享（默认关闭）。",
+      "default": false
+    }
+  },
+  "capabilities": {
+    "systemPromptPlaceholders": [
+      {
+        "placeholder": "{{AgentSoul::成员名}}",
+        "description": "推荐写法（独立于 OneRing，也兼容 [[AgentSoul::成员名]] 和旧版裸 {{AgentSoul}}）。按需注入去临床化的当前心境、惦记的事、对方偏好、单轮提醒与近期习惯。"
+      }
+    ],
+    "invocationCommands": [
+      {
+        "commandIdentifier": "AgentSoul",
+        "description": "维护 Agent 的持续状态与成长（仅在真有变化时按需静默调用，可附 archery: no_reply）。\ncommand 可选：\n- affect（action: set|resolve|reappraise|list；参数: mood, reason, intensity, threadId, halfLifeHours）\n- remember（action: set|revoke|list；参数: category[fact|preference|relationship|boundary（仅兼容具体个人约定，不用于通用行为模板）], key, value, scope, temporaryHours, userConfirmed）\n- thread（action: open|update|resolve|no_follow_up|deferred|dismiss|list；参数: title, summary, kind[follow_up|agreement|shared_event|curiosity], id, followUpAfterHours）\n- pill（单轮即焚提醒；参数: text, source[user|self]）\n- experience（action: add|support|promote|retire|list；参数: scene, trigger, guidance, note, id）\n- interest（action: add|progress|pause|archive|add_work|update_work|read_work|withdraw_work|list；活跃兴趣上限 3 条；作品支持 stage[idea|draft|completed]、originKind[original|collection]、fileName、contentText）\n- leisure（action: status|record|continue|cancel_continue；参数: mode[explore|create|share|rest], summary, topic, note, afterHours[0.25~168，默认 0.5]）\n- inspect（查看当前全部状态）\n- manage（action: pause|resume|set_heartbeat|delete|clear_revoked）\n兼容旧命令 emotionalState / write / revoke / read。",
+        "parameters": [
+          {
+            "name": "agentName",
+            "type": "string",
+            "required": true,
+            "description": "当前成员名（如 慈珩）。"
+          },
+          {
+            "name": "command",
+            "type": "string",
+            "required": true,
+            "description": "affect | remember | thread | pill | experience | interest | leisure | inspect | manage"
+          },
+          {
+            "name": "action",
+            "type": "string",
+            "required": false,
+            "description": "子动作，按 command 取值。"
+          }
+        ]
+      }
+    ]
+  }
+}
