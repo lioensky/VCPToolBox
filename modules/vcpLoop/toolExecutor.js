@@ -679,6 +679,10 @@ class ToolExecutor {
     } catch (error) {
       return this._createErrorResult(name, error.message);
     }
+    const pinnedServerName = destination && destination.serverId !== 'local'
+      ? this.webSocketServer?.getDistributedServerSnapshot?.()
+        .find(server => server.serverId === destination.serverId && server.serverName !== server.serverId)?.serverName
+      : undefined;
     const requestedAt = this._formatToLocalDateTimeWithOffset(new Date());
 
     const taskId = `task-${targetDate.getTime()}-${crypto.randomUUID ? crypto.randomUUID() : crypto.randomBytes(16).toString('hex')}`;
@@ -687,6 +691,8 @@ class ToolExecutor {
       createdAt: requestedAt,
       scheduledLocalTime: this._formatToLocalDateTimeWithOffset(targetDate),
       ...(destination ? { pinnedServerId: destination.serverId } : {}),
+      // 节点重连后 serverId 会变，另存节点名供到点时找回同一台设备。
+      ...(pinnedServerName ? { pinnedServerName } : {}),
       tool_call: {
         tool_name: destination?.name || name,
         arguments: scheduledArgs
