@@ -16,6 +16,12 @@ const {
     normalizeFlowlockHeartbeatPrompt,
     parseFlowlockDirectives
 } = require('./flowlockProtocol.js');
+const {
+    CLASSIFICATION,
+    classifyStreamError,
+    createRoundBudget,
+    isChannelMissingError
+} = require('./delegationRetryPolicy.js');
 
 // --- State and Config Variables ---
 let VCP_SERVER_PORT;
@@ -203,7 +209,7 @@ function loadAgentsFromLocalConfig() {
 
     if (Array.isArray(config.agents)) {
         for (const agent of config.agents) {
-            const { baseName, modelId, chineseName, systemPrompt, maxOutputTokens, temperature, description } = agent;
+            const { baseName, modelId, chineseName, systemPrompt, maxOutputTokens, temperature, description, fallbackModels } = agent;
 
             if (!modelId || !chineseName) {
                 if (DEBUG_MODE) console.error(`[AgentAssistant Service] Skipping agent ${baseName || chineseName}: Missing MODEL_ID or CHINESE_NAME.`);
@@ -214,8 +220,13 @@ function loadAgentsFromLocalConfig() {
             let finalSystemPrompt = systemPromptTemplate.replace(/\{\{MaidName\}\}/g, chineseName);
             if (AGENT_ALL_SYSTEM_PROMPT) finalSystemPrompt += `\n\n${AGENT_ALL_SYSTEM_PROMPT}`;
 
+            const normalizedFallbacks = Array.isArray(fallbackModels)
+                ? [...new Set(fallbackModels.map(m => String(m || '').trim()).filter(m => m && m !== modelId))]
+                : [];
+
             AGENTS[chineseName] = {
                 id: modelId,
+                fallbackModels: normalizedFallbacks,
                 name: chineseName,
                 baseName: baseName || chineseName.toUpperCase(), // 兜底
                 systemPrompt: finalSystemPrompt,
@@ -1038,6 +1049,10 @@ async function executeDelegation(delegationId, agentConfig, taskPromptContent, t
         const contextTokenLimit = delegationLimit();
 
         let state = activeDelegations.get(delegationId);
+        const delegationModelState = {
+            activeModel: agentConfig.id,
+            remainingFallbacks: Array.isArray(agentConfig.fallbackModels) ? [...agentConfig.fallbackModels] : []
+        };
 
         while (state.currentRound < DELEGATION_MAX_ROUNDS) {
             state = assertDelegationNotCancelled(delegationId);
@@ -1059,21 +1074,31 @@ async function executeDelegation(delegationId, agentConfig, taskPromptContent, t
                 break;
             }
 
-            const payloadForVCP = {
-                ...nativeFcFields,
-                model: agentConfig.id,
-                messages: messagesForVCP,
-                contextTokenLimit,
-                max_tokens: agentConfig.maxOutputTokens,
-                temperature: agentConfig.temperature,
-                stream: false
-            };
-
-            const responseFromVCP = await axios.post(`${VCP_API_TARGET_URL}/chat/completions`, payloadForVCP, {
-                headers: { 'Authorization': `Bearer ${VCP_SERVER_ACCESS_KEY}`, 'Content-Type': 'application/json', ...delegationHeaders() },
-                proxy: false,
-                maxRedirects: 0,
-                timeout: (parseInt(process.env.PLUGIN_COMMUNICATION_TIMEOUT) || DEFAULT_PLUGIN_COMMUNICATION_TIMEOUT_MS)
+            const responseFromVCP = await executeDelegationRoundWithRetry({
+                modelState: delegationModelState,
+                maxAttempts: 4,
+                sleepFn: (ms) => sleepWithDelegationCancel(delegationId, ms),
+                onModelSwitch: ({ from, to, reason }) => {
+                    console.warn(`[AgentAssistant Delegation] Switching model ${from} -> ${to} for ${delegationId} (reason=${reason})`);
+                },
+                requestFn: async (activeModel) => {
+                    assertDelegationNotCancelled(delegationId);
+                    const payloadForVCP = {
+                        ...nativeFcFields,
+                        model: activeModel,
+                        messages: messagesForVCP,
+                        contextTokenLimit,
+                        max_tokens: agentConfig.maxOutputTokens,
+                        temperature: agentConfig.temperature,
+                        stream: false
+                    };
+                    return axios.post(`${VCP_API_TARGET_URL}/chat/completions`, payloadForVCP, {
+                        headers: { 'Authorization': `Bearer ${VCP_SERVER_ACCESS_KEY}`, 'Content-Type': 'application/json', ...delegationHeaders() },
+                        proxy: false,
+                        maxRedirects: 0,
+                        timeout: (parseInt(process.env.PLUGIN_COMMUNICATION_TIMEOUT) || DEFAULT_PLUGIN_COMMUNICATION_TIMEOUT_MS)
+                    });
+                }
             });
             const budgetReport = delegationBudgetReport(responseFromVCP.data?.vcp_context_budget);
             if (budgetReport) {
@@ -1302,6 +1327,78 @@ async function sendDelegationCallback(delegationId, status, report, agentName) {
     }
 }
 
+const DEFAULT_DELEGATION_RETRY_BACKOFF_MS = [2000, 5000, 10000];
+const TRANSIENT_FAILURES_BEFORE_FALLBACK = 2;
+
+/**
+ * 在单轮异步委托内执行有界重试与备援模型切换：
+ * - 共享单轮 maxAttempts 预算，防止多层重试相乘；
+ * - FATAL 错误（400/401/403/413/422、上下文超限、空回/无效原生工具耗尽等）立即终止不重试；
+ * - 渠道缺失（model_not_found / no available channel 等）不占本轮预算并立刻粘性切换到 fallbackModels；
+ * - 同一模型连续 2 次瞬态失败时自动粘性切换到 fallbackModels。
+ */
+async function executeDelegationRoundWithRetry({
+    modelState,
+    requestFn,
+    maxAttempts = 4,
+    backoffMs = DEFAULT_DELEGATION_RETRY_BACKOFF_MS,
+    sleepFn = (ms) => new Promise(resolve => setTimeout(resolve, ms)),
+    onModelSwitch = null
+}) {
+    const budget = createRoundBudget(maxAttempts);
+    let consecutiveTransientOnCurrentModel = 0;
+
+    while (budget.canAttempt()) {
+        const attemptIndex = budget.recordAttempt();
+        const currentModel = modelState.activeModel;
+        try {
+            const response = await requestFn(currentModel);
+            // 识别 VCP 服务端将上游错误封装成 200 响应体的场景
+            if (response?.data?.id === 'chatcmpl-VCP-upstream-error') {
+                const errText = response.data?.choices?.[0]?.message?.content || 'Upstream error response';
+                const wrapped = new Error(errText);
+                const statusMatch = /\bHTTP\s*(\d{3})\b/i.exec(errText);
+                if (statusMatch) wrapped.response = { status: Number(statusMatch[1]), data: response.data };
+                throw wrapped;
+            }
+            return response;
+        } catch (err) {
+            if (err && err.code === 'DELEGATION_CANCELLED') throw err;
+
+            // 渠道侧模型缺失：不消耗轮预算，优先立刻切换备援模型
+            if (isChannelMissingError(err) && Array.isArray(modelState.remainingFallbacks) && modelState.remainingFallbacks.length > 0) {
+                budget.refund();
+                const nextModel = modelState.remainingFallbacks.shift();
+                modelState.activeModel = nextModel;
+                consecutiveTransientOnCurrentModel = 0;
+                onModelSwitch?.({ from: currentModel, to: nextModel, reason: 'channel_missing', error: err });
+                continue;
+            }
+
+            const kind = classifyStreamError(err);
+            if (kind === CLASSIFICATION.FATAL || !budget.canAttempt()) {
+                throw err;
+            }
+
+            consecutiveTransientOnCurrentModel += 1;
+            if (
+                consecutiveTransientOnCurrentModel >= TRANSIENT_FAILURES_BEFORE_FALLBACK
+                && Array.isArray(modelState.remainingFallbacks)
+                && modelState.remainingFallbacks.length > 0
+            ) {
+                const nextModel = modelState.remainingFallbacks.shift();
+                modelState.activeModel = nextModel;
+                consecutiveTransientOnCurrentModel = 0;
+                onModelSwitch?.({ from: currentModel, to: nextModel, reason: 'consecutive_transient_failures', error: err });
+            }
+
+            const delay = backoffMs[Math.min(attemptIndex - 1, backoffMs.length - 1)] || 0;
+            if (delay > 0) await sleepFn(delay);
+        }
+    }
+    throw new Error('Delegation round retry budget exhausted');
+}
+
 module.exports = {
     initialize,
     shutdown,
@@ -1309,5 +1406,8 @@ module.exports = {
     reloadConfig: loadAgentsFromLocalConfig,
     listDelegations,
     getDelegationDetail,
-    cancelDelegation
+    cancelDelegation,
+    _internal: {
+        executeDelegationRoundWithRetry
+    }
 };
