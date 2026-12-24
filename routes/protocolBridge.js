@@ -47,6 +47,56 @@ function normalizeTextContent(content, geminiParts = false) {
 }
 
 /**
+ * 将各协议的图片块转换为内部统一的 image_url part；不是图片或缺少数据时返回 null
+ */
+function toImageUrlPart(item) {
+    if (!item || typeof item !== 'object') return null;
+
+    // OpenAI Responses input_image / Chat image_url
+    if (item.type === 'input_image' || item.type === 'image_url') {
+        const url = typeof item.image_url === 'string' ? item.image_url : item.image_url?.url;
+        const detail = item.image_url?.detail || item.detail;
+        return url ? { type: 'image_url', image_url: { url, ...(detail && { detail }) } } : null;
+    }
+
+    // Anthropic image（base64 / url）
+    if (item.type === 'image' && item.source) {
+        const { type, media_type: mediaType, data, url } = item.source;
+        if (type === 'base64' && mediaType && data) {
+            return { type: 'image_url', image_url: { url: `data:${mediaType};base64,${data}` } };
+        }
+        return type === 'url' && url ? { type: 'image_url', image_url: { url } } : null;
+    }
+
+    // Gemini inlineData（REST 同时接受 snake_case）
+    const inlineData = item.inlineData || item.inline_data;
+    const mimeType = inlineData?.mimeType || inlineData?.mime_type;
+    if (inlineData?.data && /^image\//i.test(mimeType || '')) {
+        return { type: 'image_url', image_url: { url: `data:${mimeType};base64,${inlineData.data}` } };
+    }
+
+    return null;
+}
+
+/**
+ * 提取消息正文：纯文本仍归一化为字符串；用户消息含图片时按原顺序保留为多模态 content 数组
+ */
+function normalizeMessageContent(role, content, geminiParts = false) {
+    if (role !== 'user' || !Array.isArray(content) || !content.some(toImageUrlPart)) {
+        return normalizeTextContent(content, geminiParts);
+    }
+
+    return content
+        .map(item => {
+            const imagePart = toImageUrlPart(item);
+            if (imagePart) return imagePart;
+            const text = normalizeTextContent([item], geminiParts);
+            return text ? { type: 'text', text } : null;
+        })
+        .filter(Boolean);
+}
+
+/**
  * 标准化消息角色
  */
 function normalizeMessageRole(role) {
@@ -523,7 +573,7 @@ function extractMessagesFromResponsesInput(input, instructions) {
         flushPendingFunctionCalls();
         flushPendingReasoning();
         const role = normalizeMessageRole(item.role || (item.type === 'message' ? 'user' : null));
-        const content = normalizeTextContent(item.content || item.output);
+        const content = normalizeMessageContent(role, item.content || item.output);
 
         if (role && content) {
             messages.push({ role, content });
@@ -583,7 +633,7 @@ function extractMessagesFromAnthropicBody(body) {
     if (Array.isArray(body.messages)) {
         for (const msg of body.messages) {
             const role = normalizeMessageRole(msg.role);
-            const content = normalizeTextContent(msg.content);
+            const content = normalizeMessageContent(role, msg.content);
             if (role && content) {
                 messages.push({ role, content });
             }
@@ -616,9 +666,9 @@ function extractMessagesFromGeminiBody(body) {
     if (Array.isArray(body.contents)) {
         for (const content of body.contents) {
             const role = content.role === 'model' ? 'assistant' : normalizeMessageRole(content.role || 'user');
-            const text = normalizeTextContent(content.parts, true);
-            if (role && text) {
-                messages.push({ role, content: text });
+            const messageContent = normalizeMessageContent(role, content.parts, true);
+            if (role && messageContent) {
+                messages.push({ role, content: messageContent });
             }
         }
     }
