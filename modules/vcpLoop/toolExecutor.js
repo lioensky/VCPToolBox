@@ -10,6 +10,7 @@ const { assertToolArgsWithinLimit } = require('../payloadLimits');
 const { referencesVault } = require('../protectedToolArgs');
 const jevRiverReranker = require('../jevRiverReranker'); // river semantic:N 的级联第二阶段
 const jevToolCallExp = require('../jevToolCallExp');
+const agentClock = require('../agentClock');
 const protocolCorrection = require('./protocolCorrection');
 const { NATIVE_CALL_ID } = require('../nativeToolLoop');
 
@@ -664,7 +665,7 @@ class ToolExecutor {
       return this._createErrorResult(name, `无效的 'timely_contact' 时间格式: '${timelyContact}'。请使用 YYYY-MM-DD-HH:mm 格式，或可被 Date 解析的未来时间。`);
     }
     if (targetDate === 'past') {
-      return this._createErrorResult(name, `无效的 'timely_contact' 时间: '${timelyContact}'。不能设置为过去或当前时间。`);
+      return this._createErrorResult(name, `无效的 'timely_contact' 时间: '${timelyContact}'。不能设置为过去或当前时间；${agentClock.nowText()}。`);
     }
 
     if (!this.pluginManager.getPlugin(name, args)) {
@@ -741,17 +742,9 @@ class ToolExecutor {
       const minute = Number(minuteRaw);
       const second = secondRaw === undefined ? 0 : Number(secondRaw);
 
-      date = new Date(year, month - 1, day, hour, minute, second);
-      if (
-        date.getFullYear() !== year ||
-        date.getMonth() !== month - 1 ||
-        date.getDate() !== day ||
-        date.getHours() !== hour ||
-        date.getMinutes() !== minute ||
-        date.getSeconds() !== second
-      ) {
-        return null;
-      }
+      // 按 Agent 看到的时区解析，不按服务器本机时区。
+      date = agentClock.wallClockToDate({ year, month, day, hour, minute, second });
+      if (!date) return null;
     } else {
       date = new Date(raw);
       if (Number.isNaN(date.getTime())) return null;

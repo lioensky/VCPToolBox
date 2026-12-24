@@ -4,6 +4,7 @@ const path = require('path');
 const dotenv = require('dotenv');
 const axios = require('axios');
 const { v4: uuidv4 } = require('uuid');
+const agentClock = require('../../modules/agentClock.js');
 const { hostedNativeToolFields } = require('../../modules/nativeToolDebug.js');
 const { delegationHeaders, delegationLimit, fitDelegationWindow, delegationBudgetReport } = require('../../modules/agentDelegationBudget.js');
 const asyncResultStore = require('../../modules/asyncResultStore.js');
@@ -491,8 +492,9 @@ function parseAndValidateDate(dateString) {
     const match = standardizedString.match(regex);
     if (!match) return null;
     const [, year, month, day, hour, minute] = match.map(Number);
-    const date = new Date(year, month - 1, day, hour, minute);
-    if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) return null;
+    // 按 Agent 看到的时区解析，不按服务器本机时区。
+    const date = agentClock.wallClockToDate({ year, month, day, hour, minute });
+    if (!date) return null;
     if (date.getTime() <= Date.now()) return 'past';
     return date;
 }
@@ -753,7 +755,7 @@ async function processToolCall(args) {
     if (timely_contact && !__vcp_timed_call) {
         const targetDate = parseAndValidateDate(timely_contact);
         if (!targetDate) throwToolError(`无效的 'timely_contact' 时间格式: '${timely_contact}'。请使用 YYYY-MM-DD-HH:mm 格式。`);
-        if (targetDate === 'past') throwToolError(`无效的 'timely_contact' 时间: '${timely_contact}'。不能设置为过去的时间。`);
+        if (targetDate === 'past') throwToolError(`无效的 'timely_contact' 时间: '${timely_contact}'。不能设置为过去的时间；${agentClock.nowText()}。`);
 
         try {
             const schedulerPayload = {
@@ -769,7 +771,8 @@ async function processToolCall(args) {
             });
 
             if (response.data && response.data.status === "success") {
-                const formattedDate = `${targetDate.getFullYear()}年${targetDate.getMonth() + 1}月${targetDate.getDate()}日 ${targetDate.getHours().toString().padStart(2, '0')}:${targetDate.getMinutes().toString().padStart(2, '0')}`;
+                const local = agentClock.wallClockOf(targetDate);
+                const formattedDate = `${local.year}年${local.month}月${local.day}日 ${String(local.hour).padStart(2, '0')}:${String(local.minute).padStart(2, '0')}`;
                 const friendlyReceipt = `您预定于 ${formattedDate} 发给 ${agent_name} 的未来通讯已经被系统记录，届时会自动发送。`;
                 return createTextResult(friendlyReceipt);
             } else {
@@ -1347,6 +1350,7 @@ module.exports = {
     getDelegationDetail,
     cancelDelegation,
     _internal: {
+        parseAndValidateDate,
         sendDelegationCallback
     }
 };
