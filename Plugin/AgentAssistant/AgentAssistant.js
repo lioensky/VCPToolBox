@@ -6,6 +6,7 @@ const axios = require('axios');
 const { v4: uuidv4 } = require('uuid');
 const { hostedNativeToolFields } = require('../../modules/nativeToolDebug.js');
 const { delegationHeaders, delegationLimit, fitDelegationWindow, delegationBudgetReport } = require('../../modules/agentDelegationBudget.js');
+const asyncResultStore = require('../../modules/asyncResultStore.js');
 const {
     normalizeReasoningTag,
     normalizeReasoningModelFilters,
@@ -807,21 +808,9 @@ async function processToolCall(args) {
 
         if (DEBUG_MODE) console.error(`[AgentAssistant Service] Starting async delegation ${delegationId} for ${agent_name}`);
 
-        // Launch the background task un-awaited
-        executeDelegation(delegationId, agentConfig, promptWithRiverAttachment, promptTextForStorage, delegationSenderName, temporaryToolsSystemPrompt).catch(async err => {
-            console.error(`[AgentAssistant Service] Background delegation task ${delegationId} failed:`, err?.message);
-            const state = activeDelegations.get(delegationId);
-            const status = err.code === 'DELEGATION_CANCELLED' ? 'Cancelled' : 'Failed';
-            if (state) {
-                state.status = status === 'Cancelled' ? 'cancelled' : 'failed';
-                state.completionStatus = status;
-                state.finalReportPreview = truncateText(`任务执行过程中发生异常: ${err.message}`);
-                state.endTime = Date.now();
-                state.updatedAt = Date.now();
-                rememberCompletedDelegation(state);
-            }
-            await sendDelegationCallback(delegationId, status, `任务执行过程中发生异常: ${err.message}`, agent_name);
-            activeDelegations.delete(delegationId);
+        // Launch the background task un-awaited (executeDelegation 内部 catch/finally 已统一归档并单次回调)
+        executeDelegation(delegationId, agentConfig, promptWithRiverAttachment, promptTextForStorage, delegationSenderName, temporaryToolsSystemPrompt).catch(err => {
+            console.error(`[AgentAssistant Service] Unhandled background delegation error for ${delegationId}:`, err?.message || err);
         });
 
         const successMessage = `委托任务 (ID: ${delegationId}) 已成功提交给 ${agent_name} 进行后台处理。\n您可以使用带有 \`query_delegation: "${delegationId}"\` 参数的工具调用来查询其进度。\n这是一个动态上下文占位符，当任务完全完成时，它会被自动替换为实际的最终报告。\n请在你的回复中包含以下占位符原文：{{VCP_ASYNC_RESULT::AgentAssistant::${delegationId}}}`;
@@ -1198,8 +1187,9 @@ async function executeDelegation(delegationId, agentConfig, taskPromptContent, t
         } else {
             const response = err?.response?.data;
             const budgetReport = delegationBudgetReport(response?.vcp_context_budget, response?.error?.message);
-            if (!budgetReport) throw err;
-            finalReport = budgetReport;
+            completionStatus = 'Failed';
+            finalReport = budgetReport || `任务执行过程中发生异常: ${err?.message || String(err)}`;
+            console.error(`[AgentAssistant Service] Background delegation task ${delegationId} failed:`, err?.message || err);
         }
     } finally {
         activeSessionLocks.delete(lockKey);
@@ -1229,9 +1219,13 @@ async function executeDelegation(delegationId, agentConfig, taskPromptContent, t
             finalState.archivePath = archivePath || null;
             rememberCompletedDelegation(finalState);
         }
-        activeDelegations.delete(delegationId);
 
-        await sendDelegationCallback(delegationId, completionStatus, secureReport, agentConfig.baseName);
+        // 保持 activeDelegations 直到回调（或原地补写）完成，避免飞行途中被归档兜底提前固化为截断版。
+        try {
+            await sendDelegationCallback(delegationId, completionStatus, secureReport, agentConfig.baseName);
+        } finally {
+            activeDelegations.delete(delegationId);
+        }
     }
 }
 
@@ -1269,10 +1263,71 @@ async function archiveDelegationReport(delegationId, agentName, status, report, 
     }
 }
 
+const DELEGATION_ARCHIVE_DIR = path.join(__dirname, '..', '..', 'file', 'document', 'AgentTask');
+const VCP_ASYNC_RESULTS_DIR = path.join(__dirname, '..', '..', 'VCPAsyncResults');
+const ARCHIVE_FALLBACK_MAX_CHARS = 4000;
+const ARCHIVE_RESULT_SECTION_MARKER = '\n---\n\n## 最终执行结果\n';
+const ARCHIVE_STATUS_BADGE = Object.freeze({
+    Succeed: '✅ 已完成',
+    Failed: '❌ 执行异常',
+    Stopped: '⏸️ 已停止',
+    Cancelled: '⏹️ 已取消'
+});
+
+/** UTF-16 代理对安全截断：不在高低代理项中间劈开 Emoji 或生僻字。 */
+function clipAtUtf16Boundary(text, maxChars) {
+    if (typeof text !== 'string' || text.length <= maxChars) return text;
+    if (maxChars <= 0) return '';
+    let cut = maxChars;
+    const prev = text.charCodeAt(cut - 1);
+    const next = text.charCodeAt(cut);
+    if (prev >= 0xD800 && prev <= 0xDBFF && next >= 0xDC00 && next <= 0xDFFF) {
+        cut -= 1;
+    }
+    return text.slice(0, cut);
+}
+
+/**
+ * 归档 MD 兜底读取器（向 asyncResultStore 注册）：
+ * - 活跃任务（含回调飞行中）直接返回 null，避免竞态固化；
+ * - 按模板唯一顶格分界 `\n---\n\n## 最终执行结果\n` 的 indexOf 切片
+ *   （`## 原始委托要求` 段落每行均带 `> ` 前缀，绝不会与顶格分界混淆）；
+ * - 命中后标记 persist=true，由 asyncResultStore 以 createOnly 原子自愈落盘。
+ */
+async function readDelegationArchiveFallback(requestId, { archiveDir = DELEGATION_ARCHIVE_DIR } = {}) {
+    if (activeDelegations.has(requestId)) return null;
+    try { asyncResultStore.validateResultId(requestId); } catch { return null; }
+    let names;
+    try { names = await fs.promises.readdir(archiveDir); } catch { return null; }
+    const name = names.find(entry => entry.endsWith(`_${requestId}.md`));
+    if (!name) return null;
+    let raw;
+    try { raw = await fs.promises.readFile(path.join(archiveDir, name), 'utf8'); } catch { return null; }
+    const normalized = raw.replace(/\r\n/g, '\n');
+    const status = /\*\*任务状态:\*\*\s*([A-Za-z]+)/.exec(normalized)?.[1];
+    const markerIdx = normalized.indexOf(ARCHIVE_RESULT_SECTION_MARKER);
+    const body = markerIdx !== -1
+        ? normalized.slice(markerIdx + ARCHIVE_RESULT_SECTION_MARKER.length).trim()
+        : '';
+    if (!status || !body) return null;
+    const clipped = body.length > ARCHIVE_FALLBACK_MAX_CHARS
+        ? `${clipAtUtf16Boundary(body, ARCHIVE_FALLBACK_MAX_CHARS)}\n…（归档正文过长已截断）`
+        : body;
+    const shortId = String(requestId).split('-').pop();
+    const badge = ARCHIVE_STATUS_BADGE[status] || '📌 已回传';
+    return {
+        status,
+        persist: true,
+        message: `**📋 委托任务回执** · ${badge} · #${shortId}\n\n${clipped}\n\n---\n> 归档兜底：回调未落盘，内容取自本地归档报告 ${name}`
+    };
+}
+
+asyncResultStore.registerResultFallback('AgentAssistant', readDelegationArchiveFallback);
+
 /**
  * Sends the completion notification via VCP's plugin callback webhook
  */
-async function sendDelegationCallback(delegationId, status, report, agentName) {
+async function sendDelegationCallback(delegationId, status, report, agentName, { asyncResultsRoot = VCP_ASYNC_RESULTS_DIR } = {}) {
     const callbackUrl = `${VCP_API_TARGET_URL.replace('/v1', '')}/plugin-callback/AgentAssistant/${delegationId}`;
     const payload = {
         requestId: delegationId,
@@ -1285,6 +1340,7 @@ async function sendDelegationCallback(delegationId, status, report, agentName) {
         if (DEBUG_MODE) console.error(`[AgentAssistant Delegation] Sending callback for ${delegationId} to ${callbackUrl}`);
         await axios.post(callbackUrl, payload, {
             headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${VCP_SERVER_ACCESS_KEY}` },
+            proxy: false,
             timeout: 15000,
             maxRedirects: 0
         });
@@ -1299,6 +1355,15 @@ async function sendDelegationCallback(delegationId, status, report, agentName) {
 
     } catch (error) {
         console.error(`[AgentAssistant Delegation] Failed to send callback for ${delegationId}:`, error.message);
+        // 回调 HTTP 失败时原地补写同进程结果 JSON，从源头消除占位符永久停留在「结果待更新...」。
+        try {
+            const destination = asyncResultStore.resultPath(asyncResultsRoot, 'AgentAssistant', delegationId);
+            await asyncResultStore.writeJson(asyncResultsRoot, destination, payload, { createOnly: true });
+        } catch (writeErr) {
+            if (writeErr?.code !== 'EEXIST') {
+                console.error(`[AgentAssistant Delegation] Fallback local write failed for ${delegationId}:`, writeErr?.message || writeErr);
+            }
+        }
     }
 }
 
@@ -1309,5 +1374,11 @@ module.exports = {
     reloadConfig: loadAgentsFromLocalConfig,
     listDelegations,
     getDelegationDetail,
-    cancelDelegation
+    cancelDelegation,
+    _internal: {
+        readDelegationArchiveFallback,
+        clipAtUtf16Boundary,
+        sendDelegationCallback,
+        activeDelegations
+    }
 };

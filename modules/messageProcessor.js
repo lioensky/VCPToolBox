@@ -8,7 +8,7 @@ const {
 const fsSync = require('fs');
 const fs = fsSync.promises;
 const path = require('path');
-const { resultPath, readDelegationArchiveFallback } = require('./asyncResultStore');
+const { resultPath, readFallbackResult } = require('./asyncResultStore');
 const { assertSafePath } = require('./safeFilePath');
 
 const warnedMissingVarTarKeys = new Set();
@@ -1495,9 +1495,9 @@ async function replaceOtherVariables(text, model, role, context) {
                     tempAsyncProcessedText = tempAsyncProcessedText.replace(placeholder, () => replacementText);
                 } catch (error) {
                     if (error.code === 'ENOENT') {
-                        // 回调落盘失败时，归档 MD 是唯一已持久化的终态；仅在命中时兜底，
-                        // 其余异步插件与仍在运行中的派遣仍保持「结果待更新...」原语义。
-                        const archiveFallback = await readDelegationArchiveFallback(pluginName, requestId);
+                        // 回调落盘失败时允许插件通过注册钩子从已持久化归档兜底；
+                        // 未注册钩子或仍在运行中的任务仍保持「结果待更新...」原语义。
+                        const archiveFallback = await readFallbackResult(pluginName, requestId, { root: VCP_ASYNC_RESULTS_DIR });
                         const pendingMsg = archiveFallback
                             || `[任务 ${pluginName} (ID: ${requestId}) 结果待更新...]`;
                         tempAsyncProcessedText = tempAsyncProcessedText.replace(placeholder, () => pendingMsg);
