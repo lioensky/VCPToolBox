@@ -513,6 +513,7 @@ function getNormalizedFoldBlocks(foldObj) {
 function resolveStaticFoldLite(foldObj) {
     const blocks = getNormalizedFoldBlocks(foldObj);
     if (blocks.length === 0) return '';
+    if (foldObj.silent_empty_fallback) return '';
 
     const sortedBlocks = [...blocks].sort((a, b) => {
         if (a.threshold !== b.threshold) return a.threshold - b.threshold;
@@ -544,6 +545,9 @@ function buildDynamicFoldFallback(foldObj, normalizedBlocks) {
     const nonEmptyBlocks = normalizedBlocks.filter(block => Boolean(block.content));
     if (nonEmptyBlocks.length === 0) {
         return { content: '', hiddenCount: 0 };
+    }
+    if (foldObj.silent_empty_fallback) {
+        return { content: '', hiddenCount: nonEmptyBlocks.length };
     }
 
     const minThreshold = nonEmptyBlocks.reduce((min, block) => Math.min(min, block.threshold), Infinity);
@@ -974,6 +978,43 @@ function applyDetectorsToMessages(messages, context = {}) {
     });
 }
 
+const SKILL_BRIDGE_PLACEHOLDER_KEY = 'VCPSkillBridge';
+const SKILL_BRIDGE_PARAM_REGEX = /\{\{VCPSkillBridge(?::|：)([^}]+)\}\}/g;
+
+function extractSkillNameFromFoldBlock(block) {
+    if (!block || typeof block.content !== 'string') return null;
+    const match = block.content.match(/^-\s*Skill:\s*(.+?)\s*$/m);
+    return match ? match[1].trim() : null;
+}
+
+function parseSkillBridgeTargetNames(rawSpec) {
+    if (typeof rawSpec !== 'string') return [];
+    const seen = new Set();
+    const names = [];
+    for (const part of rawSpec.split(/[,，]/)) {
+        const trimmed = part.trim();
+        if (!trimmed || seen.has(trimmed)) continue;
+        seen.add(trimmed);
+        names.push(trimmed);
+    }
+    return names;
+}
+
+async function resolveFoldedStaticValue(valueToInject, staticFoldMode, context, placeholderLabel) {
+    if (typeof valueToInject !== 'object' || valueToInject === null || !valueToInject.vcp_dynamic_fold) {
+        return valueToInject;
+    }
+    if (staticFoldMode === 'lite') {
+        if (context.DEBUG_MODE) console.log(`[StaticFold] ${placeholderLabel} 使用 Lite 模式，跳过语义向量判定。`);
+        return resolveStaticFoldLite(valueToInject);
+    }
+    if (staticFoldMode === 'full') {
+        if (context.DEBUG_MODE) console.log(`[StaticFold] ${placeholderLabel} 使用 Full 模式，跳过语义向量判定。`);
+        return resolveStaticFoldFull(valueToInject);
+    }
+    return resolveDynamicFoldProtocol(valueToInject, context, placeholderLabel);
+}
+
 async function injectStaticPluginPlaceholders(text, context = {}) {
     const { pluginManager, DEBUG_MODE } = context;
     if (text == null) return '';
@@ -991,45 +1032,156 @@ async function injectStaticPluginPlaceholders(text, context = {}) {
         return processedText;
     }
 
-    for (const [placeholder, entry] of staticPlaceholderValues.entries()) {
-        // 只处理当前文本实际包含的占位符，避免无效的动态折叠计算。
-        const fullPlaceholder = `{{${placeholder}}}`;
-        if (!processedText.includes(fullPlaceholder)) {
-            continue;
-        }
-
-        // 🔒 静态占位符去重：跨消息只展开一次
-        if (context.expandedStaticPlaceholders && context.expandedStaticPlaceholders.has(placeholder)) {
-            if (DEBUG_MODE) {
-                console.log(`[StaticFold] 静态占位符 ${fullPlaceholder} 已在之前消息中展开，跳过重复展开`);
-            }
-            processedText = processedText.replaceAll(fullPlaceholder, '');
-            continue;
-        }
-
-        let valueToInject = entry;
-        if (typeof entry === 'object' && entry !== null && entry.hasOwnProperty('value')) {
-            valueToInject = entry.value;
-        }
-
-        if (typeof valueToInject === 'object' && valueToInject !== null && valueToInject.vcp_dynamic_fold) {
-            if (staticFoldMode === 'lite') {
-                valueToInject = resolveStaticFoldLite(valueToInject);
-                if (DEBUG_MODE) console.log(`[StaticFold] ${placeholder} 使用 Lite 模式，跳过语义向量判定。`);
-            } else if (staticFoldMode === 'full') {
-                valueToInject = resolveStaticFoldFull(valueToInject);
-                if (DEBUG_MODE) console.log(`[StaticFold] ${placeholder} 使用 Full 模式，跳过语义向量判定。`);
-            } else {
-                valueToInject = await resolveDynamicFoldProtocol(valueToInject, context, placeholder);
-            }
-        }
-
-        const replacement = valueToInject || `[${placeholder} 信息不可用]`;
-        processedText = replaceFirstPlaceholder(processedText, fullPlaceholder,
-            context.renderStaticValue ? context.renderStaticValue(replacement) : replacement);
-
+    const localExpandedSkillNames = new Set();
+    const isSkillAlreadyExpanded = (skillName) => (
+        localExpandedSkillNames.has(skillName) ||
+        Boolean(context.expandedStaticPlaceholders && (
+            context.expandedStaticPlaceholders.has(SKILL_BRIDGE_PLACEHOLDER_KEY) ||
+            context.expandedStaticPlaceholders.has(`${SKILL_BRIDGE_PLACEHOLDER_KEY}:${skillName}`)
+        ))
+    );
+    const markSkillExpanded = (skillName) => {
+        localExpandedSkillNames.add(skillName);
         if (context.expandedStaticPlaceholders) {
-            context.expandedStaticPlaceholders.add(placeholder);
+            context.expandedStaticPlaceholders.add(`${SKILL_BRIDGE_PLACEHOLDER_KEY}:${skillName}`);
+        }
+    };
+
+    for (const [placeholder, entry] of staticPlaceholderValues.entries()) {
+        const fullPlaceholder = `{{${placeholder}}}`;
+        const hasFullPlaceholder = processedText.includes(fullPlaceholder);
+        const skillParamMatches = placeholder === SKILL_BRIDGE_PLACEHOLDER_KEY
+            ? [...processedText.matchAll(SKILL_BRIDGE_PARAM_REGEX)]
+            : [];
+
+        // 只处理当前文本实际包含的占位符，避免无效的动态折叠计算。
+        if (!hasFullPlaceholder && skillParamMatches.length === 0) {
+            continue;
+        }
+
+        let rawValue = entry;
+        if (typeof entry === 'object' && entry !== null && entry.hasOwnProperty('value')) {
+            rawValue = entry.value;
+        }
+
+        if (hasFullPlaceholder) {
+            // 🔒 静态占位符去重：跨消息只展开一次
+            if (context.expandedStaticPlaceholders && context.expandedStaticPlaceholders.has(placeholder)) {
+                if (DEBUG_MODE) {
+                    console.log(`[StaticFold] 静态占位符 ${fullPlaceholder} 已在之前消息中展开，跳过重复展开`);
+                }
+                processedText = processedText.replaceAll(fullPlaceholder, '');
+            } else {
+                let targetValue = rawValue;
+                if (
+                    placeholder === SKILL_BRIDGE_PLACEHOLDER_KEY &&
+                    typeof rawValue === 'object' && rawValue !== null &&
+                    rawValue.vcp_dynamic_fold && Array.isArray(rawValue.fold_blocks)
+                ) {
+                    const filteredBlocks = rawValue.fold_blocks.filter((block) => {
+                        const skillName = extractSkillNameFromFoldBlock(block);
+                        return !skillName || !isSkillAlreadyExpanded(skillName);
+                    });
+                    if (filteredBlocks.length !== rawValue.fold_blocks.length) {
+                        targetValue = { ...rawValue, fold_blocks: filteredBlocks };
+                    }
+                }
+
+                const valueToInject = await resolveFoldedStaticValue(targetValue, staticFoldMode, context, placeholder);
+                const replacement = valueToInject || `[${placeholder} 信息不可用]`;
+                processedText = replaceFirstPlaceholder(processedText, fullPlaceholder,
+                    context.renderStaticValue ? context.renderStaticValue(replacement) : replacement);
+
+                if (context.expandedStaticPlaceholders) {
+                    context.expandedStaticPlaceholders.add(placeholder);
+                }
+                if (placeholder === SKILL_BRIDGE_PLACEHOLDER_KEY) {
+                    localExpandedSkillNames.add('*');
+                }
+            }
+        }
+
+        if (skillParamMatches.length > 0) {
+            const canFilterFoldBlocks = (
+                typeof rawValue === 'object' && rawValue !== null &&
+                rawValue.vcp_dynamic_fold && Array.isArray(rawValue.fold_blocks)
+            );
+            const skillBlockMap = new Map();
+            if (canFilterFoldBlocks) {
+                for (const block of rawValue.fold_blocks) {
+                    const skillName = extractSkillNameFromFoldBlock(block);
+                    if (skillName && !skillBlockMap.has(skillName)) {
+                        skillBlockMap.set(skillName, block);
+                    }
+                }
+            }
+
+            for (const match of skillParamMatches) {
+                const rawPlaceholder = match[0];
+                if (!processedText.includes(rawPlaceholder)) {
+                    continue;
+                }
+
+                if (localExpandedSkillNames.has('*') || (context.expandedStaticPlaceholders && context.expandedStaticPlaceholders.has(SKILL_BRIDGE_PLACEHOLDER_KEY))) {
+                    if (DEBUG_MODE) {
+                        console.log(`[StaticFold] 全量 {{VCPSkillBridge}} 已展开，跳过带参占位符 ${rawPlaceholder}`);
+                    }
+                    processedText = replaceFirstPlaceholder(processedText, rawPlaceholder, '');
+                    continue;
+                }
+
+                if (!canFilterFoldBlocks) {
+                    console.warn(`[SkillBridge] 无法按名过滤非折叠结构，忽略占位符 ${rawPlaceholder}`);
+                    processedText = replaceFirstPlaceholder(processedText, rawPlaceholder, '');
+                    continue;
+                }
+
+                const requestedNames = parseSkillBridgeTargetNames(match[1]);
+                const matchedBlocks = [];
+                const missingNames = [];
+                const expandedNow = [];
+
+                for (const name of requestedNames) {
+                    if (isSkillAlreadyExpanded(name)) {
+                        continue;
+                    }
+                    const block = skillBlockMap.get(name);
+                    if (block) {
+                        matchedBlocks.push(block);
+                        expandedNow.push(name);
+                    } else {
+                        missingNames.push(name);
+                    }
+                }
+
+                if (missingNames.length > 0) {
+                    console.warn(`[SkillBridge] 未找到指定的 Skill: ${missingNames.join(', ')}`);
+                }
+
+                let replacement = '';
+                if (matchedBlocks.length > 0) {
+                    const filteredFoldObj = {
+                        ...rawValue,
+                        fold_blocks: matchedBlocks,
+                        silent_empty_fallback: true
+                    };
+                    const resolved = await resolveFoldedStaticValue(
+                        filteredFoldObj,
+                        staticFoldMode,
+                        context,
+                        `${SKILL_BRIDGE_PLACEHOLDER_KEY}:${expandedNow.join(',')}`
+                    );
+                    replacement = resolved == null ? '' : String(resolved);
+                    for (const name of expandedNow) {
+                        markSkillExpanded(name);
+                    }
+                }
+
+                const rendered = replacement && context.renderStaticValue
+                    ? context.renderStaticValue(replacement)
+                    : replacement;
+                processedText = replaceFirstPlaceholder(processedText, rawPlaceholder, rendered);
+            }
         }
     }
 
