@@ -419,6 +419,7 @@ class NonStreamHandler {
     let currentAIContentForLoop = fullContentFromAI;
     let currentParsedResponse = initParsedResponse;
     let nativeTerminalResponse = null;
+    let invalidNativeTerminal = false;
     let currentMessagesForNonStreamLoop = originalBody.messages ? JSON.parse(JSON.stringify(originalBody.messages)) : [];
     // 断点压缩（modules/vcpLoop/breakpointCompaction.js）：工具结果之后、派发下一轮之前是一个断点。
     // 过了压缩线就在旁边发存档；存档回来了，把切点之前的消息换成存档（原地改）。
@@ -530,6 +531,7 @@ class NonStreamHandler {
           continue;
         } else if (vcpToolUseForbidden || !ToolCallParser.endsWithCompleteToolRequest?.(currentAIContentForLoop)) {
           completed = false;
+          invalidNativeTerminal = true;
           break;
         }
       }
@@ -958,6 +960,7 @@ class NonStreamHandler {
       }
     }
 
+    if (invalidNativeTerminal) finalJsonResponse.vcp_incomplete = true;
     if (writeChatLog) writeChatLog(originalBody, chatLogs);
     // OneRing 由主流程在整轮完成且响应发送完成后提交。
     if (!res.writableEnded && !res.destroyed) {
