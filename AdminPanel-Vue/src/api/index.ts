@@ -46,6 +46,10 @@ export type * from "./vcpTimeline";
 export { agentApi } from "./agent";
 export type * from "./agent";
 
+// AgentSoul 8.0：岁月有痕全家福与状态管理 API
+export { agentSoulV8Api } from "./agentSoulV8";
+export type * from "./agentSoulV8";
+
 export { openHerPersonaApi } from "./openHerPersona";
 export type * from "./openHerPersona";
 

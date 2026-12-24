@@ -72,11 +72,24 @@ export const useAppStore = defineStore("app", () => {
     []
   );
 
-  const navItems = ref<NavItem[]>(buildSidebarNavItems());
-
   const plugins = ref<PluginInfo[]>([]);
   const pluginsLoaded = ref(false);
   let pluginsLoadPromise: Promise<PluginInfo[]> | null = null;
+
+  const enabledPluginNames = computed(
+    () =>
+      new Set(
+        plugins.value
+          .filter((plugin) => plugin.enabled === true)
+          .map((plugin) => getPluginName(plugin))
+      )
+  );
+  const navItems = computed<NavItem[]>(() =>
+    buildSidebarNavItems({
+      enabledPluginNames: enabledPluginNames.value,
+      pluginsLoaded: pluginsLoaded.value,
+    })
+  );
 
   function syncThemeToDom(newTheme: ThemeMode) {
     if (typeof document === "undefined") {
