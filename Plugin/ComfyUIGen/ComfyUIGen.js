@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 const axios = require('axios');
 const fs = require('fs').promises;
+const os = require('os');
 const path = require('path');
 const { fileURLToPath } = require('url');
 const { v4: uuidv4 } = require('uuid');
@@ -18,6 +19,7 @@ async function loadConfiguration() {
         DEBUG_MODE: false,
         COMFYUI_MAX_WAIT_MINUTES: 30,
         COMFYUI_MISSING_QUEUE_TOLERANCE: 5,
+        COMFYUI_UPLOAD_SUBFOLDER: 'vcp',
         workflow: 'text2img_basic'
     };
     
@@ -33,6 +35,9 @@ async function loadConfiguration() {
             if (userSettings.workflow) config.workflow = userSettings.workflow;
             if (userSettings.maxWaitMinutes !== undefined) {
                 config.COMFYUI_MAX_WAIT_MINUTES = resolveNumericArg(userSettings.maxWaitMinutes, config.COMFYUI_MAX_WAIT_MINUTES);
+            }
+            if (userSettings.uploadSubfolder !== undefined && String(userSettings.uploadSubfolder).trim() !== '') {
+                config.COMFYUI_UPLOAD_SUBFOLDER = normalizeUploadSubfolder(userSettings.uploadSubfolder);
             }
             
             // Store all user settings for parameter processing
@@ -53,6 +58,9 @@ async function loadConfiguration() {
     }
     if (process.env.COMFYUI_MISSING_QUEUE_TOLERANCE !== undefined && process.env.COMFYUI_MISSING_QUEUE_TOLERANCE !== '') {
         config.COMFYUI_MISSING_QUEUE_TOLERANCE = Math.max(1, Math.floor(resolveNumericArg(process.env.COMFYUI_MISSING_QUEUE_TOLERANCE, 5)));
+    }
+    if (process.env.COMFYUI_UPLOAD_SUBFOLDER !== undefined && process.env.COMFYUI_UPLOAD_SUBFOLDER.trim() !== '') {
+        config.COMFYUI_UPLOAD_SUBFOLDER = normalizeUploadSubfolder(process.env.COMFYUI_UPLOAD_SUBFOLDER);
     }
     
     // Required system environment variables
@@ -99,7 +107,7 @@ async function loadWorkflowTemplate(templateName = 'text2img_basic') {
 }
 
 
-const { randomBytes } = require('crypto');
+const { randomBytes, createHash } = require('crypto');
 
 // 生成合法随机种子（0..2^32-1）使用加密学安全源，避免 Math.random 偏差
 function generateRandomSeed() {
@@ -192,6 +200,14 @@ function fillWorkflowParameters(workflow, args, config) {
         '{{PROMPT_INPUT}}': userPrompt || '', // 独立提示词输入
         '{{LORA_PROMPT}}': args.lora_prompt || '',
         '{{FACE_PROMPT}}': facePrompt,
+
+        // 音频与音乐生成参数 (ACE-Step 1.5 等音频工作流)
+        '{{LYRICS}}': args.lyrics ?? args.negative_prompt ?? settings.defaultLyrics ?? '[Instrumental]',
+        '{{DURATION}}': resolveNumericArg(args.duration ?? args.seconds, settings.defaultDuration || 120),
+        '{{BPM}}': resolveNumericArg(args.bpm, settings.defaultBpm || 120),
+        '{{LANGUAGE}}': args.language || settings.defaultLanguage || 'zh',
+        '{{KEYSCALE}}': args.keyscale || settings.defaultKeyscale || 'C major',
+        '{{TIMESIGNATURE}}': String(args.timesignature || settings.defaultTimesignature || '4'),
         
         // 组件字符串
         '{{LORAS}}': lorasString,
@@ -295,10 +311,215 @@ function buildLoRAsString(loras) {
         .join(', ');
 }
 
-// URL 在插件宿主下载；允许庄园内网图床。每张最多 20 MiB。
-async function prepareWorkflowImages(args, requiredInputs, config) {
+// 规范化并校验 ComfyUI input 子目录名（未传或空字符串默认 'vcp' 防空值遮蔽；显式传 '/' / '.' / 'root' / 'none' 退回 input 根目录；拒绝路径穿越与非法控制符）
+function normalizeUploadSubfolder(rawSubfolder) {
+    if (rawSubfolder === undefined || rawSubfolder === null) return 'vcp';
+    const trimmed = String(rawSubfolder).trim();
+    if (trimmed === '') return 'vcp';
+    if (['/', '\\', '.', 'root', 'none'].includes(trimmed.toLowerCase())) return '';
+    if (/[\x00-\x1f:*?"<>|]/.test(trimmed)) {
+        throw new Error('Invalid COMFYUI_UPLOAD_SUBFOLDER: contains illegal path characters.');
+    }
+    const normalized = trimmed.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    if (!normalized) return '';
+    const segments = normalized.split('/');
+    if (segments.some(seg => !seg || seg === '.' || seg === '..')) {
+        throw new Error('Invalid COMFYUI_UPLOAD_SUBFOLDER: path traversal or empty segment is not allowed.');
+    }
+    return segments.join('/');
+}
+
+// 检测目标 PID 进程是否仍存活（ESRCH=已退出；EPERM=存活但跨用户）
+function isProcessAlive(pid) {
+    if (!Number.isInteger(pid) || pid <= 0) return false;
+    if (pid === process.pid) return true;
+    try {
+        process.kill(pid, 0);
+        return true;
+    } catch (err) {
+        return Boolean(err && err.code === 'EPERM');
+    }
+}
+
+// L2 远端零载荷预检：利用 ComfyUI /view 的 FileResponse HEAD 支持，仅在 200 + 位图 MIME + 字节长度精确一致时短路跳过上传
+async function probeRemoteComfyImage(baseUrl, filename, subfolder, expectedByteLength, authHeaders, timeoutMs = 5000) {
+    const params = new URLSearchParams();
+    params.set('filename', filename);
+    if (subfolder) params.set('subfolder', subfolder);
+    params.set('type', 'input');
+    const viewUrl = `${baseUrl}/view?${params.toString()}`;
+    try {
+        const res = await axios.head(viewUrl, {
+            headers: authHeaders,
+            timeout: timeoutMs,
+            maxRedirects: 3,
+            validateStatus: () => true
+        });
+        if (res.status === 404) {
+            return { state: 'missing' };
+        }
+        if (res.status !== 200) {
+            return { state: 'unknown', status: res.status };
+        }
+        const contentType = String(res.headers?.['content-type'] || '').trim();
+        if (!/^image\/(?:png|jpeg|jpg|gif|webp)\b/i.test(contentType)) {
+            return { state: 'unverified', reason: 'non-image-content-type' };
+        }
+        const rawLen = res.headers?.['content-length'];
+        if (rawLen === undefined || rawLen === null || String(rawLen).trim() === '') {
+            return { state: 'unverified', reason: 'missing-content-length' };
+        }
+        const remoteSize = Number(String(rawLen).trim());
+        if (!Number.isInteger(remoteSize) || remoteSize < 0) {
+            return { state: 'unverified', reason: 'invalid-content-length' };
+        }
+        if (remoteSize === expectedByteLength && expectedByteLength > 0) {
+            return { state: 'hit', remoteSize };
+        }
+        return { state: 'corrupted', remoteSize };
+    } catch (err) {
+        debugLog(`HEAD /view preflight skipped (${filename}):`, err.message);
+        return { state: 'unknown', error: err.message };
+    }
+}
+
+// 进程内并发 Singleflight 表（同一进程内多槽位/并发 Promise 零开销复用）
+const inProcessUploadInflight = new Map();
+
+// 跨进程 + 进程内双层 Singleflight 锁：拦截 5 路并发子进程脉冲重复上传同一大图，支持死进程秒级破锁与超时降级
+async function withUploadSingleflightLock(lockKey, options, workerFn) {
+    if (inProcessUploadInflight.has(lockKey)) {
+        return inProcessUploadInflight.get(lockKey);
+    }
+
+    const runWithFsLock = async () => {
+        const lockDir = options?.lockDir || path.join(os.tmpdir(), 'vcp-comfyuigen-upload-locks');
+        const staleMs = Math.max(2000, resolveNumericArg(options?.lockStaleMs, 35000));
+        const maxWaitMs = Math.max(1000, resolveNumericArg(options?.lockWaitMs, 32000));
+        let lockDirReady = true;
+        try {
+            await fs.mkdir(lockDir, { recursive: true });
+        } catch (err) {
+            debugLog('Warning: cannot create upload singleflight lock dir, falling back to unlocked upload:', err.message);
+            lockDirReady = false;
+        }
+        if (!lockDirReady) {
+            return workerFn({ waitedForPeer: false });
+        }
+
+        const lockHash = createHash('sha256').update(lockKey).digest('hex');
+        const lockPath = path.join(lockDir, `${lockHash}.lock`);
+        const myToken = uuidv4();
+        const deadline = Date.now() + maxWaitMs;
+        let acquired = false;
+        let waitedForPeer = false;
+        let delayMs = 50;
+
+        while (!acquired) {
+            try {
+                const handle = await fs.open(lockPath, 'wx');
+                try {
+                    const payload = JSON.stringify({ pid: process.pid, token: myToken, ts: Date.now() });
+                    await handle.writeFile(payload, 'utf8');
+                } finally {
+                    // 立即关闭句柄以兼容 Windows 对死锁文件的 unlink 破锁操作
+                    await handle.close();
+                }
+                acquired = true;
+                break;
+            } catch (err) {
+                if (!err || err.code !== 'EEXIST') {
+                    debugLog('Warning: upload lock open failed, proceeding unlocked:', err?.message || err);
+                    return workerFn({ waitedForPeer });
+                }
+                waitedForPeer = true;
+                let shouldBreakStale = false;
+                try {
+                    const stat = await fs.stat(lockPath);
+                    const ageMs = Date.now() - stat.mtimeMs;
+                    if (ageMs > staleMs) {
+                        shouldBreakStale = true;
+                    } else if (ageMs > 150) {
+                        // 留出 150ms 写盘窗口，防止刚 open('wx') 尚未写完 JSON 时误判
+                        const raw = await fs.readFile(lockPath, 'utf8').catch(() => '');
+                        if (raw) {
+                            try {
+                                const parsed = JSON.parse(raw);
+                                if (parsed && Number.isInteger(parsed.pid) && !isProcessAlive(parsed.pid)) {
+                                    shouldBreakStale = true;
+                                }
+                            } catch {
+                                if (ageMs > 2000) shouldBreakStale = true;
+                            }
+                        }
+                    }
+                } catch (statErr) {
+                    if (statErr && statErr.code === 'ENOENT') {
+                        continue;
+                    }
+                }
+
+                if (shouldBreakStale) {
+                    debugLog(`Breaking stale upload lock: ${lockPath}`);
+                    await fs.unlink(lockPath).catch(() => {});
+                    continue;
+                }
+
+                if (Date.now() >= deadline) {
+                    debugLog(`Upload lock wait timed out (${maxWaitMs}ms), proceeding without lock: ${lockPath}`);
+                    return workerFn({ waitedForPeer: true });
+                }
+
+                await new Promise(resolve => setTimeout(resolve, delayMs));
+                delayMs = Math.min(250, Math.floor(delayMs * 1.35));
+            }
+        }
+
+        try {
+            return await workerFn({ waitedForPeer });
+        } finally {
+            if (acquired) {
+                try {
+                    const raw = await fs.readFile(lockPath, 'utf8').catch(() => '');
+                    let ownsLock = true;
+                    if (raw) {
+                        try {
+                            const parsed = JSON.parse(raw);
+                            if (parsed && parsed.token && parsed.token !== myToken) {
+                                ownsLock = false;
+                            }
+                        } catch {}
+                    }
+                    if (ownsLock) {
+                        await fs.unlink(lockPath).catch(() => {});
+                    }
+                } catch {}
+            }
+        }
+    };
+
+    const promise = runWithFsLock().finally(() => {
+        if (inProcessUploadInflight.get(lockKey) === promise) {
+            inProcessUploadInflight.delete(lockKey);
+        }
+    });
+    inProcessUploadInflight.set(lockKey, promise);
+    return promise;
+}
+
+// URL 在插件宿主下载；允许庄园内网图床。每张最多 20 MiB。采用 SHA-256 内容寻址 + L0/L1/L2/L3 去重与自愈管线。
+async function prepareWorkflowImages(args, requiredInputs, config = {}, options = {}) {
     const prepared = { ...args };
     const limit = 20 * 1024 * 1024;
+    const baseUrl = String(config.COMFYUI_BASE_URL || 'http://localhost:8188').trim().replace(/\/+$/, '');
+    const subfolder = normalizeUploadSubfolder(
+        options.subfolder !== undefined ? options.subfolder : config.COMFYUI_UPLOAD_SUBFOLDER
+    );
+    const authHeaders = config.COMFYUI_API_KEY ? { Authorization: `Bearer ${config.COMFYUI_API_KEY}` } : {};
+    const uploadCache = options.uploadCache instanceof Map ? options.uploadCache : new Map();
+    const sourceCache = options.sourceCache instanceof Map ? options.sourceCache : new Map();
+    const probeTimeoutMs = Math.max(200, resolveNumericArg(options.probeTimeoutMs, 5000));
+
     for (const inputName of requiredInputs) {
         const value = args[inputName];
         if (typeof value !== 'string' || !value.trim()) {
@@ -306,12 +527,25 @@ async function prepareWorkflowImages(args, requiredInputs, config) {
         }
         const source = value.trim();
         if (!/^(?:https?:\/\/|file:\/\/)/i.test(source)) {
-            if (/^(?:[A-Za-z]+:|\/|\\)/.test(source) || source.split(/[\\/]/).includes('..')) {
+            if (/[\x00-\x1f]/.test(source) || /^(?:[A-Za-z]+:|\/|\\)/.test(source)) {
                 throw new Error(`'${inputName}' must be an HTTP/file image URL or ComfyUI uploaded filename.`);
             }
-            prepared[inputName] = source;
+            const normalizedRef = source.replace(/\\/g, '/');
+            const segments = normalizedRef.split('/');
+            if (segments.some(seg => !seg || seg === '.' || seg === '..')) {
+                throw new Error(`'${inputName}' must be an HTTP/file image URL or ComfyUI uploaded filename.`);
+            }
+            prepared[inputName] = normalizedRef;
             continue;
         }
+
+        // L0：同源 URL 在单次生成周期内零读取/零下载直接复用
+        const sourceCacheKey = `${baseUrl}\0${subfolder}\0${source}`;
+        if (sourceCache.has(sourceCacheKey)) {
+            prepared[inputName] = sourceCache.get(sourceCacheKey);
+            continue;
+        }
+
         let bytes;
         if (/^file:\/\//i.test(source)) {
             // PluginManager 已完成跨节点追踪；这里只读宿主可用的文件，不再次追踪。
@@ -327,15 +561,21 @@ async function prepareWorkflowImages(args, requiredInputs, config) {
                 if (!stat.isFile() || stat.size > limit) {
                     throw new Error('Expected a regular image file at most 20 MiB.');
                 }
-                // 最多读取 limit+1，避免 stat 后文件增长导致无界内存分配。
-                const buffer = Buffer.alloc(Math.min(stat.size + 1, limit + 1));
-                let offset = 0;
-                while (offset < buffer.length) {
-                    const { bytesRead } = await handle.read(buffer, offset, buffer.length - offset, null);
+                // 分块有界读取至 limit+1，防止 stat 后并发追加写入导致静默截断或无界内存分配。
+                const chunks = [];
+                let totalRead = 0;
+                const chunkSize = Math.min(Math.max(stat.size, 65536), 1024 * 1024);
+                while (totalRead <= limit) {
+                    const buffer = Buffer.allocUnsafe(Math.min(chunkSize, limit + 1 - totalRead));
+                    const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
                     if (!bytesRead) break;
-                    offset += bytesRead;
+                    chunks.push(buffer.subarray(0, bytesRead));
+                    totalRead += bytesRead;
                 }
-                bytes = buffer.subarray(0, offset);
+                if (totalRead === 0 || totalRead > limit) {
+                    throw new Error('Expected a regular image file at most 20 MiB.');
+                }
+                bytes = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, totalRead);
             } catch (error) {
                 throw new Error(`Cannot read '${inputName}' file URL on plugin host; verify VCP file tracing completed: ${error.message}`);
             } finally {
@@ -351,34 +591,121 @@ async function prepareWorkflowImages(args, requiredInputs, config) {
             });
             bytes = Buffer.from(response.data);
         }
-        // 验证签名而非信任服务器 Content-Type，拒绝 HTML / SVG 等非位图内容。
+
+        // 验证魔数签名而非信任服务器 Content-Type，拒绝 HTML / SVG 等非位图内容。
         let extension;
-        if (bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) extension = 'png';
+        if (bytes.length >= 8 && bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) extension = 'png';
         else if (bytes.length >= 3 && bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255) extension = 'jpg';
-        else if (['GIF87a', 'GIF89a'].includes(bytes.subarray(0, 6).toString())) extension = 'gif';
-        else if (bytes.subarray(0, 4).toString() === 'RIFF' && bytes.subarray(8, 12).toString() === 'WEBP') extension = 'webp';
-        if (!extension || bytes.length > limit) {
+        else if (bytes.length >= 6 && ['GIF87a', 'GIF89a'].includes(bytes.subarray(0, 6).toString())) extension = 'gif';
+        else if (bytes.length >= 12 && bytes.subarray(0, 4).toString() === 'RIFF' && bytes.subarray(8, 12).toString() === 'WEBP') extension = 'webp';
+        if (!extension || bytes.length === 0 || bytes.length > limit) {
             throw new Error(`'${inputName}' must be PNG, JPEG, GIF or WebP, at most 20 MiB.`);
         }
-        const form = new FormData();
-        const mime = extension === 'jpg' ? 'image/jpeg' : `image/${extension}`;
-        form.append('image', new Blob([bytes], { type: mime }), `vcp-${uuidv4()}.${extension}`);
-        form.append('type', 'input');
-        form.append('overwrite', 'false');
-        const upload = await axios.post(
-            `${config.COMFYUI_BASE_URL.replace(/\/$/, '')}/upload/image`,
-            form,
-            {
-                headers: config.COMFYUI_API_KEY ? { Authorization: `Bearer ${config.COMFYUI_API_KEY}` } : {},
-                timeout: 30000,
-                maxBodyLength: limit + 65536
-            }
-        );
-        const result = upload.data;
-        if (!result || typeof result.name !== 'string' || !result.name) {
-            throw new Error(`ComfyUI upload failed for '${inputName}': missing filename.`);
+
+        const sha256 = createHash('sha256').update(bytes).digest('hex');
+        const expectedFilename = `vcp-${sha256}.${extension}`;
+        const canonicalResolved = subfolder ? `${subfolder}/${expectedFilename}` : expectedFilename;
+        const contentCacheKey = `${baseUrl}\0${subfolder}\0${expectedFilename}`;
+
+        // L1：同内容哈希（例如不同 URL 或 http:// 与 file:// 指向同一张图）进程内直接复用
+        if (uploadCache.has(contentCacheKey)) {
+            const cachedPath = uploadCache.get(contentCacheKey);
+            sourceCache.set(sourceCacheKey, cachedPath);
+            prepared[inputName] = cachedPath;
+            continue;
         }
-        prepared[inputName] = result.subfolder ? `${result.subfolder}/${result.name}` : result.name;
+
+        // L2：快速无锁远端 HEAD /view 预检（绝大多数历史已存在图片在此 1ms 短路返回，0 字节上传）
+        const initialProbe = await probeRemoteComfyImage(
+            baseUrl,
+            expectedFilename,
+            subfolder,
+            bytes.length,
+            authHeaders,
+            probeTimeoutMs
+        );
+        if (initialProbe.state === 'hit') {
+            debugLog(`ComfyUI input dedup HIT via HEAD /view: ${canonicalResolved}`);
+            uploadCache.set(contentCacheKey, canonicalResolved);
+            sourceCache.set(sourceCacheKey, canonicalResolved);
+            prepared[inputName] = canonicalResolved;
+            continue;
+        }
+
+        // L3：进入双层 Singleflight 锁执行上传（含等待同伴完成后的二次预检，以及截断坏文件 overwrite 自愈）
+        const resolvedRef = await withUploadSingleflightLock(contentCacheKey, options, async ({ waitedForPeer }) => {
+            if (uploadCache.has(contentCacheKey)) {
+                return uploadCache.get(contentCacheKey);
+            }
+
+            let activeProbe = initialProbe;
+            if (waitedForPeer) {
+                activeProbe = await probeRemoteComfyImage(
+                    baseUrl,
+                    expectedFilename,
+                    subfolder,
+                    bytes.length,
+                    authHeaders,
+                    probeTimeoutMs
+                );
+                if (activeProbe.state === 'hit') {
+                    debugLog(`ComfyUI input dedup HIT after peer singleflight: ${canonicalResolved}`);
+                    return canonicalResolved;
+                }
+            }
+
+            const mime = extension === 'jpg' ? 'image/jpeg' : `image/${extension}`;
+            const shouldOverwrite = activeProbe.state === 'corrupted';
+            if (shouldOverwrite) {
+                debugLog(`Healing size-mismatched remote input ${canonicalResolved} (remote=${activeProbe.remoteSize}, expected=${bytes.length})`);
+            }
+
+            const postImage = async (overwriteFlag) => {
+                const form = new FormData();
+                form.append('image', new Blob([bytes], { type: mime }), expectedFilename);
+                if (subfolder) form.append('subfolder', subfolder);
+                form.append('type', 'input');
+                form.append('overwrite', overwriteFlag ? 'true' : 'false');
+                const upload = await axios.post(
+                    `${baseUrl}/upload/image`,
+                    form,
+                    {
+                        headers: authHeaders,
+                        timeout: 30000,
+                        maxBodyLength: limit + 65536
+                    }
+                );
+                return upload.data;
+            };
+
+            let result = await postImage(shouldOverwrite);
+            if (!result || typeof result.name !== 'string' || !result.name) {
+                throw new Error(`ComfyUI upload failed for '${inputName}': missing filename.`);
+            }
+
+            // 兜底自愈：若反代屏蔽了 HEAD 导致 L2 未检出坏片，而 ComfyUI 因原文件哈希不匹配重命名为 "vcp-<sha256> (1).ext"，立即执行一次 overwrite=true 修复基底文件
+            const collisionRegex = new RegExp(`^vcp-${sha256} \\(\\d+\\)\\.${extension}$`, 'i');
+            if (!shouldOverwrite && collisionRegex.test(result.name)) {
+                debugLog(`Detected corrupt base collision '${result.name}', healing '${expectedFilename}' with overwrite=true`);
+                try {
+                    const healed = await postImage(true);
+                    if (healed && typeof healed.name === 'string' && healed.name) {
+                        result = healed;
+                    }
+                } catch (healErr) {
+                    debugLog(`Warning: self-heal overwrite failed, falling back to '${result.name}':`, healErr.message);
+                }
+            }
+
+            const returnedSubfolder = result.subfolder !== undefined && result.subfolder !== null
+                ? String(result.subfolder).replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+                : '';
+            return returnedSubfolder ? `${returnedSubfolder}/${result.name}` : result.name;
+        });
+
+        uploadCache.set(contentCacheKey, resolvedRef);
+        sourceCache.set(sourceCacheKey, resolvedRef);
+        prepared[inputName] = resolvedRef;
     }
     return prepared;
 }
@@ -561,23 +888,31 @@ async function waitForCompletion(promptId, config = {}, options = {}) {
     }
 }
 
-// 下载生成的图片
+// 下载生成的图片或音频媒体 (兼容 output.images / output.audio / output.audios)
 async function downloadGeneratedImages(history, config) {
     const images = [];
+    const baseUrl = String(config.COMFYUI_BASE_URL || 'http://localhost:8188').trim().replace(/\/+$/, '');
+    const authHeaders = config.COMFYUI_API_KEY ? { Authorization: `Bearer ${config.COMFYUI_API_KEY}` } : {};
     
     if (history.outputs) {
         for (const nodeId in history.outputs) {
             const output = history.outputs[nodeId];
-            if (output.images) {
-                for (const imageInfo of output.images) {
-                    const imageUrl = `${config.COMFYUI_BASE_URL}/view?filename=${imageInfo.filename}&subfolder=${imageInfo.subfolder || ''}&type=${imageInfo.type || 'output'}`;
-                    debugLog('Downloading image from:', imageUrl);
+            const mediaItems = [
+                ...(Array.isArray(output.images) ? output.images : []),
+                ...(Array.isArray(output.audio) ? output.audio : []),
+                ...(Array.isArray(output.audios) ? output.audios : [])
+            ];
+            if (mediaItems.length > 0) {
+                for (const imageInfo of mediaItems) {
+                    const imageUrl = `${baseUrl}/view?filename=${encodeURIComponent(imageInfo.filename)}&subfolder=${encodeURIComponent(imageInfo.subfolder || '')}&type=${encodeURIComponent(imageInfo.type || 'output')}`;
+                    debugLog('Downloading media from:', imageUrl);
                     
                     const response = await axios({
                         method: 'get',
                         url: imageUrl,
+                        headers: authHeaders,
                         responseType: 'arraybuffer',
-                        timeout: 60000
+                        timeout: 120000
                     });
                     
                     images.push({
@@ -688,6 +1023,10 @@ async function generateImageAndSave(args) {
     let savedImages = null;
     let usedWorkflow = null;
     let strictWorkflow = false;
+    const sharedImageCache = {
+        uploadCache: new Map(),
+        sourceCache: new Map()
+    };
 
     for (const wfName of tryWorkflows) {
         try {
@@ -701,7 +1040,7 @@ async function generateImageAndSave(args) {
             if (!isValidComfyUIGenArgs(args, wfTemplate.requiresPrompt !== false)) {
                 throw new Error('ComfyUI Plugin Error: Invalid arguments. Required: prompt (string), except for workflows with requiresPrompt=false.');
             }
-            const preparedArgs = await prepareWorkflowImages(args, wfTemplate.requiredInputs || [], config);
+            const preparedArgs = await prepareWorkflowImages(args, wfTemplate.requiredInputs || [], config, sharedImageCache);
             const workflowConfig = {
                 ...config,
                 userSettings: { ...config.userSettings, ...wfTemplate.defaults }
@@ -755,17 +1094,29 @@ async function generateImageAndSave(args) {
     const altPrompt = args.prompt || usedWorkflow || 'ComfyUI';
     const altText = altPrompt.substring(0, 80) + (altPrompt.length > 80 ? "..." : "");
     
-    let textContent = `ComfyUI 图片生成成功！共生成 ${savedImages.length} 张图片\n\n`;
+    const isAudioFile = (fname) => /\.(flac|mp3|wav|ogg|opus|m4a|aac)$/i.test(String(fname || ''));
+    const hasAudio = savedImages.some(item => isAudioFile(item.filename));
+    let textContent = hasAudio
+        ? `ComfyUI 音频/媒体生成成功！共生成 ${savedImages.length} 个文件\n\n`
+        : `ComfyUI 图片生成成功！共生成 ${savedImages.length} 张图片\n\n`;
     textContent += `详细信息：\n`;
     savedImages.forEach((image, index) => {
-        textContent += `图片 ${index + 1}:\n`;
-        textContent += `- 图片URL: ${image.url}\n`;
+        const isAudio = isAudioFile(image.filename);
+        const label = isAudio ? '音频' : '图片';
+        textContent += `${label} ${index + 1}:\n`;
+        textContent += `- ${isAudio ? '音频URL' : '图片URL'}: ${image.url}\n`;
         textContent += `- 服务器路径: image/comfyuigen/${image.filename}\n`;
         textContent += `- 文件名: ${image.filename}\n\n`;
     });
-    textContent += `请务必使用以下HTML <img> 标签将图片直接展示给用户 (您可以调整width属性，建议200-500像素)：\n`;
+    textContent += hasAudio
+        ? `请使用以下 HTML <audio> 标签将生成的音乐直接展示给用户播放：\n`
+        : `请务必使用以下HTML <img> 标签将图片直接展示给用户 (您可以调整width属性，建议200-500像素)：\n`;
     savedImages.forEach((image, index) => {
-        textContent += `<img src="${image.url}" alt="${altText} ${index + 1}" width="300">\n`;
+        if (isAudioFile(image.filename)) {
+            textContent += `<audio controls src="${image.url}" style="width:100%;max-width:480px;"></audio>\n<a href="${image.url}" download="${image.filename}">下载音频 (${image.filename})</a>\n`;
+        } else {
+            textContent += `<img src="${image.url}" alt="${altText} ${index + 1}" width="300">\n`;
+        }
     });
 
     const content = [
@@ -854,7 +1205,11 @@ module.exports = {
     configureWorkflowLora,
     resolveSeed,
     resolveNumericArg,
+    normalizeUploadSubfolder,
+    probeRemoteComfyImage,
+    withUploadSingleflightLock,
     prepareWorkflowImages,
+    downloadGeneratedImages,
     checkQueueStatus,
     checkActiveQueue,
     extractHistoryError,

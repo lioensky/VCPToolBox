@@ -45,7 +45,7 @@ resolution=0 保留原工作流编码器行为；使用其第3输出 latent，�
 
 依赖 ComfyUI 提供 TextEncodeQwenImage21、QwenImage21Cache 及所列模型。
 编辑模板缺图或执行失败直接报错，不回退为文生图。
-上传图保留在 ComfyUI input 目录，本插件不自动删除。
+上传图采用 SHA-256 内容寻址命名（`vcp-<sha256>.<ext>`），默认存入 ComfyUI `input/vcp/` 子目录（可通过 `COMFYUI_UPLOAD_SUBFOLDER` 配置）以避免污染顶层 `LoadImage` 下拉列表；上传前通过 `HEAD /view` 零载荷预检与跨进程 Singleflight 锁自动去重复用，并对截断坏文件自动 `overwrite` 自愈，本插件不自动删除缓存图。
 
 源码目录插件 manifest 当前是 .block，仍保持禁用；需将改动部署至实际运行节点并核对配置后才可调用。
 本地测试：`node --test Plugin/ComfyUIGen/qwen-edit.test.js`。
