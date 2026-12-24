@@ -40,21 +40,40 @@ test('protected content cannot be silently truncated even on the first request',
     assert.match(delegationBudgetReport({ ...result, stage: 'delegation_window' }), /delegation_window.*上限 100/);
 });
 
-test('delegation compresses the preserved tail tool results before declaring the window over', () => {
+test('delegation compresses tool results before dropping older heartbeat pairs, with relaxed tier for the newest round', () => {
     const system = msg('system', 'rules');
     const task = msg('user', 'task');
-    const toolBlock = '[[VCP调用结果信息汇总:ReadCode]]\n- 工具名: ReadCode\n- 执行状态: 成功\n'
-        + 'y'.repeat(30000) + '\nVCP调用结果结束]]';
-    const messages = [system, task, msg('assistant', toolBlock), msg('user', '[系统提示:]继续')];
-    const result = fitDelegationWindow(messages, 3000);
-    assert.equal(result.over, false);
-    assert.ok(result.estimated <= 3000);
-    assert.equal(result.estimated, contextBudget.estimateMessagesTokens(messages));
-    assert.equal(messages.length, 4);
-    assert.equal(messages[2].content.startsWith('[[VCP调用结果信息汇总:ReadCode]]'), true);
-    assert.equal(messages[2].content.endsWith('VCP调用结果结束]]'), true);
-    assert.match(messages[2].content, /较早的工具结果已省略/);
-    // 没有工具结果块可压时，保留区里的普通长正文不会被静默截断，仍然判超限。
+    const makeToolBlock = chars => '[[VCP调用结果信息汇总:ReadCode]]\n- 工具名: ReadCode\n- 执行状态: 成功\n'
+        + 'y'.repeat(chars) + '\nVCP调用结果结束]]';
+
+    // 1. 3 轮委托：前两轮是关键短进展，第 3 轮带 30k 工具块，上限 5000 -> 先压工具块后完整保留前两轮
+    const multiRound = [
+        system, task,
+        msg('assistant', '第 1 轮进展：已完成索引定位'), msg('user', '[系统提示:]继续'),
+        msg('assistant', '第 2 轮进展：已确认待修改函数'), msg('user', '[系统提示:]继续'),
+        msg('assistant', makeToolBlock(30000)), msg('user', '[系统提示:]继续')
+    ];
+    const multiResult = fitDelegationWindow(multiRound, 5000);
+    assert.equal(multiResult.over, false);
+    assert.ok(multiResult.estimated <= 5000);
+    assert.equal(multiResult.estimated, contextBudget.estimateMessagesTokens(multiRound));
+    assert.equal(multiRound.length, 8);
+    assert.match(multiRound[2].content, /第 1 轮进展/);
+    assert.match(multiRound[4].content, /第 2 轮进展/);
+    // 宽裕档（6000+2000）即可满足 5000 上限时，不会一步压成 700 字存根
+    assert.ok(multiRound[6].content.length > 4000);
+    assert.match(multiRound[6].content, /较早的工具结果已省略/);
+
+    // 2. 更紧预算下（2000 token），最后一轮自动从宽裕档降级到紧凑档
+    const tight = [system, task, msg('assistant', makeToolBlock(30000)), msg('user', '[系统提示:]继续')];
+    const tightResult = fitDelegationWindow(tight, 2000);
+    assert.equal(tightResult.over, false);
+    assert.ok(tightResult.estimated <= 2000);
+    assert.equal(tight[2].content.startsWith('[[VCP调用结果信息汇总:ReadCode]]'), true);
+    assert.equal(tight[2].content.endsWith('VCP调用结果结束]]'), true);
+    assert.ok(tight[2].content.length < 2000);
+
+    // 3. 没有工具结果块可压时，保留区里的普通长正文不会被静默截断，仍然判超限
     const plain = [system, task, msg('assistant', 'z'.repeat(30000)), msg('user', 'heartbeat')];
     assert.equal(fitDelegationWindow(plain, 3000).over, true);
     assert.equal(plain[2].content.length, 30000);
