@@ -176,6 +176,7 @@ function getTaskById(taskId) {
 
 const BAK_FILE = path.join(__dirname, 'task-center-data.json.bak');
 let saveDisabled = false; // 熔断安全锁：一旦处于损坏或怀疑状态，禁止写盘抹杀
+let skipBackupRotationOnce = false; // 主文件损坏并已从备份恢复时，首次写盘不得用损坏的主文件覆盖备份
 let saveQueue = Promise.resolve(); // FIFO 互斥串行队列，彻底消除并发写入撕裂
 
 async function loadData() {
@@ -200,6 +201,7 @@ async function loadData() {
             console.error(`[TaskAssistant] ⚠️ 主文件 ${DATA_FILE} 读取损坏:`, err.message);
             console.warn(`[TaskAssistant] 🛡️ 尝试从镜像备份恢复: ${BAK_FILE}`);
             loaded = await tryParse(BAK_FILE);
+            if (loaded) skipBackupRotationOnce = true;
         }
 
         if (!loaded) {
@@ -261,7 +263,7 @@ async function saveData() {
                             return;
                         }
                         // 每次安全落盘前，轮转镜像一份 .bak
-                        await fsPromises.copyFile(DATA_FILE, BAK_FILE);
+                        if (!skipBackupRotationOnce) await fsPromises.copyFile(DATA_FILE, BAK_FILE);
                     } catch (statErr) {
                         logDebug(`copyFile .bak warning: ${statErr.message}`);
                     }
@@ -272,6 +274,7 @@ async function saveData() {
 
                 // 🛡️ 2. 操作系统级原子重命名替换（零重尾残渣，瞬间指针替换）
                 await fsPromises.rename(tmpFile, DATA_FILE);
+                skipBackupRotationOnce = false;
                 resolve(true);
             } catch (e) {
                 console.error('[TaskAssistant] 保存 task-center-data.json 失败:', e.message);
@@ -287,6 +290,14 @@ async function saveData() {
             resolve(false);
         });
     });
+}
+
+// 供配置类操作使用：写盘失败必须告知调用方，不能返回成功。
+async function persistData() {
+    if (await saveData() === true) return;
+    throw new Error(saveDisabled
+        ? '任务数据处于写入保护状态，本次修改未写入磁盘，重启后将丢失。请先修复 task-center-data.json 或其备份，再重启服务。'
+        : '任务数据写入磁盘失败，本次修改重启后将丢失。请检查磁盘空间与文件权限后重试。');
 }
 
 // Forum logic has been moved to lib/forum-engine.js
@@ -685,7 +696,7 @@ async function rebuildScheduler() {
     for (const task of taskCenterData.tasks) {
         scheduleTask(task);
     }
-    await saveData();
+    await persistData();
 }
 
 function getAvailableTaskTypes() {
@@ -851,7 +862,7 @@ async function deleteTask(taskId) {
     }
     clearTaskTimer(taskId);
     const [removed] = taskCenterData.tasks.splice(index, 1);
-    await saveData();
+    await persistData();
     return removed;
 }
 
