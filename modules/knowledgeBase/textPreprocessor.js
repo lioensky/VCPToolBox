@@ -1,5 +1,7 @@
 'use strict';
 
+const { stripTagProtocolMarkers } = require('../diaryTagRepair');
+
 const EMPTY_CONTENT = '[EMPTY_CONTENT]';
 
 function prepareTextForEmbedding(text) {
@@ -40,7 +42,7 @@ function extractTags(content, config = {}, options = {}) {
     const allTags = [];
     for (const tagContent of tagContents) {
         allTags.push(
-            ...tagContent
+            ...stripTagProtocolMarkers(tagContent)
                 .split(/[,，、;|｜]/)
                 .map(tag => tag.trim())
                 .filter(Boolean)

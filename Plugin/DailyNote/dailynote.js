@@ -2,6 +2,7 @@
 
 const fs = require('fs').promises;
 const path = require('path');
+const { detectTagLine, stripTagProtocolMarkers, repairDiaryTagTail } = require('../../modules/diaryTagRepair');
 const crypto = require('crypto');
 
 // --- Load environment variables ---
@@ -296,27 +297,14 @@ async function resolveDiaryFolderName(folderName, options = {}) {
 
 // --- Tag Processing Functions (for 'create' command) ---
 
-function detectTagLine(content) {
-    const lines = content.split('\n');
-    if (lines.length === 0) {
-        return { hasTag: false, lastLine: '', contentWithoutLastLine: content };
-    }
-    const lastLine = lines[lines.length - 1].trim();
-    const tagPattern = /^Tag:\s*.+/i;
-    const hasTag = tagPattern.test(lastLine);
-    const contentWithoutLastLine = hasTag ? lines.slice(0, -1).join('\n') : content;
-    debugLog(`Tag detection - hasTag: ${hasTag}, lastLine: "${lastLine}"`);
-    return { hasTag, lastLine, contentWithoutLastLine };
-}
-
 function fixTagFormat(tagLine) {
     debugLog('Fixing tag line format:', tagLine);
     let fixed = tagLine.trim();
-    fixed = fixed.replace(/^tag:\s*/i, 'Tag: ');
+    fixed = fixed.replace(/^tag[ \t]*[:：][ \t]*/i, 'Tag: ');
     if (!fixed.startsWith('Tag: ')) {
         fixed = 'Tag: ' + fixed;
     }
-    const tagContent = fixed.substring(5).trim();
+    const tagContent = stripTagProtocolMarkers(fixed.substring(5).trim());
     let normalizedContent = tagContent
         .replace(/[\uff1a]/g, '')
         .replace(/[\uff0c]/g, ', ')
@@ -462,6 +450,7 @@ async function generateTagsWithAI(content, maxRetries = 3) {
 
 async function processTags(contentText, externalTag) {
     debugLog('Processing tags...');
+    contentText = repairDiaryTagTail(contentText);
     const detection = detectTagLine(contentText);
 
     // Prioritize externalTag if provided, but deduplicate any existing trailing tag line in content
@@ -1447,7 +1436,7 @@ async function handleUpdateCommand(args) {
             }
             try {
                 await atomicReplaceIfUnchanged(filePath,
-                    content.substring(0, start) + replace + content.substring(end), readVersion);
+                    repairDiaryTagTail(content.substring(0, start) + replace + content.substring(end)), readVersion);
                 modificationDone = true;
                 modifiedFilePath = filePath;
             } catch (error) {

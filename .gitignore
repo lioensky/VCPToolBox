@@ -347,3 +347,6 @@ Plugin/MimoDubbing/presets.json
 # ShadowDistributedRouter 运行时设备别名与 IP 映射表（保留 .example 模板）
 Plugin/ShadowDistributedRouter/device-aliases.json
 !Plugin/ShadowDistributedRouter/device-aliases.json.example
+
+# Local diary repair backups
+/backup_diary-tag-repair-*/

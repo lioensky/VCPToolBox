@@ -3,6 +3,7 @@
 
 const fs = require('fs').promises;
 const path = require('path');
+const { detectTagLine, stripTagProtocolMarkers, repairDiaryTagTail } = require('../../modules/diaryTagRepair');
 const { assertSafePath, resolveSafePath } = require('../../modules/safeFilePath');
 const fsConstants = require('node:fs').constants;
 const { askNouls, probabilityOf } = require('../../modules/jevScorer');
@@ -96,25 +97,13 @@ function parseDateToNum(dateStr) {
 }
 
 // --- Helper: Tag Processing (aligned with DailyNote plugin) ---
-function detectTagLine(content) {
-    const lines = content.split('\n');
-    if (lines.length === 0) {
-        return { hasTag: false, lastLine: '', contentWithoutLastLine: content };
-    }
-    const lastLine = lines[lines.length - 1].trim();
-    const tagPattern = /^Tag:\s*.+/i;
-    const hasTag = tagPattern.test(lastLine);
-    const contentWithoutLastLine = hasTag ? lines.slice(0, -1).join('\n') : content;
-    return { hasTag, lastLine, contentWithoutLastLine };
-}
-
 function fixTagFormat(tagLine) {
     let fixed = tagLine.trim();
-    fixed = fixed.replace(/^tag:\s*/i, 'Tag: ');
+    fixed = fixed.replace(/^tag[ \t]*[:：][ \t]*/i, 'Tag: ');
     if (!fixed.startsWith('Tag: ')) {
         fixed = 'Tag: ' + fixed;
     }
-    const tagContent = fixed.substring(5).trim();
+    const tagContent = stripTagProtocolMarkers(fixed.substring(5).trim());
     let normalizedContent = tagContent
         .replace(/[\uff1a]/g, '')
         .replace(/[\uff0c]/g, ', ')
@@ -129,6 +118,7 @@ function fixTagFormat(tagLine) {
 }
 
 function processTags(contentText, externalTag) {
+    contentText = repairDiaryTagTail(contentText);
     const detection = detectTagLine(contentText);
 
     if (externalTag && typeof externalTag === 'string' && externalTag.trim() !== '') {
