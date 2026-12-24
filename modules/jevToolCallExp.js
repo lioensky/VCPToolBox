@@ -880,7 +880,13 @@ class JevToolCallExp {
             args.snapshots = 'all';
         }
 
-        if (wantsPointSnapshots) args.hd_snapshot = 'true';
+        if (wantsPointSnapshots && snapshots.length) {
+            if (/省流量|低清|进度条预览|hd_snapshot\s*[:=：]\s*false/i.test(requested)) {
+                args.hd_snapshot = 'false';
+            } else if (/高清|原图|1080p|精读|小字|hd_snapshot\s*[:=：]\s*true/i.test(requested)) {
+                args.hd_snapshot = 'true';
+            }
+        }
         if (/截图|快照|snapshot/i.test(excludedText)) args.hd_snapshot = 'false';
 
         const defaults = { ...args };
