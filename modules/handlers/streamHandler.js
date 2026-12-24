@@ -261,6 +261,7 @@ class StreamHandler {
         const MAX_NATIVE_TOOL_BYTES = 4 * 1024 * 1024;
         let nativeToolBytes = 0;
         let nativeToolOverflow = false;
+        let sawErrorPayload = false;
 
         const result = () => {
           const firstSettle = !streamSettled;
@@ -276,6 +277,8 @@ class StreamHandler {
           }
           const hasNativeToolCompletion = nativeToolCallCommitted || ownedNativeTurn !== null;
           return {
+            // 没有收到 finish_reason 和 [DONE] 流就结束了，且不是用户停止、也不是上游报错。
+            endedEarly: !finishReason && !sawDone && !sawErrorPayload && !abortController?.signal.aborted,
             content: collectedContentThisTurn, message, malformedFunctionCall, malformedReason,
             streamAborted, hasPayloadError, sawNativeToolCall: nativeToolCallCommitted,
             ownedNativeTurn, invalidOwnedNativeTurn, nativeRejection,
@@ -295,6 +298,7 @@ class StreamHandler {
           // 断点压缩按每轮的实际用量判断有没有过线。
           this.context.loopCompaction?.noteUsage(parsedData?.usage);
           if (parsedData?.error) {
+            sawErrorPayload = true;
             invalidPayload = true;
             hasPayloadError = true;
           }
@@ -1237,13 +1241,21 @@ class StreamHandler {
               })}\n\n`);
             }
             if (!lastTurnSawNativeToolCall) {
+              // 空回复上面已有说明；这里只处理已输出一部分、上游却提前断开的情况。
+              const endedEarly = Boolean(lastAIResponseData?.endedEarly) &&
+                (lastAIResponseData.streamAborted || Boolean(currentAIContentForLoop?.trim()));
               const finalChunkPayload = {
                 id: `chatcmpl-VCP-final-stop-${Date.now()}`,
                 object: 'chat.completion.chunk',
                 created: Math.floor(Date.now() / 1000),
                 model: originalBody.model,
-                choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+                ...(endedEarly ? { vcp_incomplete: true } : {}),
+                choices: [{ index: 0, delta: endedEarly ? { content: '\n[上游连接提前结束，回复可能不完整]' } : {}, finish_reason: 'stop' }],
               };
+              if (endedEarly) {
+                console.warn(`[VCP Stream Incomplete] requestId=${id || 'unknown'} 上游未发送结束标记就断开，已提示客户端。`);
+                res.write('\n'); // 收尾上一条可能只到一半的 SSE 行，避免和本帧连成同一事件。
+              }
               res.write(`data: ${JSON.stringify(finalChunkPayload)}\n\n`);
             } else if (!['tool_calls', 'function_call'].includes(lastTurnFinishReason)) {
               const finalToolChunkPayload = {
