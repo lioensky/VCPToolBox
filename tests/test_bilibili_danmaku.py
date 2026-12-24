@@ -52,6 +52,28 @@ def binary_response(content):
 class DanmakuCollectionTests(unittest.TestCase):
     """Protect whole-pool sampling, time-local merging and visible partial failures."""
 
+    def test_placeholder_total_prefers_selected_duration_and_recovers_invalid_values(self):
+        for duration, expected_pages, expected_segments in [(361, 0, 2), (None, 1, 3), (0, 1, 3)]:
+            seen = []
+
+            def get(url, **kwargs):
+                if url == bili.DANMAKU_VIEW_URL:
+                    return binary_response(pb_field(4, pb_field(1, 360000) + pb_field(2, 100)))
+                if url == bili.PAGELIST_API_URL:
+                    return binary_response(json.dumps({'code': 0, 'data': [
+                        {'cid': 12, 'duration': 20}, {'cid': 34, 'duration': 721},
+                    ]}).encode())
+                if url == bili.DANMAKU_SEGMENT_URL:
+                    index = kwargs['params']['segment_index']
+                    seen.append(index)
+                    return binary_response(dm_segment((index, 1000, 'test')))
+                raise AssertionError(url)
+
+            with self.subTest(duration=duration), patch.object(bili.requests, 'get', side_effect=get) as request:
+                bili.fetch_danmaku('34', 3, {}, duration=duration, bvid=BVID)
+                self.assertEqual(sum(c.args[0] == bili.PAGELIST_API_URL for c in request.call_args_list), expected_pages)
+                self.assertEqual(sorted(seen), list(range(1, expected_segments + 1)))
+
     def test_tool_samples_merged_groups_from_every_segment_then_sorts_by_time(self):
         segments = {
             1: dm_segment((1, 0, '开头'), (2, 2000, '开头！'), (3, 318900, '结尾 & 反转')),
