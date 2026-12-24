@@ -902,6 +902,11 @@ class NonStreamHandler {
       recursionDepth++;
     } while (recursionDepth < maxRecursion && !(abortController && abortController.signal.aborted));
 
+    // 正文在下一轮循环开头才写入；到达轮数上限时没有下一轮，要在这里补上最后一次回答。
+    if (recursionDepth >= maxRecursion && !abortController?.signal.aborted) {
+      conversationHistoryForClient.push(currentAIContentForClient);
+    }
+
     // 静默提示只加在给用户看的正文上，不污染 conversationHistoryForClient，
     // 否则这条告警会随下一轮请求被当作助手发言送回上游。
     const finalContentForClient = conversationHistoryForClient.join('') + nonStreamSilenceNotice;
