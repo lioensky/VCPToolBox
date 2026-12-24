@@ -18,7 +18,7 @@ const {
 } = require('./flowlockProtocol.js');
 const {
     CLASSIFICATION,
-    classifyStreamError,
+    classifyDelegationError,
     createRoundBudget,
     isChannelMissingError
 } = require('./delegationRetryPolicy.js');
@@ -818,21 +818,9 @@ async function processToolCall(args) {
 
         if (DEBUG_MODE) console.error(`[AgentAssistant Service] Starting async delegation ${delegationId} for ${agent_name}`);
 
-        // Launch the background task un-awaited
-        executeDelegation(delegationId, agentConfig, promptWithRiverAttachment, promptTextForStorage, delegationSenderName, temporaryToolsSystemPrompt).catch(async err => {
-            console.error(`[AgentAssistant Service] Background delegation task ${delegationId} failed:`, err?.message);
-            const state = activeDelegations.get(delegationId);
-            const status = err.code === 'DELEGATION_CANCELLED' ? 'Cancelled' : 'Failed';
-            if (state) {
-                state.status = status === 'Cancelled' ? 'cancelled' : 'failed';
-                state.completionStatus = status;
-                state.finalReportPreview = truncateText(`任务执行过程中发生异常: ${err.message}`);
-                state.endTime = Date.now();
-                state.updatedAt = Date.now();
-                rememberCompletedDelegation(state);
-            }
-            await sendDelegationCallback(delegationId, status, `任务执行过程中发生异常: ${err.message}`, agent_name);
-            activeDelegations.delete(delegationId);
+        // Launch the background task un-awaited (executeDelegation 内部 catch/finally 已统一归档并单次回调)
+        executeDelegation(delegationId, agentConfig, promptWithRiverAttachment, promptTextForStorage, delegationSenderName, temporaryToolsSystemPrompt).catch(err => {
+            console.error(`[AgentAssistant Service] Unhandled background delegation error for ${delegationId}:`, err?.message || err);
         });
 
         const successMessage = `委托任务 (ID: ${delegationId}) 已成功提交给 ${agent_name} 进行后台处理。\n您可以使用带有 \`query_delegation: "${delegationId}"\` 参数的工具调用来查询其进度。\n这是一个动态上下文占位符，当任务完全完成时，它会被自动替换为实际的最终报告。\n请在你的回复中包含以下占位符原文：{{VCP_ASYNC_RESULT::AgentAssistant::${delegationId}}}`;
@@ -1111,12 +1099,27 @@ async function executeDelegation(delegationId, agentConfig, taskPromptContent, t
                 throw new Error(`Agent '${agentConfig.baseName}' 返回了无效或缺失的后续内容。`);
             }
 
-            const responseModel = responseFromVCP.data?.model || agentConfig.id;
+            const responseModel = responseFromVCP.data?.model || delegationModelState.activeModel || agentConfig.id;
             const cleanedAssistantResponse = removeVCPThinkingChain(assistantResponseContent, responseModel);
+            // 若非流式工具循环在执行完首步工具后，第 2+ 步上游报错返回半截 200（vcp_incomplete），
+            // 绝不整轮重放已执行过的工具；保留已产出的部分回复并交下一轮心跳继续推进。
+            const midLoopUpstreamInterrupted = responseFromVCP.data?.vcp_incomplete === true
+                && responseFromVCP.data?.vcp_incomplete_reason === 'upstream_http_error';
             state = assertDelegationNotCancelled(delegationId);
             state.lastResponsePreview = truncateText(cleanedAssistantResponse);
             state.updatedAt = Date.now();
             activeDelegations.set(delegationId, state);
+            if (midLoopUpstreamInterrupted) {
+                console.warn(`[AgentAssistant Delegation] Mid-loop upstream error (status=${responseFromVCP.data?.upstream_status ?? 'unknown'}) on round ${state.currentRound + 1} for ${delegationId}; preserving partial tool results for next heartbeat instead of replaying.`);
+                messagesForVCP.push({ role: 'assistant', content: cleanedAssistantResponse });
+                messagesForVCP.push({
+                    role: 'user',
+                    content: `[系统提示:] 上一轮工具执行后的后续推理遇到上游错误（HTTP ${responseFromVCP.data?.upstream_status ?? 'unknown'}）而提前中断。请不要重复执行已完成的写操作工具，基于已有工具回执继续推进任务。`
+                });
+                state.currentRound++;
+                activeDelegations.set(delegationId, state);
+                continue;
+            }
             const flowlock = parseFlowlockDirectives(cleanedAssistantResponse);
             if (flowlock.isFlowlockProtocol) {
                 if (state.flowlockProtocolMode !== 'flowlock') {
@@ -1223,8 +1226,9 @@ async function executeDelegation(delegationId, agentConfig, taskPromptContent, t
         } else {
             const response = err?.response?.data;
             const budgetReport = delegationBudgetReport(response?.vcp_context_budget, response?.error?.message);
-            if (!budgetReport) throw err;
-            finalReport = budgetReport;
+            completionStatus = 'Failed';
+            finalReport = budgetReport || `任务执行过程中发生异常: ${err?.message || String(err)}`;
+            console.error(`[AgentAssistant Service] Background delegation task ${delegationId} failed:`, err?.message || err);
         }
     } finally {
         activeSessionLocks.delete(lockKey);
@@ -1352,30 +1356,24 @@ async function executeDelegationRoundWithRetry({
         const attemptIndex = budget.recordAttempt();
         const currentModel = modelState.activeModel;
         try {
-            const response = await requestFn(currentModel);
-            // 识别 VCP 服务端将上游错误封装成 200 响应体的场景
-            if (response?.data?.id === 'chatcmpl-VCP-upstream-error') {
-                const errText = response.data?.choices?.[0]?.message?.content || 'Upstream error response';
-                const wrapped = new Error(errText);
-                const statusMatch = /\bHTTP\s*(\d{3})\b/i.exec(errText);
-                if (statusMatch) wrapped.response = { status: Number(statusMatch[1]), data: response.data };
-                throw wrapped;
-            }
-            return response;
+            return await requestFn(currentModel);
         } catch (err) {
             if (err && err.code === 'DELEGATION_CANCELLED') throw err;
 
-            // 渠道侧模型缺失：不消耗轮预算，优先立刻切换备援模型
-            if (isChannelMissingError(err) && Array.isArray(modelState.remainingFallbacks) && modelState.remainingFallbacks.length > 0) {
-                budget.refund();
-                const nextModel = modelState.remainingFallbacks.shift();
-                modelState.activeModel = nextModel;
-                consecutiveTransientOnCurrentModel = 0;
-                onModelSwitch?.({ from: currentModel, to: nextModel, reason: 'channel_missing', error: err });
-                continue;
+            // 渠道侧模型缺失：有备援时不消耗轮预算并立即切下一个模型；无剩余备援时直接按 FATAL 终止。
+            if (isChannelMissingError(err)) {
+                if (Array.isArray(modelState.remainingFallbacks) && modelState.remainingFallbacks.length > 0) {
+                    budget.refund();
+                    const nextModel = modelState.remainingFallbacks.shift();
+                    modelState.activeModel = nextModel;
+                    consecutiveTransientOnCurrentModel = 0;
+                    onModelSwitch?.({ from: currentModel, to: nextModel, reason: 'channel_missing', error: err });
+                    continue;
+                }
+                throw err;
             }
 
-            const kind = classifyStreamError(err);
+            const kind = classifyDelegationError(err);
             if (kind === CLASSIFICATION.FATAL || !budget.canAttempt()) {
                 throw err;
             }

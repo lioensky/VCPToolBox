@@ -1582,6 +1582,9 @@ class ChatCompletionHandler {
             });
         }
         : fetchUpstreamWithUsage;
+      // 异步委托请求由 AgentAssistant 委托层统一管理单轮重试预算与备援切换，
+      // 宿主内层收敛为 1 次，避免与委托层 maxAttempts 形成跨层重试叠乘。
+      const effectiveApiRetries = agentDelegation ? 1 : apiRetries;
       const sendUpstream = projectHome?.wrapFetch(sendBoundUpstream) || sendBoundUpstream;
       let firstAiAPIResponse = await sendUpstream(
         `${apiUrl}/v1/chat/completions`,
@@ -1601,7 +1604,7 @@ class ChatCompletionHandler {
             round: 1, sentCount: finalUpstreamBody.messages?.length ?? 0, loopCount: originalBody.messages?.length ?? 0,
             body: finalUpstreamBody,
           }),
-          retries: apiRetries,
+          retries: effectiveApiRetries,
           delay: apiRetryDelay,
           debugMode: DEBUG_MODE,
           connectionTimeout: apiConnectionTimeoutMs,
@@ -1716,6 +1719,7 @@ class ChatCompletionHandler {
       loopCompaction?.bindUpstream({ apiUrl, apiKey, signal: abortController.signal });
       const context = {
         ...this.config,
+        apiRetries: effectiveApiRetries,
         handoffGate,
         loopCompaction,
         initialRequestBody: finalUpstreamBody,

@@ -341,6 +341,7 @@ class NonStreamHandler {
      * 仍然超则返回说明文字（调用方把它交给客户端并退出循环）；可以发送时返回 null。
      */
     let delegationBudgetStop = null;
+    let upstreamLoopError = null;
     const checkLoopBudget = (messages) => {
       if (!budgetGuard?.active) return null;
       const build = () => projectToolBatchForUpstream({ ...originalBody, messages, stream: false });
@@ -862,7 +863,10 @@ class NonStreamHandler {
         });
         const recursionAiResponse = recursionReadResult.response;
 
-        if (!recursionAiResponse.ok) break;
+        if (!recursionAiResponse.ok) {
+          upstreamLoopError = { status: recursionAiResponse.status };
+          break;
+        }
 
         validUpstreamTurns = validUpstreamTurns && isCompleteNonStreamResponse(recursionReadResult);
         const recursionText = recursionReadResult.text;
@@ -942,6 +946,10 @@ class NonStreamHandler {
     if (delegationBudgetStop) {
       finalJsonResponse.vcp_incomplete = true;
       finalJsonResponse.vcp_context_budget = delegationBudgetStop;
+    } else if (upstreamLoopError && agentDelegation) {
+      finalJsonResponse.vcp_incomplete = true;
+      finalJsonResponse.vcp_incomplete_reason = 'upstream_http_error';
+      finalJsonResponse.upstream_status = upstreamLoopError.status;
     }
 
     if (writeChatLog) writeChatLog(originalBody, chatLogs);

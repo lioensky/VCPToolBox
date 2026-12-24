@@ -3,7 +3,54 @@ const fs = require('fs').promises;
 const path = require('path');
 const dotenv = require('dotenv');
 
-module.exports = function(options) {
+function mergeAgentEntries(existingAgents, incomingAgents) {
+    if (!Array.isArray(incomingAgents)) return existingAgents;
+    if (!Array.isArray(existingAgents) || existingAgents.length === 0) return incomingAgents;
+
+    const byBaseName = new Map();
+    const byChineseName = new Map();
+    for (const item of existingAgents) {
+        if (!item || typeof item !== 'object') continue;
+        if (typeof item.baseName === 'string' && item.baseName.trim()) {
+            byBaseName.set(item.baseName.trim().toUpperCase(), item);
+        }
+        if (typeof item.chineseName === 'string' && item.chineseName.trim()) {
+            byChineseName.set(item.chineseName.trim(), item);
+        }
+    }
+
+    return incomingAgents.map(incoming => {
+        if (!incoming || typeof incoming !== 'object') return incoming;
+        const matched = (typeof incoming.baseName === 'string' && incoming.baseName.trim()
+            ? byBaseName.get(incoming.baseName.trim().toUpperCase())
+            : null)
+            || (typeof incoming.chineseName === 'string' && incoming.chineseName.trim()
+                ? byChineseName.get(incoming.chineseName.trim())
+                : null);
+        if (!matched) return incoming;
+        // 保留旧条目上前端面板未提交的扩展字段（如 fallbackModels），同时允许前端显式提交覆盖。
+        return { ...matched, ...incoming };
+    });
+}
+
+function mergeAgentAssistantConfig(existingConfig = {}, incomingConfig = {}) {
+    const safeExisting = existingConfig && typeof existingConfig === 'object' && !Array.isArray(existingConfig)
+        ? existingConfig
+        : {};
+    const safeIncoming = incomingConfig && typeof incomingConfig === 'object' && !Array.isArray(incomingConfig)
+        ? incomingConfig
+        : {};
+    const merged = {
+        ...safeExisting,
+        ...safeIncoming
+    };
+    if (Array.isArray(safeIncoming.agents)) {
+        merged.agents = mergeAgentEntries(safeExisting.agents, safeIncoming.agents);
+    }
+    return merged;
+}
+
+function createAgentAssistantRouter(options) {
     const router = express.Router();
     const ASSISTANT_DIR = path.join(__dirname, '..', '..', 'Plugin', 'AgentAssistant');
     const AGENT_ASSISTANT_CONFIG_FILE = path.join(ASSISTANT_DIR, 'config.json');
@@ -42,10 +89,7 @@ module.exports = function(options) {
             }
 
             const incomingConfig = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
-            const config = {
-                ...existingConfig,
-                ...incomingConfig
-            };
+            const config = mergeAgentAssistantConfig(existingConfig, incomingConfig);
             await fs.writeFile(AGENT_ASSISTANT_CONFIG_FILE, JSON.stringify(config, null, 4), 'utf-8');
 
             // 触发插件热重载
@@ -129,4 +173,7 @@ module.exports = function(options) {
     });
 
     return router;
-};
+}
+
+createAgentAssistantRouter.mergeAgentAssistantConfig = mergeAgentAssistantConfig;
+module.exports = createAgentAssistantRouter;
