@@ -16,7 +16,7 @@
   "configSchema": {
     "API_URL": {
       "type": "string",
-      "description": "单渠道模式：API 地址（填到 /v1 为止）。",
+      "description": "API 根地址或渠道的 API 前缀（如 /v1、/api/v1）。根地址自动使用 /v1/chat/completions。",
       "default": "http://127.0.0.1:3106/v1"
     },
     "API_KEY": {

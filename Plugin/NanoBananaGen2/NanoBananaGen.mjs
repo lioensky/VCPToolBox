@@ -32,7 +32,7 @@ const {
         // 多渠道绑定模式：URL|KEY|MODEL1,MODEL2;URL|KEY|MODEL3
         channels = process.env.API_CHANNELS.split(';').map(group => {
             const parts = group.split('|');
-            const url = (parts[0] || '').trim().replace(/\/+$/, '');
+            const url = (parts[0] || '').trim();
             const key = (parts[1] || '').trim();
             const models = (parts[2] || '').split(',').map(m => m.trim()).filter(Boolean);
             if (!url || models.length === 0) return null;
@@ -49,7 +49,7 @@ const {
 
     if (channels.length === 0) {
         // 单渠道模式：API_URL + API_KEY + NANO_BANANA_MODEL（模型支持逗号分隔多个）
-        const url = (process.env.API_URL || 'http://127.0.0.1:3106/v1').trim().replace(/\/+$/, '');
+        const url = (process.env.API_URL || 'http://127.0.0.1:3106/v1').trim();
         const key = (process.env.API_KEY || '').trim();
         const models = (process.env.NANO_BANANA_MODEL || 'hyb-Optimal/antigravity/gemini-3-pro-image')
             .split(',').map(m => m.trim()).filter(Boolean);
@@ -205,6 +205,14 @@ async function postWithRetry(url, payload, headers) {
     }
 }
 
+function buildChatCompletionsUrl(baseUrl) {
+    const url = new URL(baseUrl);
+    // 裸域名使用 OpenAI 兼容路径；渠道显式指定的前缀原样保留。
+    const basePath = url.pathname.replace(/\/+$/, '') || '/v1';
+    url.pathname = `${basePath}/chat/completions`;
+    return url.toString();
+}
+
 /**
  * 调用 API 并返回响应
  * @param {object} payload - 发送给 API 的请求体
@@ -220,7 +228,6 @@ async function callApi(payload) {
 
     for (let i = 0; i < plan.length; i++) {
         const candidate = plan[i];
-        const fullUrl = `${candidate.url}/chat/completions`;
         payload.model = candidate.model;
 
         const headers = { 'Content-Type': 'application/json' };
@@ -231,7 +238,7 @@ async function callApi(payload) {
         console.error(`[NanoBananaGen2] 尝试渠道 ${i + 1}/${plan.length}: ${candidate.url} | 模型: ${candidate.model}`);
 
         try {
-            const response = await postWithRetry(fullUrl, payload, headers);
+            const response = await postWithRetry(buildChatCompletionsUrl(candidate.url), payload, headers);
             const message = response.data?.choices?.[0]?.message;
             if (!message) {
                 throw new Error(`响应中缺少 choices[0].message。响应片段: ${JSON.stringify(response.data).slice(0, 300)}`);
