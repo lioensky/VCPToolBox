@@ -569,6 +569,8 @@ module.exports = {
     isToolResultMessage,
     isRealUserMessage,
     slimEarlierToolResults,
+    compactSizes,
+    recentSizes,
     createBudgetGuard,
     exceededMessage,
     resetModelRatios,

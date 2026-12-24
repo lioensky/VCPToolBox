@@ -576,6 +576,11 @@ async function fetchWithRetry(
         timelineTrace.emit('upstream_headers_received', { attempt, status: response.status });
       }
 
+      const nextCandidateModel = Array.isArray(modelFallbackCandidates) && modelFallbackCandidates.length > 1
+        ? modelFallbackCandidates[Math.min(i + 1, modelFallbackCandidates.length - 1)]
+        : null;
+      const hasDistinctNextModel = Boolean(nextCandidateModel && nextCandidateModel !== model);
+
       // 402 Payment Required：上游余额耗尽（如 MiniMax 的 insufficient balance 1008、
       // 部分渠道的 quota exceeded）。这类失败换一张候选就能绕过，不进重试码会让默认模型
       // 余额用光后整条链路直接硬失败。
@@ -583,28 +588,67 @@ async function fetchWithRetry(
       // 所以要求确实存在可切换的候选，避免无谓重试与错误反馈被拖慢。
       const balanceExhaustedWithFallback = response.status === 402
         && Array.isArray(modelFallbackCandidates)
-        && modelFallbackCandidates.length > 1;
-      let shouldRetryStatus = response.status === 500 || response.status === 502 || response.status === 503 || response.status === 504 || response.status === 429 || balanceExhaustedWithFallback;
+        && modelFallbackCandidates.length > 1
+        && hasDistinctNextModel;
+      // 404（模型/部署不存在，含 OpenAI/Gemini/Anthropic/Azure 各方格式）及 403（单渠道无权限）：
+      // 同一模型重试无意义，但在确有下一不同备援模型可切时立即顺移切候选。
+      const modelUnavailableWithFallback = (response.status === 404 || response.status === 403)
+        && hasDistinctNextModel;
+      const isGatewayTransientStatus = response.status === 408
+        || response.status === 429
+        || response.status === 500
+        || response.status === 502
+        || response.status === 503
+        || response.status === 504
+        || (response.status >= 520 && response.status <= 529);
+      let shouldRetryStatus = isGatewayTransientStatus || modelUnavailableWithFallback || balanceExhaustedWithFallback;
+      let immediateModelSwitch = modelUnavailableWithFallback || balanceExhaustedWithFallback;
       let retryMessage = response.statusText;
 
       // Gemini / NewAPI 偶发特殊空回：上游可能以 401 返回包含 token 的错误文本
       // 例如：{"error":{"message":"Invalid token ..."}}
-      // 这类并非 VCP 本地 Key 配置错误，而是上游瞬时 token 异常，可安全纳入重试。
+      // 这类并非 VCP 本地 Key 配置错误，而是上游瞬时 token 异常，可安全纳入重试；
+      // 此外若确有下一不同备援模型可切，单渠道凭据失效（401）也允许顺移切候选。
       if (response.status === 401) {
-        try {
-          timelineTrace?.emit('upstream_retry_body_read_started', { attempt });
-          const responseBodyText = await response.clone().text();
-          timelineTrace?.emit('upstream_retry_body_read_finished', { attempt });
-          if (responseBodyText.toLowerCase().includes('token')) {
-            shouldRetryStatus = true;
-            retryMessage = responseBodyText || response.statusText;
-          }
-        } catch (bodyReadError) {
-          timelineTrace?.emit('upstream_retry_body_read_failed', { attempt });
-          if (debugMode) {
-            console.warn(`[Fetch Retry] Failed to inspect 401 response body: ${bodyReadError.message}`);
+        if (hasDistinctNextModel) {
+          shouldRetryStatus = true;
+          immediateModelSwitch = true;
+        } else if (typeof response.clone === 'function') {
+          try {
+            timelineTrace?.emit('upstream_retry_body_read_started', { attempt });
+            const responseBodyText = await response.clone().text();
+            timelineTrace?.emit('upstream_retry_body_read_finished', { attempt });
+            if (responseBodyText.toLowerCase().includes('token')) {
+              shouldRetryStatus = true;
+              retryMessage = responseBodyText || response.statusText;
+            }
+          } catch (bodyReadError) {
+            timelineTrace?.emit('upstream_retry_body_read_failed', { attempt });
+            if (debugMode) {
+              console.warn(`[Fetch Retry] Failed to inspect 401 response body: ${bodyReadError.message}`);
+            }
           }
         }
+      } else if (response.status === 503 && typeof response.clone === 'function') {
+        // 聚合网关（OneAPI/NewAPI 等）常以 503 返回无可用渠道/模型不存在：
+        // 有下一备援模型时立即切候选无需退避空等；已无备援可切时不再对着死模型空转重试。
+        try {
+          const body503 = await response.clone().text();
+          if (/model_not_found|no available channel|no_available_accounts|credential_unavailable|model[\s/_-]*not[\s/_-]*found|channel not found|无可用渠道|无可用账号|模型不存在/i.test(body503)) {
+            if (hasDistinctNextModel) {
+              immediateModelSwitch = true;
+            } else {
+              shouldRetryStatus = false;
+            }
+          }
+        } catch (_) { }
+      } else if (!hasDistinctNextModel && response.status === 429 && typeof response.clone === 'function') {
+        try {
+          const body429 = await response.clone().text();
+          if (/\binsufficient_quota\b|\bbilling_not_active\b/i.test(body429)) {
+            shouldRetryStatus = false;
+          }
+        } catch (_) { }
       }
 
       if (shouldRetryStatus) {
@@ -614,7 +658,7 @@ async function fetchWithRetry(
           }
           return response;
         }
-        const currentDelay = delay * (i + 1);
+        const currentDelay = immediateModelSwitch ? 0 : delay * (i + 1);
         if (debugMode) {
           console.warn(
             `[Fetch Retry] Received status ${response.status}. Retrying in ${currentDelay}ms... (${i + 1}/${maxAttempts})`,
@@ -623,7 +667,9 @@ async function fetchWithRetry(
         if (onRetry) {
           await onRetry(i + 1, { status: response.status, message: retryMessage });
         }
-        await new Promise(resolve => setTimeout(resolve, currentDelay));
+        if (currentDelay > 0) {
+          await new Promise(resolve => setTimeout(resolve, currentDelay));
+        }
         continue;
       }
       return response;
@@ -1068,6 +1114,12 @@ class ChatCompletionHandler {
     //    裁剪和预算检查都放在所有展开完成之后（见下方「出站前预算」），
     //    因为展开前的消息体积和真正发给模型的体积可以差出很多。
     const agentDelegation = isAgentDelegation(req);
+    const rawDelegationFallbacks = agentDelegation && Array.isArray(originalBody.delegationFallbackModels)
+      ? originalBody.delegationFallbackModels
+      : null;
+    if (Object.prototype.hasOwnProperty.call(originalBody, 'delegationFallbackModels')) {
+      delete originalBody.delegationFallbackModels;
+    }
     const contextTokenLimit = agentDelegation ? delegationLimit(originalBody.contextTokenLimit) : originalBody.contextTokenLimit;
     if (contextTokenLimit !== undefined) {
       if (DEBUG_MODE) console.log(`[ContextControl] 检测到 contextTokenLimit: ${contextTokenLimit}`);
@@ -1211,6 +1263,22 @@ class ChatCompletionHandler {
           }
 
           applyChinaModelThinkingControl(originalBody);
+        }
+      }
+
+      if (agentDelegation && Array.isArray(rawDelegationFallbacks) && rawDelegationFallbacks.length > 0 && !vmpReserved) {
+        const baseCandidates = Array.isArray(semanticModelFallbackCandidates) && semanticModelFallbackCandidates.length > 0
+          ? semanticModelFallbackCandidates
+          : [originalBody.model];
+        const extraCandidates = rawDelegationFallbacks
+          .map(model => typeof model === 'string' ? model.trim() : '')
+          .filter(Boolean)
+          .map(model => modelRedirectHandler?.redirectModelForBackend ? modelRedirectHandler.redirectModelForBackend(model) : model)
+          .filter(Boolean);
+        const combinedCandidates = [...baseCandidates, ...extraCandidates]
+          .filter((model, index, arr) => Boolean(model) && arr.indexOf(model) === index);
+        if (combinedCandidates.length > 1) {
+          semanticModelFallbackCandidates = combinedCandidates;
         }
       }
 

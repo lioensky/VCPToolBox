@@ -326,15 +326,20 @@ class NonStreamHandler {
     const nonStreamSilenceNotice = (firstReadResult.silenceWarned && firstReadResult.silenceSeconds)
       ? `\n\n⚠️ 本轮上游曾 ${firstReadResult.silenceSeconds} 秒无任何返回，可能响应缓慢或中途卡顿。如后续仍无内容，建议改用流式输出。\n`
       : '';
-    const noteUpstreamUsage = (responseText, isInitial = false) => {
+    let lastSuccessfulAttemptModel = firstAiAPIResponse?.ok ? (firstAiAPIResponse?.vcpAttemptModel || null) : null;
+    const noteUpstreamUsage = (responseText, isInitial = false, responseObj = null) => {
+      const attemptModel = responseObj?.vcpAttemptModel ?? (isInitial ? firstAiAPIResponse?.vcpAttemptModel : undefined);
+      if (responseObj?.ok && responseObj?.vcpAttemptModel) {
+        lastSuccessfulAttemptModel = responseObj.vcpAttemptModel;
+      }
       try {
         const usage = JSON.parse(responseText)?.usage;
         if (isInitial) finalContextStore.recordUpstreamUsage(originalBody.requestId || originalBody.messageId, usage);
-        budgetGuard?.noteUsage(usage, isInitial ? firstAiAPIResponse?.vcpAttemptModel : undefined);
+        budgetGuard?.noteUsage(usage, attemptModel);
         this.context.loopCompaction?.noteUsage(usage); // 断点压缩按每轮的实际用量判断有没有过线
       } catch (_) { /* 非 JSON 响应没有 usage，面板保留本地估算 */ }
     };
-    noteUpstreamUsage(aiResponseText, true);
+    noteUpstreamUsage(aiResponseText, true, firstAiAPIResponse);
 
     /**
      * 工具循环每次再发上游之前的预算检查。超预算时先压缩本轮之前的工具结果，
@@ -504,7 +509,7 @@ class NonStreamHandler {
           if (!retryReadResult.response.ok) break;
           validUpstreamTurns = validUpstreamTurns && isCompleteNonStreamResponse(retryReadResult);
           const retryText = retryReadResult.text;
-          noteUpstreamUsage(retryText);
+          noteUpstreamUsage(retryText, false, retryReadResult.response);
           const retryParsedResponse = extractedResponse(retryText);
           currentParsedResponse = retryParsedResponse;
           const retryMessage = retryParsedResponse.message;
@@ -600,7 +605,7 @@ class NonStreamHandler {
           if (!retryReadResult.response.ok) break;
           validUpstreamTurns = validUpstreamTurns && isCompleteNonStreamResponse(retryReadResult);
           const retryText = retryReadResult.text;
-          noteUpstreamUsage(retryText);
+          noteUpstreamUsage(retryText, false, retryReadResult.response);
           const retryParsedResponse = extractedResponse(retryText);
           currentParsedResponse = retryParsedResponse;
           const retryMessage = retryParsedResponse.message;
@@ -713,7 +718,7 @@ class NonStreamHandler {
           if (recursionAiResponse.ok) {
             validUpstreamTurns = validUpstreamTurns && isCompleteNonStreamResponse(recursionReadResult);
             const recursionText = recursionReadResult.text;
-            noteUpstreamUsage(recursionText);
+            noteUpstreamUsage(recursionText, false, recursionAiResponse);
             const recursionParsedResponse = extractedResponse(recursionText);
             currentParsedResponse = recursionParsedResponse;
             const recursionMessage = recursionParsedResponse.message;
@@ -866,7 +871,7 @@ class NonStreamHandler {
 
         validUpstreamTurns = validUpstreamTurns && isCompleteNonStreamResponse(recursionReadResult);
         const recursionText = recursionReadResult.text;
-        noteUpstreamUsage(recursionText);
+        noteUpstreamUsage(recursionText, false, recursionAiResponse);
         const recursionParsedResponse = extractedResponse(recursionText);
         currentParsedResponse = recursionParsedResponse;
         const recursionMessage = recursionParsedResponse.message;
@@ -942,6 +947,15 @@ class NonStreamHandler {
     if (delegationBudgetStop) {
       finalJsonResponse.vcp_incomplete = true;
       finalJsonResponse.vcp_context_budget = delegationBudgetStop;
+    }
+    if (agentDelegation && lastSuccessfulAttemptModel) {
+      finalJsonResponse.vcp_selected_model = lastSuccessfulAttemptModel;
+      if (Array.isArray(semanticModelFallbackCandidates)) {
+        const selectedIdx = semanticModelFallbackCandidates.indexOf(lastSuccessfulAttemptModel);
+        if (selectedIdx > 0) {
+          finalJsonResponse.vcp_remaining_fallbacks = semanticModelFallbackCandidates.slice(selectedIdx + 1);
+        }
+      }
     }
 
     if (writeChatLog) writeChatLog(originalBody, chatLogs);
