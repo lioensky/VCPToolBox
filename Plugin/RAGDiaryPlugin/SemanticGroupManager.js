@@ -361,7 +361,10 @@ class SemanticGroupManager {
         }
         // Sort to ensure order doesn't matter, and join with a stable separator
         const sortedWords = [...words].sort();
-        return crypto.createHash('sha256').update(JSON.stringify(sortedWords)).digest('hex');
+        // 更换嵌入模型后旧向量不可再用，因此模型签名一并计入；未配置模型时沿用原有哈希。
+        const modelSig = this.ragPlugin.getEmbeddingModelSig?.() || '';
+        const source = modelSig ? [modelSig, sortedWords] : sortedWords;
+        return crypto.createHash('sha256').update(JSON.stringify(source)).digest('hex');
     }
 
     async precomputeGroupVectors() {
@@ -397,7 +400,7 @@ class SemanticGroupManager {
                 if (!vectorExists) {
                     console.log(`[SemanticGroup] 组 "${groupName}" 的向量不存在，开始计算...`);
                 } else {
-                    console.log(`[SemanticGroup] 组 "${groupName}" 的词元已改变，重新计算向量...`);
+                    console.log(`[SemanticGroup] 组 "${groupName}" 的词元或嵌入模型已改变，重新计算向量...`);
                 }
 
                 const groupDescription = `${groupName}相关主题：${allWords.join(', ')}`;

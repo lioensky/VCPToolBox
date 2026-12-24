@@ -46,7 +46,7 @@ class MetaThinkingManager {
                         // Cache not found or corrupt
                     }
 
-                    if (cache && cache.sourceHash === currentMetaChainHash) {
+                    if (cache && cache.sourceHash === currentMetaChainHash && (cache.modelSig || '') === (this.ragPlugin.getEmbeddingModelSig?.() || '')) {
                         console.log('[MetaThinkingManager] 元思考链主题向量缓存有效，从磁盘加载...');
                         this.metaChainThemeVectors = cache.vectors;
                         console.log(`[MetaThinkingManager] 成功从缓存加载 ${Object.keys(this.metaChainThemeVectors).length} 个主题向量。`);
@@ -90,6 +90,7 @@ class MetaThinkingManager {
 
         const newCache = {
             sourceHash: configHash,
+            modelSig: this.ragPlugin.getEmbeddingModelSig?.() || '',
             createdAt: new Date().toISOString(),
             vectors: this.metaChainThemeVectors,
         };
