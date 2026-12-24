@@ -105,3 +105,15 @@ test('a give-up marker written before the tool result does not end the delegatio
     assert.equal(ctx.callbacks[0].status, 'Succeed');
     assert.match(ctx.callbacks[0].message, /资料已整理/);
 });
+
+for (const [marker, status] of [['Complete', 'Succeed'], ['Fail', 'Failed'], ['Stop', 'Stopped']]) {
+    test(`a last round containing only the ${marker} marker keeps the earlier work in the report`, async t => {
+        const replies = ['[[Flowlock::Start]]\n对比了三份资料，结论是甲方案更稳妥。', `[[Flowlock::${marker}]]`];
+        const ctx = setup(t, { reply: round => replies[round] });
+        await ctx.submit();
+        await ctx.finished();
+        assert.equal(ctx.callbacks[0].status, status);
+        assert.match(ctx.callbacks[0].message, /甲方案更稳妥/);
+        assert.doesNotMatch(ctx.callbacks[0].message, /\[\[Flowlock::/);
+    });
+}

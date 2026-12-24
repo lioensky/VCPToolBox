@@ -982,6 +982,14 @@ async function processToolCall(args) {
 }
 
 /**
+ * 结束报告的正文。最后一轮只写了结束标记时，附上此前最近一轮的输出，避免已完成的工作丢失。
+ */
+function buildFinalReport(report, previousReport, fallback) {
+    if (report) return report;
+    return previousReport ? `${fallback}\n\n最后一轮只有结束标记，此前一轮的输出：\n${previousReport}` : fallback;
+}
+
+/**
  * Executes a delegated task asynchronously by running a bounded conversation loop
  */
 async function executeDelegation(delegationId, agentConfig, taskPromptContent, taskPromptText, senderName, temporaryToolsSystemPrompt = '') {
@@ -1038,6 +1046,7 @@ async function executeDelegation(delegationId, agentConfig, taskPromptContent, t
         const contextTokenLimit = delegationLimit();
 
         let state = activeDelegations.get(delegationId);
+        let previousReport = ''; // 最近一轮有正文的回复，供只写了结束标记的一轮补充报告
         const delegationModelState = {
             activeModel: agentConfig.id,
             remainingFallbacks: Array.isArray(agentConfig.fallbackModels) ? [...agentConfig.fallbackModels] : []
@@ -1127,7 +1136,7 @@ async function executeDelegation(delegationId, agentConfig, taskPromptContent, t
             // 终止控制优先级由解析器统一保证：Complete > Fail > Stop。
             if (flowlock.action === 'complete') {
                 completionStatus = 'Succeed';
-                finalReport = flowlock.report || cleanedAssistantResponse;
+                finalReport = buildFinalReport(flowlock.report, previousReport, 'Agent 宣告任务完成，未附说明。');
                 state.flowlockActive = false;
                 state.status = 'completed';
                 state.completionStatus = completionStatus;
@@ -1137,7 +1146,7 @@ async function executeDelegation(delegationId, agentConfig, taskPromptContent, t
                 break;
             } else if (flowlock.action === 'fail') {
                 completionStatus = 'Failed';
-                finalReport = `【Agent主动放弃任务】\n${flowlock.report || cleanedAssistantResponse}`;
+                finalReport = `【Agent主动放弃任务】\n${buildFinalReport(flowlock.report, previousReport, 'Agent 宣告放弃任务，未附原因。')}`;
                 state.flowlockActive = false;
                 state.status = 'failed';
                 state.completionStatus = completionStatus;
@@ -1147,7 +1156,7 @@ async function executeDelegation(delegationId, agentConfig, taskPromptContent, t
                 break;
             } else if (flowlock.action === 'stop') {
                 completionStatus = 'Stopped';
-                finalReport = `【Agent主动停止心流锁】\n${flowlock.report || 'Agent 已主动退出自主心跳模式，任务未宣告完成或失败。'}`;
+                finalReport = `【Agent主动停止心流锁】\n${buildFinalReport(flowlock.report, previousReport, 'Agent 已主动退出自主心跳模式，任务未宣告完成或失败。')}`;
                 state.flowlockActive = false;
                 state.status = 'stopped';
                 state.completionStatus = completionStatus;
@@ -1174,6 +1183,7 @@ async function executeDelegation(delegationId, agentConfig, taskPromptContent, t
                 break;
             }
 
+            if (flowlock.report) previousReport = flowlock.report;
             messagesForVCP.push({ role: 'assistant', content: cleanedAssistantResponse });
 
             const requestedDelaySeconds = flowlock.nextHeartbeatSeconds || DEFAULT_HEARTBEAT_DELAY_SECONDS;
