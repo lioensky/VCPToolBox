@@ -550,7 +550,11 @@ test('Gemini chat forwards standard text parts in turn order', async t => {
   const { response, body } = await requestJson(`http://127.0.0.1:${port}/v1beta/models/test:generateContent`, {
     contents: [
       { role: 'user', parts: [{ text: 'first' }] },
-      { role: 'model', parts: [{ text: 'answer' }] },
+      { role: 'model', parts: [
+        { thought: true, text: 'thinking' },
+        { type: 'text', thought: true, text: 'typed thinking' },
+        { text: 'answer' }
+      ] },
       { role: 'user', parts: [{ text: 'next' }, { text: 'question' }] }
     ]
   });
