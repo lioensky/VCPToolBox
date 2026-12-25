@@ -16,6 +16,7 @@ let initialized = false;
 let attached = null;
 let draining = null;
 let freezeDynamicInLoop = true;
+let defaultShowReasoningSummary = true;
 
 function parseBooleanConfig(value, fallback) {
     if (typeof value === 'boolean') return value;
@@ -35,6 +36,10 @@ function initialize(config = {}) {
     if (draining || attached) throw failure('PROVIDER_LIFECYCLE_BUSY');
     freezeDynamicInLoop = parseBooleanConfig(
         config?.VMP_FREEZE_DYNAMIC_IN_LOOP ?? process.env.VMP_FREEZE_DYNAMIC_IN_LOOP,
+        true
+    );
+    defaultShowReasoningSummary = parseBooleanConfig(
+        config?.VMP_SHOW_REASONING_SUMMARY ?? process.env.VMP_SHOW_REASONING_SUMMARY,
         true
     );
     initialized = true;
@@ -65,7 +70,13 @@ async function attachVmp({ version, ProviderError, onChange, omitSampling = true
         if (state.ready && !record.provider && current()) {
             const connection = record.accounts.connection();
             if (connection) {
-                record.provider = createPlanProvider({ connection, ProviderError, omitSampling, freezeDynamicInLoop });
+                record.provider = createPlanProvider({
+                    connection,
+                    ProviderError,
+                    omitSampling,
+                    freezeDynamicInLoop,
+                    showReasoningSummary: defaultShowReasoningSummary
+                });
             }
         }
         if (!current()) return;
@@ -97,7 +108,8 @@ async function attachVmp({ version, ProviderError, onChange, omitSampling = true
             ready: state.ready && provider?.ready === true,
             modelCount: provider?.modelCount ?? null,
             omittedParameters: provider?.omittedParameters ?? Object.freeze([]),
-            omitSampling
+            omitSampling,
+            defaultShowReasoningSummary
         });
     }
 
@@ -158,6 +170,7 @@ async function attachVmp({ version, ProviderError, onChange, omitSampling = true
                     const genRequest = {
                         model: targetModel,
                         stream: false,
+                        reasoning_summary: false,
                         messages: [{ role: 'user', content: 'Reply with OK only.' }],
                         signal
                     };

@@ -2,7 +2,7 @@
 
 const { createHash } = require('node:crypto');
 const { projectCatalog, PlanProtocolError } = require('./planProtocol');
-const { createVcpPlanResponse, publicFailure } = require('./planResponse');
+const { createVcpPlanResponse, publicFailure, projectUsage } = require('./planResponse');
 const { isPromptCacheKeySupported } = require('./planHttp');
 
 const SAMPLING = new Set([
@@ -13,7 +13,7 @@ const SAMPLING = new Set([
 ]);
 
 const CONTROL = new Set([
-    'model', 'messages', 'stream', 'signal', 'reasoning_effort'
+    'model', 'messages', 'stream', 'signal', 'reasoning_effort', 'reasoning_summary'
 ]);
 
 const NATIVE_TOOL_KEYS = new Set([
@@ -43,10 +43,26 @@ function inputText(content) {
         ? content.filter(part => part.type === 'input_text').map(part => part.text).join('\n') : '';
 }
 
+function compactPartForFingerprint(part) {
+    if (part?.type === 'input_image' && typeof part.image_url === 'string' && part.image_url.length > 256) {
+        const u = part.image_url;
+        return {
+            type: 'input_image',
+            detail: part.detail ?? 'auto',
+            len: u.length,
+            head: u.slice(0, 96),
+            tail: u.slice(-64)
+        };
+    }
+    return part;
+}
+
 function fingerprintInput(input) {
     return input.map(item => {
         const content = typeof item?.content === 'string' ? item.content
-            : Array.isArray(item?.content) ? JSON.stringify(item.content) : '';
+            : Array.isArray(item?.content)
+                ? JSON.stringify(item.content.map(compactPartForFingerprint))
+                : '';
         const chunks = [];
         for (let offset = 0; offset < content.length; offset += FINGERPRINT_CHUNK_CHARS) {
             chunks.push(sha256Hex(content.slice(offset, offset + FINGERPRINT_CHUNK_CHARS)).slice(0, 12));
@@ -159,9 +175,11 @@ function mediaContent(role, content) {
             continue;
         }
         const url = typeof part.image_url === 'string' ? part.image_url : part.image_url?.url;
+        const rawDetail = typeof part.image_url === 'object' ? part.image_url?.detail : undefined;
+        const detail = ['low', 'high', 'auto'].includes(rawDetail) ? rawDetail : 'auto';
         // Responses 接口只有用户消息能带图片。
         if (role === 'user' && typeof url === 'string' && (IMAGE_DATA_URL.test(url) || /^https:\/\//i.test(url))) {
-            parts.push(Object.freeze({ type: 'input_image', image_url: url, detail: 'auto' }));
+            parts.push(Object.freeze({ type: 'input_image', image_url: url, detail }));
         } else {
             const kind = /^data:(audio|video)\//i.exec(url || '')?.[1]?.toLowerCase();
             const name = kind === 'audio' ? '音频' : kind === 'video' ? '视频' : '图片';
@@ -182,7 +200,12 @@ function isDynamicTrayDeveloper(item) {
 // This provider performs wire-format adaptation only. It never reads
 // agent files, executes tools or searches memory on its own.
 function projectTextRequest(request, {
-    omitSampling = true, reasoningLevels = [], deferredInsertIndex = null, frozenDeferred = null, imageInput = false
+    omitSampling = true,
+    reasoningLevels = [],
+    deferredInsertIndex = null,
+    frozenDeferred = null,
+    imageInput = false,
+    reasoningSummary = false
 } = {}) {
     if (!request || typeof request !== 'object' || Array.isArray(request) ||
         typeof request.model !== 'string' || !SLUG.test(request.model) ||
@@ -323,13 +346,22 @@ function projectTextRequest(request, {
         stream: true
     };
 
+    if (request.reasoning_summary !== undefined && typeof request.reasoning_summary !== 'boolean') {
+        reject('PLAN_INVALID_REQUEST');
+    }
+    const wantSummary = typeof request.reasoning_summary === 'boolean'
+        ? request.reasoning_summary : Boolean(reasoningSummary);
+    const hasReasoningCapability = Array.isArray(reasoningLevels) && reasoningLevels.length > 0;
+
     if (request.reasoning_effort !== undefined) {
         const effort = request.reasoning_effort;
         if (typeof effort !== 'string' || !Array.isArray(reasoningLevels) ||
             !reasoningLevels.includes(effort)) {
             reject('PLAN_UNSUPPORTED_CAPABILITY');
         }
-        projected.reasoning = Object.freeze({ effort });
+        projected.reasoning = Object.freeze(wantSummary ? { effort, summary: 'auto' } : { effort });
+    } else if (wantSummary && hasReasoningCapability) {
+        projected.reasoning = Object.freeze({ summary: 'auto' });
     }
 
     return Object.freeze({
@@ -345,7 +377,12 @@ function projectTextRequest(request, {
 // ProviderError is supplied by VMP so the host can safely project failures
 // without this plugin importing implementation files from the host tree.
 function createPlanProvider({
-    connection, ProviderError, omitSampling = true, catalogTtlMs = CATALOG_TTL_MS, freezeDynamicInLoop = true
+    connection,
+    ProviderError,
+    omitSampling = true,
+    catalogTtlMs = CATALOG_TTL_MS,
+    freezeDynamicInLoop = true,
+    showReasoningSummary = true
 } = {}) {
     if (!connection || !(connection.signal instanceof AbortSignal) ||
         typeof connection.isReady !== 'function' ||
@@ -353,7 +390,8 @@ function createPlanProvider({
         typeof connection.openText !== 'function' ||
         typeof ProviderError !== 'function' ||
         typeof omitSampling !== 'boolean' ||
-        typeof freezeDynamicInLoop !== 'boolean') {
+        typeof freezeDynamicInLoop !== 'boolean' ||
+        typeof showReasoningSummary !== 'boolean') {
         throw new TypeError('Invalid VMPChatGPT provider dependencies.');
     }
 
@@ -487,10 +525,13 @@ function createPlanProvider({
             const existingLock = (scope && typeof scope === 'object')
                 ? (scopeDynamicLocks.get(scope) ?? null)
                 : null;
+            const effectiveSummary = typeof requestLifetime?.reasoningSummary === 'boolean'
+                ? requestLifetime.reasoningSummary : showReasoningSummary;
             const projection = projectTextRequest(request, {
                 omitSampling,
                 reasoningLevels: capability.reasoningLevels,
                 imageInput: capability.imageInput,
+                reasoningSummary: effectiveSummary,
                 deferredInsertIndex: existingLock?.insertIndex ?? null,
                 frozenDeferred: (freezeDynamicInLoop && existingLock?.items) ? existingLock.items : null
             });
@@ -548,6 +589,12 @@ function createPlanProvider({
                             if (event?.type === 'completed') {
                                 const u = event.usage;
                                 const inTokens = u?.input_tokens;
+                                if (typeof requestLifetime?.onUsage === 'function') {
+                                    const projectedUsage = projectUsage(u);
+                                    if (projectedUsage) {
+                                        try { requestLifetime.onUsage(projectedUsage); } catch { /* Best effort only. */ }
+                                    }
+                                }
                                 console.log(
                                     `[VMPChatGPT][cache] model=${model} effort=${projection.request.reasoning?.effort ?? 'default'} sid=${sessionId.slice(0, 14)} pck=${isPromptCacheKeySupported() ? 'on' : 'off'} freeze=${freezeDynamicInLoop ? 'on' : 'off'} items=${fp.length} roles=${rolesStr} lens=[${lensStr}] match=${cmp.matched}/${cmp.total} diff=${cmp.diff} usage=in:${inTokens ?? '?'}/cached:${u?.input_tokens_details?.cached_tokens ?? 0}/write:${u?.input_tokens_details?.cache_write_tokens ?? 0}/out:${u?.output_tokens ?? '?'}/reason:${u?.output_tokens_details?.reasoning_tokens ?? 0}`
                                 );

@@ -2,7 +2,7 @@
   "manifestVersion": "1.0.0",
   "name": "VMPChatGPT",
   "displayName": "VMP ChatGPT 订阅",
-  "version": "0.1.0-pre.1",
+  "version": "0.5.5",
   "description": "第三方 VMP 供应商插件。通过 Sign in with ChatGPT 使用本人授权的 ChatGPT 套餐。需要 VMP 模型供应商管理。",
   "author": "瑶序@冬竹子（翔）",
   "pluginType": "service",
@@ -23,6 +23,11 @@
     "VMP_FREEZE_DYNAMIC_IN_LOOP": {
       "type": "boolean",
       "description": "工具循环内冻结首轮动态提示与记忆托盘内容，防止第 2 轮工具续写刷新托盘击穿 Prompt Cache；每轮新用户提问仍正常全量刷新。",
+      "default": true
+    },
+    "VMP_SHOW_REASONING_SUMMARY": {
+      "type": "boolean",
+      "description": "默认向支持推理的模型请求思考摘要（reasoning.summary=auto）并转换为聊天框可折叠的思考过程；也可在 VMP 管理面板实时开关。",
       "default": true
     }
   },

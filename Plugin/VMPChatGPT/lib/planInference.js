@@ -37,8 +37,11 @@ function usageOf(usage) {
     return Object.keys(result).length ? Object.freeze(result) : null;
 }
 
-// Reasoning items can accompany an assistant message. They are never
-// forwarded as answer text, persisted, or replayed as user instructions.
+const MAX_REASONING_CHARS = 4 * 1024 * 1024;
+
+// Reasoning items can accompany an assistant message. Raw chain-of-thought
+// text is never forwarded; when explicitly enabled, only public reasoning
+// summaries are streamed separately as reasoning_content.
 const reasoningEvents = new Set([
     'response.reasoning_summary_part.added',
     'response.reasoning_summary_part.done',
@@ -48,15 +51,42 @@ const reasoningEvents = new Set([
     'response.reasoning_text.done'
 ]);
 
-function createInferenceCollector() {
+function extractSummaryFallback(output) {
+    if (!Array.isArray(output)) return '';
+    const parts = [];
+    for (const item of output) {
+        if (item?.type !== 'reasoning' || !Array.isArray(item.summary)) continue;
+        for (const entry of item.summary) {
+            if (entry?.type === 'summary_text' && typeof entry.text === 'string' && entry.text.length) {
+                parts.push(entry.text);
+            }
+        }
+    }
+    return parts.join('\n\n');
+}
+
+function createInferenceCollector({ collectReasoning = false } = {}) {
     const text = createTextCollector();
     const pending = [];
+    const pendingReasoning = [];
+    const reasoningPieces = [];
+    let reasoningLength = 0;
+    let hasSummaryPart = false;
+    let currentPartHasDelta = false;
     let terminal = false;
     let usage = null;
     let events = 0;
 
     function reject(code) {
         throw new PlanProtocolError(code);
+    }
+
+    function pushReasoningChunk(chunk) {
+        if (typeof chunk !== 'string' || !chunk.length) return;
+        if (reasoningLength + chunk.length > MAX_REASONING_CHARS) return;
+        reasoningLength += chunk.length;
+        pendingReasoning.push(chunk);
+        reasoningPieces.push(chunk);
     }
 
     function push(event) {
@@ -67,7 +97,30 @@ function createInferenceCollector() {
             reject('INVALID_PLAN_EVENT');
         }
 
-        if (reasoningEvents.has(event.type)) return;
+        if (reasoningEvents.has(event.type)) {
+            if (collectReasoning) {
+                if (event.type === 'response.reasoning_summary_part.added') {
+                    if (hasSummaryPart && reasoningPieces.length &&
+                        !reasoningPieces[reasoningPieces.length - 1].endsWith('\n')) {
+                        pushReasoningChunk('\n\n');
+                    }
+                    currentPartHasDelta = false;
+                } else if (event.type === 'response.reasoning_summary_text.delta') {
+                    if (typeof event.delta === 'string' && event.delta.length) {
+                        hasSummaryPart = true;
+                        currentPartHasDelta = true;
+                        pushReasoningChunk(event.delta);
+                    }
+                } else if (event.type === 'response.reasoning_summary_text.done') {
+                    if (!currentPartHasDelta && typeof event.text === 'string' && event.text.length) {
+                        hasSummaryPart = true;
+                        currentPartHasDelta = true;
+                        pushReasoningChunk(event.text);
+                    }
+                }
+            }
+            return;
+        }
 
         if ((event.type === 'response.output_item.added' ||
             event.type === 'response.output_item.done') &&
@@ -79,6 +132,10 @@ function createInferenceCollector() {
             const response = event.response;
             if (!response || !Array.isArray(response.output)) {
                 reject('INVALID_PLAN_COMPLETION');
+            }
+            if (collectReasoning && !reasoningPieces.length) {
+                const fallback = extractSummaryFallback(response.output);
+                if (fallback) pushReasoningChunk(fallback);
             }
             const output = response.output.filter(item =>
                 item?.type !== 'reasoning'
@@ -113,6 +170,13 @@ function createInferenceCollector() {
         return value;
     }
 
+    function drainReasoning() {
+        if (!pendingReasoning.length) return '';
+        const value = pendingReasoning.join('');
+        pendingReasoning.length = 0;
+        return value;
+    }
+
     function finish() {
         if (!terminal) reject('PLAN_MISSING_COMPLETION');
         const result = text.finish();
@@ -120,8 +184,12 @@ function createInferenceCollector() {
             !result.text.length || !result.text.isWellFormed()) {
             reject('INVALID_PLAN_COMPLETION');
         }
+        const reasoningText = reasoningPieces.join('');
+        const reasoning = reasoningText.length > 0 && reasoningText.isWellFormed()
+            ? reasoningText : null;
         return Object.freeze({
             text: result.text,
+            reasoning,
             completed: true,
             usage
         });
@@ -129,11 +197,13 @@ function createInferenceCollector() {
 
     function abort() {
         pending.length = 0;
+        pendingReasoning.length = 0;
+        reasoningPieces.length = 0;
         usage = null;
         text.abort();
     }
 
-    return Object.freeze({ push, drain, finish, abort });
+    return Object.freeze({ push, drain, drainReasoning, finish, abort });
 }
 
 // Internal API only. The session owner supplies a valid authorized session.
@@ -144,7 +214,9 @@ async function* streamPlanText(accessToken, request, signal, options) {
     }
     signal.throwIfAborted();
 
-    const collector = createInferenceCollector();
+    const collector = createInferenceCollector({
+        collectReasoning: Boolean(request?.reasoning?.summary)
+    });
     const parser = createPlanEventStream({ collector });
     let complete = false;
 
@@ -153,6 +225,10 @@ async function* streamPlanText(accessToken, request, signal, options) {
         for await (const bytes of upstream) {
             signal.throwIfAborted();
             parser.push(bytes);
+            const reasoningDelta = collector.drainReasoning();
+            if (reasoningDelta) {
+                yield Object.freeze({ type: 'reasoning', text: reasoningDelta });
+            }
             const delta = collector.drain();
             if (delta) {
                 yield Object.freeze({ type: 'delta', text: delta });
@@ -161,6 +237,10 @@ async function* streamPlanText(accessToken, request, signal, options) {
 
         signal.throwIfAborted();
         const result = parser.finish();
+        const reasoningTail = collector.drainReasoning();
+        if (reasoningTail) {
+            yield Object.freeze({ type: 'reasoning', text: reasoningTail });
+        }
         const tail = collector.drain();
         if (tail) {
             yield Object.freeze({ type: 'delta', text: tail });
@@ -170,6 +250,7 @@ async function* streamPlanText(accessToken, request, signal, options) {
         yield Object.freeze({
             type: 'completed',
             text: result.text,
+            reasoning: result.reasoning,
             usage: result.usage
         });
     } finally {

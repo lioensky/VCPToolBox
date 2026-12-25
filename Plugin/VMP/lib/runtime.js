@@ -301,6 +301,8 @@ function createVmpRuntime({
             getDefaultReasoningEffort: manager.getDefaultReasoningEffort,
             setModelReasoningEffort: manager.setModelReasoningEffort,
             setModelReasoningExpanded: manager.setModelReasoningExpanded,
+            getShowReasoningSummary: manager.getShowReasoningSummary,
+            setShowReasoningSummary: manager.setShowReasoningSummary,
             recordUsage: manager.recordUsage,
             getStats: manager.getStats,
             invalidate,
