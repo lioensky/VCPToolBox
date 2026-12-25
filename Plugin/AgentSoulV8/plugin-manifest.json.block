@@ -170,27 +170,94 @@
       {
         "commandIdentifier": "AgentSoul",
         "description": "维护 Agent 的持续状态与成长（仅在真有变化时按需静默调用，可附 archery: no_reply）。\ncommand 可选：\n- affect（action: set|resolve|reappraise|list；参数: mood, reason, intensity, threadId, halfLifeHours）\n- remember（action: set|revoke|list；参数: category[fact|preference|relationship|boundary（仅兼容具体个人约定，不用于通用行为模板）], key, value, scope, temporaryHours, userConfirmed）\n- thread（action: open|update|resolve|no_follow_up|deferred|dismiss|list；参数: title, summary, kind[follow_up|agreement|shared_event|curiosity], id, followUpAfterHours）\n- pill（单轮即焚提醒；参数: text, source[user|self]）\n- experience（action: add|support|promote|retire|list；参数: scene, trigger, guidance, note, id）\n- interest（action: add|progress|pause|archive|add_work|update_work|read_work|withdraw_work|list；活跃兴趣上限 3 条；作品支持 stage[idea|draft|completed]、originKind[original|collection]、fileName、contentText）\n- leisure（action: status|record|continue|cancel_continue；参数: mode[explore|create|share|rest], summary, topic, note, afterHours[0.25~168，默认 0.5]）\n- inspect（查看当前全部状态）\n- manage（action: pause|resume|set_heartbeat|delete|clear_revoked）\n兼容旧命令 emotionalState / write / revoke / read。",
-        "parameters": [
-          {
-            "name": "agentName",
-            "type": "string",
-            "required": true,
-            "description": "当前成员名（如 慈珩）。"
-          },
-          {
-            "name": "command",
-            "type": "string",
-            "required": true,
-            "description": "affect | remember | thread | pill | experience | interest | leisure | inspect | manage"
-          },
-          {
-            "name": "action",
-            "type": "string",
-            "required": false,
-            "description": "子动作，按 command 取值。"
+        "parameters": {
+          "type": "object",
+          "required": [
+            "agentName",
+            "command"
+          ],
+          "properties": {
+            "agentName": {
+              "type": "string",
+              "description": "当前成员名称（如 慈珩）"
+            },
+            "command": {
+              "type": "string",
+              "enum": [
+                "affect",
+                "remember",
+                "thread",
+                "pill",
+                "experience",
+                "interest",
+                "leisure",
+                "inspect",
+                "manage"
+              ],
+              "description": "状态子域路由键"
+            },
+            "action": {
+              "type": "string",
+              "description": "对应子域动作（如 set/resolve/reappraise/list/open/update/add/status 等）"
+            },
+            "mood": {
+              "type": "string",
+              "description": "affect 子域情绪标签"
+            },
+            "reason": {
+              "type": "string",
+              "description": "affect 子域情绪触发原因"
+            },
+            "intensity": {
+              "type": "number",
+              "description": "affect 子域初始强度（默认 0.55）"
+            },
+            "id": {
+              "type": "string",
+              "description": "目标记录 ID（用于 resolve/update/retire 等）"
+            },
+            "threadId": {
+              "type": "string",
+              "description": "关联未完事项 ID"
+            },
+            "category": {
+              "type": "string",
+              "enum": [
+                "fact",
+                "preference",
+                "relationship",
+                "boundary"
+              ],
+              "description": "remember 子域分类"
+            },
+            "key": {
+              "type": "string",
+              "description": "remember 子域记忆键"
+            },
+            "value": {
+              "type": "string",
+              "description": "remember 子域记忆值"
+            },
+            "title": {
+              "type": "string",
+              "description": "thread / interest 标题"
+            },
+            "summary": {
+              "type": "string",
+              "description": "thread / leisure 摘要"
+            },
+            "text": {
+              "type": "string",
+              "description": "pill 单轮即焚提醒文本"
+            }
           }
-        ]
+        },
+        "invocation": {
+          "injectCommand": false
+        },
+        "shortDescription": "按需维护 Agent 的混合情绪、偏好记忆、未完事项、单轮提醒与成长档案"
       }
     ]
-  }
+  },
+  "infDescription": "核心契约: 传入 `agentName`（当前成员名）与 `command` 分发状态维护（推荐附 `archery='no_reply'` 静默落库）：`affect`（`action:'set'|'resolve'|'reappraise'|'list'`, `mood`, `reason?`, `intensity?`, `threadId?`）记录或解除情绪；`remember`（`action:'set'|'revoke'|'list'`, `category`, `key`, `value`）维护偏好与约定；`thread` 追踪未完事项；`pill(text, source?)` 写入单轮即焚提醒；`experience / interest / leisure / inspect / manage` 维护经验、兴趣作品、闲暇与全局状态。"
 }

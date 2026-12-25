@@ -663,7 +663,12 @@ function compileInfCommand(pluginManifest, cmd, options = {}) {
         fallbackExtractFromDescription: fallbackExtract
     });
 
-    const paramListText = norm.params.map(formatParamToken).join(', ');
+    // Stable-partition required parameters ahead of optional parameters for idiomatic TypeScript (TS1016)
+    const signatureParams = [
+        ...norm.params.filter(p => p.required),
+        ...norm.params.filter(p => !p.required)
+    ];
+    const paramListText = signatureParams.map(formatParamToken).join(', ');
     const shortDesc = deriveShortDescription(cmd, options.maxShortDescLength || 100);
     const suffix = shortDesc ? ` — ${shortDesc}` : '';
     const pluginName = String(pluginManifest?.name || 'Plugin').trim();

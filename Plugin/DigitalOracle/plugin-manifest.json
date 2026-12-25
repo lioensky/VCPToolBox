@@ -33,7 +33,7 @@
         "command": "ListProviders",
         "commandIdentifier": "DigitalOracleListProviders",
         "parameters": [],
-        "description": "功能: 列出本插件支持的全部金融信源、各自用途与常用参数。适用于 AI 在正式抓取前先查看可选信源，再按问题选择最合适的 1~4 个维度。\n参数: 无。\n调用格式:",
+        "description": "功能: 列出本插件支持的全部金融信源、各自用途与常用参数。适用于 AI 在正式抓取前先查看可选信源，再按问题选择最合适的 1~4 个维度。\n参数: 无。",
         "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」DigitalOracle「末」,\ncommand:「始」ListProviders「末」\n<<<[END_TOOL_REQUEST]>>>",
         "invocation": {
           "routeKey": "command",
