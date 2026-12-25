@@ -1,0 +1,323 @@
+{
+  "manifestVersion": "1.0.0",
+  "name": "TimeGrain",
+  "version": "1.0.0",
+  "displayName": "TimeGrain 1.0.0 · 岁月有痕",
+  "icon": "auto_stories",
+  "description": "VCP 原生融合精简版数字人格连续性与成长插件：有原因且会衰减的混合情绪、用户认知与纠偏、未完事项与情绪联动解除、单轮即焚药盒、经验成长、个人兴趣与作品档案、四源主动节律（心房/心室/回响/分享）。复用 DailyNote / RiverMemo / OneRing，默认零额外分析模型调用（可选开启闲时反刍与闲暇时光）。",
+  "author": "慈珩 & 冬竹子",
+  "pluginType": "hybridservice",
+  "requiresContextBridge": true,
+  "hasApiRoutes": false,
+  "entryPoint": {
+    "type": "nodejs",
+    "script": "index.js"
+  },
+  "communication": {
+    "protocol": "direct",
+    "timeout": 10000
+  },
+  "configSchema": {
+    "TIMEGRAIN_ENABLED_AGENTS": {
+      "type": "string",
+      "description": "启用 TimeGrain 的成员名单（英文逗号分隔）。三态语义：留空或 * 表示按槽位全部启用；填具体名单表示仅这些成员启用；填 none 表示显式全部停用（向下兼容 {{AgentSoul::成员名}} 与 AGENTSOUL_* 变量）。",
+      "default": ""
+    },
+    "TIMEGRAIN_CONTEXT_BUDGET": {
+      "type": "integer",
+      "description": "动态状态注入区域的字符预算（100~4096）。",
+      "default": 1100
+    },
+    "TIMEGRAIN_DRIFT_CHECK_TURNS": {
+      "type": "integer",
+      "description": "人格自省轻提示的轮次间隔（设为 0 可关闭）。",
+      "default": 20
+    },
+    "TIMEGRAIN_MENTION_COOLDOWN_HOURS": {
+      "type": "number",
+      "description": "同一未完事项再次提及的冷却小时数。",
+      "default": 4
+    },
+    "TIMEGRAIN_PROACTIVE_ENABLED": {
+      "type": "boolean",
+      "description": "主动节律总开关（回响 / 分享 / 灵光 / 心跳），默认关闭。",
+      "default": false
+    },
+    "TIMEGRAIN_QUIET_START": {
+      "type": "string",
+      "description": "免打扰开始时间（HH:mm）。",
+      "default": "23:00"
+    },
+    "TIMEGRAIN_QUIET_END": {
+      "type": "string",
+      "description": "免打扰结束时间（HH:mm）。",
+      "default": "08:30"
+    },
+    "TIMEGRAIN_DAILY_GLOBAL_LIMIT": {
+      "type": "integer",
+      "description": "全体成员每日主动交流上限次数。",
+      "default": 3
+    },
+    "TIMEGRAIN_AGENT_COOLDOWN_HOURS": {
+      "type": "number",
+      "description": "单个成员两次主动交流之间的冷却小时数。",
+      "default": 6
+    },
+    "TIMEGRAIN_SPARK_PROBABILITY": {
+      "type": "number",
+      "description": "灵光触发概率参数（0~1）。",
+      "default": 0.25
+    },
+    "TIMEGRAIN_TICK_MINUTES": {
+      "type": "integer",
+      "description": "主动节律调度检查间隔（分钟）。",
+      "default": 30
+    },
+    "TIMEGRAIN_DEBUG": {
+      "type": "boolean",
+      "description": "输出调试日志。",
+      "default": false
+    },
+    "TIMEGRAIN_PROACTIVE_MAX_PER_TICK": {
+      "type": "integer",
+      "description": "单轮主动节律最多唤醒成员数。",
+      "default": 1
+    },
+    "TIMEGRAIN_RECALL_DIAGNOSTICS_DETAIL": {
+      "type": "boolean",
+      "description": "是否在注入透视的召回诊断中保留详细条目明细（默认关闭，仅保存在受限内存中）。",
+      "default": false
+    },
+    "TIMEGRAIN_REFLECT_ENABLED": {
+      "type": "boolean",
+      "description": "闲时与日记反刍器开关（默认关闭；开启后将产生额外模型调用）。",
+      "default": false
+    },
+    "TIMEGRAIN_REFLECT_MODEL": {
+      "type": "string",
+      "description": "反刍使用的模型名称；留空则继承 OneRing 或宿主默认配置。",
+      "default": ""
+    },
+    "TIMEGRAIN_REFLECT_API_URL": {
+      "type": "string",
+      "description": "可选的自定义反刍模型服务地址。",
+      "default": ""
+    },
+    "TIMEGRAIN_REFLECT_API_KEY": {
+      "type": "string",
+      "description": "可选的自定义反刍模型密钥（仅在本地 config.env 填写）。",
+      "default": ""
+    },
+    "TIMEGRAIN_REFLECT_IDLE_MINUTES": {
+      "type": "integer",
+      "description": "对话静默多少分钟后允许触发闲时反刍。",
+      "default": 15
+    },
+    "TIMEGRAIN_REFLECT_COOLDOWN_MINUTES": {
+      "type": "integer",
+      "description": "单成员两次反刍之间的冷却分钟数。",
+      "default": 30
+    },
+    "TIMEGRAIN_REFLECT_CHECK_MINUTES": {
+      "type": "integer",
+      "description": "反刍器后台检查间隔（分钟）。",
+      "default": 5
+    },
+    "TIMEGRAIN_REFLECT_TIMEOUT_MS": {
+      "type": "integer",
+      "description": "反刍上游请求超时毫秒数（默认 120000）。",
+      "default": 120000
+    },
+    "TIMEGRAIN_REFLECT_NUDGE_TURNS": {
+      "type": "integer",
+      "description": "未主动记录状态时的轻提示轮次间隔。",
+      "default": 8
+    },
+    "TIMEGRAIN_LEISURE_ENABLED": {
+      "type": "boolean",
+      "description": "闲暇时光总开关（自主探索、草稿创作与保底唤醒），默认关闭。",
+      "default": false
+    },
+    "TIMEGRAIN_LEISURE_FLOOR_ENABLED": {
+      "type": "boolean",
+      "description": "启用闲暇时光后的低频保底唤醒开关。",
+      "default": true
+    },
+    "TIMEGRAIN_LEISURE_FLOOR_HOURS": {
+      "type": "number",
+      "description": "闲暇时光保底唤醒间隔小时数。",
+      "default": 48
+    },
+    "TIMEGRAIN_LEISURE_COOLDOWN_HOURS": {
+      "type": "number",
+      "description": "单成员两次闲暇唤醒之间的冷却小时数。",
+      "default": 24
+    },
+    "TIMEGRAIN_LEISURE_DAILY_GLOBAL_LIMIT": {
+      "type": "integer",
+      "description": "全体成员每日闲暇唤醒总次数上限。",
+      "default": 2
+    },
+    "TIMEGRAIN_LEISURE_BUSY_CHAT_MINUTES": {
+      "type": "integer",
+      "description": "真人对话结束后的避让分钟数。",
+      "default": 15
+    },
+    "TIMEGRAIN_LEISURE_TICK_MINUTES": {
+      "type": "integer",
+      "description": "闲暇时光后台检查间隔（分钟）。",
+      "default": 30
+    },
+    "TIMEGRAIN_LEISURE_SHARE_ENABLED": {
+      "type": "boolean",
+      "description": "是否允许闲暇活动完成后主动分享（默认关闭）。",
+      "default": false
+    }
+  },
+  "capabilities": {
+    "systemPromptPlaceholders": [
+      {
+        "placeholder": "{{TimeGrain::成员名}}",
+        "description": "推荐写法（独立于 OneRing，也兼容 [[TimeGrain::成员名]]、{{AgentSoul::成员名}}、[[AgentSoul::成员名]] 和旧版裸 {{TimeGrain}} / {{AgentSoul}}）。按需注入去临床化的当前心境、惦记的事、对方偏好、单轮提醒与近期习惯。"
+      }
+    ],
+    "invocationCommands": [
+      {
+        "commandIdentifier": "TimeGrain",
+        "description": "维护 Agent 的持续状态与成长（仅在真有变化时按需静默调用，可附 archery: no_reply）。\ncommand 可选：\n- affect（action: set|resolve|reappraise|list；参数: mood, reason, intensity, threadId, halfLifeHours）\n- remember（action: set|revoke|list；参数: category[fact|preference|relationship|boundary（仅兼容具体个人约定，不用于通用行为模板）], key, value, scope, mode[auto|append|replace], temporaryHours, userConfirmed；多项并存偏好默认共存，revoke 可按 value 精确撤销单条）\n- thread（action: open|update|resolve|no_follow_up|deferred|dismiss|list；参数: title, summary, kind[follow_up|agreement|shared_event|curiosity], id, followUpAfterHours）\n- pill（单轮即焚提醒；参数: text, source[user|self]）\n- experience（action: add|support|promote|retire|restore|preview_audit|list；参数: scene, trigger, guidance, note, id；仅收录影响人格、相处方式或长期处事取舍的原则，禁止录入命令、文件路径或参数）\n- interest（action: add|progress|pause|archive|add_work|update_work|read_work|withdraw_work|list；活跃兴趣上限 3 条；作品支持 stage[idea|draft|completed]、originKind[original|collection]、sharePolicy[normal|private]、fileName、contentText）\n- leisure（action: status|record|continue|cancel_continue；参数: mode[explore|create|share|rest], summary, topic, note, afterHours[0.25~168，默认 0.5]；不同话题最多并存 3 条待续书签，同话题最多连追 2 次）\n- share（正式主动联系主人的唯一受管出口，统一经 TopicSponsor->CreateTopic 创建独立新话题；参数: title, message, workId）\n- inspect（查看当前全部状态）\n- manage（action: pause|resume|set_heartbeat|delete|clear_revoked）\n兼容旧命令 emotionalState / write / revoke / read。",
+        "parameters": {
+          "type": "object",
+          "required": [
+            "agentName",
+            "command"
+          ],
+          "properties": {
+            "agentName": {
+              "type": "string",
+              "description": "当前成员名称（如 小满）"
+            },
+            "command": {
+              "type": "string",
+              "enum": [
+                "affect",
+                "remember",
+                "thread",
+                "pill",
+                "experience",
+                "interest",
+                "leisure",
+                "share",
+                "milestone",
+                "reflect",
+                "metabolism",
+                "inspect",
+                "manage"
+              ],
+              "description": "状态子域路由键"
+            },
+            "action": {
+              "type": "string",
+              "description": "对应子域动作（如 set/resolve/reappraise/list/open/update/add/status/record/continue 等）"
+            },
+            "mood": {
+              "type": "string",
+              "description": "affect 子域情绪标签"
+            },
+            "reason": {
+              "type": "string",
+              "description": "affect 子域情绪触发原因"
+            },
+            "intensity": {
+              "type": "number",
+              "description": "affect 子域初始强度（默认 0.55）"
+            },
+            "id": {
+              "type": "string",
+              "description": "目标记录 ID（用于 resolve/update/retire/restore 等）"
+            },
+            "threadId": {
+              "type": "string",
+              "description": "关联未完事项 ID"
+            },
+            "category": {
+              "type": "string",
+              "enum": [
+                "fact",
+                "preference",
+                "relationship",
+                "boundary"
+              ],
+              "description": "remember 子域分类"
+            },
+            "key": {
+              "type": "string",
+              "description": "remember 子域记忆键"
+            },
+            "value": {
+              "type": "string",
+              "description": "remember 子域记忆值"
+            },
+            "mode": {
+              "type": "string",
+              "enum": [
+                "auto",
+                "append",
+                "replace"
+              ],
+              "description": "remember 写入模式（多值偏好默认共存）"
+            },
+            "temporaryHours": {
+              "type": "number",
+              "description": "remember 临时认知有效小时数"
+            },
+            "scene": {
+              "type": "string",
+              "description": "experience 或 remember 适用场景（global/casual/technical）"
+            },
+            "trigger": {
+              "type": "string",
+              "description": "experience 触发情境关键词"
+            },
+            "guidance": {
+              "type": "string",
+              "description": "experience 行为原则指导（禁止录入命令或路径）"
+            },
+            "title": {
+              "type": "string",
+              "description": "thread / interest / share / milestone 标题"
+            },
+            "summary": {
+              "type": "string",
+              "description": "thread / leisure 摘要"
+            },
+            "topic": {
+              "type": "string",
+              "description": "interest / leisure 待续主题"
+            },
+            "afterHours": {
+              "type": "number",
+              "description": "leisure 待续书签延时小时数（0.25~168，默认 0.5）"
+            },
+            "workId": {
+              "type": "string",
+              "description": "share 关联作品 ID"
+            },
+            "message": {
+              "type": "string",
+              "description": "share 主动分享正文"
+            },
+            "text": {
+              "type": "string",
+              "description": "pill 单轮即焚提醒文本"
+            }
+          }
+        },
+        "invocation": {
+          "injectCommand": false
+        },
+        "shortDescription": "按需维护 Agent 的混合心境、用户认知、未完事项、单轮提醒与成长档案"
+      }
+    ]
+  },
+  "infDescription": "核心契约: 传入 `agentName`（当前成员名）与 `command` 分发状态维护（推荐附 `archery='no_reply'` 静默落库）：`affect`（`action:'set'|'resolve'|'reappraise'|'list'`, `mood`, `reason?`, `intensity?`, `threadId?`）记录或解除心境；`remember`（`action:'set'|'revoke'|'list'`, `category`, `key`, `value`, `mode?`, `temporaryHours?`）维护多值偏好、事实与约定；`thread` 追踪未完事项；`pill(text, source?)` 写入单轮即焚提醒；`experience / interest / leisure / share / milestone / inspect / manage` 维护相处原则、兴趣作品、闲暇书签、正式新话题分享与全局状态。"
+}
