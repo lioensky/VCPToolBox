@@ -8,7 +8,7 @@ const MODELS_URL = 'https://api.openai.com/v1/models';
 const RESPONSES_URL = 'https://api.openai.com/v1/responses';
 
 const CATALOG_BYTES = 2 * 1024 * 1024;
-const REQUEST_BYTES = 12 * 1024 * 1024;
+const REQUEST_BYTES = 48 * 1024 * 1024; // 图片以 base64 随历史一起发。
 const STREAM_BYTES = 32 * 1024 * 1024;
 const ERROR_BYTES = 64 * 1024;
 

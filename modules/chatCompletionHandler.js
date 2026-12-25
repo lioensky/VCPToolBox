@@ -1138,7 +1138,7 @@ class ChatCompletionHandler {
                 }
                 vmpRequestBinding = await extension.bindExtension({
                     req, model: vmpRequestedModel, signal: abortController.signal,
-                    semanticModelRouter, modelRedirectHandler, agentDelegation, occurrence
+                    semanticModelRouter, modelRedirectHandler, agentDelegation
                 });
                 throwIfRequestAborted();
                 if (!vmpRequestBinding ||
