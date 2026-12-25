@@ -20,33 +20,139 @@
       {
         "commandIdentifier": "ListPlugins",
         "command": "ListPlugins",
-        "description": "查询当前 VCP 插件注册表，返回所有已启用本地工具、云端/分布式工具、以及本地禁用插件。\n参数:\n- command (字符串, 必需): 固定为 ListPlugins。\n调用格式:\n",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」PluginManager「末」,\ncommand:「始」ListPlugins「末」,\nrequireAdmin:「始」123456「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "查询当前 VCP 插件注册表，返回所有已启用本地工具、云端/分布式工具、以及本地禁用插件。\n参数:\n- command (字符串, 必需): 固定为 ListPlugins。\n调用格式:",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」PluginManager「末」,\ncommand:「始」ListPlugins「末」,\nrequireAdmin:「始」123456「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "ListPlugins",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "requireAdmin"
+          ],
+          "properties": {
+            "requireAdmin": {
+              "type": "string",
+              "description": "用户提供的 6 位动态管理员授权验证码"
+            }
+          }
+        },
+        "shortDescription": "查询当前 VCP 插件注册表，汇总本地已启用、本地已禁用与云端分布式插件清单"
       },
       {
         "commandIdentifier": "GetPluginDetail",
         "command": "GetPluginDetail",
-        "description": "查询指定插件的详细 manifest、注册指令、描述、占位符与来源信息。\n参数:\n- command (字符串, 必需): 固定为 GetPluginDetail。\n- pluginName (字符串, 必需): 插件唯一英文名。\n- requireAdmin (字符串, 必需): 用户提供的6位管理员验证码。\n调用格式:\n",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」PluginManager「末」,\ncommand:「始」GetPluginDetail「末」,\npluginName:「始」LightMemo「末」,\nrequireAdmin:「始」123456「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "查询指定插件的详细 manifest、注册指令、描述、占位符与来源信息。\n参数:\n- command (字符串, 必需): 固定为 GetPluginDetail。\n- pluginName (字符串, 必需): 插件唯一英文名。\n- requireAdmin (字符串, 必需): 用户提供的6位管理员验证码。\n调用格式:",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」PluginManager「末」,\ncommand:「始」GetPluginDetail「末」,\npluginName:「始」LightMemo「末」,\nrequireAdmin:「始」123456「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "GetPluginDetail",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "pluginName",
+            "requireAdmin"
+          ],
+          "properties": {
+            "pluginName": {
+              "type": "string",
+              "description": "目标插件的唯一英文名称（如 LightMemo）"
+            },
+            "requireAdmin": {
+              "type": "string",
+              "description": "用户提供的 6 位动态管理员授权验证码"
+            }
+          }
+        },
+        "shortDescription": "查询指定插件的完整配置契约、注册指令详情、占位符与来源元数据"
       },
       {
         "commandIdentifier": "EnablePlugin",
         "command": "EnablePlugin",
-        "description": "启用一个本地禁用插件。此操作会将 plugin-manifest.json.block 改回 plugin-manifest.json，并触发插件重载。仅允许启用 pluginType 为 synchronous、asynchronous 或 static 的本地插件；不能用于 service、hybridservice、messagePreprocessor、云端/分布式插件。\n参数:\n- command (字符串, 必需): 固定为 EnablePlugin。\n- pluginName (字符串, 必需): 插件唯一英文名。\n- requireAdmin (字符串, 必需): 用户提供的6位管理员验证码。\n调用格式:\n",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」PluginManager「末」,\ncommand:「始」EnablePlugin「末」,\npluginName:「始」SomePlugin「末」,\nrequireAdmin:「始」123456「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "启用一个本地禁用插件。此操作会将 plugin-manifest.json.block 改回 plugin-manifest.json，并触发插件重载。仅允许启用 pluginType 为 synchronous、asynchronous 或 static 的本地插件；不能用于 service、hybridservice、messagePreprocessor、云端/分布式插件。\n参数:\n- command (字符串, 必需): 固定为 EnablePlugin。\n- pluginName (字符串, 必需): 插件唯一英文名。\n- requireAdmin (字符串, 必需): 用户提供的6位管理员验证码。\n调用格式:",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」PluginManager「末」,\ncommand:「始」EnablePlugin「末」,\npluginName:「始」SomePlugin「末」,\nrequireAdmin:「始」123456「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "EnablePlugin",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "pluginName",
+            "requireAdmin"
+          ],
+          "properties": {
+            "pluginName": {
+              "type": "string",
+              "description": "待启用的本地插件唯一英文名称"
+            },
+            "requireAdmin": {
+              "type": "string",
+              "description": "用户提供的 6 位动态管理员授权验证码"
+            }
+          }
+        },
+        "shortDescription": "启用处于禁用态的本地同步、异步或静态插件并自动触发热重载"
       },
       {
         "commandIdentifier": "DisablePlugin",
         "command": "DisablePlugin",
-        "description": "禁用一个本地插件。此操作会将 plugin-manifest.json 改为 plugin-manifest.json.block，并触发插件重载。仅允许禁用 pluginType 为 synchronous、asynchronous 或 static 的本地插件；不能禁用受保护核心插件，不能用于 service、hybridservice、messagePreprocessor、云端/分布式插件。\n参数:\n- command (字符串, 必需): 固定为 DisablePlugin。\n- pluginName (字符串, 必需): 插件唯一英文名。\n- requireAdmin (字符串, 必需): 用户提供的6位管理员验证码。\n调用格式:\n",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」PluginManager「末」,\ncommand:「始」DisablePlugin「末」,\npluginName:「始」SomePlugin「末」,\nrequireAdmin:「始」123456「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "禁用一个本地插件。此操作会将 plugin-manifest.json 改为 plugin-manifest.json.block，并触发插件重载。仅允许禁用 pluginType 为 synchronous、asynchronous 或 static 的本地插件；不能禁用受保护核心插件，不能用于 service、hybridservice、messagePreprocessor、云端/分布式插件。\n参数:\n- command (字符串, 必需): 固定为 DisablePlugin。\n- pluginName (字符串, 必需): 插件唯一英文名。\n- requireAdmin (字符串, 必需): 用户提供的6位管理员验证码。\n调用格式:",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」PluginManager「末」,\ncommand:「始」DisablePlugin「末」,\npluginName:「始」SomePlugin「末」,\nrequireAdmin:「始」123456「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "DisablePlugin",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "pluginName",
+            "requireAdmin"
+          ],
+          "properties": {
+            "pluginName": {
+              "type": "string",
+              "description": "待禁用的本地插件唯一英文名称"
+            },
+            "requireAdmin": {
+              "type": "string",
+              "description": "用户提供的 6 位动态管理员授权验证码"
+            }
+          }
+        },
+        "shortDescription": "禁用指定的本地同步、异步或静态插件并自动触发热重载"
       },
       {
         "commandIdentifier": "ReloadPlugins",
         "command": "ReloadPlugins",
-        "description": "手动触发插件热重载，并返回重载后的预处理器顺序。\n参数:\n- command (字符串, 必需): 固定为 ReloadPlugins。\n- requireAdmin (字符串, 必需): 用户提供的6位管理员验证码。\n调用格式:\n",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」PluginManager「末」,\ncommand:「始」ReloadPlugins「末」,\nrequireAdmin:「始」123456「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "手动触发插件热重载，并返回重载后的预处理器顺序。\n参数:\n- command (字符串, 必需): 固定为 ReloadPlugins。\n- requireAdmin (字符串, 必需): 用户提供的6位管理员验证码。\n调用格式:",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」PluginManager「末」,\ncommand:「始」ReloadPlugins「末」,\nrequireAdmin:「始」123456「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "ReloadPlugins",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "requireAdmin"
+          ],
+          "properties": {
+            "requireAdmin": {
+              "type": "string",
+              "description": "用户提供的 6 位动态管理员授权验证码"
+            }
+          }
+        },
+        "shortDescription": "手动触发全量插件与消息预处理器顺序热重载"
       }
     ]
-  }
+  },
+  "infDescription": "插件注册表管理契约: 全部指令均需传入用户提供的 6 位动态管理员验证码 requireAdmin；EnablePlugin 与 DisablePlugin 面向本地 synchronous、asynchronous、static 类型插件切换 manifest 启用态并自动触发热重载，云端分布式插件与常驻服务类插件通过 ListPlugins 和 GetPluginDetail 查看状态。"
 }

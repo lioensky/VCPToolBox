@@ -60,7 +60,17 @@
       {
         "command": "GetStatus",
         "description": "获取桥接器运行状态",
-        "example": "{\"command\": \"GetStatus\"}"
+        "example": "{\"command\": \"GetStatus\"}",
+        "invocation": {
+          "routeKey": "command",
+          "command": "GetStatus",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {}
+        },
+        "shortDescription": "查询 SnowBridge 外部工具桥接服务的在线连接与导出状态"
       }
     ]
   }

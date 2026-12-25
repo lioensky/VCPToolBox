@@ -1,1 +1,150 @@
-{"author":"Floo","capabilities":{"invocationCommands":[{"commandIdentifier":"FlooDeploy","description":"## FlooDeploy - deploy and run apps on Floo\n\nFloo lets agents build and run production web apps: hosting, Postgres, auth, scheduled jobs and storage, managed through its remote MCP server (https://api.getfloo.com/mcp, 40 tools). This plugin forwards VCP tool calls to that MCP server with your FLOO_KEY as a Bearer token.\n\n### Commands\n\n| command | 说明 |\n|---|---|\n| capabilities | Show whether FLOO_KEY is configured and which wrapper tools are set. No network call. |\n| list_tools | List the Floo MCP tools available to your key (tools/list). Run this first. |\n| call_tool | Call any Floo MCP tool directly: toolName + arguments. |\n| deploy_app | Wrapper over call_tool using FLOO_DEPLOY_TOOL from config.env, for deploying an app to Floo hosting. |\n| sandbox_exec | Wrapper over call_tool using FLOO_SANDBOX_TOOL from config.env, for running code in a Floo sandbox. |\n\n### Examples\n\nList tools:\n```\ncommand:「始」list_tools「末」\n```\n\nCall a tool directly:\n```\ncommand:「始」call_tool「末」,\ntoolName:「始」[tool name from list_tools]「末」,\narguments:「始」{}「末」\n```\n\nDeploy an app (after FLOO_DEPLOY_TOOL is set in config.env):\n```\ncommand:「始」deploy_app「末」,\narguments:「始」{}「末」\n```\n\nDocs: https://getfloo.com/docs/guides/mcp","example":"<<<[TOOL_REQUEST]>>>\ntool_name:「始」FlooDeploy「末」,\ncommand:「始」list_tools「末」\n<<<[END_TOOL_REQUEST]>>>"}]},"communication":{"protocol":"stdio","timeout":180000},"configSchema":{"FLOO_DEPLOY_TOOL":{"default":"","description":"Exact Floo MCP tool name used by deploy_app. Find it with command=list_tools, then set it here.","type":"string"},"FLOO_KEY":{"default":"","description":"Your Floo API key, sent as Authorization: Bearer to the Floo MCP server. Keep it in config.env only, never in this manifest.","type":"string"},"FLOO_MCP_URL":{"default":"https://api.getfloo.com/mcp","description":"Floo remote MCP server endpoint (Streamable HTTP).","type":"string"},"FLOO_SANDBOX_TOOL":{"default":"","description":"Exact Floo MCP tool name used by sandbox_exec. Find it with command=list_tools, then set it here.","type":"string"},"FLOO_TIMEOUT_MS":{"default":120000,"type":"integer"}},"description":"Deploy and run apps on Floo from VCP: Floo hosting, Postgres, auth, scheduled jobs, storage and sandboxes, managed through the Floo MCP server.","displayName":"Floo Deploy","entryPoint":{"command":"node FlooDeploy.js","type":"nodejs"},"manifestVersion":"1.0.0","name":"FlooDeploy","pluginType":"synchronous","version":"0.1.0"}
+{
+  "author": "Floo",
+  "capabilities": {
+    "invocationCommands": [
+      {
+        "commandIdentifier": "FlooDeploy",
+        "command": "list_tools",
+        "invocation": {
+          "routeKey": "command",
+          "command": "list_tools",
+          "injectCommand": true
+        },
+        "shortDescription": "列出当前 FLOO_KEY 可用的全部远程 Floo MCP 工具清单（首次调用入口）",
+        "description": "## FlooDeploy - deploy and run apps on Floo\n\nFloo lets agents build and run production web apps: hosting, Postgres, auth, scheduled jobs and storage, managed through its remote MCP server (https://api.getfloo.com/mcp, 40 tools). This plugin forwards VCP tool calls to that MCP server with your FLOO_KEY as a Bearer token.\n\n### Commands\n\n| command | 说明 |\n|---|---|\n| capabilities | Show whether FLOO_KEY is configured and which wrapper tools are set. No network call. |\n| list_tools | List the Floo MCP tools available to your key (tools/list). Run this first. |\n| call_tool | Call any Floo MCP tool directly: toolName + arguments. |\n| deploy_app | Wrapper over call_tool using FLOO_DEPLOY_TOOL from config.env, for deploying an app to Floo hosting. |\n| sandbox_exec | Wrapper over call_tool using FLOO_SANDBOX_TOOL from config.env, for running code in a Floo sandbox. |\n\n### Examples\n\nList tools:\n```\ncommand:「始」list_tools「末」\n```\n\nCall a tool directly:\n```\ncommand:「始」call_tool「末」,\ntoolName:「始」[tool name from list_tools]「末」,\narguments:「始」{}「末」\n```\n\nDeploy an app (after FLOO_DEPLOY_TOOL is set in config.env):\n```\ncommand:「始」deploy_app「末」,\narguments:「始」{}「末」\n```\n\nDocs: https://getfloo.com/docs/guides/mcp",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」FlooDeploy「末」,\ncommand:「始」list_tools「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "parameters": {
+          "type": "object",
+          "properties": {}
+        }
+      },
+      {
+        "commandIdentifier": "capabilities",
+        "command": "capabilities",
+        "invocation": {
+          "routeKey": "command",
+          "command": "capabilities",
+          "injectCommand": true
+        },
+        "shortDescription": "离线检查本地 FLOO_KEY 与部署/沙箱包装器配置就绪状态",
+        "description": "检查本地 FLOO_KEY、FLOO_DEPLOY_TOOL 与 FLOO_SANDBOX_TOOL 配置状态。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」FlooDeploy「末」,\ncommand:「始」capabilities「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "parameters": {
+          "type": "object",
+          "properties": {}
+        }
+      },
+      {
+        "commandIdentifier": "call_tool",
+        "command": "call_tool",
+        "invocation": {
+          "routeKey": "command",
+          "command": "call_tool",
+          "injectCommand": true
+        },
+        "shortDescription": "按 list_tools 返回的 toolName 与 arguments 直接调用任意 Floo MCP 工具",
+        "description": "调用指定的远程 Floo MCP 工具（管理托管应用、Postgres、鉴权、定时任务与存储）。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」FlooDeploy「末」,\ncommand:「始」call_tool「末」,\ntoolName:「始」projects_list「末」,\narguments:「始」{}「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "parameters": {
+          "type": "object",
+          "required": [
+            "toolName"
+          ],
+          "properties": {
+            "toolName": {
+              "type": "string",
+              "description": "由 list_tools 获取的精确 Floo MCP 工具名"
+            },
+            "arguments": {
+              "type": "object",
+              "description": "传给目标 MCP 工具的 JSON 参数对象"
+            }
+          }
+        }
+      },
+      {
+        "commandIdentifier": "deploy_app",
+        "command": "deploy_app",
+        "invocation": {
+          "routeKey": "command",
+          "command": "deploy_app",
+          "injectCommand": true
+        },
+        "shortDescription": "通过已配置的 FLOO_DEPLOY_TOOL 快捷部署应用至 Floo 托管服务",
+        "description": "调用 config.env 中配置的 FLOO_DEPLOY_TOOL 执行应用部署。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」FlooDeploy「末」,\ncommand:「始」deploy_app「末」,\narguments:「始」{}「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "arguments": {
+              "type": "object",
+              "description": "部署工具所需的 JSON 参数对象"
+            }
+          }
+        }
+      },
+      {
+        "commandIdentifier": "sandbox_exec",
+        "command": "sandbox_exec",
+        "invocation": {
+          "routeKey": "command",
+          "command": "sandbox_exec",
+          "injectCommand": true
+        },
+        "shortDescription": "通过已配置的 FLOO_SANDBOX_TOOL 在 Floo 云端沙箱内运行代码",
+        "description": "调用 config.env 中配置的 FLOO_SANDBOX_TOOL 在远端沙箱执行代码。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」FlooDeploy「末」,\ncommand:「始」sandbox_exec「末」,\narguments:「始」{}「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "arguments": {
+              "type": "object",
+              "description": "沙箱执行工具所需的 JSON 参数对象"
+            }
+          }
+        }
+      }
+    ]
+  },
+  "communication": {
+    "protocol": "stdio",
+    "timeout": 180000
+  },
+  "configSchema": {
+    "FLOO_DEPLOY_TOOL": {
+      "default": "",
+      "description": "Exact Floo MCP tool name used by deploy_app. Find it with command=list_tools, then set it here.",
+      "type": "string"
+    },
+    "FLOO_KEY": {
+      "default": "",
+      "description": "Your Floo API key, sent as Authorization: Bearer to the Floo MCP server. Keep it in config.env only, never in this manifest.",
+      "type": "string"
+    },
+    "FLOO_MCP_URL": {
+      "default": "https://api.getfloo.com/mcp",
+      "description": "Floo remote MCP server endpoint (Streamable HTTP).",
+      "type": "string"
+    },
+    "FLOO_SANDBOX_TOOL": {
+      "default": "",
+      "description": "Exact Floo MCP tool name used by sandbox_exec. Find it with command=list_tools, then set it here.",
+      "type": "string"
+    },
+    "FLOO_TIMEOUT_MS": {
+      "default": 120000,
+      "type": "integer"
+    }
+  },
+  "description": "Deploy and run apps on Floo from VCP: Floo hosting, Postgres, auth, scheduled jobs, storage and sandboxes, managed through the Floo MCP server.",
+  "displayName": "Floo Deploy",
+  "entryPoint": {
+    "command": "node FlooDeploy.js",
+    "type": "nodejs"
+  },
+  "manifestVersion": "1.0.0",
+  "name": "FlooDeploy",
+  "pluginType": "synchronous",
+  "version": "0.1.0",
+  "infDescription": "核心契约: 首次调用先执行 `list_tools` 获取当前 `FLOO_KEY` 可用的远程 Floo MCP 工具名与参数定义，随后通过 `call_tool(toolName, arguments)` 调用具体托管、数据库或沙箱能力。"
+}

@@ -63,18 +63,133 @@
     "invocationCommands": [
       {
         "commandIdentifier": "submit",
-        "description": "【第一步：提交视频生成任务】向 agnes 提交任务，秒级返回 task_id，不等视频生成完成。\n\n提交后告知用户“视频生成中，需要 1-5 分钟”，过 1-2 分钟后用 query 命令查询结果。\n\n【四种模式，自动判断】\n- 不填图片            → 文生视频\n- 填 image（单张URL）  → 图生视频（把图片动起来）\n- 填 images（多张URL） → 多图视频\n- 填 images + mode:keyframes → 关键帧动画\n\n【参数说明】\n- prompt（必需）：视频内容描述，建议英文。推荐格式：主体+动作+场景+镜头+光线+风格\n- image（可选）：单张图片URL，图生视频用\n- images（可选）：多张图片URL的JSON数组，如 [\"url1\",\"url2\"]\n- mode（可选）：填 keyframes 启用关键帧动画（需同时提供 images）\n- num_frames（可选）：帧数，必须满足 8n+1 且 ≤441。121≈5秒、241≈10秒、441≈18秒（24fps）\n- frame_rate（可选）：帧率，默认 24\n- width/height（可选）：视频尺寸，默认 1152x768\n- negative_prompt（可选）：不想出现的内容\n- seed（可选）：固定种子可复现结果\n\n成功返回：task_id 供后续 query 使用\n\n",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」AgnesVideoGen「末」,\ncommand:「始」submit「末」,\nprompt:「始」A cyberpunk cat walking through neon-lit rainy streets, slow cinematic tracking shot, dramatic lighting「末」,\nnum_frames:「始」121「末」,\nframe_rate:「始」24「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "【第一步：提交视频生成任务】向 agnes 提交任务，秒级返回 task_id，不等视频生成完成。\n\n提交后告知用户“视频生成中，需要 1-5 分钟”，过 1-2 分钟后用 query 命令查询结果。\n\n【四种模式，自动判断】\n- 不填图片            → 文生视频\n- 填 image（单张URL）  → 图生视频（把图片动起来）\n- 填 images（多张URL） → 多图视频\n- 填 images + mode:keyframes → 关键帧动画\n\n【参数说明】\n- prompt（必需）：视频内容描述，建议英文。推荐格式：主体+动作+场景+镜头+光线+风格\n- image（可选）：单张图片URL，图生视频用\n- images（可选）：多张图片URL的JSON数组，如 [\"url1\",\"url2\"]\n- mode（可选）：填 keyframes 启用关键帧动画（需同时提供 images）\n- num_frames（可选）：帧数，必须满足 8n+1 且 ≤441。121≈5秒、241≈10秒、441≈18秒（24fps）\n- frame_rate（可选）：帧率，默认 24\n- width/height（可选）：视频尺寸，默认 1152x768\n- negative_prompt（可选）：不想出现的内容\n- seed（可选）：固定种子可复现结果\n\n成功返回：task_id 供后续 query 使用",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」AgnesVideoGen「末」,\ncommand:「始」submit「末」,\nprompt:「始」A cyberpunk cat walking through neon-lit rainy streets, slow cinematic tracking shot, dramatic lighting「末」,\nnum_frames:「始」121「末」,\nframe_rate:「始」24「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "submit",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "prompt"
+          ],
+          "properties": {
+            "prompt": {
+              "type": "string",
+              "description": "视频画面、主体动作、运镜与光影描述（推荐英文）"
+            },
+            "image": {
+              "type": "string",
+              "description": "图生视频的单张起始参考图 URL、file:// 或 Base64"
+            },
+            "images": {
+              "type": "array",
+              "description": "多图视频或关键帧动画的图片 URL 数组",
+              "items": {
+                "type": "string"
+              }
+            },
+            "mode": {
+              "type": "string",
+              "description": "填 'keyframes' 启用多图关键帧过渡动画（配合 images 使用）",
+              "enum": [
+                "keyframes"
+              ]
+            },
+            "num_frames": {
+              "type": "integer",
+              "description": "视频总帧数（自动对齐至 8n+1，范围 9-441，121 约 5 秒）",
+              "default": 121
+            },
+            "frame_rate": {
+              "type": "integer",
+              "description": "视频帧率 FPS",
+              "default": 24
+            },
+            "width": {
+              "type": "integer",
+              "description": "视频画面宽度像素",
+              "default": 1152
+            },
+            "height": {
+              "type": "integer",
+              "description": "视频画面高度像素",
+              "default": 768
+            },
+            "negative_prompt": {
+              "type": "string",
+              "description": "需要规避的画面元素描述"
+            },
+            "seed": {
+              "type": "integer",
+              "description": "固定随机种子以复现生成结果"
+            }
+          }
+        },
+        "shortDescription": "提交文生视频、图生视频、多图或关键帧动画任务并返回 task_id",
+        "command": "submit"
       },
       {
         "commandIdentifier": "query",
-        "description": "【第二步：查询视频生成结果】用 submit 返回的 task_id 查询任务状态。\n\n- 还没好（queued/in_progress）：返回当前进度，告知用户继续等待，1-2 分钟后再查\n- 生成完成（completed）：自动下载视频存到本地，返回可播放的视频链接\n- 生成失败（failed）：返回失败原因\n\n",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」AgnesVideoGen「末」,\ncommand:「始」query「末」,\ntask_id:「始」task_YOUR_TASK_ID_HERE「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "【第二步：查询视频生成结果】用 submit 返回的 task_id 查询任务状态。\n\n- 还没好（queued/in_progress）：返回当前进度，告知用户继续等待，1-2 分钟后再查\n- 生成完成（completed）：自动下载视频存到本地，返回可播放的视频链接\n- 生成失败（failed）：返回失败原因",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」AgnesVideoGen「末」,\ncommand:「始」query「末」,\ntask_id:「始」task_YOUR_TASK_ID_HERE「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "query",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "task_id"
+          ],
+          "properties": {
+            "task_id": {
+              "type": "string",
+              "description": "由 submit 返回的视频任务 ID"
+            }
+          }
+        },
+        "shortDescription": "按 task_id 查询视频生成进度，完成后自动下载至本地并返回播放链接",
+        "command": "query"
       },
       {
         "commandIdentifier": "concat",
-        "description": "【视频拼接】把多个视频按顺序合并成一个长视频。不需要 prompt，只要视频链接。\n\n用途：单次生成最长约 18 秒（441 帧 @ 24fps）。想要更长的成片，就分多段生成，再用 concat 拼起来。\n\n这是同步命令，拼接完直接返回结果（不用 query）。底层用 ffmpeg 合并并重编码，保证不同来源的视频也能兼容。\n\n【参数说明】\n- 至少需要 2 个视频链接，两种写法二选一：\n  - 编号写法：video_url1、video_url2、video_url3 …（按编号顺序拼接）\n  - 数组写法：videos，填 JSON 数组，如 [\"url1\",\"url2\",\"url3\"]\n- 链接可以是 http(s) 网址，也可以是服务器本地视频路径\n\n成功返回：拼接后的视频链接（本地 /files/ 路径，可直接播放）\n\n",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」AgnesVideoGen「末」,\ncommand:「始」concat「末」,\nvideo_url1:「始」http://host:port/pw=KEY/files/agnesvideogen/clip1.mp4「末」,\nvideo_url2:「始」http://host:port/pw=KEY/files/agnesvideogen/clip2.mp4「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "【视频拼接】把多个视频按顺序合并成一个长视频。不需要 prompt，只要视频链接。\n\n用途：单次生成最长约 18 秒（441 帧 @ 24fps）。想要更长的成片，就分多段生成，再用 concat 拼起来。\n\n这是同步命令，拼接完直接返回结果（不用 query）。底层用 ffmpeg 合并并重编码，保证不同来源的视频也能兼容。\n\n【参数说明】\n- 至少需要 2 个视频链接，两种写法二选一：\n  - 编号写法：video_url1、video_url2、video_url3 …（按编号顺序拼接）\n  - 数组写法：videos，填 JSON 数组，如 [\"url1\",\"url2\",\"url3\"]\n- 链接可以是 http(s) 网址，也可以是服务器本地视频路径\n\n成功返回：拼接后的视频链接（本地 /files/ 路径，可直接播放）",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」AgnesVideoGen「末」,\ncommand:「始」concat「末」,\nvideo_url1:「始」http://host:port/pw=KEY/files/agnesvideogen/clip1.mp4「末」,\nvideo_url2:「始」http://host:port/pw=KEY/files/agnesvideogen/clip2.mp4「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "concat",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "videos": {
+              "type": "array",
+              "description": "按拼接顺序排列的视频 URL 或本地路径数组（至少 2 项，亦可用 video_url1..N）",
+              "items": {
+                "type": "string"
+              }
+            },
+            "video_url1": {
+              "type": "string",
+              "description": "第 1 段视频的 URL 或本地路径"
+            },
+            "video_url2": {
+              "type": "string",
+              "description": "第 2 段视频的 URL 或本地路径"
+            },
+            "video_url3": {
+              "type": "string",
+              "description": "第 3 段视频的 URL 或本地路径（可按序递增）"
+            }
+          }
+        },
+        "shortDescription": "使用 FFmpeg 将两段及以上视频按序重编码拼接为完整长视频",
+        "command": "concat"
       }
     ]
   },
@@ -90,7 +205,13 @@
       {
         "commandIdentifier": "submit",
         "description": "提交 Agnes 视频生成异步任务",
-        "aliases": ["生成视频", "提交视频", "制作视频", "文生视频", "图生视频"],
+        "aliases": [
+          "生成视频",
+          "提交视频",
+          "制作视频",
+          "文生视频",
+          "图生视频"
+        ],
         "parameters": {
           "prompt": {
             "type": "text",
@@ -108,8 +229,18 @@
               "241": "241帧（约 10 秒加长时长）"
             },
             "aliases": {
-              "121": ["5秒", "121", "121帧", "标准时长"],
-              "241": ["10秒", "241", "241帧", "长视频"]
+              "121": [
+                "5秒",
+                "121",
+                "121帧",
+                "标准时长"
+              ],
+              "241": [
+                "10秒",
+                "241",
+                "241帧",
+                "长视频"
+              ]
             },
             "default": "121"
           },
@@ -125,7 +256,12 @@
       {
         "commandIdentifier": "query",
         "description": "根据 task_id 查询视频生成进度与结果链接",
-        "aliases": ["查询进度", "视频状态", "查询结果", "查任务"],
+        "aliases": [
+          "查询进度",
+          "视频状态",
+          "查询结果",
+          "查任务"
+        ],
         "parameters": {
           "task_id": {
             "type": "text",
@@ -137,5 +273,6 @@
         }
       }
     ]
-  }
+  },
+  "infDescription": "核心契约: `submit` 秒级返回 `task_id`（无图自动走文生视频，传 `image` 走图生视频，传 `images` 数组走多图视频，配 `mode='keyframes'` 走关键帧动画；`num_frames` 满足 `8n+1` 且 `<=441`，24fps 下 121 帧约 5 秒、241 帧约 10 秒、441 帧约 18 秒），等待 1-2 分钟后用 `query(task_id)` 拉取并落盘视频；需要超 18 秒长片时分段生成后调用同步命令 `concat` 无损合并。"
 }

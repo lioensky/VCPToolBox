@@ -21,18 +21,144 @@
     "invocationCommands": [
       {
         "commandIdentifier": "DoubaoGenerateImage",
-        "description": "【文生图】调用此工具通过 DMXAPI (使用 doubao-seedream-4-0-250828 模型) 生成图片。请在您的回复中，使用以下精确格式来请求图片生成，确保所有参数值都用「始」和「末」准确包裹：\n\n\n重要提示给AI：\n执行完毕后，您将收到图片的URL和路径，请使用 `<img>` 标签直接展示图片给用户。",
-        "example": "```text\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」DMXDoubaoGen「末」,\ncommand:「始」DoubaoGenerateImage「末」,\nprompt:「始」科技感的店铺门口，店铺名称是DMXAPI「末」,\nresolution:「始」1024x1024「末」\n<<<[END_TOOL_REQUEST]>>>\n```"
+        "description": "【文生图】调用此工具通过 DMXAPI (使用 doubao-seedream-4-0-250828 模型) 生成图片。请在您的回复中，使用以下精确格式来请求图片生成，确保所有参数值都用「始」和「末」准确包裹：\n\n重要提示给AI：\n执行完毕后，您将收到图片的URL和路径，请使用 `<img>` 标签直接展示图片给用户。",
+        "example": "```text\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」DMXDoubaoGen「末」,\ncommand:「始」DoubaoGenerateImage「末」,\nprompt:「始」科技感的店铺门口，店铺名称是DMXAPI「末」,\nresolution:「始」1024x1024「末」\n<<<[END_TOOL_REQUEST]>>>\n```",
+        "invocation": {
+          "routeKey": "command",
+          "command": "DoubaoGenerateImage",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "prompt"
+          ],
+          "properties": {
+            "prompt": {
+              "type": "string",
+              "description": "画面描述提示词（支持中英文）"
+            },
+            "resolution": {
+              "type": "string",
+              "description": "输出分辨率（支持 '2K', '4K' 或 '1024x1024' 等像素尺寸）",
+              "default": "2K"
+            },
+            "seed": {
+              "type": "integer",
+              "description": "非负整数随机种子"
+            },
+            "showbase64": {
+              "type": "boolean",
+              "description": "是否在回执中附带 Base64 图像供多模态审阅",
+              "default": false
+            }
+          }
+        },
+        "shortDescription": "通过 DMXAPI 调用豆包 Seedream 模型执行文生图",
+        "command": "DoubaoGenerateImage"
       },
       {
         "commandIdentifier": "DoubaoEditImage",
-        "description": "【图生图/修图】调用此工具通过 DMXAPI (使用 doubao-seedream-4-0-250828 模型) 修改现有图片。请在您的回复中，使用以下精确格式来请求图片修改，确保所有参数值都用「始」和「末」准确包裹：\n\n\n重要提示给AI：\n执行完毕后，您将收到图片的URL和路径，请使用 `<img>` 标签直接展示图片给用户。",
-        "example": "```text\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」DMXDoubaoGen「末」,\ncommand:「始」DoubaoEditImage「末」,\nprompt:「始」给这个女孩戴上墨镜「末」,\nimage:「始」https://www.dmxapi.cn/images/i2i_demo.png「末」,\nresolution:「始」adaptive「末」,\nguidance_scale:「始」5.5「末」\n<<<[END_TOOL_REQUEST]>>>\n```"
+        "description": "【图生图/修图】调用此工具通过 DMXAPI (使用 doubao-seedream-4-0-250828 模型) 修改现有图片。请在您的回复中，使用以下精确格式来请求图片修改，确保所有参数值都用「始」和「末」准确包裹：\n\n重要提示给AI：\n执行完毕后，您将收到图片的URL和路径，请使用 `<img>` 标签直接展示图片给用户。",
+        "example": "```text\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」DMXDoubaoGen「末」,\ncommand:「始」DoubaoEditImage「末」,\nprompt:「始」给这个女孩戴上墨镜「末」,\nimage:「始」https://www.dmxapi.cn/images/i2i_demo.png「末」,\nresolution:「始」adaptive「末」,\nguidance_scale:「始」5.5「末」\n<<<[END_TOOL_REQUEST]>>>\n```",
+        "invocation": {
+          "routeKey": "command",
+          "command": "DoubaoEditImage",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "prompt",
+            "image"
+          ],
+          "properties": {
+            "prompt": {
+              "type": "string",
+              "description": "图像修改指令提示词"
+            },
+            "image": {
+              "type": "string",
+              "description": "源图片 HTTP(S) URL、file:// 路径或 data:image Base64"
+            },
+            "resolution": {
+              "type": "string",
+              "description": "输出分辨率（支持 'adaptive', '2K', '4K' 或 '宽x高'）",
+              "default": "adaptive"
+            },
+            "guidance_scale": {
+              "type": "number",
+              "description": "提示词引导相关度（0-10）"
+            },
+            "seed": {
+              "type": "integer",
+              "description": "非负整数随机种子"
+            },
+            "showbase64": {
+              "type": "boolean",
+              "description": "是否附带 Base64 图像数据",
+              "default": false
+            }
+          }
+        },
+        "shortDescription": "通过 DMXAPI 调用豆包模型对单张参考图进行编辑重绘",
+        "command": "DoubaoEditImage"
       },
       {
         "commandIdentifier": "DoubaoComposeImage",
-        "description": "【多图融合/对话】调用此工具通过 DMXAPI (使用 doubao-seedream-4-0-250828 模型) 融合多张图片或基于多张图片进行对话。请在您的回复中，使用以下精确格式来请求，确保所有参数值都用「始」和「末」准确包裹：\n\n\n重要提示给AI：\n执行完毕后，您将收到图片的URL和路径，请使用 `<img>` 标签直接展示图片给用户。",
-        "example": "```text\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」DMXDoubaoGen「末」,\ncommand:「始」DoubaoComposeImage「末」,\nprompt:「始」把第一张图的女孩和第二张图的猫融合在一起「末」,\nimage_1:「始」https://example.com/girl.png「末」,\nimage_2:「始」file:///path/to/cat.jpg「末」,\nresolution:「始」adaptive「末」\n<<<[END_TOOL_REQUEST]>>>\n```"
+        "description": "【多图融合/对话】调用此工具通过 DMXAPI (使用 doubao-seedream-4-0-250828 模型) 融合多张图片或基于多张图片进行对话。请在您的回复中，使用以下精确格式来请求，确保所有参数值都用「始」和「末」准确包裹：\n\n重要提示给AI：\n执行完毕后，您将收到图片的URL和路径，请使用 `<img>` 标签直接展示图片给用户。",
+        "example": "```text\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」DMXDoubaoGen「末」,\ncommand:「始」DoubaoComposeImage「末」,\nprompt:「始」把第一张图的女孩和第二张图的猫融合在一起「末」,\nimage_1:「始」https://example.com/girl.png「末」,\nimage_2:「始」file:///path/to/cat.jpg「末」,\nresolution:「始」adaptive「末」\n<<<[END_TOOL_REQUEST]>>>\n```",
+        "invocation": {
+          "routeKey": "command",
+          "command": "DoubaoComposeImage",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "prompt",
+            "image_1",
+            "image_2"
+          ],
+          "properties": {
+            "prompt": {
+              "type": "string",
+              "description": "多图元素融合指令提示词"
+            },
+            "image_1": {
+              "type": "string",
+              "description": "第 1 张参考图 URL、file:// 路径或 Base64"
+            },
+            "image_2": {
+              "type": "string",
+              "description": "第 2 张参考图 URL、file:// 路径或 Base64"
+            },
+            "image_3": {
+              "type": "string",
+              "description": "第 3 张参考图 URL、file:// 路径或 Base64（支持继续按 image_N 递增）"
+            },
+            "resolution": {
+              "type": "string",
+              "description": "输出分辨率（支持 'adaptive', '2K', '4K' 或 '宽x高'）",
+              "default": "adaptive"
+            },
+            "guidance_scale": {
+              "type": "number",
+              "description": "提示词引导相关度（0-10）"
+            },
+            "seed": {
+              "type": "integer",
+              "description": "非负整数随机种子"
+            },
+            "showbase64": {
+              "type": "boolean",
+              "description": "是否附带 Base64 图像数据",
+              "default": false
+            }
+          }
+        },
+        "shortDescription": "通过 DMXAPI 调用豆包模型融合多张参考图片特征生成新图像",
+        "command": "DoubaoComposeImage"
       }
     ]
   },
@@ -48,7 +174,12 @@
       {
         "commandIdentifier": "DoubaoGenerateImage",
         "description": "使用 DMX 豆包模型文生图",
-        "aliases": ["文生图", "生成图片", "豆包生图", "画图"],
+        "aliases": [
+          "文生图",
+          "生成图片",
+          "豆包生图",
+          "画图"
+        ],
         "parameters": {
           "prompt": {
             "type": "text",
@@ -66,8 +197,16 @@
               "adaptive": "自适应构图比例"
             },
             "aliases": {
-              "1024x1024": ["1024x1024", "方图", "正方形"],
-              "adaptive": ["adaptive", "自适应", "自动比例"]
+              "1024x1024": [
+                "1024x1024",
+                "方图",
+                "正方形"
+              ],
+              "adaptive": [
+                "adaptive",
+                "自适应",
+                "自动比例"
+              ]
             },
             "default": "1024x1024"
           }
@@ -76,7 +215,11 @@
       {
         "commandIdentifier": "DoubaoEditImage",
         "description": "使用 DMX 豆包模型修图编辑",
-        "aliases": ["修图", "编辑图片", "图生图"],
+        "aliases": [
+          "修图",
+          "编辑图片",
+          "图生图"
+        ],
         "parameters": {
           "prompt": {
             "type": "text",
@@ -93,5 +236,6 @@
         }
       }
     ]
-  }
+  },
+  "infDescription": "核心契约: 基于 DMXAPI 豆包 Seedream 模型生图与修图，图像自动保存至本地图床并返回可访问 URL，回复用户时使用 HTML `<img src=\"URL\" width=\"300\">` 直接展示；编辑与多图融合的 `resolution` 支持 `'adaptive'` 自适应原图比例及 `'2K' / '4K' / '宽x高'`。"
 }

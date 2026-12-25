@@ -4,8 +4,63 @@
     "invocationCommands": [
       {
         "commandIdentifier": "HealthVietnam",
+        "command": "list_tools",
+        "invocation": {
+          "routeKey": "command",
+          "command": "list_tools",
+          "injectCommand": true
+        },
+        "shortDescription": "列出 HealthVietnam 远程医疗健康 MCP 服务提供的全部可用工具名",
         "description": "## HealthVietnam - Clinical Calculators & Public Health MCP\n\nZero-auth public Streamable HTTP MCP bridge to [Health Vietnam](https://github.com/healthvietnam/healthvietnam.com) (`https://healthvietnam.com/mcp`, CC-BY-4.0), exposing 12 read-only tools for WHO Asia-Pacific clinical calculations, medical and nutrition guides, and a 15-language directory. Educational lookup only — do not send personal health information (PHI).\n\n### Commands\n\n| command | Description |\n|---|---|\n| capabilities | Show endpoint configuration and supported commands (no network call). |\n| list_tools | Discover all 12 read-only MCP tools from `https://healthvietnam.com/mcp`. |\n| call_tool | Invoke any Health Vietnam MCP tool (`toolName` + `arguments`). |\n\n### Examples\n\nList tools:\n```\ncommand:「始」list_tools「末」\n```\n\nCompute WHO Asia-Pacific BMI (`calculate_health_metric`):\n```\ncommand:「始」call_tool「末」,\ntoolName:「始」calculate_health_metric「末」,\narguments:「始」{\"tool\":\"bmi\",\"inputs\":{\"sex\":\"female\",\"age\":32,\"heightCm\":165,\"weightKg\":60},\"lang\":\"en\"}「末」\n```",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」HealthVietnam「末」,\ncommand:「始」list_tools「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」HealthVietnam「末」,\ncommand:「始」list_tools「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "parameters": {
+          "type": "object",
+          "properties": {}
+        }
+      },
+      {
+        "commandIdentifier": "capabilities",
+        "command": "capabilities",
+        "invocation": {
+          "routeKey": "command",
+          "command": "capabilities",
+          "injectCommand": true
+        },
+        "shortDescription": "检查本地 HealthVietnam MCP 端点与密钥配置状态",
+        "description": "离线查看当前插件连接端点与鉴权配置状态。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」HealthVietnam「末」,\ncommand:「始」capabilities「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "parameters": {
+          "type": "object",
+          "properties": {}
+        }
+      },
+      {
+        "commandIdentifier": "call_tool",
+        "command": "call_tool",
+        "invocation": {
+          "routeKey": "command",
+          "command": "call_tool",
+          "injectCommand": true
+        },
+        "shortDescription": "按 toolName 与 arguments 调用指定的 HealthVietnam 医疗健康查询工具",
+        "description": "转发调用指定的 HealthVietnam MCP 工具并返回结果。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」HealthVietnam「末」,\ncommand:「始」call_tool「末」,\ntoolName:「始」search_facilities「末」,\narguments:「始」{}「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "parameters": {
+          "type": "object",
+          "required": [
+            "toolName"
+          ],
+          "properties": {
+            "toolName": {
+              "type": "string",
+              "description": "由 list_tools 获取的精确 MCP 工具名"
+            },
+            "arguments": {
+              "type": "object",
+              "description": "传给目标工具的 JSON 参数对象"
+            }
+          }
+        }
       }
     ]
   },
@@ -34,5 +89,6 @@
   "manifestVersion": "1.0.0",
   "name": "HealthVietnam",
   "pluginType": "synchronous",
-  "version": "0.1.0"
+  "version": "0.1.0",
+  "infDescription": "核心契约: 首次调用先执行 `list_tools` 获取远程医疗健康 MCP 服务暴露的工具名列表，再通过 `call_tool(toolName, arguments)` 发起精确查询。"
 }

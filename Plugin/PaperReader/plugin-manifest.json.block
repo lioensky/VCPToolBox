@@ -92,128 +92,1078 @@
     "invocationCommands": [
       {
         "commandIdentifier": "IngestPDF",
-        "description": "Legacy VCP alias for `ingest_source`. Required fields: `filePath`. Optional fields: `paperId`. Produces normalized workspace artifacts and returns a reusable `document_id`."
+        "description": "Legacy VCP alias for `ingest_source`. Required fields: `filePath`. Optional fields: `paperId`. Produces normalized workspace artifacts and returns a reusable `document_id`.",
+        "invocation": {
+          "routeKey": "command",
+          "command": "IngestPDF",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "filePath"
+          ],
+          "properties": {
+            "filePath": {
+              "type": "string",
+              "description": "待导入的本地 PDF 或文档文件路径"
+            },
+            "paperId": {
+              "type": "string",
+              "description": "可选的自定义文档标识，省略时自动生成 document_id"
+            },
+            "workspace_root": {
+              "type": "string",
+              "description": "可选的工作区根目录路径"
+            }
+          }
+        },
+        "shortDescription": "导入本地 PDF 文件并构建规范化文档结构树与分段工件（ingest_source 兼容入口）",
+        "command": "IngestPDF"
       },
       {
         "commandIdentifier": "Read",
-        "description": "Legacy VCP alias for `read_document(mode=auto)`. Required fields: `paperId`. Optional: `goal`, `forceReread`. Recommended default reading entrypoint."
+        "description": "Legacy VCP alias for `read_document(mode=auto)`. Required fields: `paperId`. Optional: `goal`, `forceReread`. Recommended default reading entrypoint.",
+        "invocation": {
+          "routeKey": "command",
+          "command": "Read",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "paperId"
+          ],
+          "properties": {
+            "paperId": {
+              "type": "string",
+              "description": "导入阶段返回的文档标识（document_id）"
+            },
+            "goal": {
+              "type": "string",
+              "description": "本次阅读关注的核心问题或总结目标"
+            },
+            "forceReread": {
+              "type": "boolean",
+              "description": "是否忽略已有阅读状态缓存重新完整阅读，默认 false"
+            }
+          }
+        },
+        "shortDescription": "以自适应模式（auto）阅读已导入文档并产出全局地图与综合报告",
+        "command": "Read"
       },
       {
         "commandIdentifier": "ReadSkeleton",
-        "description": "Legacy VCP alias for `read_document(mode=survey_only)`. Required fields: `paperId`. Optional: `focus`."
+        "description": "Legacy VCP alias for `read_document(mode=survey_only)`. Required fields: `paperId`. Optional: `focus`.",
+        "invocation": {
+          "routeKey": "command",
+          "command": "ReadSkeleton",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "paperId"
+          ],
+          "properties": {
+            "paperId": {
+              "type": "string",
+              "description": "导入阶段返回的文档标识（document_id）"
+            },
+            "focus": {
+              "type": "string",
+              "description": "概览时重点关注的主题方向"
+            }
+          }
+        },
+        "shortDescription": "以骨架概览模式（survey_only）快速提取文档章节脉络与核心摘要",
+        "command": "ReadSkeleton"
       },
       {
         "commandIdentifier": "ReadDeep",
-        "description": "Legacy VCP alias for `read_document(mode=deep_focus)`. Required fields: `paperId`. Optional: `goal`."
+        "description": "Legacy VCP alias for `read_document(mode=deep_focus)`. Required fields: `paperId`. Optional: `goal`.",
+        "invocation": {
+          "routeKey": "command",
+          "command": "ReadDeep",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "paperId"
+          ],
+          "properties": {
+            "paperId": {
+              "type": "string",
+              "description": "导入阶段返回的文档标识（document_id）"
+            },
+            "goal": {
+              "type": "string",
+              "description": "深度精读的具体研究目标或推导问题"
+            },
+            "forceReread": {
+              "type": "boolean",
+              "description": "是否强制重新精读，默认 false"
+            }
+          }
+        },
+        "shortDescription": "以深度聚焦模式（deep_focus）围绕特定目标精读文档关键段落与论据",
+        "command": "ReadDeep"
       },
       {
         "commandIdentifier": "Query",
-        "description": "Legacy VCP alias for `retrieve_evidence`. Required fields: `paperId`, `question`."
+        "description": "Legacy VCP alias for `retrieve_evidence`. Required fields: `paperId`, `question`.",
+        "invocation": {
+          "routeKey": "command",
+          "command": "Query",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "paperId",
+            "question"
+          ],
+          "properties": {
+            "paperId": {
+              "type": "string",
+              "description": "目标文档标识（document_id）"
+            },
+            "question": {
+              "type": "string",
+              "description": "待检索核实的自然语言问题或关键词"
+            },
+            "max_results": {
+              "type": "integer",
+              "description": "返回的证据命中条数上限，默认 5"
+            }
+          }
+        },
+        "shortDescription": "针对已导入文档按问题检索高相关原文证据片段与引用包",
+        "command": "Query"
       },
       {
         "commandIdentifier": "bootstrap_workspace",
-        "description": "Create or validate the Rust workspace and return the health snapshot artifact reference."
+        "description": "Create or validate the Rust workspace and return the health snapshot artifact reference.",
+        "invocation": {
+          "routeKey": "command",
+          "command": "bootstrap_workspace",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "workspace_root": {
+              "type": "string",
+              "description": "可选的工作区根目录路径"
+            }
+          }
+        },
+        "shortDescription": "初始化或校验 PaperReader 工作区目录结构并写入健康快照工件",
+        "command": "bootstrap_workspace"
       },
       {
         "commandIdentifier": "describe_runtime",
-        "description": "Return supported commands, capabilities, and the latest health snapshot artifact reference."
+        "description": "Return supported commands, capabilities, and the latest health snapshot artifact reference.",
+        "invocation": {
+          "routeKey": "command",
+          "command": "describe_runtime",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "workspace_root": {
+              "type": "string",
+              "description": "可选的工作区根目录路径"
+            }
+          }
+        },
+        "shortDescription": "查询运行时协议版本、支持指令全集、能力标签与健康快照引用",
+        "command": "describe_runtime"
       },
       {
         "commandIdentifier": "get_health_snapshot",
-        "description": "Return the current runtime health snapshot."
+        "description": "Return the current runtime health snapshot.",
+        "invocation": {
+          "routeKey": "command",
+          "command": "get_health_snapshot",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "workspace_root": {
+              "type": "string",
+              "description": "可选的工作区根目录路径"
+            }
+          }
+        },
+        "shortDescription": "获取当前运行时的模型密钥与 MinerU 解析组件健康状态快照",
+        "command": "get_health_snapshot"
       },
       {
         "commandIdentifier": "ingest_source",
-        "description": "Canonical single-source ingestion entrypoint. Required fields: one of `source_uri`, `source_path`, or `source_text`. Optional: `source_type`, `document_name`, `document_id`."
+        "description": "Canonical single-source ingestion entrypoint. Required fields: one of `source_uri`, `source_path`, or `source_text`. Optional: `source_type`, `document_name`, `document_id`.",
+        "invocation": {
+          "routeKey": "command",
+          "command": "ingest_source",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "source_path": {
+              "type": "string",
+              "description": "本地源文件路径（与 source_uri、source_text 三选一必填）"
+            },
+            "source_uri": {
+              "type": "string",
+              "description": "远程源文件 URI 地址（与 source_path、source_text 三选一必填）"
+            },
+            "source_text": {
+              "type": "string",
+              "description": "直接导入的原始文本内容（与 source_path、source_uri 三选一必填）"
+            },
+            "source_type": {
+              "type": "string",
+              "description": "源类型标识，可选 file、url、raw_text 或 snapshot"
+            },
+            "document_name": {
+              "type": "string",
+              "description": "文档显示名称"
+            },
+            "document_id": {
+              "type": "string",
+              "description": "自定义文档唯一 ID，省略时自动生成 UUID"
+            },
+            "workspace_root": {
+              "type": "string",
+              "description": "可选的工作区根目录路径"
+            }
+          }
+        },
+        "shortDescription": "从本地路径、URL 或纯文本导入单篇文献并生成标准化分段工件",
+        "command": "ingest_source"
       },
       {
         "commandIdentifier": "ingest_collection",
-        "description": "Create a collection from multiple sources and persist collection manifests/maps. Provide either `sources` or `document_ids` plus `collection_id`."
+        "description": "Create a collection from multiple sources and persist collection manifests/maps. Provide either `sources` or `document_ids` plus `collection_id`.",
+        "invocation": {
+          "routeKey": "command",
+          "command": "ingest_collection",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "collection_id": {
+              "type": "string",
+              "description": "自定义文献集合 ID，省略时自动生成"
+            },
+            "name": {
+              "type": "string",
+              "description": "文献集合名称"
+            },
+            "goal": {
+              "type": "string",
+              "description": "集合整体调研目标说明"
+            },
+            "sources": {
+              "type": "array",
+              "description": "待直接导入的源对象数组（与 document_ids 二选一）"
+            },
+            "document_ids": {
+              "type": "array",
+              "description": "已导入文档的 document_id 字符串数组（与 sources 二选一）"
+            },
+            "workspace_root": {
+              "type": "string",
+              "description": "可选的工作区根目录路径"
+            }
+          }
+        },
+        "shortDescription": "批量导入多篇文献或组合已有文档 ID 创建文献集合并持久化集合地图",
+        "command": "ingest_collection"
       },
       {
         "commandIdentifier": "refresh_ingestion",
-        "description": "Re-run ingestion for an existing document using its persisted source manifest. Required field: `document_id`."
+        "description": "Re-run ingestion for an existing document using its persisted source manifest. Required field: `document_id`.",
+        "invocation": {
+          "routeKey": "command",
+          "command": "refresh_ingestion",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "document_id"
+          ],
+          "properties": {
+            "document_id": {
+              "type": "string",
+              "description": "已导入文档的唯一标识"
+            },
+            "document_name": {
+              "type": "string",
+              "description": "可选更新的文档显示名称"
+            },
+            "workspace_root": {
+              "type": "string",
+              "description": "可选的工作区根目录路径"
+            }
+          }
+        },
+        "shortDescription": "基于已持久化的源清单重新执行指定文档的解析与分段",
+        "command": "refresh_ingestion"
       },
       {
         "commandIdentifier": "read_document",
-        "description": "Canonical document-reading entrypoint. Required fields: `document_id`. Optional: `goal`, `mode` (`auto|survey_only|deep_focus|recursive`), `resume_from_state`, `constraints`."
+        "description": "Canonical document-reading entrypoint. Required fields: `document_id`. Optional: `goal`, `mode` (`auto|survey_only|deep_focus|recursive`), `resume_from_state`, `constraints`.",
+        "invocation": {
+          "routeKey": "command",
+          "command": "read_document",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "document_id"
+          ],
+          "properties": {
+            "document_id": {
+              "type": "string",
+              "description": "已导入文档的唯一标识"
+            },
+            "goal": {
+              "type": "string",
+              "description": "阅读目标与核心关切问题"
+            },
+            "mode": {
+              "type": "string",
+              "description": "阅读模式，可选 auto、survey_only、deep_focus 或 recursive"
+            },
+            "resume_from_state": {
+              "type": "boolean",
+              "description": "存在已保存阅读状态时是否增量续读"
+            },
+            "force_reread": {
+              "type": "boolean",
+              "description": "是否强制忽略历史状态从头重读"
+            },
+            "constraints": {
+              "type": "array",
+              "description": "附加阅读输出约束条件字符串数组"
+            },
+            "workspace_root": {
+              "type": "string",
+              "description": "可选的工作区根目录路径"
+            }
+          }
+        },
+        "shortDescription": "按指定目标与深度模式阅读单篇文档，持久化注意力计划、全局地图与交接工件",
+        "command": "read_document"
       },
       {
         "commandIdentifier": "resume_read",
-        "description": "Resume or continue a document read from persisted reading state. Required field: `document_id`."
+        "description": "Resume or continue a document read from persisted reading state. Required field: `document_id`.",
+        "invocation": {
+          "routeKey": "command",
+          "command": "resume_read",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "document_id"
+          ],
+          "properties": {
+            "document_id": {
+              "type": "string",
+              "description": "目标文档唯一标识"
+            },
+            "goal": {
+              "type": "string",
+              "description": "可选更新的增量阅读目标"
+            },
+            "mode": {
+              "type": "string",
+              "description": "可选阅读模式（auto、survey_only、deep_focus 或 recursive）"
+            },
+            "constraints": {
+              "type": "array",
+              "description": "可选更新的约束条件字符串数组"
+            },
+            "workspace_root": {
+              "type": "string",
+              "description": "可选的工作区根目录路径"
+            }
+          }
+        },
+        "shortDescription": "从已保存的阅读状态继续增量阅读未覆盖段落并更新综合报告",
+        "command": "resume_read"
       },
       {
         "commandIdentifier": "audit_document",
-        "description": "Generate an audit report for a previously read document. Required field: `document_id`."
+        "description": "Generate an audit report for a previously read document. Required field: `document_id`.",
+        "invocation": {
+          "routeKey": "command",
+          "command": "audit_document",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "document_id"
+          ],
+          "properties": {
+            "document_id": {
+              "type": "string",
+              "description": "已执行阅读的目标文档唯一标识"
+            },
+            "workspace_root": {
+              "type": "string",
+              "description": "可选的工作区根目录路径"
+            }
+          }
+        },
+        "shortDescription": "审计已读文档的事实置信度、待解问题与证据包完备性并生成审计报告",
+        "command": "audit_document"
       },
       {
         "commandIdentifier": "trace_claim_in_document",
-        "description": "Trace a claim against a document and persist claim/evidence artifacts. Required fields: `document_id`, `claim_text`."
+        "description": "Trace a claim against a document and persist claim/evidence artifacts. Required fields: `document_id`, `claim_text`.",
+        "invocation": {
+          "routeKey": "command",
+          "command": "trace_claim_in_document",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "document_id",
+            "claim_text"
+          ],
+          "properties": {
+            "document_id": {
+              "type": "string",
+              "description": "目标文档唯一标识"
+            },
+            "claim_text": {
+              "type": "string",
+              "description": "待溯源核查的具体论断文本"
+            },
+            "claim_id": {
+              "type": "string",
+              "description": "可选的自定义论断标识"
+            },
+            "segment_id": {
+              "type": "string",
+              "description": "可选的锚定段落标识，省略时自动匹配最佳段落"
+            },
+            "workspace_root": {
+              "type": "string",
+              "description": "可选的工作区根目录路径"
+            }
+          }
+        },
+        "shortDescription": "在单篇文档内溯源核查指定论断的支撑证据、反驳证据与可信度评估矩阵",
+        "command": "trace_claim_in_document"
       },
       {
         "commandIdentifier": "survey_collection",
-        "description": "Persist collection manifest/member/map artifacts. Required fields: `collection_id`, `document_ids`."
+        "description": "Persist collection manifest/member/map artifacts. Required fields: `collection_id`, `document_ids`.",
+        "invocation": {
+          "routeKey": "command",
+          "command": "survey_collection",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "collection_id",
+            "document_ids"
+          ],
+          "properties": {
+            "collection_id": {
+              "type": "string",
+              "description": "文献集合唯一标识"
+            },
+            "document_ids": {
+              "type": "array",
+              "description": "集合包含的 document_id 字符串数组（非空）"
+            },
+            "name": {
+              "type": "string",
+              "description": "可选集合名称"
+            },
+            "goal": {
+              "type": "string",
+              "description": "可选集合概览目标"
+            },
+            "workspace_root": {
+              "type": "string",
+              "description": "可选的工作区根目录路径"
+            }
+          }
+        },
+        "shortDescription": "为一组已导入文档建立集合清单、成员角色分配与待解问题概览图",
+        "command": "survey_collection"
       },
       {
         "commandIdentifier": "synthesize_collection",
-        "description": "Canonical collection entrypoint. Required fields: `collection_id`. Optional: `document_ids`, `mode` (`synthesis|compare|conflict_audit`), `document_roles`, `constraints`."
+        "description": "Canonical collection entrypoint. Required fields: `collection_id`. Optional: `document_ids`, `mode` (`synthesis|compare|conflict_audit`), `document_roles`, `constraints`.",
+        "invocation": {
+          "routeKey": "command",
+          "command": "synthesize_collection",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "collection_id"
+          ],
+          "properties": {
+            "collection_id": {
+              "type": "string",
+              "description": "文献集合唯一标识"
+            },
+            "document_ids": {
+              "type": "array",
+              "description": "参与综述的 document_id 数组，省略时读取集合已登记成员"
+            },
+            "goal": {
+              "type": "string",
+              "description": "跨文档综合目标问题"
+            },
+            "mode": {
+              "type": "string",
+              "description": "综述模式，可选 synthesis（默认）、compare 或 conflict_audit"
+            },
+            "document_roles": {
+              "type": "object",
+              "description": "各文档在综述中的角色标注映射对象"
+            },
+            "constraints": {
+              "type": "array",
+              "description": "综合输出的约束条件数组"
+            },
+            "workspace_root": {
+              "type": "string",
+              "description": "可选的工作区根目录路径"
+            }
+          }
+        },
+        "shortDescription": "对文献集合执行跨文档综合综述、横向对比或观点冲突审计",
+        "command": "synthesize_collection"
       },
       {
         "commandIdentifier": "compare_documents",
-        "description": "Build a collection comparison table. Required fields: `collection_id`, `document_ids` (at least two members)."
+        "description": "Build a collection comparison table. Required fields: `collection_id`, `document_ids` (at least two members).",
+        "invocation": {
+          "routeKey": "command",
+          "command": "compare_documents",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "collection_id",
+            "document_ids"
+          ],
+          "properties": {
+            "collection_id": {
+              "type": "string",
+              "description": "所属文献集合唯一标识"
+            },
+            "document_ids": {
+              "type": "array",
+              "description": "待对比的至少两个 document_id 字符串数组"
+            },
+            "workspace_root": {
+              "type": "string",
+              "description": "可选的工作区根目录路径"
+            }
+          }
+        },
+        "shortDescription": "构建集合内至少两篇文档的成对比较矩阵与关键差异对照表",
+        "command": "compare_documents"
       },
       {
         "commandIdentifier": "audit_collection_conflicts",
-        "description": "Audit aligned claims and conflicts across a collection. Required fields: `collection_id`, `document_ids`."
+        "description": "Audit aligned claims and conflicts across a collection. Required fields: `collection_id`, `document_ids`.",
+        "invocation": {
+          "routeKey": "command",
+          "command": "audit_collection_conflicts",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "collection_id"
+          ],
+          "properties": {
+            "collection_id": {
+              "type": "string",
+              "description": "文献集合唯一标识"
+            },
+            "document_ids": {
+              "type": "array",
+              "description": "参与冲突审计的 document_id 数组，省略时读取集合成员"
+            },
+            "goal": {
+              "type": "string",
+              "description": "冲突审计关注的主题目标"
+            },
+            "workspace_root": {
+              "type": "string",
+              "description": "可选的工作区根目录路径"
+            }
+          }
+        },
+        "shortDescription": "对齐集合内多篇文档的核心论断并输出一致性与冲突审计报告",
+        "command": "audit_collection_conflicts"
       },
       {
         "commandIdentifier": "retrieve_evidence",
-        "description": "Retrieve ranked evidence for one document or a collection. Required fields: `document_id` or `collection_id`, plus `query_text`."
+        "description": "Retrieve ranked evidence for one document or a collection. Required fields: `document_id` or `collection_id`, plus `query_text`.",
+        "invocation": {
+          "routeKey": "command",
+          "command": "retrieve_evidence",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "query_text"
+          ],
+          "properties": {
+            "query_text": {
+              "type": "string",
+              "description": "证据检索查询语句"
+            },
+            "document_id": {
+              "type": "string",
+              "description": "单文档检索时的目标文档 ID（与 document_ids、collection_id 至少提供其一）"
+            },
+            "document_ids": {
+              "type": "array",
+              "description": "多文档检索时的目标文档 ID 数组"
+            },
+            "collection_id": {
+              "type": "string",
+              "description": "按集合检索时的文献集合 ID"
+            },
+            "query_type": {
+              "type": "string",
+              "description": "可选查询意图分类标签"
+            },
+            "filters": {
+              "type": "object",
+              "description": "可选检索过滤条件对象"
+            },
+            "max_results": {
+              "type": "integer",
+              "description": "返回的最大证据命中数，默认 5"
+            },
+            "goal": {
+              "type": "string",
+              "description": "关联的研究目标说明"
+            },
+            "workspace_root": {
+              "type": "string",
+              "description": "可选的工作区根目录路径"
+            }
+          }
+        },
+        "shortDescription": "在单篇文档或文献集合范围内按查询语句检索排序证据命中与证据包",
+        "command": "retrieve_evidence"
       },
       {
         "commandIdentifier": "build_evidence_pack",
-        "description": "Build a persisted evidence pack for one document or a collection. Required fields: `document_id` or `collection_id`, plus `query_text`."
+        "description": "Build a persisted evidence pack for one document or a collection. Required fields: `document_id` or `collection_id`, plus `query_text`.",
+        "invocation": {
+          "routeKey": "command",
+          "command": "build_evidence_pack",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "query_text"
+          ],
+          "properties": {
+            "query_text": {
+              "type": "string",
+              "description": "构建证据包的主题查询语句"
+            },
+            "document_id": {
+              "type": "string",
+              "description": "单文档范围的目标文档 ID（与 document_ids、collection_id 至少提供其一）"
+            },
+            "document_ids": {
+              "type": "array",
+              "description": "多文档范围的目标文档 ID 数组"
+            },
+            "collection_id": {
+              "type": "string",
+              "description": "集合范围的文献集合 ID"
+            },
+            "max_results": {
+              "type": "integer",
+              "description": "纳入证据包的最大高分引用条数，默认 5"
+            },
+            "goal": {
+              "type": "string",
+              "description": "证据包服务的研究目标"
+            },
+            "workspace_root": {
+              "type": "string",
+              "description": "可选的工作区根目录路径"
+            }
+          }
+        },
+        "shortDescription": "为单篇文档或文献集合构建并持久化最小可引用证据包工件",
+        "command": "build_evidence_pack"
       },
       {
         "commandIdentifier": "plan_research",
-        "description": "Create a research graph for a document or collection scope and persist run metadata."
+        "description": "Create a research graph for a document or collection scope and persist run metadata.",
+        "invocation": {
+          "routeKey": "command",
+          "command": "plan_research",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "goal"
+          ],
+          "properties": {
+            "goal": {
+              "type": "string",
+              "description": "研究图的总体研究目标"
+            },
+            "document_id": {
+              "type": "string",
+              "description": "单文档研究范围的文档 ID（与 document_ids、collection_id 至少提供其一）"
+            },
+            "document_ids": {
+              "type": "array",
+              "description": "多文档研究范围的文档 ID 数组"
+            },
+            "collection_id": {
+              "type": "string",
+              "description": "集合研究范围的文献集合 ID"
+            },
+            "reading_mode": {
+              "type": "string",
+              "description": "节点阅读模式，如 auto 或 recursive"
+            },
+            "run_id": {
+              "type": "string",
+              "description": "可选自定义运行 ID，省略时自动生成"
+            },
+            "workspace_root": {
+              "type": "string",
+              "description": "可选的工作区根目录路径"
+            }
+          }
+        },
+        "shortDescription": "针对单文档或集合范围编排有向无环研究执行图并初始化运行状态与预算",
+        "command": "plan_research"
       },
       {
         "commandIdentifier": "run_research_graph",
-        "description": "Execute a research run. `execution.mode=async` returns `accepted` and continues in a detached worker process."
+        "description": "Execute a research run. `execution.mode=async` returns `accepted` and continues in a detached worker process.",
+        "invocation": {
+          "routeKey": "command",
+          "command": "run_research_graph",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "run_id": {
+              "type": "string",
+              "description": "已编排的运行 ID；省略时按传入的 goal 与文档范围自动先执行 plan_research"
+            },
+            "goal": {
+              "type": "string",
+              "description": "未传 run_id 时用于自动编排研究图的研究目标"
+            },
+            "document_id": {
+              "type": "string",
+              "description": "未传 run_id 时的单文档标识"
+            },
+            "document_ids": {
+              "type": "array",
+              "description": "未传 run_id 时的多文档标识数组"
+            },
+            "collection_id": {
+              "type": "string",
+              "description": "未传 run_id 时的文献集合标识"
+            },
+            "reading_mode": {
+              "type": "string",
+              "description": "未传 run_id 时的阅读模式（如 auto、recursive）"
+            },
+            "execution_mode": {
+              "type": "string",
+              "description": "执行模式，传 async 时立即返回 accepted 并拉起后台独立进程执行"
+            },
+            "execution": {
+              "type": "object",
+              "description": "可选执行上下文对象，例如 {\"mode\":\"async\"}"
+            },
+            "workspace_root": {
+              "type": "string",
+              "description": "可选的工作区根目录路径"
+            }
+          }
+        },
+        "shortDescription": "同步执行或以独立后台进程异步启动研究图 DAG 运行任务",
+        "command": "run_research_graph"
       },
       {
         "commandIdentifier": "resume_research_graph",
-        "description": "Resume a persisted run from its latest checkpoint or execute the pending run if no checkpoint exists."
+        "description": "Resume a persisted run from its latest checkpoint or execute the pending run if no checkpoint exists.",
+        "invocation": {
+          "routeKey": "command",
+          "command": "resume_research_graph",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "run_id"
+          ],
+          "properties": {
+            "run_id": {
+              "type": "string",
+              "description": "待恢复的研究运行 ID"
+            },
+            "checkpoint_id": {
+              "type": "string",
+              "description": "可选的指定检查点 ID，省略时自动定位最新检查点"
+            },
+            "workspace_root": {
+              "type": "string",
+              "description": "可选的工作区根目录路径"
+            }
+          }
+        },
+        "shortDescription": "从最新或指定检查点恢复并继续执行已持久化的研究图运行任务",
+        "command": "resume_research_graph"
       },
       {
         "commandIdentifier": "stream_run_events",
-        "description": "Read persisted run events with cursor-based polling semantics."
+        "description": "Read persisted run events with cursor-based polling semantics.",
+        "invocation": {
+          "routeKey": "command",
+          "command": "stream_run_events",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "run_id"
+          ],
+          "properties": {
+            "run_id": {
+              "type": "string",
+              "description": "目标研究运行 ID"
+            },
+            "cursor": {
+              "type": "integer",
+              "description": "起始事件游标偏移量，默认 0"
+            },
+            "limit": {
+              "type": "integer",
+              "description": "单次读取的最大事件条数，默认 100"
+            },
+            "workspace_root": {
+              "type": "string",
+              "description": "可选的工作区根目录路径"
+            }
+          }
+        },
+        "shortDescription": "按游标增量轮询读取指定研究图运行任务的持久化轨迹事件流",
+        "command": "stream_run_events"
       },
       {
         "commandIdentifier": "get_run_state",
-        "description": "Run-state polling seam for async research. Required field: `run_id`. Currently aliases `get_workspace_state(run_id=...)`."
+        "description": "Run-state polling seam for async research. Required field: `run_id`. Currently aliases `get_workspace_state(run_id=...)`.",
+        "invocation": {
+          "routeKey": "command",
+          "command": "get_run_state",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "run_id"
+          ],
+          "properties": {
+            "run_id": {
+              "type": "string",
+              "description": "目标研究运行 ID"
+            },
+            "workspace_root": {
+              "type": "string",
+              "description": "可选的工作区根目录路径"
+            }
+          }
+        },
+        "shortDescription": "查询指定研究图运行任务的当前生命周期状态、节点进度与预算消耗",
+        "command": "get_run_state"
       },
       {
         "commandIdentifier": "cancel_run",
-        "description": "Abort an accepted/running run and persist lifecycle trace artifacts. Required field: `run_id`."
+        "description": "Abort an accepted/running run and persist lifecycle trace artifacts. Required field: `run_id`.",
+        "invocation": {
+          "routeKey": "command",
+          "command": "cancel_run",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "run_id"
+          ],
+          "properties": {
+            "run_id": {
+              "type": "string",
+              "description": "待中止的研究运行 ID"
+            },
+            "reason": {
+              "type": "string",
+              "description": "可选的取消原因备注"
+            },
+            "workspace_root": {
+              "type": "string",
+              "description": "可选的工作区根目录路径"
+            }
+          }
+        },
+        "shortDescription": "中止处于等待或运行中的研究图任务并记录取消生命周期事件",
+        "command": "cancel_run"
       },
       {
         "commandIdentifier": "get_workspace_state",
-        "description": "Return workspace, run, graph, and budget state with normalized artifact refs."
+        "description": "Return workspace, run, graph, and budget state with normalized artifact refs.",
+        "invocation": {
+          "routeKey": "command",
+          "command": "get_workspace_state",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "run_id": {
+              "type": "string",
+              "description": "可选的研究运行 ID，提供时一并返回该运行的图状态与预算状态"
+            },
+            "workspace_root": {
+              "type": "string",
+              "description": "可选的工作区根目录路径"
+            }
+          }
+        },
+        "shortDescription": "获取工作区内全部已导入文档、集合与运行列表，或附带特定运行详细状态",
+        "command": "get_workspace_state"
       },
       {
         "commandIdentifier": "list_artifacts",
-        "description": "List discoverable artifacts for the workspace, a run, a document, or a collection."
+        "description": "List discoverable artifacts for the workspace, a run, a document, or a collection.",
+        "invocation": {
+          "routeKey": "command",
+          "command": "list_artifacts",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "run_id": {
+              "type": "string",
+              "description": "按研究运行 ID 过滤关联工件"
+            },
+            "document_id": {
+              "type": "string",
+              "description": "按文档 ID 过滤文档工件"
+            },
+            "collection_id": {
+              "type": "string",
+              "description": "按文献集合 ID 过滤集合工件"
+            },
+            "prefix": {
+              "type": "string",
+              "description": "按工作区内相对路径前缀过滤工件"
+            },
+            "workspace_root": {
+              "type": "string",
+              "description": "可选的工作区根目录路径"
+            }
+          }
+        },
+        "shortDescription": "按工作区、运行、文档、集合或路径前缀列出可发现的持久化工件元数据",
+        "command": "list_artifacts"
       },
       {
         "commandIdentifier": "get_artifact",
-        "description": "Load one artifact by normalized or legacy ref. Required field: `artifact_path`."
+        "description": "Load one artifact by normalized or legacy ref. Required field: `artifact_path`.",
+        "invocation": {
+          "routeKey": "command",
+          "command": "get_artifact",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "artifact_path"
+          ],
+          "properties": {
+            "artifact_path": {
+              "type": "string",
+              "description": "工作区内的工件路径或返回结果中的 *_ref 引用路径"
+            },
+            "workspace_root": {
+              "type": "string",
+              "description": "可选的工作区根目录路径"
+            }
+          }
+        },
+        "shortDescription": "按工作区内相对路径或工件引用读取单个持久化工件的头信息与完整内容",
+        "command": "get_artifact"
       },
       {
         "commandIdentifier": "reset_run",
-        "description": "Clear run-scoped volatile outputs and restart the persisted run state. Required field: `run_id`."
+        "description": "Clear run-scoped volatile outputs and restart the persisted run state. Required field: `run_id`.",
+        "invocation": {
+          "routeKey": "command",
+          "command": "reset_run",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "run_id"
+          ],
+          "properties": {
+            "run_id": {
+              "type": "string",
+              "description": "待重置的研究运行 ID"
+            },
+            "workspace_root": {
+              "type": "string",
+              "description": "可选的工作区根目录路径"
+            }
+          }
+        },
+        "shortDescription": "清理指定研究运行任务的检查点与节点中间产物并将运行状态重置回待执行态",
+        "command": "reset_run"
       }
     ]
-  }
+  },
+  "infDescription": "学术与长文档递归阅读契约: 单篇工作流按 ingest_source（或兼容别名 IngestPDF）产出 document_id ➔ read_document（mode 支持 auto、survey_only、deep_focus、recursive）➔ retrieve_evidence 或 trace_claim_in_document 推进；多篇文献综述按 ingest_collection 或 survey_collection 建立 collection_id ➔ synthesize_collection / compare_documents / audit_collection_conflicts 推进；复杂研究图使用 plan_research 与 run_research_graph（异步模式配合 get_run_state 与 stream_run_events 轮询）。"
 }

@@ -18,13 +18,47 @@
     "invocationCommands": [
       {
         "commandIdentifier": "QueryTimedTaskResult",
-        "invocation": { "injectCommand": false },
-        "parameters": [
-          { "name": "task_id", "type": "string", "required": true, "description": "创建定时任务时返回的 ID。" },
-          { "name": "action", "type": "string", "required": false, "description": "默认查询，传 cancel 取消待执行任务。" }
-        ],
-        "description": "查询或取消通用未来工具调用。仅需提供创建定时任务时返回的 task_id/taskId。若任务尚未到点或尚未执行完成，查询会返回 pending 状态。取消仅对尚未执行的任务有效；已完成任务不可取消，只能查询结果。\n\n📋 查询格式:\n\n\n📋 取消格式:\n",
-        "example": "<<<[TOOL_REQUEST]>>>\nmaid:「始」Nova「末」,\ntool_name:「始」TimedTaskQuery「末」,\ntask_id:「始」task-1779106560000-650e398d「末」,\naction:「始」cancel「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "invocation": {
+          "injectCommand": false
+        },
+        "shortDescription": "按 task_id 查询通用未来定时任务（timely_contact）的排队状态或执行回执",
+        "description": "查询或取消通用未来工具调用。仅需提供创建定时任务时返回的 task_id/taskId。若任务尚未到点或尚未执行完成，查询会返回 pending 状态。取消仅对尚未执行的任务有效；已完成任务不可取消，只能查询结果。\n\n📋 查询格式:\n\n📋 取消格式:",
+        "example": "<<<[TOOL_REQUEST]>>>\nmaid:「始」Nova「末」,\ntool_name:「始」TimedTaskQuery「末」,\ntask_id:「始」task-1779106560000-650e398d「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "parameters": {
+          "type": "object",
+          "required": [
+            "task_id"
+          ],
+          "properties": {
+            "task_id": {
+              "type": "string",
+              "description": "创建定时任务时返回的唯一任务 ID"
+            }
+          }
+        }
+      },
+      {
+        "commandIdentifier": "CancelTimedTask",
+        "invocation": {
+          "routeKey": "action",
+          "command": "cancel",
+          "injectCommand": true
+        },
+        "shortDescription": "按 task_id 取消尚未到点触发的排队定时工具任务",
+        "description": "取消尚未触发执行的待办定时任务。",
+        "example": "<<<[TOOL_REQUEST]>>>\nmaid:「始」Nova「末」,\ntool_name:「始」TimedTaskQuery「末」,\ntask_id:「始」task-1779106560000-650e398d「末」,\naction:「始」cancel「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "parameters": {
+          "type": "object",
+          "required": [
+            "task_id"
+          ],
+          "properties": {
+            "task_id": {
+              "type": "string",
+              "description": "待取消的排队定时任务唯一 ID"
+            }
+          }
+        }
       }
     ]
   },
@@ -40,7 +74,12 @@
       {
         "commandIdentifier": "QueryTimedTaskResult",
         "description": "查询或取消定时工具调用任务",
-        "aliases": ["查定时任务", "定时结果", "取消定时任务", "任务状态"],
+        "aliases": [
+          "查定时任务",
+          "定时结果",
+          "取消定时任务",
+          "任务状态"
+        ],
         "parameters": {
           "task_id": {
             "type": "text",
@@ -58,8 +97,16 @@
               "cancel": "取消尚未到点的排队定时任务"
             },
             "aliases": {
-              "query": ["查询", "查看", "获取"],
-              "cancel": ["取消", "撤销", "终止"]
+              "query": [
+                "查询",
+                "查看",
+                "获取"
+              ],
+              "cancel": [
+                "取消",
+                "撤销",
+                "终止"
+              ]
             },
             "default": "query"
           }
@@ -70,5 +117,6 @@
   "permissions": [
     "read_from_file_system",
     "write_to_file_system"
-  ]
+  ],
+  "infDescription": "核心契约: 传入创建 `timely_contact` 未来定时调用时返回的 `task_id`；省略 `action` 默认查询排队或执行完成回执，对尚未触发的任务传 `action=\"cancel\"` 执行撤销。"
 }

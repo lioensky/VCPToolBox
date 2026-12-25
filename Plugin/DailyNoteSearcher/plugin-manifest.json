@@ -79,33 +79,146 @@
     "invocationCommands": [
       {
         "commandIdentifier": "SearchDailyNote",
-        "invocation": { "injectCommand": false },
+        "invocation": {
+          "injectCommand": false
+        },
         "parameters": [
-          { "name": "query", "type": "string", "required": false, "description": "单条搜索词或正则；批量搜索用 queries，BM25 可改用 query_tokens。" },
-          { "name": "queries", "type": "array", "required": false, "description": "文本模式的字符串数组，所有词都要命中，优先于 query。" },
-          { "name": "mode", "type": "string", "required": false, "description": "text（默认文本搜索）或 bm25（相关性排序）。" },
-          { "name": "folder", "type": "string", "required": false, "description": "日记目录，多个目录用逗号或竖线分隔，* 表示全库。BM25 指定单个目录。" },
-          { "name": "root_path", "type": "string", "required": false, "description": "搜索根目录，默认 dailynote，冷知识库用 knowledge。" },
-          { "name": "allowed_extensions", "type": "string", "required": false, "description": "文件扩展名，逗号分隔。" },
-          { "name": "ignored_folders", "type": "string", "required": false, "description": "忽略的目录，逗号分隔。" },
-          { "name": "max_results", "type": "integer", "required": false, "description": "返回日记篇数上限，0 表示不限。" },
-          { "name": "is_regex", "type": "boolean", "required": false, "description": "按正则表达式匹配。" },
-          { "name": "case_sensitive", "type": "boolean", "required": false, "description": "区分大小写。" },
-          { "name": "whole_word", "type": "boolean", "required": false, "description": "仅匹配完整单词。" },
-          { "name": "context_lines", "type": "integer", "required": false, "description": "每处匹配前后的上下文行数。" },
-          { "name": "preview_length", "type": "integer", "required": false, "description": "预览长度。" },
-          { "name": "query_tokens", "type": "array", "required": false, "description": "BM25 预分词后的字符串数组。" },
-          { "name": "bm25_limit", "type": "integer", "required": false, "description": "BM25 候选文件数量，默认取最近 10 个文件。" },
-          { "name": "bm25_search_mode", "type": "string", "required": false, "description": "body 匹配正文，tag 匹配标签行。" },
-          { "name": "tag_blacklist", "type": "string", "required": false, "description": "BM25 停用词，支持逗号、顿号、竖线或换行分隔。" },
-          { "name": "folders", "type": "array", "required": false, "description": "要检索的多个目录组成的字符串数组。" },
-          { "name": "return_mode", "type": "string", "required": false, "description": "full 全文、window 关键词窗口或 paragraph 匹配段落。" },
-          { "name": "window_chars", "type": "integer", "required": false, "description": "window 模式下关键词前后的字数，默认 100。" },
-          { "name": "max_tokens", "type": "integer", "required": false, "description": "单次回执的 token 上限，0 表示不限。" },
-          { "name": "folder_stats", "type": "boolean", "required": false, "description": "返回各目录的匹配统计。" }
+          {
+            "name": "query",
+            "type": "string",
+            "required": false,
+            "description": "单条搜索词或正则；批量搜索用 queries，BM25 可改用 query_tokens。"
+          },
+          {
+            "name": "queries",
+            "type": "array",
+            "required": false,
+            "description": "文本模式的字符串数组，所有词都要命中，优先于 query。"
+          },
+          {
+            "name": "mode",
+            "type": "string",
+            "required": false,
+            "description": "text（默认文本搜索）或 bm25（相关性排序）。"
+          },
+          {
+            "name": "folder",
+            "type": "string",
+            "required": false,
+            "description": "日记目录，多个目录用逗号或竖线分隔，* 表示全库。BM25 指定单个目录。"
+          },
+          {
+            "name": "root_path",
+            "type": "string",
+            "required": false,
+            "description": "搜索根目录，默认 dailynote，冷知识库用 knowledge。"
+          },
+          {
+            "name": "allowed_extensions",
+            "type": "string",
+            "required": false,
+            "description": "文件扩展名，逗号分隔。"
+          },
+          {
+            "name": "ignored_folders",
+            "type": "string",
+            "required": false,
+            "description": "忽略的目录，逗号分隔。"
+          },
+          {
+            "name": "max_results",
+            "type": "integer",
+            "required": false,
+            "description": "返回日记篇数上限，0 表示不限。"
+          },
+          {
+            "name": "is_regex",
+            "type": "boolean",
+            "required": false,
+            "description": "按正则表达式匹配。"
+          },
+          {
+            "name": "case_sensitive",
+            "type": "boolean",
+            "required": false,
+            "description": "区分大小写。"
+          },
+          {
+            "name": "whole_word",
+            "type": "boolean",
+            "required": false,
+            "description": "仅匹配完整单词。"
+          },
+          {
+            "name": "context_lines",
+            "type": "integer",
+            "required": false,
+            "description": "每处匹配前后的上下文行数。"
+          },
+          {
+            "name": "preview_length",
+            "type": "integer",
+            "required": false,
+            "description": "预览长度。"
+          },
+          {
+            "name": "query_tokens",
+            "type": "array",
+            "required": false,
+            "description": "BM25 预分词后的字符串数组。"
+          },
+          {
+            "name": "bm25_limit",
+            "type": "integer",
+            "required": false,
+            "description": "BM25 候选文件数量，默认取最近 10 个文件。"
+          },
+          {
+            "name": "bm25_search_mode",
+            "type": "string",
+            "required": false,
+            "description": "body 匹配正文，tag 匹配标签行。"
+          },
+          {
+            "name": "tag_blacklist",
+            "type": "string",
+            "required": false,
+            "description": "BM25 停用词，支持逗号、顿号、竖线或换行分隔。"
+          },
+          {
+            "name": "folders",
+            "type": "array",
+            "required": false,
+            "description": "要检索的多个目录组成的字符串数组。"
+          },
+          {
+            "name": "return_mode",
+            "type": "string",
+            "required": false,
+            "description": "full 全文、window 关键词窗口或 paragraph 匹配段落。"
+          },
+          {
+            "name": "window_chars",
+            "type": "integer",
+            "required": false,
+            "description": "window 模式下关键词前后的字数，默认 100。"
+          },
+          {
+            "name": "max_tokens",
+            "type": "integer",
+            "required": false,
+            "description": "单次回执的 token 上限，0 表示不限。"
+          },
+          {
+            "name": "folder_stats",
+            "type": "boolean",
+            "required": false,
+            "description": "返回各目录的匹配统计。"
+          }
         ],
         "description": "调用此工具在日记本或 knowledge 冷知识库文件中搜索指定文本或关键词。支持默认文本/正则检索以及 mode=bm25 的 BM25 排序召回。\n\n默认文本/正则检索参数:\n- query (字符串, 必需): 需要搜索的关键词、文本片段或正则表达式。\n- queries (字符串数组, 可选): 多关键词 AND 匹配。\n- folder (字符串, 可选): 指定要搜索的单或多个子文件夹（逗号或竖线分隔，如 Nova,VCP论坛）。指定后仅返回目标文件夹内的日记，同时在顶层列出其他文件夹出现的篇数与词频次数。\n- root_path (字符串, 可选): 覆盖搜索根目录。默认 dailynote；检索冷知识库文件时传入 knowledge。\n- max_results (整数, 可选): 返回日记篇数上限（0 为无上限）。\n- return_mode (字符串, 可选): 返回形式：full（全文）、window（关键词±xx字去重）、paragraph（匹配所在段落去重）。\n- window_chars (整数, 可选): window 模式下关键词前后字数（默认 100）。\n- max_tokens (整数, 可选): 单次回执总 Token 上限（0 为无上限）。\n- is_regex (布尔值, 可选, 默认false): 是否使用正则表达式搜索。\n- case_sensitive (布尔值, 可选, 默认false): 是否区分大小写搜索。\n- whole_word (布尔值, 可选, 默认false): 是否进行全词匹配。\n\nBM25 排序召回参数:\n- mode (字符串, 必需): 传入 bm25 启用 BM25 模式。\n- query (字符串, 必需): 原始查询文本。\n- folder (字符串, 必需): 指定日记本目录，例如 Nova。\n- root_path (字符串, 可选): 日记根目录，默认 dailynote。\n- bm25_limit (整数, 可选): 候选范围，按文件修改时间倒序取最近 N 条，默认 10。\n- bm25_search_mode (字符串, 可选): body 表示匹配正文；tag 表示只匹配底部标签行，默认 body。",
-        "example": "默认文本检索：\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」DailyNoteSearcher「末」,\nquery:「始」TriviumDB search_hybrid「末」,\nroot_path:「始」knowledge「末」,\nfolder:「始」TDBdocs「末」,\nallowed_extensions:「始」md,txt,json,html「末」,\nis_regex:「始」false「末」\n<<<[END_TOOL_REQUEST]>>>\n\nBM25 正文召回（默认推荐）：\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」DailyNoteSearcher「末」,\nmode:「始」bm25「末」,\nquery:「始」分布式节点如何跨节点取文件「末」,\nfolder:「始」VCP桌面知识「末」,\nroot_path:「始」dailynote「末」,\nbm25_limit:「始」20「末」,\nbm25_search_mode:「始」body「末」\n<<<[END_TOOL_REQUEST]>>>\n\nBM25 Tag 行召回（需要只按标签行筛选时使用）：\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」DailyNoteSearcher「末」,\nmode:「始」bm25「末」,\nquery:「始」今天聊到桌面图标和壁纸操作「末」,\nfolder:「始」VCP桌面知识「末」,\nroot_path:「始」dailynote「末」,\nbm25_limit:「始」10「末」,\nbm25_search_mode:「始」tag「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "example": "默认文本检索：\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」DailyNoteSearcher「末」,\nquery:「始」TriviumDB search_hybrid「末」,\nroot_path:「始」knowledge「末」,\nfolder:「始」TDBdocs「末」,\nallowed_extensions:「始」md,txt,json,html「末」,\nis_regex:「始」false「末」\n<<<[END_TOOL_REQUEST]>>>\n\nBM25 正文召回（默认推荐）：\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」DailyNoteSearcher「末」,\nmode:「始」bm25「末」,\nquery:「始」分布式节点如何跨节点取文件「末」,\nfolder:「始」VCP桌面知识「末」,\nroot_path:「始」dailynote「末」,\nbm25_limit:「始」20「末」,\nbm25_search_mode:「始」body「末」\n<<<[END_TOOL_REQUEST]>>>\n\nBM25 Tag 行召回（需要只按标签行筛选时使用）：\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」DailyNoteSearcher「末」,\nmode:「始」bm25「末」,\nquery:「始」今天聊到桌面图标和壁纸操作「末」,\nfolder:「始」VCP桌面知识「末」,\nroot_path:「始」dailynote「末」,\nbm25_limit:「始」10「末」,\nbm25_search_mode:「始」tag「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "shortDescription": "调用此工具在日记本或 knowledge 冷知识库文件中搜索指定文本或关键词"
       }
     ]
   },
@@ -121,7 +234,13 @@
       {
         "commandIdentifier": "SearchDailyNote",
         "description": "在日记本或知识库中执行高性能全文或 BM25 检索",
-        "aliases": ["搜索日记", "检索日记", "搜索知识库", "全文搜索", "BM25搜索"],
+        "aliases": [
+          "搜索日记",
+          "检索日记",
+          "搜索知识库",
+          "全文搜索",
+          "BM25搜索"
+        ],
         "injectCommand": false,
         "parameters": {
           "query": {
@@ -140,8 +259,18 @@
               "text": "精确字面量/正则全文检索"
             },
             "aliases": {
-              "bm25": ["bm25", "BM25", "相关性", "BM25召回"],
-              "text": ["text", "精确", "字面量", "精确匹配"]
+              "bm25": [
+                "bm25",
+                "BM25",
+                "相关性",
+                "BM25召回"
+              ],
+              "text": [
+                "text",
+                "精确",
+                "字面量",
+                "精确匹配"
+              ]
             },
             "default": "text"
           },
@@ -154,8 +283,16 @@
               "knowledge": "TDB 冷知识库目录"
             },
             "aliases": {
-              "dailynote": ["dailynote", "日记", "日记本"],
-              "knowledge": ["knowledge", "冷知识库", "知识库"]
+              "dailynote": [
+                "dailynote",
+                "日记",
+                "日记本"
+              ],
+              "knowledge": [
+                "knowledge",
+                "冷知识库",
+                "知识库"
+              ]
             },
             "default": "dailynote"
           },
@@ -163,7 +300,13 @@
             "type": "text",
             "required": false,
             "source": "constraints",
-            "prefixes": ["文件夹", "目录", "角色", "日记本", "folder"],
+            "prefixes": [
+              "文件夹",
+              "目录",
+              "角色",
+              "日记本",
+              "folder"
+            ],
             "maxLength": 100
           },
           "bm25_search_mode": {
@@ -175,8 +318,17 @@
               "tag": "仅匹配底部 Tag 标签行"
             },
             "aliases": {
-              "body": ["body", "正文", "全文"],
-              "tag": ["tag", "标签", "Tag", "标签行"]
+              "body": [
+                "body",
+                "正文",
+                "全文"
+              ],
+              "tag": [
+                "tag",
+                "标签",
+                "Tag",
+                "标签行"
+              ]
             },
             "default": "body"
           }

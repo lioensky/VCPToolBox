@@ -3,13 +3,65 @@
   "displayName": "插件指令查询",
   "version": "1.0.0",
   "author": "VCP",
-  "description": "按需查看已注册插件的原始指令，不执行目标。",
+  "description": "按需查询单个或批量已注册插件的 Inf 紧凑函数签名、可用工具目录或完整原始说明书。",
   "pluginType": "hybridservice",
-  "entryPoint": { "script": "index.js" },
-  "communication": { "protocol": "direct" },
-  "capabilities": { "invocationCommands": [{
-    "commandIdentifier": "ToolQuery",
-    "description": "targetTool：插件正式名称或 JEV 工具别名。返回命令、说明与示例，无需 command。",
-    "example": "{\"tool_name\":\"ToolQuery\",\"targetTool\":\"BilibiliFetch\"}"
-  }] }
+  "entryPoint": {
+    "script": "index.js"
+  },
+  "communication": {
+    "protocol": "direct"
+  },
+  "capabilities": {
+    "invocationCommands": [
+      {
+        "commandIdentifier": "ToolQuery",
+        "description": "支持传入 targetTool 查询单个插件（或逗号分隔多个插件），或传入 targetTools 数组批量查询。mode 可选 inf（返回紧凑 TS 函数签名与核心协议）、list（按 keyword 或 origin 浏览可用工具目录）、full（默认，返回完整说明与示例）。需跨轮保留在上下文中时可附加全局参数 ink=\"mark_history\"。",
+        "example": "{\"tool_name\":\"ToolQuery\",\"targetTool\":\"BilibiliFetch\"}",
+        "invocation": {
+          "injectCommand": false
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "targetTool": {
+              "type": "string",
+              "description": "单个插件正式名称或 JEV 工具别名"
+            },
+            "targetTools": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "批量查询多个插件名称数组（亦支持逗号分隔字符串）"
+            },
+            "mode": {
+              "type": "string",
+              "enum": [
+                "full",
+                "inf",
+                "list"
+              ],
+              "default": "full",
+              "description": "投影粒度：inf 返回紧凑 TS 函数签名与核心心法，list 返回工具目录，full 返回完整原文与示例"
+            },
+            "keyword": {
+              "type": "string",
+              "description": "mode=list 时按名称或描述关键词筛选目录"
+            },
+            "origin": {
+              "type": "string",
+              "enum": [
+                "all",
+                "local",
+                "distributed"
+              ],
+              "description": "mode=list 时按本地或云端分布式来源筛选"
+            }
+          }
+        },
+        "shortDescription": "按需查询单个或批量插件的 Inf 紧凑函数签名、可用工具目录或完整原始说明书"
+      }
+    ]
+  },
+  "infDescription": "核心契约: 查询工具用法优先传 `mode=\"inf\"`（支持 `targetTools:[\"PluginA\",\"PluginB\"]` 一次批量获取紧凑 TS 签名与核心协议）；需跨轮留在对话上下文时附加 `ink=\"mark_history\"`；探索未知工具名传 `mode=\"list\"` 配 `keyword` 筛选；查阅原始示例块传 `mode=\"full\"`。"
 }

@@ -23,13 +23,67 @@
     "invocationCommands": [
       {
         "commandIdentifier": "GeminiGenerateImage",
-        "description": "调用此工具通过 GeminiImage 模型生成一张全新的图片。请在您的回复中，使用以下精确格式来请求图片生成，确保所有参数值都用「始」和「末」准确包裹：\n",
-        "example": "```text\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」GeminiImageGen「末」,\ncommand:「始」generate「末」,\nprompt:「始」A 3d rendered image of a pig with wings and a top hat flying over a happy futuristic scifi city with lots of greenery「末」\n<<<[END_TOOL_REQUEST]>>>\n```"
+        "description": "调用此工具通过 GeminiImage 模型生成一张全新的图片。请在您的回复中，使用以下精确格式来请求图片生成，确保所有参数值都用「始」和「末」准确包裹：",
+        "example": "```text\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」GeminiImageGen「末」,\ncommand:「始」generate「末」,\nprompt:「始」A 3d rendered image of a pig with wings and a top hat flying over a happy futuristic scifi city with lots of greenery「末」\n<<<[END_TOOL_REQUEST]>>>\n```",
+        "invocation": {
+          "routeKey": "command",
+          "command": "generate",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "prompt"
+          ],
+          "properties": {
+            "prompt": {
+              "type": "string",
+              "description": "图片画面描述提示词"
+            }
+          }
+        },
+        "shortDescription": "调用 Gemini 原生图像生成接口根据文本描述创作新图片",
+        "command": "generate"
       },
       {
         "commandIdentifier": "GeminiEditImage",
-        "description": "调用此工具通过 GeminiImage 模型编辑一张现有的图片。请在您的回复中，使用以下精确格式来请求图片编辑，确保所有参数值都用「始」和「末」准确包裹：\n",
-        "example": "```text\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」GeminiImageGen「末」,\ncommand:「始」edit「末」,\nprompt:「始」This is a picture of me. Can you add a llama next to me?「末」,\nimage_url:「始」https://example.com/my-photo.png「末」\n<<<[END_TOOL_REQUEST]>>>\n```"
+        "description": "调用此工具通过 GeminiImage 模型编辑一张现有的图片。请在您的回复中，使用以下精确格式来请求图片编辑，确保所有参数值都用「始」和「末」准确包裹：",
+        "example": "```text\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」GeminiImageGen「末」,\ncommand:「始」edit「末」,\nprompt:「始」This is a picture of me. Can you add a llama next to me?「末」,\nimage_url:「始」https://example.com/my-photo.png「末」\n<<<[END_TOOL_REQUEST]>>>\n```",
+        "invocation": {
+          "routeKey": "command",
+          "command": "edit",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "prompt"
+          ],
+          "properties": {
+            "prompt": {
+              "type": "string",
+              "description": "针对输入图片的修改或合成指令"
+            },
+            "image_url": {
+              "type": "string",
+              "description": "主输入图片 URL 或本地 file:// 路径"
+            },
+            "image_url_1": {
+              "type": "string",
+              "description": "多图合成第 1 张参考图 URL"
+            },
+            "image_url_2": {
+              "type": "string",
+              "description": "多图合成第 2 张参考图 URL"
+            },
+            "image_url_3": {
+              "type": "string",
+              "description": "多图合成第 3 张参考图 URL"
+            }
+          }
+        },
+        "shortDescription": "基于 1 至 3 张输入图片与编辑指令调用 Gemini 执行图像编辑合成",
+        "command": "edit"
       }
     ]
   },
@@ -45,7 +99,12 @@
       {
         "commandIdentifier": "GeminiGenerateImage",
         "description": "使用 Gemini 生成全新图像",
-        "aliases": ["生成图片", "Gemini生图", "文生图", "画图"],
+        "aliases": [
+          "生成图片",
+          "Gemini生图",
+          "文生图",
+          "画图"
+        ],
         "parameters": {
           "prompt": {
             "type": "text",
@@ -59,7 +118,12 @@
       {
         "commandIdentifier": "GeminiEditImage",
         "description": "使用 Gemini 编辑修改现有图像",
-        "aliases": ["编辑图片", "修图", "修改图片", "图生图"],
+        "aliases": [
+          "编辑图片",
+          "修图",
+          "修改图片",
+          "图生图"
+        ],
         "parameters": {
           "prompt": {
             "type": "text",

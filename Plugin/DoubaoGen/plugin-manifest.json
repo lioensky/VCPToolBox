@@ -75,9 +75,243 @@
     "invocationCommands": [
       {
         "commandIdentifier": "DoubaoGenerateImage",
-        "description": "火山引擎图像生成器，支持订阅计划(Plan)及多种生成模式，具备智能意图纠偏与参数归一化。\n\n支持的功能：\n1. 文生图(generate / DoubaoGenerateImage)：文字描述直接生成图像\n2. 图生图(edit / DoubaoEditImage)：基于参考图风格化重绘或修图\n3. 多图融合(compose / DoubaoComposeImage)：融合多张图片特征创造新图像\n4. 组图生成(group)：批量连续生成一组图片\n5. 模型列表(list_models)：查询火山方舟当前可用的图像模型\n\n调用参数（具备极强键值容错）：\n- command: (可选) 指令类型：'generate' / 'edit' / 'compose' / 'group' / 'list_models'（若省略或传错，系统会根据图片数量自动纠偏）\n- prompt: (必需) 图像提示词，兼容 'Prompt' / 'text' / 'description'\n- model: (可选) 指定模型，如 'doubao-seedream-5.0-lite' 或 'doubao-seedream-5-0-260128'\n- resolution: (可选) 分辨率，支持 '2K' (默认), '4K', '1K', 'adaptive' 或 '1024x1024'，兼容 'size' / 'image_size'\n- output_format: (可选) 输出格式，如 'png' 或 'jpeg'\n- image: (图生图/多图融合) 图片来源，支持 URL、Base64 或本地 'file://' 路径。多图融合支持传入数组，或使用 'image_1', 'image_2' 分列\n- showbase64: (可选) 是否向 AI 返回 Base64 图片供多模态直接审阅，默认 false（可防 Token 溢出）\n- max_images: (group可选) 组图数量，1-15，默认 4\n- seed: (可选) 随机种子\n- guidance_scale: (可选) 提示词相关度 (0-10)\n- watermark: (可选) 是否添加水印\n\n调用示例：\n\n1. 基础文生图（走 2K 分辨率）：\n\n\n2. 图生图（自适应原图比例）：\n\n\n3. 多图融合（支持 image_1, image_2 规范）：\n\n\n重要提示给AI：\n返回结果已持久化保存在本地服务器，并包含已格式化的 HTML `<img>` 标签。请直接在给用户的回复中使用该 HTML 标签展示图片。",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」DoubaoGen「末」,\ncommand:「始」generate「末」,\nprompt:「始」A majestic cat warrior in futuristic armor, cyberpunk style.「末」,\nresolution:「始」2K「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "command": "generate",
+        "invocation": {
+          "routeKey": "command",
+          "command": "generate",
+          "injectCommand": true
+        },
+        "shortDescription": "调用火山方舟豆包 Seedream 模型根据文本描述生成高分辨率图片",
+        "description": "火山引擎图像生成器，支持订阅计划(Plan)及多种生成模式，具备智能意图纠偏与参数归一化。\n\n支持的功能：\n1. 文生图(generate / DoubaoGenerateImage)：文字描述直接生成图像\n2. 图生图(edit / DoubaoEditImage)：基于参考图风格化重绘或修图\n3. 多图融合(compose / DoubaoComposeImage)：融合多张图片特征创造新图像\n4. 组图生成(group)：批量连续生成一组图片\n5. 模型列表(list_models)：查询火山方舟当前可用的图像模型\n\n调用参数（具备极强键值容错）：\n- command: (可选) 指令类型：'generate' / 'edit' / 'compose' / 'group' / 'list_models'（若省略或传错，系统会根据图片数量自动纠偏）\n- prompt: (必需) 图像提示词，兼容 'Prompt' / 'text' / 'description'\n- model: (可选) 指定模型，如 'doubao-seedream-5.0-lite' 或 'doubao-seedream-5-0-260128'\n- resolution: (可选) 分辨率，支持 '2K' (默认), '4K', '1K', 'adaptive' 或 '1024x1024'，兼容 'size' / 'image_size'\n- output_format: (可选) 输出格式，如 'png' 或 'jpeg'\n- image: (图生图/多图融合) 图片来源，支持 URL、Base64 或本地 'file://' 路径。多图融合支持传入数组，或使用 'image_1', 'image_2' 分列\n- showbase64: (可选) 是否向 AI 返回 Base64 图片供多模态直接审阅，默认 false（可防 Token 溢出）\n- max_images: (group可选) 组图数量，1-15，默认 4\n- seed: (可选) 随机种子\n- guidance_scale: (可选) 提示词相关度 (0-10)\n- watermark: (可选) 是否添加水印\n\n调用示例：\n\n1. 基础文生图（走 2K 分辨率）：\n\n2. 图生图（自适应原图比例）：\n\n3. 多图融合（支持 image_1, image_2 规范）：\n\n重要提示给AI：\n返回结果已持久化保存在本地服务器，并包含已格式化的 HTML `<img>` 标签。请直接在给用户的回复中使用该 HTML 标签展示图片。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」DoubaoGen「末」,\ncommand:「始」generate「末」,\nprompt:「始」赛博朋克雨夜霓虹街道，电影级光影「末」,\nresolution:「始」2K「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "parameters": {
+          "type": "object",
+          "required": [
+            "prompt"
+          ],
+          "properties": {
+            "prompt": {
+              "type": "string",
+              "description": "图像生成画面描述提示词"
+            },
+            "model": {
+              "type": "string",
+              "description": "指定火山方舟图像模型 ID（如 doubao-seedream-5.0-lite）"
+            },
+            "resolution": {
+              "type": "string",
+              "default": "2K",
+              "description": "分辨率档位或像素尺寸（如 2K, 4K, 1K, adaptive, 1024x1024）"
+            },
+            "output_format": {
+              "type": "string",
+              "enum": [
+                "png",
+                "jpeg"
+              ],
+              "default": "png",
+              "description": "输出图片编码格式"
+            },
+            "seed": {
+              "type": "integer",
+              "description": "随机种子整数"
+            },
+            "guidance_scale": {
+              "type": "number",
+              "description": "提示词引导相关度（0..10）"
+            },
+            "watermark": {
+              "type": "boolean",
+              "description": "是否添加水印"
+            },
+            "showbase64": {
+              "type": "boolean",
+              "default": false,
+              "description": "是否在回执中附带 Base64 图像数据"
+            }
+          }
+        }
+      },
+      {
+        "commandIdentifier": "edit",
+        "command": "edit",
+        "invocation": {
+          "routeKey": "command",
+          "command": "edit",
+          "injectCommand": true
+        },
+        "shortDescription": "基于单张参考图片与修改指令执行豆包图生图编辑重绘",
+        "description": "传入单张参考图与编辑提示词执行图像重绘修改。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」DoubaoGen「末」,\ncommand:「始」edit「末」,\nprompt:「始」将背景替换为星空露台「末」,\nimage:「始」https://example.com/input.png「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "parameters": {
+          "type": "object",
+          "required": [
+            "prompt",
+            "image"
+          ],
+          "properties": {
+            "prompt": {
+              "type": "string",
+              "description": "图像编辑修改指令"
+            },
+            "image": {
+              "type": "string",
+              "description": "参考原图 URL、file:// 路径或 Base64 数据"
+            },
+            "model": {
+              "type": "string",
+              "description": "指定火山方舟图像模型 ID"
+            },
+            "resolution": {
+              "type": "string",
+              "default": "2K",
+              "description": "输出分辨率档位或尺寸"
+            },
+            "output_format": {
+              "type": "string",
+              "enum": [
+                "png",
+                "jpeg"
+              ],
+              "default": "png",
+              "description": "输出图片编码格式"
+            },
+            "seed": {
+              "type": "integer",
+              "description": "随机种子整数"
+            },
+            "showbase64": {
+              "type": "boolean",
+              "default": false,
+              "description": "是否返回 Base64 图像数据"
+            }
+          }
+        }
+      },
+      {
+        "commandIdentifier": "compose",
+        "command": "compose",
+        "invocation": {
+          "routeKey": "command",
+          "command": "compose",
+          "injectCommand": true
+        },
+        "shortDescription": "融合 2 至 10 张参考图片与构图指令生成合成图像",
+        "description": "传入多张参考图（image_1..N 或 JSON 数组 image）与合成提示词执行多图融合。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」DoubaoGen「末」,\ncommand:「始」compose「末」,\nprompt:「始」让图1角色穿上图2服饰站在海边「末」,\nimage_1:「始」https://example.com/1.png「末」,\nimage_2:「始」https://example.com/2.png「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "parameters": {
+          "type": "object",
+          "required": [
+            "prompt"
+          ],
+          "properties": {
+            "prompt": {
+              "type": "string",
+              "description": "多图融合构图与主体交互描述"
+            },
+            "image_1": {
+              "type": "string",
+              "description": "第 1 张参考图 URL、file:// 路径或 Base64（支持继续传 image_3..image_10）"
+            },
+            "image_2": {
+              "type": "string",
+              "description": "第 2 张参考图 URL、file:// 路径或 Base64"
+            },
+            "image": {
+              "type": "string",
+              "description": "或多图 URL 的 JSON 数组字符串"
+            },
+            "model": {
+              "type": "string",
+              "description": "指定火山方舟图像模型 ID"
+            },
+            "resolution": {
+              "type": "string",
+              "default": "2K",
+              "description": "输出分辨率档位或尺寸"
+            },
+            "output_format": {
+              "type": "string",
+              "enum": [
+                "png",
+                "jpeg"
+              ],
+              "default": "png",
+              "description": "输出图片编码格式"
+            },
+            "showbase64": {
+              "type": "boolean",
+              "default": false,
+              "description": "是否返回 Base64 图像数据"
+            }
+          }
+        }
+      },
+      {
+        "commandIdentifier": "group",
+        "command": "group",
+        "invocation": {
+          "routeKey": "command",
+          "command": "group",
+          "injectCommand": true
+        },
+        "shortDescription": "按统一主题与风格连续生成一组关联分镜或系列组图（1..15 张）",
+        "description": "生成风格连贯的多张系列组图。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」DoubaoGen「末」,\ncommand:「始」group「末」,\nprompt:「始」四季庭院水彩插画四联画「末」,\nmax_images:「始」4「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "parameters": {
+          "type": "object",
+          "required": [
+            "prompt"
+          ],
+          "properties": {
+            "prompt": {
+              "type": "string",
+              "description": "系列组图整体分镜与画面描述"
+            },
+            "max_images": {
+              "type": "integer",
+              "default": 4,
+              "description": "连续组图最大生成张数（1..15）"
+            },
+            "image": {
+              "type": "string",
+              "description": "可选风格或主体参考图 URL / file:// 路径"
+            },
+            "model": {
+              "type": "string",
+              "description": "指定火山方舟图像模型 ID"
+            },
+            "resolution": {
+              "type": "string",
+              "default": "2K",
+              "description": "输出分辨率档位或尺寸"
+            }
+          }
+        }
+      },
+      {
+        "commandIdentifier": "list_models",
+        "command": "list_models",
+        "invocation": {
+          "routeKey": "command",
+          "command": "list_models",
+          "injectCommand": true
+        },
+        "shortDescription": "列出当前火山方舟账户可用的豆包图像生成模型列表",
+        "description": "查询可用图像模型列表及缓存状态。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」DoubaoGen「末」,\ncommand:「始」list_models「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "refresh": {
+              "type": "boolean",
+              "default": false,
+              "description": "是否强制向远端刷新本地模型列表缓存"
+            }
+          }
+        }
       }
     ]
-  }
+  },
+  "infDescription": "核心契约: 支持火山方舟 5 种模式——`generate` 文生图、`edit` 单图重绘、`compose` 多图融合（支持 2..10 张 `image_1..N` 或 `image` 数组）、`group` 连续系列组图（`max_images` 1..15）与 `list_models` 查询可用模型；回执包含本地持久化 URL 与 HTML `<img>` 标签供回复直接展示。"
 }

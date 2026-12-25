@@ -22,13 +22,96 @@
     "invocationCommands": [
       {
         "commandIdentifier": "GenerateImage",
-        "description": "【文生图】调用此工具使用 Qwen/Qwen-Image 模型生成图片。请在您的回复中，使用以下精确格式来请求图片生成，确保所有参数值都用「始」和「末」准确包裹：\n\n\n重要提示给AI：\n执行完毕后，您将收到图片，请直接展示给用户。",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」QwenImageGen「末」,\ncommand:「始」GenerateImage「末」,\nprompt:「始」一只戴着宇航员头盔的猫，背景是太空「末」,\nimage_size:「始」1328x1328「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "【文生图】调用此工具使用 Qwen/Qwen-Image 模型生成图片。请在您的回复中，使用以下精确格式来请求图片生成，确保所有参数值都用「始」和「末」准确包裹：\n\n重要提示给AI：\n执行完毕后，您将收到图片，请直接展示给用户。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」QwenImageGen「末」,\ncommand:「始」GenerateImage「末」,\nprompt:「始」一只戴着宇航员头盔的猫，背景是太空「末」,\nimage_size:「始」1328x1328「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "GenerateImage",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "prompt"
+          ],
+          "properties": {
+            "prompt": {
+              "type": "string",
+              "description": "图像生成提示词"
+            },
+            "image_size": {
+              "type": "string",
+              "description": "图像像素尺寸（宽x高，如 '1328x1328', '1664x928'）"
+            },
+            "negative_prompt": {
+              "type": "string",
+              "description": "反向规避提示词"
+            },
+            "cfg": {
+              "type": "number",
+              "description": "引导系数（0.1-20）"
+            },
+            "num_inference_steps": {
+              "type": "integer",
+              "description": "推理采样步数（1-100）"
+            },
+            "seed": {
+              "type": "integer",
+              "description": "随机种子整数"
+            }
+          }
+        },
+        "shortDescription": "调用 SiliconFlow Qwen-Image 模型执行文生图并返回本地图床 URL",
+        "command": "GenerateImage"
       },
       {
         "commandIdentifier": "EditImage",
-        "description": "【图生图/修图】调用此工具使用 Qwen/Qwen-Image-Edit-2509 模型修改现有图片。请在您的回复中，使用以下精确格式来请求图片修改，确保所有参数值都用「始」和「末」准确包裹：\n\n\n重要提示给AI：\n执行完毕后，您将收到图片，请直接展示给用户。",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」QwenImageGen「末」,\ncommand:「始」EditImage「末」,\nprompt:「始」给这只猫戴上墨镜「末」,\nimage:「始」https://example.com/cat.png「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "【图生图/修图】调用此工具使用 Qwen/Qwen-Image-Edit-2509 模型修改现有图片。请在您的回复中，使用以下精确格式来请求图片修改，确保所有参数值都用「始」和「末」准确包裹：\n\n重要提示给AI：\n执行完毕后，您将收到图片，请直接展示给用户。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」QwenImageGen「末」,\ncommand:「始」EditImage「末」,\nprompt:「始」给这只猫戴上墨镜「末」,\nimage:「始」https://example.com/cat.png「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "EditImage",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "prompt",
+            "image"
+          ],
+          "properties": {
+            "prompt": {
+              "type": "string",
+              "description": "图像编辑修改指令"
+            },
+            "image": {
+              "type": "string",
+              "description": "主参考图片 https:// URL、file:// 路径或 data:image Base64"
+            },
+            "image2": {
+              "type": "string",
+              "description": "可选第 2 张参考图片 URL 或 file:// 路径"
+            },
+            "image3": {
+              "type": "string",
+              "description": "可选第 3 张参考图片 URL 或 file:// 路径"
+            },
+            "negative_prompt": {
+              "type": "string",
+              "description": "反向规避提示词"
+            },
+            "num_inference_steps": {
+              "type": "integer",
+              "description": "推理采样步数（1-100）"
+            },
+            "seed": {
+              "type": "integer",
+              "description": "随机种子整数"
+            }
+          }
+        },
+        "shortDescription": "调用 Qwen-Image-Edit 模型基于 1-3 张参考图执行修图或图像编辑",
+        "command": "EditImage"
       }
     ]
   },
@@ -44,7 +127,12 @@
       {
         "commandIdentifier": "GenerateImage",
         "description": "使用 Qwen-Image 模型文生图",
-        "aliases": ["文生图", "千问生图", "生成图片", "画图"],
+        "aliases": [
+          "文生图",
+          "千问生图",
+          "生成图片",
+          "画图"
+        ],
         "parameters": {
           "prompt": {
             "type": "text",
@@ -63,9 +151,24 @@
               "928x1664": "9:16 超清竖屏画幅"
             },
             "aliases": {
-              "1328x1328": ["方图", "正方形", "1:1", "1328x1328"],
-              "1664x928": ["横屏", "横版", "16:9", "1664x928"],
-              "928x1664": ["竖屏", "竖版", "9:16", "928x1664"]
+              "1328x1328": [
+                "方图",
+                "正方形",
+                "1:1",
+                "1328x1328"
+              ],
+              "1664x928": [
+                "横屏",
+                "横版",
+                "16:9",
+                "1664x928"
+              ],
+              "928x1664": [
+                "竖屏",
+                "竖版",
+                "9:16",
+                "928x1664"
+              ]
             },
             "default": "1328x1328"
           }
@@ -74,7 +177,12 @@
       {
         "commandIdentifier": "EditImage",
         "description": "使用 Qwen-Image-Edit 修改现有图片",
-        "aliases": ["修图", "编辑图片", "修改图片", "图生图"],
+        "aliases": [
+          "修图",
+          "编辑图片",
+          "修改图片",
+          "图生图"
+        ],
         "parameters": {
           "prompt": {
             "type": "text",

@@ -84,16 +84,44 @@
     "invocationCommands": [
       {
         "commandIdentifier": "VSearch",
-        "invocation": { "injectCommand": false },
+        "invocation": {
+          "injectCommand": false
+        },
         "parameters": [
-          { "name": "SearchTopic", "type": "string", "required": false, "description": "完整的搜索问题、目标主题或研究背景；与 query 至少提供其一，同时有效时优先使用 SearchTopic。" },
-          { "name": "query", "type": "string", "required": false, "description": "简写入口，字段名不区分大小写。没有有效 SearchTopic 时，以整条 query 发起一次 Grounding 请求，不拆分关键词、不使用默认搜索模式。" },
-          { "name": "Keywords", "type": "string", "required": false, "description": "用逗号或换行分隔的分支关键词，省略时使用 SearchTopic。" },
-          { "name": "SearchMode", "type": "string", "required": false, "description": "可选 grounding、grok、tavily 或 kimisearch，省略时沿用插件配置。" },
-          { "name": "ShowURL", "type": "boolean", "required": false, "description": "在 grounding 模式下显示参考来源的完整 URL。" }
+          {
+            "name": "SearchTopic",
+            "type": "string",
+            "required": false,
+            "description": "完整的搜索问题、目标主题或研究背景；与 query 至少提供其一，同时有效时优先使用 SearchTopic。"
+          },
+          {
+            "name": "query",
+            "type": "string",
+            "required": false,
+            "description": "简写入口，字段名不区分大小写。没有有效 SearchTopic 时，以整条 query 发起一次 Grounding 请求，不拆分关键词、不使用默认搜索模式。"
+          },
+          {
+            "name": "Keywords",
+            "type": "string",
+            "required": false,
+            "description": "用逗号或换行分隔的分支关键词，省略时使用 SearchTopic。"
+          },
+          {
+            "name": "SearchMode",
+            "type": "string",
+            "required": false,
+            "description": "可选 grounding、grok、tavily 或 kimisearch，省略时沿用插件配置。"
+          },
+          {
+            "name": "ShowURL",
+            "type": "boolean",
+            "required": false,
+            "description": "在 grounding 模式下显示参考来源的完整 URL。"
+          }
         ],
         "description": "执行语义级搜索。提供非空 query 或 SearchTopic。\n- query：字段名不区分大小写；仅提供 query 即以整条文本发起一次 Grounding 请求。\n- SearchTopic：完整的问题或研究主题；同时提供时优先使用 SearchTopic。\n- Keywords：SearchTopic 路径可选，多个分支用逗号或换行分隔；省略时只搜索主题。\n- SearchMode：SearchTopic 路径可选，支持 grounding、grok、tavily、kimisearch，省略时沿用插件配置。\n- ShowURL：Grounding 下可选，是否显示完整参考 URL，默认 false。",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」VSearch「末」,\nSearchTopic:「始」OpenAI 最近发布了哪些新模型「末」,\nSearchMode:「始」grounding「末」,\nShowURL:「始」false「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」VSearch「末」,\nSearchTopic:「始」OpenAI 最近发布了哪些新模型「末」,\nSearchMode:「始」grounding「末」,\nShowURL:「始」false「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "shortDescription": "执行语义级搜索"
       }
     ]
   }

@@ -19,25 +19,61 @@
       {
         "commandIdentifier": "AddSchedule",
         "parameters": [
-          { "name": "time", "type": "string", "required": true, "description": "日程时间，格式 YYYY-MM-DD HH:mm。" },
-          { "name": "content", "type": "string", "required": true, "description": "日程内容。" }
+          {
+            "name": "time",
+            "type": "string",
+            "required": true,
+            "description": "日程时间，格式 YYYY-MM-DD HH:mm。"
+          },
+          {
+            "name": "content",
+            "type": "string",
+            "required": true,
+            "description": "日程内容。"
+          }
         ],
-        "description": "添加一个新的日程。\n参数:\n- time (字符串, 必需): 日程时间，建议格式 YYYY-MM-DD HH:mm。\n- content (字符串, 必需): 日程内容。\n调用格式:\n",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ScheduleManager「末」,\ncommand:「始」AddSchedule「末」,\ntime:「始」2025-12-31 10:00「末」,\ncontent:「始」准备跨年晚会「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "添加一个新的日程。\n参数:\n- time (字符串, 必需): 日程时间，建议格式 YYYY-MM-DD HH:mm。\n- content (字符串, 必需): 日程内容。\n调用格式:",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ScheduleManager「末」,\ncommand:「始」AddSchedule「末」,\ntime:「始」2025-12-31 10:00「末」,\ncontent:「始」准备跨年晚会「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "AddSchedule",
+          "injectCommand": true
+        },
+        "command": "AddSchedule",
+        "shortDescription": "添加一个新的日程"
       },
       {
         "commandIdentifier": "DeleteSchedule",
         "parameters": [
-          { "name": "id", "type": "string", "required": true, "description": "要删除的日程 ID。" }
+          {
+            "name": "id",
+            "type": "string",
+            "required": true,
+            "description": "要删除的日程 ID。"
+          }
         ],
-        "description": "删除指定的日程。\n参数:\n- id (字符串, 必需): 要删除的日程ID。\n调用格式:\n",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ScheduleManager「末」,\ncommand:「始」DeleteSchedule「末」,\nid:「始」1735564800000「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "删除指定的日程。\n参数:\n- id (字符串, 必需): 要删除的日程ID。\n调用格式:",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ScheduleManager「末」,\ncommand:「始」DeleteSchedule「末」,\nid:「始」1735564800000「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "DeleteSchedule",
+          "injectCommand": true
+        },
+        "command": "DeleteSchedule",
+        "shortDescription": "删除指定的日程"
       },
       {
         "commandIdentifier": "ListSchedules",
         "parameters": [],
-        "description": "查看所有日程。\n调用格式:\n",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ScheduleManager「末」,\ncommand:「始」ListSchedules「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "查看所有日程。\n调用格式:",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ScheduleManager「末」,\ncommand:「始」ListSchedules「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "ListSchedules",
+          "injectCommand": true
+        },
+        "command": "ListSchedules",
+        "shortDescription": "查看所有日程"
       }
     ]
   },
@@ -53,12 +89,22 @@
       {
         "commandIdentifier": "ListSchedules",
         "description": "查看用户的所有日程安排",
-        "aliases": ["查看日程", "日程列表", "所有日程", "列出日程"]
+        "aliases": [
+          "查看日程",
+          "日程列表",
+          "所有日程",
+          "列出日程"
+        ]
       },
       {
         "commandIdentifier": "AddSchedule",
         "description": "添加一个新的日程记录",
-        "aliases": ["新增日程", "添加日程", "记录日程", "建日程"],
+        "aliases": [
+          "新增日程",
+          "添加日程",
+          "记录日程",
+          "建日程"
+        ],
         "parameters": {
           "text": {
             "type": "text",
@@ -71,7 +117,11 @@
             "type": "text",
             "required": false,
             "source": "constraints",
-            "prefixes": ["时间", "日期", "在"],
+            "prefixes": [
+              "时间",
+              "日期",
+              "在"
+            ],
             "maxLength": 50,
             "description": "日程时间（建议 YYYY-MM-DD HH:mm）"
           }
@@ -80,7 +130,11 @@
       {
         "commandIdentifier": "DeleteSchedule",
         "description": "删除指定的日程记录",
-        "aliases": ["删除日程", "移除日程", "取消日程"],
+        "aliases": [
+          "删除日程",
+          "移除日程",
+          "取消日程"
+        ],
         "parameters": {
           "id": {
             "type": "text",

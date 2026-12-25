@@ -21,8 +21,55 @@
     "invocationCommands": [
       {
         "commandIdentifier": "FluxGenerateImage",
-        "description": "调用此工具通过SiliconFlow API的FLUX.1-schnell模型生成图片。请在您的回复中，使用以下精确格式来请求图片生成，确保所有参数值都用「始」和「末」准确包裹：\n\n\n重要提示给AI：\n当此工具执行完毕后，您将收到包含以下信息的结果：\n1. 生成图片的公开访问URL。\n2. 图片在服务器上的存储相对路径 (例如：image/fluxgen/图片名.png)。\n3. 图片的文件名。\n请在您的最终回复中，使用返回的【图片URL】为用户生成一个HTML的 `<img>` 标签来直接展示图片，例如：`<img src=\"[此处填写图片URL]\" alt=\"[此处可填写部分prompt作为描述]\" width=\"300\">`。请确保替换占位符，并可调整 `width` 属性（建议200-500像素）。同时，也可以附带图片的直接URL链接。",
-        "example": "```text\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」FluxGen「末」,\nprompt:「始」A majestic cat warrior in futuristic armor, standing on a neon-lit city rooftop at night, cyberpunk style.「末」,\nresolution:「始」1024x1024「末」\n<<<[END_TOOL_REQUEST]>>>\n```"
+        "description": "调用此工具通过SiliconFlow API的FLUX.1-schnell模型生成图片。请在您的回复中，使用以下精确格式来请求图片生成，确保所有参数值都用「始」和「末」准确包裹：\n\n重要提示给AI：\n当此工具执行完毕后，您将收到包含以下信息的结果：\n1. 生成图片的公开访问URL。\n2. 图片在服务器上的存储相对路径 (例如：image/fluxgen/图片名.png)。\n3. 图片的文件名。\n请在您的最终回复中，使用返回的【图片URL】为用户生成一个HTML的 `<img>` 标签来直接展示图片，例如：`<img src=\"[此处填写图片URL]\" alt=\"[此处可填写部分prompt作为描述]\" width=\"300\">`。请确保替换占位符，并可调整 `width` 属性（建议200-500像素）。同时，也可以附带图片的直接URL链接。",
+        "example": "```text\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」FluxGen「末」,\nprompt:「始」A majestic cat warrior in futuristic armor, standing on a neon-lit city rooftop at night, cyberpunk style.「末」,\nresolution:「始」1024x1024「末」\n<<<[END_TOOL_REQUEST]>>>\n```",
+        "invocation": {
+          "injectCommand": false
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "prompt"
+          ],
+          "properties": {
+            "prompt": {
+              "type": "string",
+              "description": "英文图像生成或编辑提示词"
+            },
+            "resolution": {
+              "type": "string",
+              "enum": [
+                "1024x1024",
+                "1024x768",
+                "768x1024",
+                "1024x576",
+                "576x1024",
+                "960x1280",
+                "1280x960",
+                "720x1440",
+                "1440x720",
+                "720x1280",
+                "1280x720"
+              ],
+              "default": "1024x1024",
+              "description": "输出图像分辨率（文生图模式必填）"
+            },
+            "image_url": {
+              "type": "string",
+              "description": "参考原图 URL 或 data URI（传入时自动切换为 FLUX Kontext 图生图模式）"
+            },
+            "seed": {
+              "type": "integer",
+              "description": "非负随机种子整数"
+            },
+            "prompt_enhancement": {
+              "type": "boolean",
+              "default": false,
+              "description": "图生图模式下是否开启提示词增强"
+            }
+          }
+        },
+        "shortDescription": "调用 SiliconFlow FLUX 模型执行文生图或基于参考图 URL 的图生图"
       }
     ]
   },
@@ -38,7 +85,12 @@
       {
         "commandIdentifier": "FluxGenerateImage",
         "description": "使用 FLUX.1-schnell 生成高质量图片",
-        "aliases": ["生成图片", "Flux生图", "画图", "作画"],
+        "aliases": [
+          "生成图片",
+          "Flux生图",
+          "画图",
+          "作画"
+        ],
         "injectCommand": false,
         "parameters": {
           "prompt": {
@@ -60,11 +112,36 @@
               "576x1024": "9:16 移动端全屏画幅"
             },
             "aliases": {
-              "1024x1024": ["方图", "正方形", "1:1", "1024x1024"],
-              "1024x768": ["横屏", "横版", "4:3", "1024x768"],
-              "768x1024": ["竖屏", "竖版", "3:4", "768x1024"],
-              "1024x576": ["壁纸", "宽屏", "16:9", "1024x576"],
-              "576x1024": ["长图", "手机壁纸", "9:16", "576x1024"]
+              "1024x1024": [
+                "方图",
+                "正方形",
+                "1:1",
+                "1024x1024"
+              ],
+              "1024x768": [
+                "横屏",
+                "横版",
+                "4:3",
+                "1024x768"
+              ],
+              "768x1024": [
+                "竖屏",
+                "竖版",
+                "3:4",
+                "768x1024"
+              ],
+              "1024x576": [
+                "壁纸",
+                "宽屏",
+                "16:9",
+                "1024x576"
+              ],
+              "576x1024": [
+                "长图",
+                "手机壁纸",
+                "9:16",
+                "576x1024"
+              ]
             },
             "default": "1024x1024"
           }

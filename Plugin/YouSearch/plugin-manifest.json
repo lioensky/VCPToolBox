@@ -40,14 +40,32 @@
     "invocationCommands": [
       {
         "commandIdentifier": "YouSearch",
-        "invocation": { "injectCommand": false },
+        "invocation": {
+          "injectCommand": false
+        },
         "parameters": [
-          { "name": "SearchTopic", "type": "string", "required": true, "description": "研究问题。" },
-          { "name": "research_effort", "type": "string", "required": false, "description": "研究深度：lite、standard 或 deep。" },
-          { "name": "source_control", "type": "object", "required": false, "description": "来源限制，可包含 include_domains、exclude_domains、freshness、country。" }
+          {
+            "name": "SearchTopic",
+            "type": "string",
+            "required": true,
+            "description": "研究问题。"
+          },
+          {
+            "name": "research_effort",
+            "type": "string",
+            "required": false,
+            "description": "研究深度：lite、standard 或 deep。"
+          },
+          {
+            "name": "source_control",
+            "type": "object",
+            "required": false,
+            "description": "来源限制，可包含 include_domains、exclude_domains、freshness、country。"
+          }
         ],
         "description": "执行同步联网研究，返回 Markdown 正文及按原始引用编号排列的参考来源，无需二次模型总结。\n参数:\n- SearchTopic (字符串, 必需): 完整研究问题，最长 40000 字符；兼容 input。\n- research_effort (字符串, 可选): lite（快速事实查询）、standard（标准日常研究，默认）、deep（深度、多来源验证）。兼容 ResearchEffort。仅支持这三个档位。\n- source_control (JSON 对象或 JSON 字符串, 可选): include_domains/exclude_domains 为域名数组，freshness 为 day/week/month/year，country 为两位国家代码。例如 {\"include_domains\":[\"nih.gov\"],\"freshness\":\"year\",\"country\":\"US\"}。\n不支持后台异步、流式进度或 output_schema。引用 [[1, 2]] 与末尾来源列表顺序对应。",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」YouSearch「末」,\nSearchTopic:「始」比较 RISC-V 与 ARM 架构的主要区别和优劣势「末」,\nresearch_effort:「始」deep「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」YouSearch「末」,\nSearchTopic:「始」比较 RISC-V 与 ARM 架构的主要区别和优劣势「末」,\nresearch_effort:「始」deep「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "shortDescription": "执行同步联网研究，返回 Markdown 正文及按原始引用编号排列的参考来源，无需二次模型总结"
       }
     ]
   }

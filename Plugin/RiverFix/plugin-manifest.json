@@ -1,17 +1,294 @@
 {
-  "manifestVersion":"1.0.0","name":"RiverFix","version":"1.0.0","displayName":"RiverFix 关系维护","description":"共享关系文件、候选读出与代际提交。","author":"VCP",
-  "pluginType":"hybridservice","requiresKnowledgeBaseManager":true,
-  "entryPoint":{"script":"RiverFix.js"},"communication":{"protocol":"direct","timeout":120000},
-  "capabilities":{"invocationCommands":[
-    {"commandIdentifier":"Status","invocation":{"command":"Status"},"description":"查询一致性和代号"},
-    {"commandIdentifier":"List","invocation":{"command":"List"},"description":"列出共享关系文件和摘要"},
-    {"commandIdentifier":"Read","invocation":{"command":"Read"},"description":"读取 path 相对路径"},
-    {"commandIdentifier":"Write","invocation":{"command":"Write"},"description":"新建 path，text 为完整关系文档。Link: 源 → 目标 [-0.25]；权重 [-1,2]，0 禁用。负边要求目标为真实 Tag，整句精确焦点、有属门且候选含源时撤销自然属门授权；候选也含目标则保护。"},
-    {"commandIdentifier":"Edit","invocation":{"command":"Edit"},"description":"path、expectedHash，text 或唯一 target 与 replace"},
-    {"commandIdentifier":"Delete","invocation":{"command":"Delete"},"description":"删除 path，必填 expectedHash"},
-    {"commandIdentifier":"Refresh","invocation":{"command":"Refresh"},"description":"冻结全目录，fill=true 补齐缺失目标向量"},
-    {"commandIdentifier":"Probe","invocation":{"command":"Probe"},"description":"candidate、query、folder，返回同池对照"},
-    {"commandIdentifier":"Search","invocation":{"command":"Search"},"description":"candidate、query、folder、k=1..20，返回候选图检索正文"},
-    {"commandIdentifier":"Apply","invocation":{"command":"Apply"},"description":"提交已验证全量共享候选，candidate、ticket、confirm=true"}
-  ]}
+  "manifestVersion": "1.0.0",
+  "name": "RiverFix",
+  "version": "1.0.0",
+  "displayName": "RiverFix 关系维护",
+  "description": "共享关系文件、候选读出与代际提交。",
+  "author": "VCP",
+  "pluginType": "hybridservice",
+  "requiresKnowledgeBaseManager": true,
+  "entryPoint": {
+    "script": "RiverFix.js"
+  },
+  "communication": {
+    "protocol": "direct",
+    "timeout": 120000
+  },
+  "capabilities": {
+    "invocationCommands": [
+      {
+        "commandIdentifier": "Status",
+        "invocation": {
+          "routeKey": "command",
+          "command": "Status",
+          "injectCommand": true
+        },
+        "description": "查询一致性和代号",
+        "parameters": {
+          "type": "object",
+          "properties": {}
+        },
+        "shortDescription": "查询共享关系目录的一致性状态、当前生效代次与最近一次候选刷新编号",
+        "command": "Status"
+      },
+      {
+        "commandIdentifier": "List",
+        "invocation": {
+          "routeKey": "command",
+          "command": "List",
+          "injectCommand": true
+        },
+        "description": "列出共享关系文件和摘要",
+        "parameters": {
+          "type": "object",
+          "properties": {}
+        },
+        "shortDescription": "列出全部共享关系文件的相对路径、哈希指纹与摘要信息",
+        "command": "List"
+      },
+      {
+        "commandIdentifier": "Read",
+        "invocation": {
+          "routeKey": "command",
+          "command": "Read",
+          "injectCommand": true
+        },
+        "description": "读取 path 相对路径",
+        "parameters": {
+          "type": "object",
+          "required": [
+            "path"
+          ],
+          "properties": {
+            "path": {
+              "type": "string",
+              "description": "共享关系文件的相对路径"
+            }
+          }
+        },
+        "shortDescription": "按相对路径读取指定共享关系文件的完整文本与当前哈希值",
+        "command": "Read"
+      },
+      {
+        "commandIdentifier": "Write",
+        "invocation": {
+          "routeKey": "command",
+          "command": "Write",
+          "injectCommand": true
+        },
+        "description": "新建 path，text 为完整关系文档。Link: 源 → 目标 [-0.25]；权重 [-1,2]，0 禁用。负边要求目标为真实 Tag，整句精确焦点、有属门且候选含源时撤销自然属门授权；候选也含目标则保护。",
+        "parameters": {
+          "type": "object",
+          "required": [
+            "path",
+            "text"
+          ],
+          "properties": {
+            "path": {
+              "type": "string",
+              "description": "新建共享关系文件的相对路径"
+            },
+            "text": {
+              "type": "string",
+              "description": "完整关系文档正文，边格式为 `Link: 源 → 目标 [权重]`，权重范围 [-1, 2]"
+            }
+          }
+        },
+        "shortDescription": "新建指定相对路径的共享关系文件并写入完整关系定义文档",
+        "command": "Write"
+      },
+      {
+        "commandIdentifier": "Edit",
+        "invocation": {
+          "routeKey": "command",
+          "command": "Edit",
+          "injectCommand": true
+        },
+        "description": "path、expectedHash，text 或唯一 target 与 replace",
+        "parameters": {
+          "type": "object",
+          "required": [
+            "path",
+            "expectedHash"
+          ],
+          "properties": {
+            "path": {
+              "type": "string",
+              "description": "目标共享关系文件的相对路径"
+            },
+            "expectedHash": {
+              "type": "string",
+              "description": "Read 返回的当前文件哈希值，用于并发冲突检测"
+            },
+            "text": {
+              "type": "string",
+              "description": "整篇替换后的完整关系文档正文（与 target/replace 模式二选一）"
+            },
+            "target": {
+              "type": "string",
+              "description": "原文档中唯一出现的待替换文本片段（需与 replace 同时提供）"
+            },
+            "replace": {
+              "type": "string",
+              "description": "用于替换 target 的新文本片段"
+            }
+          }
+        },
+        "shortDescription": "校验 expectedHash 后整篇更新共享关系文件或对唯一匹配片段执行局部替换",
+        "command": "Edit"
+      },
+      {
+        "commandIdentifier": "Delete",
+        "invocation": {
+          "routeKey": "command",
+          "command": "Delete",
+          "injectCommand": true
+        },
+        "description": "删除 path，必填 expectedHash",
+        "parameters": {
+          "type": "object",
+          "required": [
+            "path",
+            "expectedHash"
+          ],
+          "properties": {
+            "path": {
+              "type": "string",
+              "description": "待删除共享关系文件的相对路径"
+            },
+            "expectedHash": {
+              "type": "string",
+              "description": "Read 返回的当前文件哈希值"
+            }
+          }
+        },
+        "shortDescription": "校验 expectedHash 后删除指定相对路径的共享关系文件",
+        "command": "Delete"
+      },
+      {
+        "commandIdentifier": "Refresh",
+        "invocation": {
+          "routeKey": "command",
+          "command": "Refresh",
+          "injectCommand": true
+        },
+        "description": "冻结全目录，fill=true 补齐缺失目标向量",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "fill": {
+              "type": "boolean",
+              "description": "是否自动修复并补齐缺失的目标标签向量，默认 false"
+            }
+          }
+        },
+        "shortDescription": "审计并冻结全目录关系定义，构建带有效期的候选图快照供上线前验证",
+        "command": "Refresh"
+      },
+      {
+        "commandIdentifier": "Probe",
+        "invocation": {
+          "routeKey": "command",
+          "command": "Probe",
+          "injectCommand": true
+        },
+        "description": "candidate、query、folder，返回同池对照",
+        "parameters": {
+          "type": "object",
+          "required": [
+            "candidate",
+            "query",
+            "folder"
+          ],
+          "properties": {
+            "candidate": {
+              "type": "string",
+              "description": "Refresh 返回的候选快照 ID"
+            },
+            "query": {
+              "type": "string",
+              "description": "用于验证边权效果的自然语言检索查询"
+            },
+            "folder": {
+              "type": "string",
+              "description": "目标记忆库文件夹名称"
+            }
+          }
+        },
+        "shortDescription": "在指定记忆目录下对候选图与基线图执行同池排名、得分与属门证人对照探针",
+        "command": "Probe"
+      },
+      {
+        "commandIdentifier": "Search",
+        "invocation": {
+          "routeKey": "command",
+          "command": "Search",
+          "injectCommand": true
+        },
+        "description": "candidate、query、folder、k=1..20，返回候选图检索正文",
+        "parameters": {
+          "type": "object",
+          "required": [
+            "candidate",
+            "query",
+            "folder"
+          ],
+          "properties": {
+            "candidate": {
+              "type": "string",
+              "description": "Refresh 返回的候选快照 ID"
+            },
+            "query": {
+              "type": "string",
+              "description": "用于检验召回内容的自然语言查询语句"
+            },
+            "folder": {
+              "type": "string",
+              "description": "目标记忆库文件夹名称"
+            },
+            "k": {
+              "type": "integer",
+              "description": "返回的候选检索结果条数（1-20，默认 5）"
+            }
+          }
+        },
+        "shortDescription": "在指定记忆目录下基于候选图检索前 k 条记忆正文并对比旧排名变化",
+        "command": "Search"
+      },
+      {
+        "commandIdentifier": "Apply",
+        "invocation": {
+          "routeKey": "command",
+          "command": "Apply",
+          "injectCommand": true
+        },
+        "description": "提交已验证全量共享候选，candidate、ticket、confirm=true",
+        "parameters": {
+          "type": "object",
+          "required": [
+            "candidate",
+            "ticket",
+            "confirm"
+          ],
+          "properties": {
+            "candidate": {
+              "type": "string",
+              "description": "已完成双重验证的候选快照 ID"
+            },
+            "ticket": {
+              "type": "string",
+              "description": "完成 Probe 与 Search 后返回的提交授权票据"
+            },
+            "confirm": {
+              "type": "boolean",
+              "description": "显式确认提交发布，传 true"
+            }
+          }
+        },
+        "shortDescription": "凭 Probe 与 Search 双重验证签发的票据将候选关系图正式发布为线上新代次",
+        "command": "Apply"
+      }
+    ]
+  },
+  "infDescription": "浪潮关系图代际维护契约: 编辑或删除共享关系文件均需传入 Read 返回的 expectedHash 保障乐观并发一致；关系语法遵循 `Link: 源 → 目标 [权重]`（权重区间 [-1, 2]，0 为停用）；变更完成后按 [Refresh 冻结候选快照获取 candidate ➔ 依次执行 Probe 同池对照与 Search 候选图检索完成双重验证以获取 ticket ➔ Apply(candidate, ticket, confirm:true) 原子发布新代次] 闭环推进。"
 }

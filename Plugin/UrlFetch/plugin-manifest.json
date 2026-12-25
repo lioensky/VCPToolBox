@@ -15,26 +15,70 @@
     "timeout": 180000
   },
   "configSchema": {
-    "URLFETCH_MAX_TABS": { "type": "number", "default": 5 },
-    "URLFETCH_MAX_QUEUE": { "type": "number", "default": 100 },
-    "URLFETCH_QUEUE_TIMEOUT_MS": { "type": "number", "default": 90000 },
-    "URLFETCH_BROWSER_IDLE_MS": { "type": "number", "default": 30000 },
-    "USE_PUBLIC_URL": { "type": "string", "default": "false", "description": "（可选）是否使用公网地址返回图片/文件 URL：true=使用 VarHttpsUrl（不带端口，适用于反代），false=使用 VarHttpUrl:端口（局域网），默认 false" }
+    "URLFETCH_MAX_TABS": {
+      "type": "number",
+      "default": 5
+    },
+    "URLFETCH_MAX_QUEUE": {
+      "type": "number",
+      "default": 100
+    },
+    "URLFETCH_QUEUE_TIMEOUT_MS": {
+      "type": "number",
+      "default": 90000
+    },
+    "URLFETCH_BROWSER_IDLE_MS": {
+      "type": "number",
+      "default": 30000
+    },
+    "USE_PUBLIC_URL": {
+      "type": "string",
+      "default": "false",
+      "description": "（可选）是否使用公网地址返回图片/文件 URL：true=使用 VarHttpsUrl（不带端口，适用于反代），false=使用 VarHttpUrl:端口（局域网），默认 false"
+    }
   },
   "capabilities": {
     "invocationCommands": [
       {
         "commandIdentifier": "UrlFetch",
-        "invocation": { "injectCommand": false },
+        "invocation": {
+          "injectCommand": false
+        },
         "parameters": [
-          { "name": "url", "type": "string", "required": true, "description": "要读取的 URL。" },
-          { "name": "mode", "type": "string", "required": false, "description": "读取方式：text、snapshot、image、jina 或 download。" },
-          { "name": "knowledgeFolder", "type": "string", "required": false, "description": "下载内容的知识库目录。" },
-          { "name": "fileName", "type": "string", "required": false, "description": "下载时使用的文件名。" },
-          { "name": "sourceMode", "type": "string", "required": false, "description": "下载内容的读取方式，默认 jina。" }
+          {
+            "name": "url",
+            "type": "string",
+            "required": true,
+            "description": "要读取的 URL。"
+          },
+          {
+            "name": "mode",
+            "type": "string",
+            "required": false,
+            "description": "读取方式：text、snapshot、image、jina 或 download。"
+          },
+          {
+            "name": "knowledgeFolder",
+            "type": "string",
+            "required": false,
+            "description": "下载内容的知识库目录。"
+          },
+          {
+            "name": "fileName",
+            "type": "string",
+            "required": false,
+            "description": "下载时使用的文件名。"
+          },
+          {
+            "name": "sourceMode",
+            "type": "string",
+            "required": false,
+            "description": "下载内容的读取方式，默认 jina。"
+          }
         ],
-        "description": "调用此工具访问指定 URL 的内容，支持网页、网络图片、本地文件，也支持把网页下载成 Markdown 写入根目录 knowledge 的指定子文件夹。请在您的回复中，使用以下精确格式来请求，确保所有参数值都用「始」和「末」准确包裹：\n\n\n重要提示给AI：\n- 'text' 模式: 使用原有 Puppeteer 路径，您将收到包含网页文本内容或链接列表的JSON对象。\n- 'jina' 模式: 使用 Jina Reader 快速将网页转换为 Markdown，适合测试 Jina 服务可用性或绕过部分网页验证。\n- 'download' 模式: 将网页正文保存到 knowledge/{knowledgeFolder}/{fileName或自动文件名}.md；AI只需要提供 knowledge 的子文件夹名，不要提供完整路径。默认先用 Jina，失败自动回退 text 路径。\n- 'snapshot' 模式: 您将收到包含网页长截图的 Base64 图片数据，请直接展示给用户。\n- 'image' 模式: 您将收到图片的 Base64 数据，可用于理解图片内容。当URL以图片扩展名结尾时会自动启用。\n- 'file:///' URL: 直接读取本地文件。图片文件返回 Base64，文本文件(.txt/.md/.json等)返回文本内容。",
-        "example": "获取文本内容：\n```text\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」UrlFetch「末」,\nurl:「始」https://www.example.com「末」\n<<<[END_TOOL_REQUEST]>>>\n```\n\n使用 Jina Reader 转 Markdown：\n```text\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」UrlFetch「末」,\nurl:「始」https://www.example.com「末」,\nmode:「始」jina「末」\n<<<[END_TOOL_REQUEST]>>>\n```\n\n下载网页为 Markdown 到 knowledge 子文件夹：\n```text\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」UrlFetch「末」,\nurl:「始」https://www.example.com/article「末」,\nmode:「始」download「末」,\nknowledgeFolder:「始」网页收藏「末」,\nfileName:「始」example-article.md「末」\n<<<[END_TOOL_REQUEST]>>>\n```\n\n获取网页快照：\n```text\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」UrlFetch「末」,\nurl:「始」https://www.example.com「末」,\nmode:「始」snapshot「末」\n<<<[END_TOOL_REQUEST]>>>\n```\n\n下载网络图片（自动检测，无需指定mode）：\n```text\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」UrlFetch「末」,\nurl:「始」https://example.com/photo.jpg「末」\n<<<[END_TOOL_REQUEST]>>>\n```\n\n读取本地文件：\n```text\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」UrlFetch「末」,\nurl:「始」file:///C:/path/to/document.md「末」\n<<<[END_TOOL_REQUEST]>>>\n```\n\n读取本地图片：\n```text\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」UrlFetch「末」,\nurl:「始」file:///C:/path/to/image.png「末」\n<<<[END_TOOL_REQUEST]>>>\n```"
+        "description": "调用此工具访问指定 URL 的内容，支持网页、网络图片、本地文件，也支持把网页下载成 Markdown 写入根目录 knowledge 的指定子文件夹。请在您的回复中，使用以下精确格式来请求，确保所有参数值都用「始」和「末」准确包裹：\n\n重要提示给AI：\n- 'text' 模式: 使用原有 Puppeteer 路径，您将收到包含网页文本内容或链接列表的JSON对象。\n- 'jina' 模式: 使用 Jina Reader 快速将网页转换为 Markdown，适合测试 Jina 服务可用性或绕过部分网页验证。\n- 'download' 模式: 将网页正文保存到 knowledge/{knowledgeFolder}/{fileName或自动文件名}.md；AI只需要提供 knowledge 的子文件夹名，不要提供完整路径。默认先用 Jina，失败自动回退 text 路径。\n- 'snapshot' 模式: 您将收到包含网页长截图的 Base64 图片数据，请直接展示给用户。\n- 'image' 模式: 您将收到图片的 Base64 数据，可用于理解图片内容。当URL以图片扩展名结尾时会自动启用。\n- 'file:///' URL: 直接读取本地文件。图片文件返回 Base64，文本文件(.txt/.md/.json等)返回文本内容。",
+        "example": "获取文本内容：\n```text\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」UrlFetch「末」,\nurl:「始」https://www.example.com「末」\n<<<[END_TOOL_REQUEST]>>>\n```\n\n使用 Jina Reader 转 Markdown：\n```text\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」UrlFetch「末」,\nurl:「始」https://www.example.com「末」,\nmode:「始」jina「末」\n<<<[END_TOOL_REQUEST]>>>\n```\n\n下载网页为 Markdown 到 knowledge 子文件夹：\n```text\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」UrlFetch「末」,\nurl:「始」https://www.example.com/article「末」,\nmode:「始」download「末」,\nknowledgeFolder:「始」网页收藏「末」,\nfileName:「始」example-article.md「末」\n<<<[END_TOOL_REQUEST]>>>\n```\n\n获取网页快照：\n```text\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」UrlFetch「末」,\nurl:「始」https://www.example.com「末」,\nmode:「始」snapshot「末」\n<<<[END_TOOL_REQUEST]>>>\n```\n\n下载网络图片（自动检测，无需指定mode）：\n```text\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」UrlFetch「末」,\nurl:「始」https://example.com/photo.jpg「末」\n<<<[END_TOOL_REQUEST]>>>\n```\n\n读取本地文件：\n```text\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」UrlFetch「末」,\nurl:「始」file:///C:/path/to/document.md「末」\n<<<[END_TOOL_REQUEST]>>>\n```\n\n读取本地图片：\n```text\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」UrlFetch「末」,\nurl:「始」file:///C:/path/to/image.png「末」\n<<<[END_TOOL_REQUEST]>>>\n```",
+        "shortDescription": "调用此工具访问指定 URL 的内容，支持网页、网络图片、本地文件，也支持把网页下载成 Markdown 写入根目录 knowledge 的指定子文件夹"
       }
     ]
   }

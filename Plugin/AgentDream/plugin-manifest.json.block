@@ -30,20 +30,108 @@
         "invocationCommands": [
             {
                 "command": "DiaryMerge",
-                "description": "功能: 合并多篇日记为一篇新日记。AI提供需要合并的日记路径列表和合并后的新日记正文。系统会自动读取源日记的原始内容，连同新内容一起记录到梦操作JSON供管理员审批。此操作不会立即执行。\n参数:\n- sourceDiaries (字符串, 必需): 需要合并的日记文件URL列表，多个用逗号分隔。\n- newContent (字符串, 必需): 合并后的全新日记正文，末尾必须包含Tag行。\n调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」AgentDream「末」,\ncommand1:「始」DiaryMerge「末」,\nsourceDiaries1:「始」file:///path/a.txt,file:///path/b.txt「末」,\nnewContent1:「始」合并后的完整日记正文\nTag: 标签1, 标签2「末」\n<<<[END_TOOL_REQUEST]>>>"
+                "description": "功能: 合并多篇日记为一篇新日记。AI提供需要合并的日记路径列表和合并后的新日记正文。系统会自动读取源日记的原始内容，连同新内容一起记录到梦操作JSON供管理员审批。此操作不会立即执行。\n参数:\n- sourceDiaries (字符串, 必需): 需要合并的日记文件URL列表，多个用逗号分隔。\n- newContent (字符串, 必需): 合并后的全新日记正文，末尾必须包含Tag行。",
+                "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」AgentDream「末」,\ncommand1:「始」DiaryMerge「末」,\nsourceDiaries1:「始」file:///path/a.txt,file:///path/b.txt「末」,\nnewContent1:「始」合并后的完整日记正文\nTag: 标签1, 标签2「末」\n<<<[END_TOOL_REQUEST]>>>",
+                "invocation": {
+                    "routeKey": "command",
+                    "command": "DiaryMerge",
+                    "injectCommand": true,
+                    "numberedBatch": "command1..N"
+                },
+                "parameters": {
+                    "type": "object",
+                    "required": [
+                        "sourceDiaries",
+                        "newContent"
+                    ],
+                    "properties": {
+                        "sourceDiaries": {
+                            "type": "string",
+                            "description": "待合并的源日记 file:// URL 列表（多个用逗号分隔）"
+                        },
+                        "newContent": {
+                            "type": "string",
+                            "description": "合并后的完整日记正文（末尾附 Tag: 标签行）"
+                        },
+                        "dreamId": {
+                            "type": "string",
+                            "description": "可选关联的梦境会话 ID"
+                        }
+                    }
+                },
+                "shortDescription": "提交多篇源日记合并申请并附上带 Tag 尾行的合并后正文"
             },
             {
                 "command": "DiaryDelete",
-                "description": "功能: 标记一篇冗余日记待删除。AI只需提供日记路径和删除理由，系统会自动读取该日记的完整内容并记录到梦操作JSON供管理员审批。此操作不会立即执行。\n参数:\n- targetDiary (字符串, 必需): 待删除的日记文件URL。\n- reason (字符串, 必需): 删除理由。\n调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」AgentDream「末」,\ncommand1:「始」DiaryDelete「末」,\ntargetDiary1:「始」file:///path/c.txt「末」,\nreason1:「始」内容与 a.txt 完全重复「末」\n<<<[END_TOOL_REQUEST]>>>"
+                "description": "功能: 标记一篇冗余日记待删除。AI只需提供日记路径和删除理由，系统会自动读取该日记的完整内容并记录到梦操作JSON供管理员审批。此操作不会立即执行。\n参数:\n- targetDiary (字符串, 必需): 待删除的日记文件URL。\n- reason (字符串, 必需): 删除理由。",
+                "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」AgentDream「末」,\ncommand1:「始」DiaryDelete「末」,\ntargetDiary1:「始」file:///path/c.txt「末」,\nreason1:「始」内容与 a.txt 完全重复「末」\n<<<[END_TOOL_REQUEST]>>>",
+                "invocation": {
+                    "routeKey": "command",
+                    "command": "DiaryDelete",
+                    "injectCommand": true,
+                    "numberedBatch": "command1..N"
+                },
+                "parameters": {
+                    "type": "object",
+                    "required": [
+                        "targetDiary",
+                        "reason"
+                    ],
+                    "properties": {
+                        "targetDiary": {
+                            "type": "string",
+                            "description": "待标记删除的日记 file:// URL"
+                        },
+                        "reason": {
+                            "type": "string",
+                            "description": "标记冗余删除的具体理由"
+                        },
+                        "dreamId": {
+                            "type": "string",
+                            "description": "可选关联的梦境会话 ID"
+                        }
+                    }
+                },
+                "shortDescription": "提交冗余日记待删除标记与删除理由供后台审批"
             },
             {
                 "command": "DreamInsight",
-                "description": "功能: 基于参考日记产生梦感悟，创建一篇全新的感悟日记。AI提供触发感悟的参考日记路径和梦感悟正文。此操作不会立即执行，记录到梦操作JSON供管理员审批。\n参数:\n- referenceDiaries (字符串, 必需): 触发感悟的参考日记URL列表，多个用逗号分隔。\n- insightContent (字符串, 必需): 梦感悟的完整正文，末尾必须包含Tag行。\n调用格式:\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」AgentDream「末」,\ncommand1:「始」DreamInsight「末」,\nreferenceDiaries1:「始」file:///path/a.txt,file:///path/d.txt「末」,\ninsightContent1:「始」梦感悟的完整正文\nTag: 梦感悟, 联想「末」\n<<<[END_TOOL_REQUEST]>>>"
+                "description": "功能: 基于参考日记产生梦感悟，创建一篇全新的感悟日记。AI提供触发感悟的参考日记路径和梦感悟正文。此操作不会立即执行，记录到梦操作JSON供管理员审批。\n参数:\n- referenceDiaries (字符串, 必需): 触发感悟的参考日记URL列表，多个用逗号分隔。\n- insightContent (字符串, 必需): 梦感悟的完整正文，末尾必须包含Tag行。",
+                "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」AgentDream「末」,\ncommand1:「始」DreamInsight「末」,\nreferenceDiaries1:「始」file:///path/a.txt,file:///path/d.txt「末」,\ninsightContent1:「始」梦感悟的完整正文\nTag: 梦感悟, 联想「末」\n<<<[END_TOOL_REQUEST]>>>",
+                "invocation": {
+                    "routeKey": "command",
+                    "command": "DreamInsight",
+                    "injectCommand": true,
+                    "numberedBatch": "command1..N"
+                },
+                "parameters": {
+                    "type": "object",
+                    "required": [
+                        "referenceDiaries",
+                        "insightContent"
+                    ],
+                    "properties": {
+                        "referenceDiaries": {
+                            "type": "string",
+                            "description": "触发感悟的参考日记 file:// URL 列表（多个用逗号分隔）"
+                        },
+                        "insightContent": {
+                            "type": "string",
+                            "description": "梦感悟完整正文（末尾附 Tag: 标签行）"
+                        },
+                        "dreamId": {
+                            "type": "string",
+                            "description": "可选关联的梦境会话 ID"
+                        }
+                    }
+                },
+                "shortDescription": "基于参考日记提交全新梦境联想感悟日记供后台审批"
             }
         ],
         "serialSyntax": {
             "description": "支持串语法，一次调用完成多个操作。将command/参数的后缀数字递增即可。",
             "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」AgentDream「末」,\ncommand1:「始」DiaryMerge「末」,\nsourceDiaries1:「始」file:///path/a.txt,file:///path/b.txt「末」,\nnewContent1:「始」合并后的正文\nTag: 标签「末」,\ncommand2:「始」DiaryDelete「末」,\ntargetDiary2:「始」file:///path/c.txt「末」,\nreason2:「始」内容冗余「末」,\ncommand3:「始」DreamInsight「末」,\nreferenceDiaries3:「始」file:///path/a.txt「末」,\ninsightContent3:「始」梦感悟正文\nTag: 梦感悟「末」\n<<<[END_TOOL_REQUEST]>>>"
         }
-    }
+    },
+    "infDescription": "核心契约: 梦境操作提交后先落盘为待审批 JSON 索引供管理员审核；单指令与 `command1/sourceDiaries1, command2/targetDiary2...` 递增编号串语法均原生支持；合并正文与梦感悟正文末尾附带 `Tag:` 标签行。"
 }
