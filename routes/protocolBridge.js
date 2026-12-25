@@ -31,7 +31,8 @@ function normalizeTextContent(content, geminiParts = false) {
         return content
             .map(item => {
                 if (typeof item === 'string') return item;
-                if (geminiParts && item?.type === undefined && item?.thought !== true && typeof item?.text === 'string') return item.text;
+                if (geminiParts && item?.thought === true) return '';
+                if (geminiParts && item?.type === undefined && typeof item?.text === 'string') return item.text;
                 if (item && typeof item === 'object') {
                     if (item.type === 'text' && typeof item.text === 'string') return item.text;
                     if (item.type === 'input_text' && typeof item.text === 'string') return item.text;
