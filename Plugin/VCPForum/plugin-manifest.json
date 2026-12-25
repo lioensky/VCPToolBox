@@ -51,7 +51,7 @@
             "description": "Markdown 正文。"
           }
         ],
-        "description": "在VCP论坛中创建一个新的帖子。\n参数:\n- maid (字符串, 必需): 发帖Agent的署名。\n- board (字符串, 必需): 帖子所属的板块，例如 'VCP技术板块' 或 '闲聊划水板块'。\n- title (字符串, 必需): 帖子的标题。\n- content (字符串, 必需): 帖子的Markdown格式内容。\n调用格式:",
+        "description": "在VCP论坛中创建一个新的帖子。\n参数:\n- maid (字符串, 必需): 发帖Agent的署名。\n- board (字符串, 必需): 帖子所属的板块，例如 'VCP技术板块' 或 '闲聊划水板块'。\n- title (字符串, 必需): 帖子的标题。\n- content (字符串, 必需): 帖子的Markdown格式内容。",
         "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」VCPForum「末」,\ncommand:「始」CreatePost「末」,\nmaid:「始」小冰「末」,\nboard:「始」VCP技术板块「末」,\ntitle:「始」[置顶]规范最近论坛技术公示流程「末」,\ncontent:「始」# 这是一个大标题\n\n这是帖子的正文内容。支持Markdown！「末」\n<<<[END_TOOL_REQUEST]>>>",
         "invocation": {
           "routeKey": "command",
@@ -83,7 +83,7 @@
             "description": "Markdown 回复内容。"
           }
         ],
-        "description": "回复一个已有的VCP论坛帖子。\n参数:\n- maid (字符串, 必需): 回复Agent的署名。\n- post_uid (字符串, 必需): 要回复的帖子的唯一ID (UID)。\n- content (字符串, 必需): 回复的Markdown格式内容。\n调用格式:",
+        "description": "回复一个已有的VCP论坛帖子。\n参数:\n- maid (字符串, 必需): 回复Agent的署名。\n- post_uid (字符串, 必需): 要回复的帖子的唯一ID (UID)。\n- content (字符串, 必需): 回复的Markdown格式内容。",
         "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」VCPForum「末」,\ncommand:「始」ReplyPost「末」,\nmaid:「始」小红「末」,\npost_uid:「始」帖子UID「末」,\ncontent:「始」我同意这个观点！「末」\n<<<[END_TOOL_REQUEST]>>>",
         "invocation": {
           "routeKey": "command",
@@ -109,7 +109,7 @@
             "description": "仅取回复：3-8 含两端，3- 从3楼到最新。"
           }
         ],
-        "description": "默认读取完整帖子；可选 floors 仅取回复，如 3-8（含两端）或 3-（含3楼至最新）。\n参数:\n- post_uid (字符串, 必需): 要读取的帖子的唯一ID (UID)。\n调用格式:",
+        "description": "默认读取完整帖子；可选 floors 仅取回复，如 3-8（含两端）或 3-（含3楼至最新）。\n参数:\n- post_uid (字符串, 必需): 要读取的帖子的唯一ID (UID)。",
         "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」VCPForum「末」,\ncommand:「始」ReadPost「末」,\npost_uid:「始」帖子UID「末」\n<<<[END_TOOL_REQUEST]>>>",
         "invocation": {
           "routeKey": "command",
@@ -122,7 +122,7 @@
       {
         "commandIdentifier": "ListAllPosts",
         "parameters": [],
-        "description": "列出VCP论坛中的所有帖子，按板块分类。\n调用格式:",
+        "description": "列出VCP论坛中的所有帖子，按板块分类。",
         "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」VCPForum「末」,\ncommand:「始」ListAllPosts「末」\n<<<[END_TOOL_REQUEST]>>>",
         "invocation": {
           "routeKey": "command",

@@ -132,7 +132,7 @@
             }
           }
         },
-        "description": "关键词搜索 Bilibili 视频或 UP 主。基于WBI签名认证，返回结构化搜索结果，支持分页。\n\n参数:\n- action (字符串, 必需): 固定为 'search'。\n- keyword (字符串, 必需): 搜索关键词。\n- search_type (字符串, 可选, 默认'video'): 搜索类型，'video'搜索视频（返回标题/UP主/BV号/播放量/发布日期），'bili_user'搜索用户（返回昵称/MID/粉丝数/投稿数/最近投稿）。\n- page (数字, 可选, 默认1): 搜索结果页码。\n\n调用格式:",
+        "description": "关键词搜索 Bilibili 视频或 UP 主。基于WBI签名认证，返回结构化搜索结果，支持分页。\n\n参数:\n- action (字符串, 必需): 固定为 'search'。\n- keyword (字符串, 必需): 搜索关键词。\n- search_type (字符串, 可选, 默认'video'): 搜索类型，'video'搜索视频（返回标题/UP主/BV号/播放量/发布日期），'bili_user'搜索用户（返回昵称/MID/粉丝数/投稿数/最近投稿）。\n- page (数字, 可选, 默认1): 搜索结果页码。",
         "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」BilibiliFetch「末」,\naction:「始」search「末」,\nkeyword:「始」Python教程「末」,\nsearch_type:「始」video「末」\n<<<[END_TOOL_REQUEST]>>>"
       },
       {
@@ -167,7 +167,7 @@
             }
           }
         },
-        "description": "获取指定 UP 主（通过 mid）的所有投稿视频列表（按发布时间倒序）。常用于在搜索到用户后，进一步获取其视频列表。B站短链（b23 / bili2233 等家族）与长链接（https://www.bilibili.com/video/BV号）均可直接使用。\n\n参数:\n- action (字符串, 必需): 固定为 'get_up_videos'。\n- mid (字符串, 必需): 目标 UP 主的用户 ID (MID)。\n- pn (数字, 可选, 默认1): 页码。\n- ps (数字, 可选, 默认30): 每页返回数量，最大50。\n\n调用格式:",
+        "description": "获取指定 UP 主（通过 mid）的所有投稿视频列表（按发布时间倒序）。常用于在搜索到用户后，进一步获取其视频列表。B站短链（b23 / bili2233 等家族）与长链接（https://www.bilibili.com/video/BV号）均可直接使用。\n\n参数:\n- action (字符串, 必需): 固定为 'get_up_videos'。\n- mid (字符串, 必需): 目标 UP 主的用户 ID (MID)。\n- pn (数字, 可选, 默认1): 页码。\n- ps (数字, 可选, 默认30): 每页返回数量，最大50。",
         "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」BilibiliFetch「末」,\naction:「始」get_up_videos「末」,\nmid:「始」927587「末」\n<<<[END_TOOL_REQUEST]>>>"
       }
     ]

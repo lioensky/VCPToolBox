@@ -332,3 +332,32 @@ test('preserves >12 enum values, avoids splitting on Node.js/v1.4.0 dots, defang
     assert.doesNotMatch(compiled.infText, /\{\{TransBase64\+/);
 });
 
+test('stable-partitions required parameters ahead of optional parameters in compiled TS signatures while preserving schema order', () => {
+    const dailyNoteLike = {
+        name: 'DailyNote',
+        displayName: '日记系统',
+        capabilities: {
+            invocationCommands: [{
+                commandIdentifier: 'create',
+                command: 'create',
+                shortDescription: '创建一篇新的日记',
+                parameters: [
+                    { name: 'folder', type: 'string', required: false, description: '索引目录' },
+                    { name: 'preserveFileUrls', type: 'boolean', required: false, description: '保留文件链接' },
+                    { name: 'Date', type: 'string', required: true, description: '日期 YYYY-MM-DD' },
+                    { name: 'fileName', type: 'string', required: false, description: '自定义文件名' },
+                    { name: 'Content', type: 'string', required: true, description: '日记正文' },
+                    { name: 'Tag', type: 'string', required: false, description: '标签行' }
+                ]
+            }]
+        }
+    };
+
+    const compiled = compileInfPlugin(dailyNoteLike);
+    assert.ok(compiled);
+    assert.match(
+        compiled.infText,
+        /-\s+create\(Date:string, Content:string, folder\?:string, preserveFileUrls\?:boolean, fileName\?:string, Tag\?:string\)/
+    );
+});
+
