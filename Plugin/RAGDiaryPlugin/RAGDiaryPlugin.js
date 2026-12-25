@@ -2485,16 +2485,21 @@ class RAGDiaryPlugin {
 
     /**
      * 显式 Jev 优先于 Rerank；所有选项均为请求局部值，禁止修改共享配置。
-     * Jev2 中的 2 是提示词编号，+ 后的数值才是外部精排的 RRF 权重。
+     * 支持命名热加载预设 ::Jev:presetName+alpha（读取 JevRerankPresets/<name>.txt）
+     * 与历史数字槽 ::Jev1~4+alpha（读取环境变量 JevRerankPrompt1~4）。
      */
     _parseRerankModifiers(modifiers = '') {
-        const jevMatch = modifiers.match(/::Jev([1-4])?(\+(?:\d*\.?\d+)?)?(?=$|::|:\d+(?:\.\d+)?$)/i);
-        const rerankMatch = modifiers.match(/::Rerank(\+(?:\d*\.?\d+)?)?(?=$|::|:\d+(?:\.\d+)?$)/i);
+        const jevMatch = modifiers.match(/::Jev(?:([1-4])|:([A-Za-z_][\w-]{0,47}))?(\+(?:\d*\.?\d+)?)?(?=$|::|:\d+(?:\.\d+)?(?=$|::))/i);
+        const rerankMatch = modifiers.match(/::Rerank(\+(?:\d*\.?\d+)?)?(?=$|::|:\d+(?:\.\d+)?(?=$|::))/i);
         const match = jevMatch || rerankMatch;
-        const plus = jevMatch ? jevMatch[2] : rerankMatch?.[1];
+        const numericPreset = jevMatch?.[1] || null;
+        const namedPreset = jevMatch?.[2] || null;
+        const plus = jevMatch ? jevMatch[3] : rerankMatch?.[1];
         const useJev = !!jevMatch || this.rerankConfig.useJev === true;
-        const preset = jevMatch?.[1] || null;
-        const configuredPrompt = preset ? this.rerankConfig.jevPrompts?.[preset] : null;
+        const preset = namedPreset || numericPreset || null;
+        const configuredPrompt = namedPreset
+            ? RAGConfigManager.loadNamedJevPreset(this, namedPreset)
+            : (numericPreset ? this.rerankConfig.jevPrompts?.[numericPreset] : null);
         return {
             useRerank: !!match,
             useRerankPlus: !!plus,
@@ -2535,7 +2540,8 @@ class RAGDiaryPlugin {
 
     _extractKMultiplier(modifiers) {
         if (!modifiers || typeof modifiers !== 'string') return 1.0;
-        const stripped = this._stripAIMemoModifier(modifiers);
+        const stripped = this._stripAIMemoModifier(modifiers)
+            .replace(/::Jev:[A-Za-z_][\w-]{0,47}(?:\+(?:\d*\.?\d+)?)?/gi, '');
         const kMultiplierMatch = stripped.match(/(?:^|[^:]):(\d+\.?\d*)(?=$|::)/);
         return kMultiplierMatch ? parseFloat(kMultiplierMatch[1]) : 1.0;
     }
@@ -2963,7 +2969,7 @@ class RAGDiaryPlugin {
         let rrfAlpha = rankOptions.rrfAlpha;
         let fusionOmega = null;
         if (rankOptions.missingPreset) {
-            console.warn(`[RAGDiaryPlugin] JevRerankPrompt${jevPreset} 未配置，使用默认 Jev 提示词。`);
+            console.warn(`[RAGDiaryPlugin] JEV 预设 "${jevPreset}" 未配置或文件为空，已回退默认 Jev 提示词。`);
         }
 
         const bm25Mode = this.directDiaryTextProcessor.getBM25Mode(modifiers);
