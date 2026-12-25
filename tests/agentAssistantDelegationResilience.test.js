@@ -542,3 +542,60 @@ test('end-to-end AgentAssistant delegation: zero write-tool replay on post-tool 
         await upstream.close();
     }
 }));
+
+test('委托中途结束时，报告附上最近一轮的输出', async () => withPreservedAgentAssistantState(async createdIds => {
+    let round = 0;
+    let failAt = 0;
+    const vcp = await startServer((req, res) => {
+        req.resume();
+        req.on('end', () => setTimeout(() => {
+            round += 1;
+            res.setHeader('Content-Type', 'application/json');
+            if (round === failAt) {
+                res.statusCode = 500;
+                return res.end(JSON.stringify({ error: { message: 'upstream down' } }));
+            }
+            res.end(JSON.stringify({ model: 'm', choices: [{ message: {
+                content: `[[Flowlock::Start]][[Flowlock::NextHeartbeat::1]]\n第${round}步成果`
+            } }] }));
+        }, 150));
+    });
+    // 心跳等待最多到超时前 10 秒，所以总时长不足 10 秒时各轮连续执行。
+    const run = async ({ maxRounds = 50, timeout = 9000, failRound = 0, cancel = false }) => {
+        round = 0;
+        failAt = failRound;
+        await fsp.writeFile(AA_CONFIG_PATH, JSON.stringify({
+            delegationMaxRounds: maxRounds, delegationTimeout: timeout,
+            agents: [{ baseName: 'NOVA', chineseName: '诺娃', modelId: 'm' }]
+        }), 'utf8');
+        agentAssistant.initialize({ PORT: vcp.port, Key: 'k', DebugMode: 'false' },
+            { pluginManager: { getPlugin: () => null }, vcpLogFunctions: { pushVcpInfo: () => {} } });
+        const started = await agentAssistant.processToolCall({ agent_name: '诺娃', prompt: '任务', task_delegation: 'true', maid: '甲' });
+        const id = started.content[0].text.match(/aa-delegation-\d+-[a-f0-9]+/)[0];
+        createdIds.push(id);
+        const file = path.join(ASYNC_RESULTS_DIR, `AgentAssistant-${id}.json`);
+        let cancelled = false;
+        for (let i = 0; i < 200 && !fs.existsSync(file); i++) {
+            if (cancel && !cancelled && round >= 2) cancelled = agentAssistant.cancelDelegation(id, '不需要了').success;
+            await new Promise(r => setTimeout(r, 25));
+        }
+        return JSON.parse(await fsp.readFile(file, 'utf8'));
+    };
+    try {
+        for (const [options, reason, status] of [
+            [{ maxRounds: 2 }, /达到最大轮数限制 \(2 轮\)/, 'Failed'],
+            [{ timeout: 400 }, /委托任务执行超时/, 'Failed'],
+            [{ failRound: 3 }, /upstream down/, 'Failed'],
+            [{ cancel: true }, /委托任务已取消/, 'Cancelled'],
+        ]) {
+            const result = await run(options);
+            assert.equal(result.status, status);
+            assert.match(result.message, reason);
+            assert.match(result.message, /任务没有完成，中断前最近一轮的输出：\n第\d+步成果/);
+        }
+        const first = await run({ failRound: 1 });
+        assert.doesNotMatch(first.message, /最近一轮/, '还没有输出时只写原因');
+    } finally {
+        await vcp.close();
+    }
+}));
