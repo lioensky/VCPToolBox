@@ -29,7 +29,7 @@ function loadConfig() {
     return {
         apiKey,
         mcpUrl: raw.MARTLLM_MCP_URL || process.env.MARTLLM_MCP_URL || (apiKey ? SIGNED_IN_URL : PUBLIC_URL),
-        timeoutMs: Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 170000,
+        timeoutMs: Number.isSafeInteger(timeoutMs) && timeoutMs > 0 && timeoutMs <= 2147483647 ? timeoutMs : 170000,
     };
 }
 
