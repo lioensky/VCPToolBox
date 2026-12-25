@@ -1612,3 +1612,45 @@ test('15. planStore mtime cache avoids redundant decryption while detecting exte
         fs.rmSync(dir, { recursive: true, force: true });
     }
 });
+
+test('17. Image input: sent as input_image when the catalog lists it, otherwise rejected as before', async () => {
+    const PNG = 'data:image/png;base64,iVBORw0KGgo=';
+    const image = url => ({ type: 'image_url', image_url: { url } });
+    const project = (messages, imageInput = true) =>
+        projectTextRequest({ model: 'gpt-test', stream: true, messages }, { imageInput }).request.input;
+
+    assert.deepEqual(project([{ role: 'user', content: [{ type: 'text', text: '看图' }, image(PNG)] }])[0].content, [
+        { type: 'input_text', text: '看图' }, { type: 'input_image', image_url: PNG, detail: 'auto' }
+    ]);
+    // An image alone is a valid user turn; plain text keeps its string form (and its cache prefix).
+    assert.equal(project([{ role: 'user', content: [image(PNG)] }]).length, 1);
+    assert.equal(project([{ role: 'user', content: [{ type: 'text', text: '你好' }] }])[0].content, '你好');
+    // Media the channel cannot send becomes a note instead of failing the whole request.
+    assert.match(project([{ role: 'user', content: [image('data:video/mp4;base64,AAAA')] }])[0].content, /视频附件/);
+    assert.match(project([{ role: 'user', content: [image('data:image/svg+xml;base64,AAAA')] }])[0].content, /图片附件/);
+    assert.match(project([{ role: 'user', content: '画' }, { role: 'assistant', content: [image(PNG)] }])[1].content, /图片附件/);
+    assert.throws(() => project([{ role: 'user', content: [image(PNG)] }], false),
+        err => err?.code === 'PLAN_UNSUPPORTED_CAPABILITY');
+
+    // The session id must not change when the first user message carries an image.
+    const session = content => deriveSessionId({ model: 'm', input: [{ role: 'user', content }] });
+    assert.equal(session([{ type: 'input_text', text: '看图' }, { type: 'input_image', image_url: PNG }]), session('看图'));
+
+    // Catalog capability decides, and is reported to the admin panel.
+    const provider = createPlanProvider({
+        ProviderError,
+        connection: {
+            signal: new AbortController().signal,
+            isReady: () => true,
+            getCatalog: async () => ({ models: [
+                { slug: 'sees', visibility: 'list', input_modalities: ['text', 'image'] },
+                { slug: 'reads', visibility: 'list', input_modalities: ['text'] }
+            ] }),
+            async *openText() {}
+        }
+    });
+    await provider.adapter.listModels({ signal: new AbortController().signal });
+    const inputs = Object.fromEntries(provider.owner.catalogView().models.map(row => [row.id, row.supportedInput]));
+    assert.deepEqual(inputs, { sees: ['text', 'image'], reads: ['text'] });
+    provider.owner.close();
+});

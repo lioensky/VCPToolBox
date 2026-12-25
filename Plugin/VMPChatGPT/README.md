@@ -17,6 +17,7 @@
   - 凭据加密存储：Node 原生 `crypto` AES-256-GCM 原子加密文件（`accounts.vmp.enc`），损坏时 fail-closed 不覆盖。
   - ID Token 验签：动态 OIDC Discovery + Node 原生 `crypto` RS256/ES256 JWKS 验签。
   - 系统代理感知：支持环境变量代理与 Windows 系统代理异步探测（60s 缓存，变更自动重建连接池；复用宿主 `undici` 的 `ProxyAgent`）。
+- **图片输入**：账户模型目录标明支持图片时，用户消息中的图片（PNG、JPEG、WebP、GIF 或 https 链接）原样发送给模型；音频、视频暂不支持，会以一句文字说明代替。单次请求上限 48 MB。
 - **推理档位选择**：支持按模型设置默认 `reasoning_effort`，或勾选「展开后缀」额外暴露 `-low / -medium / -high / -xhigh` 变体。
 - **GPT-6.2 / GPT-6.3 Prompt Caching 适配**：
   - 将 `system` / `developer` 消息统一投影到 `input[]` 的 `role: "developer"`，并携带话题级稳定 `session_id` 请求头与 `prompt_cache_key`（遇 HTTP 400 自动回退为仅发送 `session_id`）。

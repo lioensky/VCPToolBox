@@ -36,9 +36,17 @@ function sha256Hex(value) {
     return createHash('sha256').update(value, 'utf8').digest('hex');
 }
 
+// 带图片的用户消息 content 是数组，指纹和会话标识也要认得。
+function inputText(content) {
+    if (typeof content === 'string') return content;
+    return Array.isArray(content)
+        ? content.filter(part => part.type === 'input_text').map(part => part.text).join('\n') : '';
+}
+
 function fingerprintInput(input) {
     return input.map(item => {
-        const content = typeof item?.content === 'string' ? item.content : '';
+        const content = typeof item?.content === 'string' ? item.content
+            : Array.isArray(item?.content) ? JSON.stringify(item.content) : '';
         const chunks = [];
         for (let offset = 0; offset < content.length; offset += FINGERPRINT_CHUNK_CHARS) {
             chunks.push(sha256Hex(content.slice(offset, offset + FINGERPRINT_CHUNK_CHARS)).slice(0, 12));
@@ -107,10 +115,8 @@ function deriveSessionId(projectedRequest) {
     if (topicPath) {
         seedParts = [model, 'topic', topicPath];
     } else {
-        const firstUser = input.find(item => item?.role === 'user')?.content ?? '';
-        const cleanedUser = typeof firstUser === 'string'
-            ? firstUser.replace(/^\s*\[OneRing通知:[^\]]*\]\s*/, '').slice(0, 512)
-            : '';
+        const firstUser = inputText(input.find(item => item?.role === 'user')?.content);
+        const cleanedUser = firstUser.replace(/^\s*\[OneRing通知:[^\]]*\]\s*/, '').slice(0, 512);
         seedParts = [model, devHead, cleanedUser];
     }
     const hash = sha256Hex(seedParts.join('\0')).slice(0, 32);
@@ -139,6 +145,32 @@ function textContent(content) {
     return parts.join('\n');
 }
 
+// 模型目录写明支持图片时，用户消息里的图片按 input_image 发送。
+// 返回 null 表示这条消息没有媒体，仍按纯文字处理。音频、视频和无法发送的图片各留一句说明，不让整个请求失败。
+const IMAGE_DATA_URL = /^data:image\/(?:png|jpe?g|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/i;
+
+function mediaContent(role, content) {
+    if (!Array.isArray(content) || !content.some(part => part?.type === 'image_url')) return null;
+    const parts = [];
+    for (const part of content) {
+        if (part?.type !== 'image_url') {
+            const text = textContent([part]);
+            if (text.length) parts.push(Object.freeze({ type: 'input_text', text }));
+            continue;
+        }
+        const url = typeof part.image_url === 'string' ? part.image_url : part.image_url?.url;
+        // Responses 接口只有用户消息能带图片。
+        if (role === 'user' && typeof url === 'string' && (IMAGE_DATA_URL.test(url) || /^https:\/\//i.test(url))) {
+            parts.push(Object.freeze({ type: 'input_image', image_url: url, detail: 'auto' }));
+        } else {
+            const kind = /^data:(audio|video)\//i.exec(url || '')?.[1]?.toLowerCase();
+            const name = kind === 'audio' ? '音频' : kind === 'video' ? '视频' : '图片';
+            parts.push(Object.freeze({ type: 'input_text', text: `[这里有一个${name}附件，当前模型通道无法传送，内容未读取]` }));
+        }
+    }
+    return Object.freeze(parts);
+}
+
 function isDynamicTrayDeveloper(item) {
     if (item?.role !== 'developer' || typeof item.content !== 'string') return false;
     return item.content.startsWith('[系统提示:]\n') ||
@@ -150,7 +182,7 @@ function isDynamicTrayDeveloper(item) {
 // This provider performs wire-format adaptation only. It never reads
 // agent files, executes tools or searches memory on its own.
 function projectTextRequest(request, {
-    omitSampling = true, reasoningLevels = [], deferredInsertIndex = null, frozenDeferred = null
+    omitSampling = true, reasoningLevels = [], deferredInsertIndex = null, frozenDeferred = null, imageInput = false
 } = {}) {
     if (!request || typeof request !== 'object' || Array.isArray(request) ||
         typeof request.model !== 'string' || !SLUG.test(request.model) ||
@@ -189,8 +221,10 @@ function projectTextRequest(request, {
             reject('PLAN_UNSUPPORTED_CAPABILITY');
         }
 
-        const text = textContent(row.content);
-        if (!text.length) continue;
+        const media = imageInput ? mediaContent(row.role, row.content) : null;
+        const hasImage = Boolean(media?.some(part => part.type === 'input_image'));
+        const text = media ? inputText(media) : textContent(row.content);
+        if (!text.length && !hasImage) continue;
         if (!text.isWellFormed()) reject('PLAN_INVALID_REQUEST');
         chars += text.length;
         if (chars > MAX_CHARS) reject('PLAN_REQUEST_TOO_LARGE');
@@ -240,8 +274,8 @@ function projectTextRequest(request, {
         case 'assistant':
         case 'user':
             seenConversation = true;
-            if (row.role === 'user' && text.trim()) hasUser = true;
-            input.push(Object.freeze({ role: row.role, content: text }));
+            if (row.role === 'user' && (text.trim() || hasImage)) hasUser = true;
+            input.push(Object.freeze({ role: row.role, content: hasImage ? media : text }));
             break;
         default:
             reject('PLAN_UNSUPPORTED_CAPABILITY');
@@ -402,7 +436,8 @@ function createPlanProvider({
                     : null;
                 const contextWindow = Number.isSafeInteger(row.context_window) &&
                     row.context_window > 0 ? row.context_window : null;
-                bySlug.set(row.slug, Object.freeze({ reasoningLevels }));
+                const imageInput = Boolean(modalities?.includes('image'));
+                bySlug.set(row.slug, Object.freeze({ reasoningLevels, imageInput }));
                 details.push(Object.freeze({
                     id: row.slug,
                     displayName: labels.get(row.slug) ?? row.slug,
@@ -412,7 +447,7 @@ function createPlanProvider({
                         ? reasoningLevels : null,
                     // The provider's implemented capability is narrower than
                     // the account catalog. Never advertise them as identical.
-                    supportedInput: Object.freeze(['text'])
+                    supportedInput: Object.freeze(imageInput ? ['text', 'image'] : ['text'])
                 }));
             }
             catalog = bySlug;
@@ -455,6 +490,7 @@ function createPlanProvider({
             const projection = projectTextRequest(request, {
                 omitSampling,
                 reasoningLevels: capability.reasoningLevels,
+                imageInput: capability.imageInput,
                 deferredInsertIndex: existingLock?.insertIndex ?? null,
                 frozenDeferred: (freezeDynamicInLoop && existingLock?.items) ? existingLock.items : null
             });
