@@ -460,6 +460,7 @@ function formatElapsed(ms?: number): string {
 
 function formatDelegationStatus(status?: string): string {
   const map: Record<string, string> = {
+    queued: "排队中",
     running: "运行中",
     waiting: "等待心跳",
     cancelling: "取消中",

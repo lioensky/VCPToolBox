@@ -1010,7 +1010,14 @@ class OneRingPreprocessor {
                 };
             });
 
-        if (historyBlocks.length === 0) return messages;
+        if (historyBlocks.length === 0) {
+            // 新对话里可能只有一条 [系统提示…] 开头的 user 消息，工作视图会把它删掉；
+            // 没有可记录的历史时要还原原消息，否则模型收到的对话是空的。
+            if (!workingView) return messages;
+            return timelineStrategy.restoreWorkingViewToOriginalMessages
+                ? timelineStrategy.restoreWorkingViewToOriginalMessages(originalMessages, messages, workingView)
+                : this._restoreWorkingViewToOriginalMessages(originalMessages, messages, workingView);
+        }
 
         if (onlyMode || recordOnly) {
             if (debugMode) {

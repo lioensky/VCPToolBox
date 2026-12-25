@@ -137,7 +137,7 @@ async function loadTagVectors(host) {
                 console.log('[RAGDiaryPlugin] 缓存文件不存在或已损坏，将重新构建。');
             }
 
-            if (cache && cache.sourceHash === currentConfigHash) {
+            if (cache && cache.sourceHash === currentConfigHash && (cache.modelSig || '') === (host.getEmbeddingModelSig?.() || '')) {
                 // --- 缓存命中 ---
                 console.log('[RAGDiaryPlugin] 缓存有效，从磁盘加载向量...');
                 host.ragConfig = await host._readJsonFileStable(configPath, {}, { label: 'rag_tags.json' });
@@ -146,7 +146,7 @@ async function loadTagVectors(host) {
             } else {
                 // --- 缓存失效或未命中 ---
                 if (cache) {
-                    console.log('[RAGDiaryPlugin] rag_tags.json 已更新，正在重建缓存...');
+                    console.log('[RAGDiaryPlugin] rag_tags.json 或嵌入模型已变更，正在重建缓存...');
                 } else {
                     console.log('[RAGDiaryPlugin] 未找到有效缓存，首次构建向量缓存...');
                 }
@@ -336,6 +336,7 @@ async function _buildAndSaveCache(host, configHash, cachePath) {
     // 构建新的缓存对象并保存到磁盘
     const newCache = {
         sourceHash: configHash,
+        modelSig: host.getEmbeddingModelSig?.() || '',
         createdAt: new Date().toISOString(),
         vectors: host.enhancedVectorCache,
     };

@@ -113,3 +113,42 @@ test('SarPrompt placeholders use the same exclusion semantics', async () => {
     assert.equal(allExcluded, '');
   });
 });
+
+// 用内存内容代替 sarprompt.json，不读写真实文件。
+function mockPromptFile(t, initial) {
+  const fs = require('node:fs').promises;
+  const file = { content: initial, writes: [], copies: [] };
+  const isPromptFile = target => /sarprompt\.json$/.test(String(target));
+  const realRead = fs.readFile;
+  t.mock.method(fs, 'readFile', async (target, ...rest) => isPromptFile(target) ? file.content : realRead(target, ...rest));
+  t.mock.method(fs, 'writeFile', async (target, text) => { file.content = text; file.writes.push(text); });
+  t.mock.method(fs, 'copyFile', async (from, to) => { file.copies.push([file.content, String(to)]); });
+  t.mock.method(console, 'error', () => {});
+  t.after(() => { sarPromptManager.prompts = []; sarPromptManager.loadFailed = false; });
+  return file;
+}
+
+test('an unreadable sarprompt.json keeps the last valid prompts until the file is valid again', async t => {
+  const valid = [{ promptKey: 'SarPrompt1', models: ['demo'], content: '示例' }];
+  const file = mockPromptFile(t, JSON.stringify(valid));
+  await sarPromptManager.loadPrompts();
+  for (const broken of ['', '[{ "promptKey": ', '{"a":1}']) {
+    file.content = broken;
+    await sarPromptManager.loadPrompts();
+    assert.equal(sarPromptManager.getSarPrompt('demo')?.content, '示例');
+  }
+  file.content = '[]';
+  await sarPromptManager.loadPrompts();
+  assert.deepEqual(sarPromptManager.getAllPrompts(), []);
+});
+
+test('saving over an unreadable sarprompt.json keeps a copy of it first', async t => {
+  const file = mockPromptFile(t, '[{ "promptKey": ');
+  await sarPromptManager.loadPrompts();
+  await sarPromptManager.updateAllPrompts([{ promptKey: 'SarPrompt1', models: ['demo'], content: '新内容' }]);
+  assert.equal(file.copies.length, 1);
+  assert.equal(file.copies[0][0], '[{ "promptKey": ');
+  assert.match(file.copies[0][1], /sarprompt\.json\.bak$/);
+  await sarPromptManager.updateAllPrompts([]);
+  assert.equal(file.copies.length, 1);
+});

@@ -206,6 +206,11 @@ class RAGDiaryPlugin {
     }
 
 
+    // 当前嵌入模型的语义空间签名（与 KnowledgeBaseManager 的取值顺序一致），用于判断磁盘上的派生向量是否仍可使用。
+    getEmbeddingModelSig() {
+        return process.env.EmbeddingModelSig || process.env.WhitelistEmbeddingModel || '';
+    }
+
     _getFileHash(filePath) {
         return RAGConfigManager._getFileHash(this, filePath);
     }

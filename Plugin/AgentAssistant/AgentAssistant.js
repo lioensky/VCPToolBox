@@ -4,6 +4,7 @@ const path = require('path');
 const dotenv = require('dotenv');
 const axios = require('axios');
 const { v4: uuidv4 } = require('uuid');
+const agentClock = require('../../modules/agentClock.js');
 const { hostedNativeToolFields } = require('../../modules/nativeToolDebug.js');
 const { delegationHeaders, delegationLimit, fitDelegationWindow, delegationBudgetReport } = require('../../modules/agentDelegationBudget.js');
 const asyncResultStore = require('../../modules/asyncResultStore.js');
@@ -491,8 +492,9 @@ function parseAndValidateDate(dateString) {
     const match = standardizedString.match(regex);
     if (!match) return null;
     const [, year, month, day, hour, minute] = match.map(Number);
-    const date = new Date(year, month - 1, day, hour, minute);
-    if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) return null;
+    // 按 Agent 看到的时区解析，不按服务器本机时区。
+    const date = agentClock.wallClockToDate({ year, month, day, hour, minute });
+    if (!date) return null;
     if (date.getTime() <= Date.now()) return 'past';
     return date;
 }
@@ -753,7 +755,7 @@ async function processToolCall(args) {
     if (timely_contact && !__vcp_timed_call) {
         const targetDate = parseAndValidateDate(timely_contact);
         if (!targetDate) throwToolError(`无效的 'timely_contact' 时间格式: '${timely_contact}'。请使用 YYYY-MM-DD-HH:mm 格式。`);
-        if (targetDate === 'past') throwToolError(`无效的 'timely_contact' 时间: '${timely_contact}'。不能设置为过去的时间。`);
+        if (targetDate === 'past') throwToolError(`无效的 'timely_contact' 时间: '${timely_contact}'。不能设置为过去的时间；${agentClock.nowText()}。`);
 
         try {
             const schedulerPayload = {
@@ -769,7 +771,8 @@ async function processToolCall(args) {
             });
 
             if (response.data && response.data.status === "success") {
-                const formattedDate = `${targetDate.getFullYear()}年${targetDate.getMonth() + 1}月${targetDate.getDate()}日 ${targetDate.getHours().toString().padStart(2, '0')}:${targetDate.getMinutes().toString().padStart(2, '0')}`;
+                const local = agentClock.wallClockOf(targetDate);
+                const formattedDate = `${local.year}年${local.month}月${local.day}日 ${String(local.hour).padStart(2, '0')}:${String(local.minute).padStart(2, '0')}`;
                 const friendlyReceipt = `您预定于 ${formattedDate} 发给 ${agent_name} 的未来通讯已经被系统记录，届时会自动发送。`;
                 return createTextResult(friendlyReceipt);
             } else {
@@ -979,6 +982,14 @@ async function processToolCall(args) {
 }
 
 /**
+ * 结束报告的正文。最后一轮只写了结束标记时，附上此前最近一轮的输出，避免已完成的工作丢失。
+ */
+function buildFinalReport(report, previousReport, fallback) {
+    if (report) return report;
+    return previousReport ? `${fallback}\n\n最后一轮只有结束标记，此前一轮的输出：\n${previousReport}` : fallback;
+}
+
+/**
  * Executes a delegated task asynchronously by running a bounded conversation loop
  */
 async function executeDelegation(delegationId, agentConfig, taskPromptContent, taskPromptText, senderName, temporaryToolsSystemPrompt = '') {
@@ -1000,15 +1011,14 @@ async function executeDelegation(delegationId, agentConfig, taskPromptContent, t
         // 我们对于代理任务也是一个持久会话，因此需要占线锁保护（纳入 try/finally 保证等锁期间取消或超时也能完整落盘回执且不误删他人占线锁）
         while (activeSessionLocks.has(lockKey)) {
             if (DEBUG_MODE) console.error(`[AgentAssistant Delegation] Wait for lock: ${lockKey}`);
+            activeDelegations.get(delegationId).status = 'queued';
             await sleepWithDelegationCancel(delegationId, 2000);
-            const waitingState = activeDelegations.get(delegationId);
-            if (!waitingState || Date.now() - waitingState.startTime > DELEGATION_TIMEOUT) {
-                throw new Error("Acquiring session lock timed out");
-            }
         }
 
         activeSessionLocks.add(lockKey);
         lockAcquired = true;
+        // 同一 Agent 的委托依次执行；排队时间不计入执行超时，从取得会话锁开始计时。
+        activeDelegations.get(delegationId).startTime = Date.now();
 
         const userTaskPromptContent = Array.isArray(taskPromptContent)
             ? [
@@ -1036,6 +1046,7 @@ async function executeDelegation(delegationId, agentConfig, taskPromptContent, t
         const contextTokenLimit = delegationLimit();
 
         let state = activeDelegations.get(delegationId);
+        let previousReport = ''; // 最近一轮有正文的回复，供只写了结束标记的一轮补充报告
         const delegationModelState = {
             activeModel: agentConfig.id,
             remainingFallbacks: Array.isArray(agentConfig.fallbackModels) ? [...agentConfig.fallbackModels] : []
@@ -1107,7 +1118,9 @@ async function executeDelegation(delegationId, agentConfig, taskPromptContent, t
             state.lastResponsePreview = truncateText(cleanedAssistantResponse);
             state.updatedAt = Date.now();
             activeDelegations.set(delegationId, state);
-            const flowlock = parseFlowlockDirectives(cleanedAssistantResponse);
+            const finalTurn = responseFromVCP.data?.vcp_final_turn;
+            const flowlock = parseFlowlockDirectives(cleanedAssistantResponse,
+                typeof finalTurn === 'string' ? removeVCPThinkingChain(finalTurn, responseModel) : undefined);
             if (flowlock.isFlowlockProtocol) {
                 if (state.flowlockProtocolMode !== 'flowlock') {
                     // 从兼容模式首次切换到严格 Flowlock 模式时，不继承旧模式的隐式活动状态。
@@ -1123,7 +1136,7 @@ async function executeDelegation(delegationId, agentConfig, taskPromptContent, t
             // 终止控制优先级由解析器统一保证：Complete > Fail > Stop。
             if (flowlock.action === 'complete') {
                 completionStatus = 'Succeed';
-                finalReport = flowlock.report || cleanedAssistantResponse;
+                finalReport = buildFinalReport(flowlock.report, previousReport, 'Agent 宣告任务完成，未附说明。');
                 state.flowlockActive = false;
                 state.status = 'completed';
                 state.completionStatus = completionStatus;
@@ -1133,7 +1146,7 @@ async function executeDelegation(delegationId, agentConfig, taskPromptContent, t
                 break;
             } else if (flowlock.action === 'fail') {
                 completionStatus = 'Failed';
-                finalReport = `【Agent主动放弃任务】\n${flowlock.report || cleanedAssistantResponse}`;
+                finalReport = `【Agent主动放弃任务】\n${buildFinalReport(flowlock.report, previousReport, 'Agent 宣告放弃任务，未附原因。')}`;
                 state.flowlockActive = false;
                 state.status = 'failed';
                 state.completionStatus = completionStatus;
@@ -1143,7 +1156,7 @@ async function executeDelegation(delegationId, agentConfig, taskPromptContent, t
                 break;
             } else if (flowlock.action === 'stop') {
                 completionStatus = 'Stopped';
-                finalReport = `【Agent主动停止心流锁】\n${flowlock.report || 'Agent 已主动退出自主心跳模式，任务未宣告完成或失败。'}`;
+                finalReport = `【Agent主动停止心流锁】\n${buildFinalReport(flowlock.report, previousReport, 'Agent 已主动退出自主心跳模式，任务未宣告完成或失败。')}`;
                 state.flowlockActive = false;
                 state.status = 'stopped';
                 state.completionStatus = completionStatus;
@@ -1153,7 +1166,8 @@ async function executeDelegation(delegationId, agentConfig, taskPromptContent, t
                 break;
             }
 
-            if (flowlock.start) {
+            // 工具结果返回前写下的放弃或停止标记已失效，委托继续。
+            if (flowlock.start || flowlock.staleTerminal) {
                 state.flowlockActive = true;
             }
 
@@ -1169,6 +1183,7 @@ async function executeDelegation(delegationId, agentConfig, taskPromptContent, t
                 break;
             }
 
+            if (flowlock.report) previousReport = flowlock.report;
             messagesForVCP.push({ role: 'assistant', content: cleanedAssistantResponse });
 
             const requestedDelaySeconds = flowlock.nextHeartbeatSeconds || DEFAULT_HEARTBEAT_DELAY_SECONDS;
@@ -1347,6 +1362,7 @@ module.exports = {
     getDelegationDetail,
     cancelDelegation,
     _internal: {
+        parseAndValidateDate,
         sendDelegationCallback
     }
 };

@@ -1504,9 +1504,6 @@ async function initialize() {
     // 所有插件运行时、服务路由和静态任务就绪后再启动清单监听，
     // 避免启动阶段的文件写入触发多余重载。
     pluginManager.startPluginWatcher();
-
-    // 初始化通用任务调度器
-    taskScheduler.initialize(pluginManager, webSocketServer, DEBUG_MODE);
 }
 
 // Store the server instance globally so it can be accessed by gracefulShutdown
@@ -1595,7 +1592,13 @@ async function startServer() {
         const code = typeof error.code === 'string' && /^[A-Z0-9_]+$/.test(error.code) ? error.code : 'INVALID_CONFIGURATION';
         console.warn(`[Server] HumanTool listener disabled (${code}); main service will continue.`);
     }
-    server = app.listen(port, () => {
+    server = app.listen(port, (error) => {
+        // Express 5 会把监听失败（如端口被占用）传给本回调。未监听成功的实例不能继续初始化，
+        // 否则会作为残留进程持有向量库和文件监听。
+        if (error) {
+            console.error(`[Server] 无法监听端口 ${port}（${error.code || error.message}），本实例退出。`);
+            process.exit(1);
+        }
         console.log(`中间层服务器正在监听端口 ${port}`);
 
 
@@ -1637,6 +1640,10 @@ async function startServer() {
 
         // 初始化 FileFetcherServer
         FileFetcherServer.initialize(webSocketServer);
+
+        // 初始化通用任务调度器。启动时会立即补跑过期任务，必须等 WebSocket 服务就绪，
+        // 否则执行结果的通知既发不出去，也进不了离线补发缓存。
+        taskScheduler.initialize(pluginManager, webSocketServer, DEBUG_MODE);
 
         if (DEBUG_MODE) console.log('[Server] WebSocketServer, PluginManager, and FileFetcherServer have been interconnected.');
     });

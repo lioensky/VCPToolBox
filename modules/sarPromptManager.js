@@ -10,6 +10,7 @@ class SarPromptManager {
     constructor() {
         this.prompts = []; // Array<{ promptKey: string, models: string[], content: string, matchMode?: string }>
         this.debugMode = false;
+        this.loadFailed = false; // 磁盘文件无法解析，内存中为上次有效内容
     }
 
     async initialize(debugMode = false) {
@@ -63,19 +64,30 @@ class SarPromptManager {
     async loadPrompts() {
         try {
             const content = await fs.readFile(SARPROMPT_FILE, 'utf8');
-            this.prompts = JSON.parse(content);
+            const prompts = JSON.parse(content);
+            if (!Array.isArray(prompts)) throw new Error('sarprompt.json 的内容不是数组');
+            this.prompts = prompts;
+            this.loadFailed = false;
             if (this.debugMode) {
                 console.log(`[SarPromptManager] Loaded ${this.prompts.length} prompt groups.`);
             }
         } catch (error) {
-            console.error('[SarPromptManager] Error loading sarprompt.json:', error);
-            this.prompts = [];
+            // 文件可能正在写入，或手工编辑时有语法错误：保留上次有效内容，等待下次变更。
+            this.loadFailed = true;
+            console.error(`[SarPromptManager] Error loading sarprompt.json, keeping ${this.prompts.length} prompt groups in memory:`, error);
         }
     }
 
     async savePrompts() {
         try {
+            if (this.loadFailed) {
+                // 即将覆盖一个无法解析的文件，先留副本，便于找回其中的内容。
+                await fs.copyFile(SARPROMPT_FILE, `${SARPROMPT_FILE}.bak`).catch(error => {
+                    if (error.code !== 'ENOENT') throw error;
+                });
+            }
             await fs.writeFile(SARPROMPT_FILE, JSON.stringify(this.prompts, null, 2), 'utf8');
+            this.loadFailed = false;
             if (this.debugMode) {
                 console.log('[SarPromptManager] sarprompt.json saved successfully.');
             }
