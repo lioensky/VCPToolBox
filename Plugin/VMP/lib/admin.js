@@ -7,7 +7,7 @@ const REASONING_LEVELS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh'];
 const operations = new Set([
     'enable', 'disable', 'connect', 'cancelSignIn', 'disconnect',
     'refreshModels', 'resumeAfterUsageReview', 'acknowledgePlanUse',
-    'toggleModel', 'setModelReasoning', 'testInference'
+    'toggleModel', 'setModelReasoning', 'setReasoningSummary', 'testInference'
 ]);
 const phases = new Set([
     'initializing', 'disconnected', 'signing-in', 'connected',
@@ -22,6 +22,7 @@ const errors = new Set([
     'PROVIDER_NOT_READY', 'PROVIDER_CHANGED', 'PROVIDER_CATALOG_UNAVAILABLE',
     'PROVIDER_AUTH_REQUIRED', 'PROVIDER_ACCESS_DENIED', 'PROVIDER_RATE_LIMITED',
     'PROVIDER_USAGE_UNAVAILABLE', 'PROVIDER_QUOTA_EXCEEDED',
+    'PROVIDER_UNSUPPORTED_CAPABILITY', 'PROVIDER_CONTEXT_BUDGET_EXCEEDED',
     'PROVIDER_RESPONSE_TIMEOUT', 'PROVIDER_UNAVAILABLE',
     'PLAN_ACCOUNT_BUSY', 'PLAN_ACCOUNT_CHANGED', 'PLAN_ACCOUNT_NOT_READY',
     'PLAN_STORAGE_PLATFORM_UNSUPPORTED', 'PLAN_STORAGE_PROTECTION_UNAVAILABLE',
@@ -112,6 +113,7 @@ function providerView(management, entry, operation) {
         displayName: label(entry.displayName, entry.providerId, 120),
         version: label(entry.version, null, 64),
         enabled: entry.enabled === true,
+        showReasoningSummary: entry.showReasoningSummary !== false,
         phase: entry.phase,
         error: entry.error ? errorCode({ code: entry.error }) : null,
         operation: operation ?? null,
@@ -148,6 +150,7 @@ function providerView(management, entry, operation) {
             welcomeMessage: label(state.welcomeMessage, null, 500),
             accounts,
             omitSampling: state.omitSampling === true,
+            showReasoningSummary: entry.showReasoningSummary !== false,
             omittedParameters: choices(state.omittedParameters,
                 ['temperature', 'top_p', 'top_k', 'max_tokens', 'max_completion_tokens']),
             lastError: state.lastError ? errorCode({ code: state.lastError }) : null
@@ -156,7 +159,7 @@ function providerView(management, entry, operation) {
             'refreshModels', 'resumeAfterUsageReview', 'acknowledgePlanUse', 'testInference']) {
             if (typeof api[action] === 'function') row.actions.push(action);
         }
-        row.actions.push('toggleModel', 'setModelReasoning');
+        row.actions.push('toggleModel', 'setModelReasoning', 'setReasoningSummary');
         if (typeof api.models === 'function') {
             const catalog = api.models();
             if (catalog?.available === true && Array.isArray(catalog.models) &&
@@ -182,9 +185,10 @@ function parseCommand(body) {
     const action = body.action;
     const allowed = action === 'connect' ? ['action', 'profileId', 'requestConsent'] :
         action === 'acknowledgePlanUse' ? ['action', 'profileId'] :
-        action === 'enable' ? ['action', 'omitSampling'] :
+        action === 'enable' ? ['action', 'omitSampling', 'showReasoningSummary'] :
         action === 'toggleModel' ? ['action', 'modelId', 'visible'] :
         action === 'setModelReasoning' ? ['action', 'modelId', 'reasoningEffort', 'expandVariants'] :
+        action === 'setReasoningSummary' ? ['action', 'enabled'] :
         action === 'testInference' ? ['action', 'model'] : ['action'];
     if (Object.keys(body).some(key => !allowed.includes(key))) fail('VMP_INVALID_REQUEST');
     const options = {};
@@ -240,9 +244,17 @@ function parseCommand(body) {
             options.requestConsent = body.requestConsent;
         }
     }
+    if (action === 'setReasoningSummary') {
+        if (typeof body.enabled !== 'boolean') fail('VMP_INVALID_REQUEST');
+        options.enabled = body.enabled;
+    }
     if (action === 'enable' && Object.hasOwn(body, 'omitSampling')) {
         if (typeof body.omitSampling !== 'boolean') fail('VMP_INVALID_REQUEST');
         options.omitSampling = body.omitSampling;
+    }
+    if (action === 'enable' && Object.hasOwn(body, 'showReasoningSummary')) {
+        if (typeof body.showReasoningSummary !== 'boolean') fail('VMP_INVALID_REQUEST');
+        options.showReasoningSummary = body.showReasoningSummary;
     }
     return { action, options: Object.freeze(options) };
 }
@@ -279,7 +291,8 @@ function createAdminService(management) {
         }
         if (previous?.view.pending) fail('VMP_PROVIDER_BUSY');
         const api = (action === 'enable' || action === 'disable' ||
-            action === 'toggleModel' || action === 'setModelReasoning')
+            action === 'toggleModel' || action === 'setModelReasoning' ||
+            action === 'setReasoningSummary')
             ? null : management.provider(id);
         if (api && typeof api[action] !== 'function') fail('VMP_ACTION_UNAVAILABLE');
         if (action === 'enable' && entry.enabled) fail('VMP_PROVIDER_BUSY');
@@ -327,6 +340,9 @@ function createAdminService(management) {
                 if (Object.hasOwn(options, 'expandVariants')) {
                     management.setModelReasoningExpanded(id, options.modelId, options.expandVariants);
                 }
+                break;
+            case 'setReasoningSummary':
+                management.setShowReasoningSummary(id, options.enabled);
                 break;
             case 'testInference': {
                 const targetModel = options.model ?? api.models?.()?.models?.[0]?.id;

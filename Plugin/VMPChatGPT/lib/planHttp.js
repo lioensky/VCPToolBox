@@ -13,6 +13,7 @@ const STREAM_BYTES = 32 * 1024 * 1024;
 const ERROR_BYTES = 64 * 1024;
 
 let promptCacheKeySupported = true;
+const unsupportedReasoningSummaryModels = new Set();
 
 function isPromptCacheKeySupported() {
     return promptCacheKeySupported;
@@ -20,6 +21,7 @@ function isPromptCacheKeySupported() {
 
 function resetPromptCacheKeySupport() {
     promptCacheKeySupported = true;
+    unsupportedReasoningSummaryModels.clear();
 }
 
 class PlanHttpError extends Error {
@@ -147,6 +149,13 @@ async function checkResponse(response, op) {
         if (rejectedPck) {
             fail('PLAN_PROMPT_CACHE_KEY_UNSUPPORTED', status);
         }
+        const rejectedSummary = param === 'reasoning.summary' || param === 'reasoning' ||
+            ((code === 'unknown_parameter' || code === 'invalid_request_error' ||
+                code === 'unsupported_parameter' || code === 'unsupported_value') &&
+                typeof message === 'string' && /\breasoning\.summary\b|\bsummary\b/i.test(message));
+        if (rejectedSummary) {
+            fail('PLAN_REASONING_SUMMARY_UNSUPPORTED', status);
+        }
         console.warn(`[VMPChatGPT][http] status=400 code=${code ?? 'none'} param=${param ?? 'none'}`);
         fail('PLAN_REQUEST_REJECTED', status);
     }
@@ -213,7 +222,7 @@ async function getModelCatalog(accessToken, signal) {
 
 // Only accept the provider's projected request. OpenAI plan usage over HTTP
 // requires streaming even when VCP requests a non-streaming final answer.
-function serializeRequest(request, { promptCacheKey = null } = {}) {
+function serializeRequest(request, { promptCacheKey = null, includeReasoningSummary = true } = {}) {
     if (!request || typeof request !== 'object' || Array.isArray(request) ||
         typeof request.model !== 'string' ||
         !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(request.model) ||
@@ -246,13 +255,32 @@ function serializeRequest(request, { promptCacheKey = null } = {}) {
 
     if (request.reasoning !== undefined) {
         const reasoning = request.reasoning;
-        if (!reasoning || typeof reasoning !== 'object' || Array.isArray(reasoning) ||
-            Object.keys(reasoning).length !== 1 ||
-            typeof reasoning.effort !== 'string' ||
-            !/^[a-z][a-z0-9_-]{0,31}$/.test(reasoning.effort)) {
+        if (!reasoning || typeof reasoning !== 'object' || Array.isArray(reasoning)) {
             fail('PLAN_UNSUPPORTED_PARAMETER');
         }
-        body.reasoning = { effort: reasoning.effort };
+        const keys = Object.keys(reasoning);
+        if (!keys.length || keys.some(k => k !== 'effort' && k !== 'summary')) {
+            fail('PLAN_UNSUPPORTED_PARAMETER');
+        }
+        const outReasoning = {};
+        if (Object.hasOwn(reasoning, 'effort')) {
+            if (typeof reasoning.effort !== 'string' ||
+                !/^[a-z][a-z0-9_-]{0,31}$/.test(reasoning.effort)) {
+                fail('PLAN_UNSUPPORTED_PARAMETER');
+            }
+            outReasoning.effort = reasoning.effort;
+        }
+        if (Object.hasOwn(reasoning, 'summary')) {
+            if (reasoning.summary !== 'auto') {
+                fail('PLAN_UNSUPPORTED_PARAMETER');
+            }
+            if (includeReasoningSummary) {
+                outReasoning.summary = 'auto';
+            }
+        }
+        if (Object.keys(outReasoning).length) {
+            body.reasoning = outReasoning;
+        }
     }
 
     let serialized;
@@ -272,38 +300,43 @@ function serializeRequest(request, { promptCacheKey = null } = {}) {
 // failed, incomplete or prematurely terminated response.
 async function* streamResponseBytes(accessToken, request, signal, options = {}) {
     const sid = options?.sessionId ?? null;
-    const usePck = Boolean(sid && promptCacheKeySupported);
+    let usePck = Boolean(sid && promptCacheKeySupported);
+    let useSummary = Boolean(request?.reasoning?.summary && !unsupportedReasoningSummaryModels.has(request.model));
     const reqHeaders = {
         ...headers(accessToken, 'text/event-stream', sid),
         'Content-Type': 'application/json'
     };
     const op = operation(signal, 185000);
     try {
-        let response = await vmpFetch(RESPONSES_URL, {
-            method: 'POST',
-            headers: reqHeaders,
-            body: serializeRequest(request, { promptCacheKey: usePck ? sid : null }),
-            redirect: 'error',
-            cache: 'no-store',
-            signal: op.signal
-        });
-
-        try {
-            await checkResponse(response, op);
-        } catch (error) {
-            if (usePck && error instanceof PlanHttpError && error.code === 'PLAN_PROMPT_CACHE_KEY_UNSUPPORTED') {
-                promptCacheKeySupported = false;
-                console.log('[VMPChatGPT][cache] prompt_cache_key rejected by upstream (400), falling back to session_id header only');
-                response = await vmpFetch(RESPONSES_URL, {
-                    method: 'POST',
-                    headers: reqHeaders,
-                    body: serializeRequest(request, { promptCacheKey: null }),
-                    redirect: 'error',
-                    cache: 'no-store',
-                    signal: op.signal
-                });
+        let response;
+        for (let attempt = 0; attempt < 3; attempt++) {
+            response = await vmpFetch(RESPONSES_URL, {
+                method: 'POST',
+                headers: reqHeaders,
+                body: serializeRequest(request, {
+                    promptCacheKey: usePck ? sid : null,
+                    includeReasoningSummary: useSummary
+                }),
+                redirect: 'error',
+                cache: 'no-store',
+                signal: op.signal
+            });
+            try {
                 await checkResponse(response, op);
-            } else {
+                break;
+            } catch (error) {
+                if (usePck && error instanceof PlanHttpError && error.code === 'PLAN_PROMPT_CACHE_KEY_UNSUPPORTED') {
+                    promptCacheKeySupported = false;
+                    usePck = false;
+                    console.log('[VMPChatGPT][cache] prompt_cache_key rejected by upstream (400), falling back to session_id header only');
+                    continue;
+                }
+                if (useSummary && error instanceof PlanHttpError && error.code === 'PLAN_REASONING_SUMMARY_UNSUPPORTED') {
+                    unsupportedReasoningSummaryModels.add(request.model);
+                    useSummary = false;
+                    console.log(`[VMPChatGPT][reasoning] reasoning.summary rejected by upstream (400) for model=${request.model}, falling back without summary`);
+                    continue;
+                }
                 throw error;
             }
         }

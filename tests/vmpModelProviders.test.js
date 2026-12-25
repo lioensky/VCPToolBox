@@ -1654,3 +1654,228 @@ test('17. Image input: sent as input_image when the catalog lists it, otherwise 
     assert.deepEqual(inputs, { sees: ['text', 'image'], reads: ['text'] });
     provider.owner.close();
 });
+
+test('18. Reasoning summary toggle (ON/OFF/persist), HTTP 400 fallback, live Token/cache stats, and image detail passthrough', async () => {
+    const { EventEmitter } = require('node:events');
+    const { createVmpRuntime } = require('../Plugin/VMP/lib/runtime');
+    const { createAdminService } = require('../Plugin/VMP/lib/admin');
+    const { streamPlanText } = require('../Plugin/VMPChatGPT/lib/planInference');
+    const { resetPromptCacheKeySupport } = require('../Plugin/VMPChatGPT/lib/planHttp');
+    const { createVcpPlanResponse } = require('../Plugin/VMPChatGPT/lib/planResponse');
+
+    // 1. Image detail passthrough (high preserved, default auto).
+    const PNG = 'data:image/png;base64,iVBORw0KGgo=';
+    const highProj = projectTextRequest({
+        model: 'gpt-test', stream: true,
+        messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url: PNG, detail: 'high' } }] }]
+    }, { imageInput: true }).request.input;
+    assert.equal(highProj[0].content[0].detail, 'high');
+
+    // 2. Reasoning summary projection (effort + summary, summary-only, disabled).
+    const pOnEffort = projectTextRequest({
+        model: 'gpt-r', stream: true, reasoning_effort: 'high',
+        messages: [{ role: 'user', content: 'hi' }]
+    }, { reasoningLevels: ['low', 'high'], reasoningSummary: true }).request;
+    assert.deepEqual(pOnEffort.reasoning, { effort: 'high', summary: 'auto' });
+
+    const pOnDefault = projectTextRequest({
+        model: 'gpt-r', stream: true,
+        messages: [{ role: 'user', content: 'hi' }]
+    }, { reasoningLevels: ['low', 'high'], reasoningSummary: true }).request;
+    assert.deepEqual(pOnDefault.reasoning, { summary: 'auto' });
+
+    const pOff = projectTextRequest({
+        model: 'gpt-r', stream: true, reasoning_effort: 'low',
+        messages: [{ role: 'user', content: 'hi' }]
+    }, { reasoningLevels: ['low', 'high'], reasoningSummary: false }).request;
+    assert.deepEqual(pOff.reasoning, { effort: 'low' });
+
+    // 3. Multi-part reasoning summary streaming -> reasoning_content separate from content.
+    const origFetch = global.fetch;
+    resetPromptCacheKeySupport();
+    const sentBodies = [];
+    const sse = [
+        'event: response.reasoning_summary_part.added\ndata: {"type":"response.reasoning_summary_part.added"}\n\n',
+        'event: response.reasoning_summary_text.delta\ndata: {"type":"response.reasoning_summary_text.delta","delta":"先检查约束"}\n\n',
+        'event: response.reasoning_summary_part.added\ndata: {"type":"response.reasoning_summary_part.added"}\n\n',
+        'event: response.reasoning_summary_text.delta\ndata: {"type":"response.reasoning_summary_text.delta","delta":"再给出答案"}\n\n',
+        'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"完成"}\n\n',
+        'event: response.completed\ndata: ' + JSON.stringify({
+            type: 'response.completed',
+            response: {
+                id: 'resp_sum_1',
+                status: 'completed',
+                output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '完成' }] }],
+                usage: {
+                    input_tokens: 100, output_tokens: 20, total_tokens: 120,
+                    input_tokens_details: { cached_tokens: 60 },
+                    output_tokens_details: { reasoning_tokens: 12 }
+                }
+            }
+        }) + '\n\n'
+    ].join('');
+
+    let rejectSummaryOnce = true;
+    global.fetch = async (_url, opts) => {
+        const body = JSON.parse(opts.body);
+        sentBodies.push(body);
+        if (rejectSummaryOnce && body.model === 'gpt-fallback' && body.reasoning?.summary) {
+            rejectSummaryOnce = false;
+            return new Response(JSON.stringify({
+                error: { code: 'unsupported_parameter', param: 'reasoning.summary', message: 'Unsupported parameter: reasoning.summary' }
+            }), { status: 400, headers: { 'content-type': 'application/json' } });
+        }
+        return new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    };
+    try {
+        // Streaming with summary ON
+        const streamRes = await createVcpPlanResponse({
+            model: 'gpt-r', stream: true, signal: new AbortController().signal,
+            openText: sig => streamPlanText('tok', pOnDefault, sig)
+        });
+        const streamText = await streamRes.text();
+        assert.match(streamText, /"reasoning_content":"先检查约束\\n\\n再给出答案"/);
+        assert.match(streamText, /"content":"完成"/);
+
+        // Non-streaming with summary ON
+        const nonStreamRes = await createVcpPlanResponse({
+            model: 'gpt-r', stream: false, signal: new AbortController().signal,
+            openText: sig => streamPlanText('tok', pOnDefault, sig)
+        });
+        const json = await nonStreamRes.json();
+        assert.equal(json.choices[0].message.reasoning_content, '先检查约束\n\n再给出答案');
+        assert.equal(json.choices[0].message.content, '完成');
+
+        // HTTP 400 automatic fallback when upstream rejects reasoning.summary
+        const fallbackEvents = [];
+        for await (const ev of streamPlanText(
+            'tok',
+            { model: 'gpt-fallback', input: [{ role: 'user', content: 'hi' }], reasoning: { summary: 'auto' }, store: false, stream: true },
+            new AbortController().signal
+        )) {
+            fallbackEvents.push(ev);
+        }
+        assert.equal(fallbackEvents.find(e => e.type === 'completed')?.text, '完成');
+        assert.equal(sentBodies.some(b => b.model === 'gpt-fallback' && b.reasoning?.summary === 'auto'), true);
+        assert.equal(sentBodies.some(b => b.model === 'gpt-fallback' && !b.reasoning), true);
+    } finally {
+        global.fetch = origFetch;
+        resetPromptCacheKeySupport();
+    }
+
+    // 4. VMP admin toggle persistence + live Token/cachedTokens accumulation (no double-counted requests).
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vmp-summary-'));
+    const stateFile = path.join(dir, 'state.json');
+    const seenRequests = [];
+    const makeService = () => {
+        const descriptor = Object.freeze({
+            version: 1, providerId: 'chatgpt-plan', serviceName: 'VMPChatGPT', displayName: 'ChatGPT', toolMode: 'text-only'
+        });
+        return Object.freeze({
+            descriptor,
+            async attachVmp({ ProviderError, omitSampling = true }) {
+                const plan = createPlanProvider({
+                    ProviderError, omitSampling, showReasoningSummary: true,
+                    connection: {
+                        signal: new AbortController().signal,
+                        isReady: () => true,
+                        getCatalog: async () => ({ models: [
+                            { slug: 'gpt-r', visibility: 'list', supported_reasoning_levels: ['low', 'high'] }
+                        ] }),
+                        async *openText(request) {
+                            seenRequests.push(request);
+                            if (request.reasoning?.summary) {
+                                yield { type: 'reasoning', text: '思考一下' };
+                            }
+                            yield { type: 'delta', text: '好' };
+                            yield {
+                                type: 'completed', text: '好',
+                                reasoning: request.reasoning?.summary ? '思考一下' : null,
+                                usage: {
+                                    input_tokens: 100, output_tokens: 20, total_tokens: 120,
+                                    input_tokens_details: { cached_tokens: 80 },
+                                    output_tokens_details: { reasoning_tokens: 5 }
+                                }
+                            };
+                        }
+                    }
+                });
+                return Object.freeze({
+                    descriptor,
+                    get modelProvider() { return plan.adapter; },
+                    management: Object.freeze({
+                        status: () => Object.freeze({
+                            phase: 'connected', ready: true, signedIn: true, planEnabled: true,
+                            omitSampling, defaultShowReasoningSummary: true, accounts: []
+                        }),
+                        models: () => plan.owner.catalogView(),
+                        refreshModels: async () => plan.owner.catalogView(),
+                        testInference: async () => ({})
+                    }),
+                    detach: async () => plan.owner.close()
+                });
+            }
+        });
+    };
+    const makePm = () => Object.assign(new EventEmitter(), {
+        serviceModules: new Map([['VMPChatGPT', {
+            manifest: {
+                name: 'VMPChatGPT', version: '0.1.0', pluginType: 'service',
+                communication: { protocol: 'direct' }, vmpProvider: { version: 1, providerId: 'chatgpt-plan' }
+            },
+            module: makeService()
+        }]]),
+        getServiceModule(name) { return this.serviceModules.get(name)?.module ?? null; }
+    });
+
+    try {
+        const rt1 = createVmpRuntime({ pluginManager: makePm(), stateFile });
+        const admin1 = createAdminService(rt1.management);
+        await rt1.management.enable('chatgpt-plan');
+        await rt1.host.extendCatalog({ object: 'list', data: [] }, {}, new AbortController().signal);
+
+        // Call 1: default ON -> sends reasoning.summary='auto' & accumulates stats.
+        const b1 = await rt1.host.bindExtension({ req: {}, model: 'vmp/chatgpt-plan/gpt-r', signal: new AbortController().signal });
+        const r1 = await b1.transport(null, { body: JSON.stringify({ model: 'vmp/chatgpt-plan/gpt-r', stream: true, messages: [{ role: 'user', content: 'hi' }] }) });
+        const t1 = await r1.text();
+        b1.release();
+        assert.match(t1, /"reasoning_content":"思考一下"/);
+        assert.deepEqual(seenRequests[0].reasoning, { summary: 'auto' });
+
+        const st1 = rt1.management.getStats('chatgpt-plan');
+        assert.equal(st1.requests, 1);
+        assert.equal(st1.succeeded, 1);
+        assert.equal(st1.totalTokens, 120);
+        assert.equal(st1.cachedTokens, 80);
+        assert.equal(st1.reasoningTokens, 5);
+
+        // Toggle OFF via admin service.
+        admin1.start('chatgpt-plan', { action: 'setReasoningSummary', enabled: false });
+        await new Promise(r => setTimeout(r, 25));
+        assert.equal(rt1.management.getShowReasoningSummary('chatgpt-plan'), false);
+        assert.equal(admin1.list().providers[0].connection.showReasoningSummary, false);
+
+        // Call 2: OFF -> omits reasoning.summary & emits zero reasoning_content.
+        const b2 = await rt1.host.bindExtension({ req: {}, model: 'vmp/chatgpt-plan/gpt-r', signal: new AbortController().signal });
+        const r2 = await b2.transport(null, { body: JSON.stringify({ model: 'vmp/chatgpt-plan/gpt-r', stream: true, messages: [{ role: 'user', content: 'hi2' }] }) });
+        const t2 = await r2.text();
+        b2.release();
+        assert.doesNotMatch(t2, /reasoning_content/);
+        assert.equal(seenRequests[1].reasoning, undefined);
+        const st2 = rt1.management.getStats('chatgpt-plan');
+        assert.equal(st2.requests, 2);
+        assert.equal(st2.totalTokens, 240);
+        assert.equal(st2.cachedTokens, 160);
+
+        admin1.close();
+        await rt1.close();
+
+        // Cold restart preserves OFF state.
+        const rt2 = createVmpRuntime({ pluginManager: makePm(), stateFile });
+        await rt2.management.restore();
+        assert.equal(rt2.management.getShowReasoningSummary('chatgpt-plan'), false);
+        await rt2.close();
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});

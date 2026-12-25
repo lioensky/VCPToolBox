@@ -3,7 +3,9 @@ import { computed, onMounted, onBeforeUnmount, reactive, ref, watch } from 'vue'
 
 type Action = 'enable' | 'disable' | 'connect' | 'cancelSignIn' |
   'disconnect' | 'refreshModels' | 'resumeAfterUsageReview' | 'acknowledgePlanUse' |
-  'toggleModel' | 'setModelReasoning' | 'testInference'
+  'toggleModel' | 'setModelReasoning' | 'setReasoningSummary' | 'testInference'
+
+type ModelFilter = 'all' | 'visible' | 'image' | 'reasoning'
 
 interface TestResult {
   model: string
@@ -30,6 +32,8 @@ interface Stats {
   promptTokens: number
   completionTokens: number
   totalTokens: number
+  cachedTokens?: number
+  reasoningTokens?: number
   lastLatencyMs: number | null
 }
 
@@ -60,6 +64,7 @@ interface Connection {
   planEnabled: boolean
   accounts: Account[]
   omitSampling: boolean
+  showReasoningSummary?: boolean
   omittedParameters: string[] | null
   lastError: string | null
   signInLabel?: string
@@ -75,6 +80,7 @@ interface Provider {
   version: string | null
   phase: string
   enabled: boolean
+  showReasoningSummary?: boolean
   error: string | null
   operation: Operation | null
   connection: Connection | null
@@ -101,11 +107,19 @@ const selections = reactive<Record<string, string>>(Object.create(null))
 const submitting = reactive<Record<string, boolean>>(Object.create(null))
 const actionErrors = reactive<Record<string, string>>(Object.create(null))
 const compatibility = reactive<Record<string, boolean>>(Object.create(null))
+const reasoningSummaryPref = reactive<Record<string, boolean>>(Object.create(null))
 const search = reactive<Record<string, string>>(Object.create(null))
+const filterMode = reactive<Record<string, ModelFilter>>(Object.create(null))
+const copiedModelKey = ref<string | null>(null)
 const lifetime = new AbortController()
 const welcomeDialog = ref<HTMLDialogElement | null>(null)
 const dismissed = new Set<string>()
 const dismissalVersion = ref(0)
+
+let timer: ReturnType<typeof setTimeout> | undefined
+let copyTimer: ReturnType<typeof setTimeout> | undefined
+let revision = 0
+let disposed = false
 
 function welcomeKey(row: Provider) {
   const account = row.connection?.accounts.find(item => item.active)
@@ -121,6 +135,10 @@ const welcome = computed(() => {
       row.actions.includes('acknowledgePlanUse')
   }) ?? null
 })
+
+const readyCount = computed(() =>
+  snapshot.value ? snapshot.value.providers.filter(row => row.connection?.ready).length : 0
+)
 
 watch(welcome, value => {
   const dialog = welcomeDialog.value
@@ -142,10 +160,6 @@ async function acknowledgeWelcome() {
     dismissalVersion.value++
   }
 }
-
-let timer: ReturnType<typeof setTimeout> | undefined
-let revision = 0
-let disposed = false
 
 const phases: Record<string, string> = {
   disabled: '未启用',
@@ -186,6 +200,8 @@ const messages: Record<string, string> = {
   PROVIDER_RATE_LIMITED: '请求频率或用量受到限制。',
   PROVIDER_NOT_READY: '供应商尚未就绪。',
   PROVIDER_ACCESS_DENIED: '当前请求未获供应商许可。',
+  PROVIDER_UNSUPPORTED_CAPABILITY: '所选模型或当前渠道不支持本次请求的部分内容。',
+  PROVIDER_CONTEXT_BUDGET_EXCEEDED: '本轮输入体积超出限制，请缩短上下文或减少图片数量后重试。',
   VMP_PROVIDER_CONFLICT: '存在重复供应商标识，请检查插件安装情况。',
   VMP_PROVIDER_BUSY: '供应商正在执行其他操作。',
   VMP_OPERATION_FAILED: '操作未完成，请检查供应商状态。'
@@ -196,9 +212,32 @@ function describeError(code?: string | null) {
   return Object.prototype.hasOwnProperty.call(messages, code) ? messages[code] : `操作未完成（${code}）`
 }
 
+function phaseKeyOf(row: Provider) {
+  return row.connection?.phase ?? row.phase
+}
+
 function phaseOf(row: Provider) {
-  const phase = row.connection?.phase ?? row.phase
+  const phase = phaseKeyOf(row)
   return Object.prototype.hasOwnProperty.call(phases, phase) ? phases[phase] : '状态未知'
+}
+
+function phaseTone(row: Provider): 'ready' | 'pending' | 'warn' | 'danger' | 'idle' {
+  if (row.connection?.ready) return 'ready'
+  const phase = phaseKeyOf(row)
+  if (phase === 'signing-in' || phase === 'initializing' || phase === 'enabling' || phase === 'disabling') {
+    return 'pending'
+  }
+  if (phase === 'failed' || phase === 'conflict' || phase === 'reauth-required') {
+    return 'danger'
+  }
+  if (phase === 'plan-disabled' || phase === 'usage-paused' || phase === 'account-changed') {
+    return 'warn'
+  }
+  return 'idle'
+}
+
+function providerIcon(row: Provider) {
+  return row.providerId.toLowerCase().includes('chatgpt') ? 'auto_awesome' : 'deployed_code'
 }
 
 function busy(row: Provider) {
@@ -213,16 +252,179 @@ function accountLabel(account: Account) {
   return account.email ? `${account.label} · ${account.email}` : account.label
 }
 
-function filteredModels(row: Provider) {
-  const query = (search[row.providerId] || '').trim().toLowerCase()
-  return (row.models?.items ?? []).filter(model =>
-    !query || model.id.toLowerCase().includes(query) ||
-      model.displayName.toLowerCase().includes(query))
+function activeAccount(row: Provider): Account | null {
+  return row.connection?.accounts.find(item => item.active) ?? null
 }
 
-function displayList(items: string[] | null) {
-  if (items === null) return '未知'
-  return items.length ? items.join(' / ') : '无'
+function activeAccountText(row: Provider): string {
+  const active = activeAccount(row)
+  if (active) return active.email || active.label
+  return row.connection?.signedIn ? '已连接账号' : '未连接账号'
+}
+
+function modelFilterOf(row: Provider): ModelFilter {
+  return filterMode[row.providerId] || 'all'
+}
+
+function setModelFilter(row: Provider, mode: ModelFilter) {
+  filterMode[row.providerId] = mode
+}
+
+function supportsImage(model: Model): boolean {
+  return Boolean(model.supportedInput?.includes('image') || model.inputModalities?.includes('image'))
+}
+
+function matchesFilter(model: Model, mode: ModelFilter): boolean {
+  if (mode === 'visible') return model.visible !== false
+  if (mode === 'image') return supportsImage(model)
+  if (mode === 'reasoning') return Boolean(model.reasoningLevels?.length)
+  return true
+}
+
+function filterCounts(row: Provider) {
+  const items = row.models?.items ?? []
+  return {
+    all: items.length,
+    visible: items.filter(m => m.visible !== false).length,
+    image: items.filter(supportsImage).length,
+    reasoning: items.filter(m => Boolean(m.reasoningLevels?.length)).length
+  }
+}
+
+function filterTabs(row: Provider): Array<{ key: ModelFilter; label: string; count: number }> {
+  const counts = filterCounts(row)
+  return [
+    { key: 'all', label: '全部', count: counts.all },
+    { key: 'visible', label: '已显示', count: counts.visible },
+    { key: 'image', label: '支持看图', count: counts.image },
+    { key: 'reasoning', label: '推理档位', count: counts.reasoning }
+  ]
+}
+
+function filteredModels(row: Provider) {
+  const query = (search[row.providerId] || '').trim().toLowerCase()
+  const mode = modelFilterOf(row)
+  return (row.models?.items ?? []).filter(model => {
+    if (!matchesFilter(model, mode)) return false
+    if (!query) return true
+    return model.id.toLowerCase().includes(query) ||
+      model.displayName.toLowerCase().includes(query)
+  })
+}
+
+function visibleCount(row: Provider) {
+  return (row.models?.items ?? []).filter(item => item.visible !== false).length
+}
+
+function totalCount(row: Provider) {
+  return row.models?.items.length ?? 0
+}
+
+function visionCount(row: Provider) {
+  return (row.models?.items ?? []).filter(supportsImage).length
+}
+
+function preferredTestModel(row: Provider): string | undefined {
+  const items = row.models?.items ?? []
+  return (items.find(m => m.visible !== false) ?? items[0])?.id
+}
+
+function formatContextWindow(tokens: number | null): string {
+  if (!tokens || tokens <= 0) return '未知'
+  if (tokens >= 1000000) {
+    const m = tokens / 1000000
+    return Number.isInteger(m) || Math.abs(tokens - 1048576) < 2000 ? `${Math.round(m)}M` : `${m.toFixed(1)}M`
+  }
+  if (tokens >= 1000) {
+    const k = tokens / 1000
+    return Number.isInteger(k) ? `${k}K` : `${Math.round(k)}K`
+  }
+  return tokens.toLocaleString()
+}
+
+function formatCacheHit(stats?: Stats | null): string {
+  if (!stats?.cachedTokens) return '暂无缓存记录'
+  if (stats.promptTokens > 0) {
+    const pct = Math.min(100, (stats.cachedTokens / stats.promptTokens) * 100)
+    return `缓存命中 ${stats.cachedTokens.toLocaleString()} (${pct.toFixed(1)}%)`
+  }
+  return `缓存命中 ${stats.cachedTokens.toLocaleString()}`
+}
+
+function callSubtext(stats?: Stats | null): string {
+  if (!stats || stats.requests === 0) return '等待首次调用'
+  const parts: string[] = []
+  if (stats.lastLatencyMs !== null) parts.push(`最近延迟 ${stats.lastLatencyMs} ms`)
+  if (stats.failed > 0) parts.push(`失败 ${stats.failed}`)
+  return parts.length ? parts.join(' · ') : '全部请求成功'
+}
+
+function modalityLabel(value: string): string {
+  if (value === 'text') return '文本'
+  if (value === 'image') return '图片'
+  if (value === 'audio') return '音频'
+  if (value === 'video') return '视频'
+  if (value === 'file') return '文件'
+  return value
+}
+
+function modalityIcon(value: string): string {
+  if (value === 'text') return 'notes'
+  if (value === 'image') return 'image'
+  if (value === 'audio') return 'graphic_eq'
+  if (value === 'video') return 'videocam'
+  if (value === 'file') return 'description'
+  return 'category'
+}
+
+function modalityTone(value: string): string {
+  if (value === 'image') return 'is-image'
+  if (value === 'text') return 'is-text'
+  return 'is-other'
+}
+
+function modelRouteId(row: Provider, model: Model): string {
+  return `vmp/${row.providerId}/${model.id}`
+}
+
+async function copyModelId(row: Provider, model: Model) {
+  const fullId = modelRouteId(row, model)
+  let ok = false
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(fullId)
+      ok = true
+    }
+  } catch {
+    ok = false
+  }
+  if (!ok && typeof document !== 'undefined') {
+    try {
+      const textarea = document.createElement('textarea')
+      textarea.value = fullId
+      textarea.setAttribute('readonly', '')
+      textarea.style.position = 'fixed'
+      textarea.style.opacity = '0'
+      document.body.appendChild(textarea)
+      textarea.select()
+      ok = document.execCommand('copy')
+      document.body.removeChild(textarea)
+    } catch {
+      ok = false
+    }
+  }
+  if (!ok || disposed) return
+  copiedModelKey.value = fullId
+  clearTimeout(copyTimer)
+  copyTimer = setTimeout(() => {
+    if (copiedModelKey.value === fullId) copiedModelKey.value = null
+  }, 1600)
+}
+
+function formatTestUsage(usage?: TestResult['usage']): string {
+  if (!usage) return ''
+  if (typeof usage.total_tokens === 'number') return `${usage.total_tokens.toLocaleString()} tokens`
+  return ''
 }
 
 function usageUrl(value?: string | null) {
@@ -272,8 +474,17 @@ async function refresh() {
         (selections[row.providerId] !== '' && !accounts.some(item => item.id === selections[row.providerId]))) {
         selections[row.providerId] = accounts[0]?.id || ''
       }
-      if (row.connection) compatibility[row.providerId] = row.connection.omitSampling
-      else if (compatibility[row.providerId] === undefined) compatibility[row.providerId] = true
+      if (row.connection) {
+        compatibility[row.providerId] = row.connection.omitSampling
+        if (typeof row.connection.showReasoningSummary === 'boolean') {
+          reasoningSummaryPref[row.providerId] = row.connection.showReasoningSummary
+        }
+      } else {
+        if (compatibility[row.providerId] === undefined) compatibility[row.providerId] = true
+        if (reasoningSummaryPref[row.providerId] === undefined) {
+          reasoningSummaryPref[row.providerId] = row.showReasoningSummary !== false
+        }
+      }
     }
     schedule(data.providers.some(row => row.operation?.pending) ? 1200 : 30000)
   } catch {
@@ -294,6 +505,7 @@ async function perform(
     model?: string
     reasoningEffort?: string | null
     expandVariants?: boolean
+    enabled?: boolean
   }
 ) {
   const id = row.providerId
@@ -316,7 +528,13 @@ async function perform(
     if (!active || !row.connection?.welcomePending) return
     body.profileId = active.id
   }
-  if (action === 'enable') body.omitSampling = compatibility[id] !== false
+  if (action === 'enable') {
+    body.omitSampling = compatibility[id] !== false
+    body.showReasoningSummary = reasoningSummaryPref[id] !== false
+  }
+  if (action === 'setReasoningSummary' && typeof extra === 'object' && extra && typeof extra.enabled === 'boolean') {
+    body.enabled = extra.enabled
+  }
   if (action === 'toggleModel' && typeof extra === 'object' && extra) {
     body.modelId = extra.modelId
     body.visible = extra.visible
@@ -360,7 +578,9 @@ onBeforeUnmount(() => {
   disposed = true
   revision++
   clearTimeout(timer)
+  clearTimeout(copyTimer)
   timer = undefined
+  copyTimer = undefined
   if (typeof document !== 'undefined') {
     document.removeEventListener('visibilitychange', handleVisibilityChange)
   }
@@ -374,223 +594,581 @@ onBeforeUnmount(() => {
     <dialog ref="welcomeDialog" class="vmp-welcome" aria-labelledby="vmp-welcome-title"
             @cancel.prevent="acknowledgeWelcome">
       <template v-if="welcome">
-        <h3 id="vmp-welcome-title">{{ welcome.connection?.welcomeTitle || '正在使用你的套餐' }}</h3>
-        <p>{{ welcome.connection?.welcomeMessage || '符合条件的请求将使用当前账号的套餐额度。' }}</p>
-        <p v-if="welcome.operation?.ok === false" class="vmp-error" role="alert">
-          {{ describeError(welcome.operation.error) }}
+        <div class="vmp-welcome-head">
+          <div class="vmp-icon-badge is-accent" aria-hidden="true">
+            <span class="material-symbols-outlined">verified_user</span>
+          </div>
+          <div>
+            <div class="vmp-eyebrow">授权确认</div>
+            <h3 id="vmp-welcome-title">{{ welcome.connection?.welcomeTitle || '正在使用你的套餐' }}</h3>
+          </div>
+        </div>
+        <p class="vmp-welcome-copy">
+          {{ welcome.connection?.welcomeMessage || '符合条件的请求将使用当前账号的套餐额度。' }}
         </p>
-        <p v-if="actionErrors[welcome.providerId]" class="vmp-warning">
-          {{ actionErrors[welcome.providerId] }}
-        </p>
-        <div class="vmp-row">
+        <div v-if="welcome.operation?.ok === false" class="vmp-alert is-danger" role="alert">
+          <span class="material-symbols-outlined" aria-hidden="true">error</span>
+          <span>{{ describeError(welcome.operation.error) }}</span>
+        </div>
+        <div v-if="actionErrors[welcome.providerId]" class="vmp-alert is-warning" role="alert">
+          <span class="material-symbols-outlined" aria-hidden="true">warning</span>
+          <span>{{ actionErrors[welcome.providerId] }}</span>
+        </div>
+        <div class="vmp-welcome-actions">
           <a v-if="usageUrl(welcome.connection?.usageUrl)"
+             class="vmp-link-chip"
              :href="usageUrl(welcome.connection?.usageUrl) || undefined"
-             target="_blank" rel="noopener noreferrer">Manage usage ↗</a>
-          <button class="primary" :disabled="busy(welcome)" @click="acknowledgeWelcome">
-            {{ busy(welcome) ? '正在保存…' : '知道了 · Got it' }}
+             target="_blank" rel="noopener noreferrer">
+            <span class="material-symbols-outlined" aria-hidden="true">open_in_new</span>
+            <span>Manage usage</span>
+          </a>
+          <button type="button" class="vmp-btn vmp-btn--primary" :disabled="busy(welcome)"
+                  @click="acknowledgeWelcome">
+            <span class="material-symbols-outlined" aria-hidden="true">check</span>
+            <span>{{ busy(welcome) ? '正在保存…' : '知道了 · Got it' }}</span>
           </button>
         </div>
       </template>
     </dialog>
-    <header class="vmp-header">
-      <div>
-        <div class="vmp-eyebrow">VCP MODEL PROVIDERS · 第三方插件</div>
-        <h2>VMP 模型供应商管理</h2>
-        <p>管理扩展模型来源。原生 New API 渠道保持独立。</p>
+
+    <header class="vmp-hero">
+      <div class="vmp-hero-main">
+        <div class="vmp-hero-emblem" aria-hidden="true">
+          <span class="material-symbols-outlined">hub</span>
+        </div>
+        <div class="vmp-hero-copy">
+          <div class="vmp-eyebrow">VCP MODEL PROVIDERS · 扩展模型网关</div>
+          <h2>VMP 模型供应商管理</h2>
+          <p>统一管理官方 OAuth 订阅与扩展模型来源，与原生 New API 渠道并行互补、互不干扰。</p>
+        </div>
       </div>
-      <button :disabled="loading" @click="refresh">刷新状态</button>
+
+      <div class="vmp-hero-side">
+        <div v-if="snapshot" class="vmp-hero-chips">
+          <span class="vmp-chip" :class="snapshot.applicationConfigured ? 'is-success' : 'is-warning'">
+            <span class="material-symbols-outlined" aria-hidden="true">
+              {{ snapshot.applicationConfigured ? 'check_circle' : 'link_off' }}
+            </span>
+            <span>{{ snapshot.applicationConfigured ? '聊天链路已接通' : '仅管理模式' }}</span>
+          </span>
+          <span class="vmp-chip is-neutral">
+            <span class="material-symbols-outlined" aria-hidden="true">layers</span>
+            <span>已就绪 {{ readyCount }} / {{ snapshot.providers.length }}</span>
+          </span>
+        </div>
+        <button type="button" class="vmp-btn vmp-btn--outline" :disabled="loading" @click="refresh">
+          <span class="material-symbols-outlined" :class="{ 'is-spinning': loading }" aria-hidden="true">
+            refresh
+          </span>
+          <span>{{ loading ? '刷新中…' : '刷新状态' }}</span>
+        </button>
+      </div>
     </header>
 
-    <p v-if="offline" class="vmp-warning" role="alert">
-      暂时无法读取管理服务。以下可能是旧状态，操作已暂停。
-    </p>
-    <p v-else-if="!snapshot" role="status">正在读取供应商状态…</p>
+    <div v-if="offline" class="vmp-alert is-warning" role="alert">
+      <span class="material-symbols-outlined" aria-hidden="true">wifi_off</span>
+      <span>暂时无法读取管理服务。以下可能是旧状态，操作已暂停。</span>
+    </div>
+    <div v-else-if="!snapshot" class="vmp-alert is-info" role="status">
+      <span class="material-symbols-outlined is-spinning" aria-hidden="true">progress_activity</span>
+      <span>正在读取供应商状态…</span>
+    </div>
 
     <template v-if="snapshot">
-      <p v-if="!snapshot.applicationConfigured" class="vmp-warning">
-        应用模型扩展尚未接通，当前仅可管理供应商连接，不能通过聊天调用扩展模型。
-      </p>
+      <div v-if="!snapshot.applicationConfigured" class="vmp-alert is-warning" role="status">
+        <span class="material-symbols-outlined" aria-hidden="true">link_off</span>
+        <span>应用模型扩展尚未接通，当前仅可管理供应商连接，不能通过聊天调用扩展模型。</span>
+      </div>
+
       <div v-if="!snapshot.providers.length" class="vmp-empty">
+        <div class="vmp-empty-icon" aria-hidden="true">
+          <span class="material-symbols-outlined">extension_off</span>
+        </div>
         <strong>尚未发现扩展供应商</strong>
         <p>请通过原有插件管理功能安装并启用兼容的 VMP 供应商插件。</p>
       </div>
 
       <article v-for="row in snapshot.providers" :key="row.providerId" class="vmp-card">
-        <div class="vmp-row">
-          <div>
-            <h3>{{ row.displayName }}</h3>
-            <small>{{ row.providerId }} · {{ row.version || '版本未知' }}</small>
+        <header class="vmp-card-head">
+          <div class="vmp-provider-ident">
+            <div class="vmp-provider-emblem" :class="`is-${phaseTone(row)}`" aria-hidden="true">
+              <span class="material-symbols-outlined">{{ providerIcon(row) }}</span>
+            </div>
+            <div class="vmp-provider-meta">
+              <div class="vmp-provider-title-row">
+                <h3>{{ row.displayName }}</h3>
+                <span class="vmp-version-pill">v{{ row.version || '未知' }}</span>
+              </div>
+              <div class="vmp-provider-sub">
+                <code class="vmp-prefix-pill">vmp/{{ row.providerId }}/*</code>
+                <span class="vmp-provider-id">{{ row.providerId }}</span>
+              </div>
+            </div>
           </div>
-          <span class="vmp-status" :class="{ ready: row.connection?.ready }">
-            {{ phaseOf(row) }}
+
+          <span class="vmp-phase-pill" :class="`is-${phaseTone(row)}`">
+            <span class="vmp-status-dot" aria-hidden="true" />
+            <span>{{ phaseOf(row) }}</span>
           </span>
+        </header>
+
+        <div v-if="row.error" class="vmp-alert is-danger" role="alert">
+          <span class="material-symbols-outlined" aria-hidden="true">error</span>
+          <span>{{ describeError(row.error) }}</span>
+        </div>
+        <div v-if="row.connection?.lastError" class="vmp-alert is-danger" role="alert">
+          <span class="material-symbols-outlined" aria-hidden="true">error</span>
+          <span>{{ describeError(row.connection.lastError) }}</span>
+        </div>
+        <div v-if="actionErrors[row.providerId]" class="vmp-alert is-warning" role="alert">
+          <span class="material-symbols-outlined" aria-hidden="true">warning</span>
+          <span>{{ actionErrors[row.providerId] }}</span>
         </div>
 
-        <p v-if="row.error" class="vmp-error">{{ describeError(row.error) }}</p>
-        <p v-if="row.connection?.lastError" class="vmp-error">
-          {{ describeError(row.connection.lastError) }}
-        </p>
-        <p v-if="actionErrors[row.providerId]" class="vmp-warning">
-          {{ actionErrors[row.providerId] }}
-        </p>
-        <p v-if="row.operation?.pending" role="status">
-          {{ row.operation.action === 'connect' ? '请在系统浏览器中完成授权。' : '管理操作进行中…' }}
-        </p>
-        <p v-else-if="row.operation?.ok === false" class="vmp-error">
-          {{ describeError(row.operation.error) }}
-        </p>
-        <p v-else-if="row.operation?.remoteRevocationConfirmed === false" class="vmp-warning">
-          已退出本地账号，但远端撤销尚未确认。请在供应商官方设置中检查连接。
-        </p>
-        <p v-else-if="row.operation?.ok === true && row.operation.testResult" class="vmp-status ready">
-          测试推理通过 · {{ row.operation.testResult.model }}<template v-if="row.operation.testResult.reasoningEffort"> · 档位：{{ row.operation.testResult.reasoningEffort }}</template> · {{ row.operation.testResult.latencyMs }}ms · 回复：{{ row.operation.testResult.preview }}
-        </p>
+        <div v-if="row.operation?.pending" class="vmp-alert is-info" role="status">
+          <span class="material-symbols-outlined" aria-hidden="true">
+            {{ row.operation.action === 'connect' ? 'open_in_browser' : 'sync' }}
+          </span>
+          <span>{{ row.operation.action === 'connect' ? '请在系统浏览器中完成授权。' : '管理操作进行中…' }}</span>
+        </div>
+        <div v-else-if="row.operation?.ok === false" class="vmp-alert is-danger" role="alert">
+          <span class="material-symbols-outlined" aria-hidden="true">error</span>
+          <span>{{ describeError(row.operation.error) }}</span>
+        </div>
+        <div v-else-if="row.operation?.remoteRevocationConfirmed === false" class="vmp-alert is-warning" role="status">
+          <span class="material-symbols-outlined" aria-hidden="true">warning</span>
+          <span>已退出本地账号，但远端撤销尚未确认。请在供应商官方设置中检查连接。</span>
+        </div>
+        <div v-else-if="row.operation?.ok === true && row.operation.testResult" class="vmp-test-banner" role="status">
+          <div class="vmp-test-banner-head">
+            <span class="vmp-test-title">
+              <span class="material-symbols-outlined" aria-hidden="true">verified</span>
+              <span>测试推理通过</span>
+            </span>
+            <div class="vmp-test-chips">
+              <span class="vmp-meta-chip">{{ row.operation.testResult.model }}</span>
+              <span v-if="row.operation.testResult.reasoningEffort" class="vmp-meta-chip">
+                档位：{{ row.operation.testResult.reasoningEffort }}
+              </span>
+              <span class="vmp-meta-chip is-latency">{{ row.operation.testResult.latencyMs }} ms</span>
+              <span v-if="formatTestUsage(row.operation.testResult.usage)" class="vmp-meta-chip">
+                {{ formatTestUsage(row.operation.testResult.usage) }}
+              </span>
+            </div>
+          </div>
+          <p class="vmp-test-preview">回复：{{ row.operation.testResult.preview }}</p>
+        </div>
 
-        <fieldset :disabled="offline">
-          <div v-if="!row.enabled && available(row, 'enable')" class="vmp-controls">
-            <label>
-              <input v-model="compatibility[row.providerId]" type="checkbox" />
-              允许省略供应商不支持的采样与输出上限参数
-            </label>
-            <button class="primary" :disabled="busy(row)" @click="perform(row, 'enable')">
-              启用供应商
-            </button>
+        <fieldset :disabled="offline" class="vmp-fieldset">
+          <div v-if="!row.enabled && available(row, 'enable')" class="vmp-enable-panel">
+            <div class="vmp-switch-grid">
+              <label class="vmp-switch-card">
+                <div class="vmp-switch-card-main">
+                  <span class="vmp-switch-card-icon" aria-hidden="true">
+                    <span class="material-symbols-outlined">tune</span>
+                  </span>
+                  <div class="vmp-switch-card-copy">
+                    <strong>采样兼容模式</strong>
+                    <small>自动省略供应商不支持的采样与输出长度上限参数</small>
+                  </div>
+                </div>
+                <span class="vmp-switch">
+                  <input v-model="compatibility[row.providerId]" type="checkbox" />
+                  <span class="vmp-switch-track" aria-hidden="true">
+                    <span class="vmp-switch-thumb" />
+                  </span>
+                </span>
+              </label>
+
+              <label class="vmp-switch-card">
+                <div class="vmp-switch-card-main">
+                  <span class="vmp-switch-card-icon" aria-hidden="true">
+                    <span class="material-symbols-outlined">psychology</span>
+                  </span>
+                  <div class="vmp-switch-card-copy">
+                    <strong>显示思考过程</strong>
+                    <small>在聊天框折叠展示模型返回的思考摘要（不混入正文）</small>
+                  </div>
+                </div>
+                <span class="vmp-switch">
+                  <input v-model="reasoningSummaryPref[row.providerId]" type="checkbox" />
+                  <span class="vmp-switch-track" aria-hidden="true">
+                    <span class="vmp-switch-thumb" />
+                  </span>
+                </span>
+              </label>
+            </div>
+
+            <div class="vmp-enable-actions">
+              <button type="button" class="vmp-btn vmp-btn--primary" :disabled="busy(row)"
+                      @click="perform(row, 'enable')">
+                <span class="material-symbols-outlined" aria-hidden="true">power_settings_new</span>
+                <span>启用供应商</span>
+              </button>
+            </div>
           </div>
 
           <template v-if="row.connection">
-            <div class="vmp-controls">
-              <label v-if="row.connection.accounts.length">
-                账号
-                <select v-model="selections[row.providerId]"
-                        :disabled="busy(row) || row.connection.signedIn">
-                  <option v-for="account in row.connection.accounts"
-                          :key="account.id" :value="account.id">
-                    {{ accountLabel(account) }}
-                  </option>
-                  <option value="">添加其他账号</option>
-                </select>
-              </label>
-              <button v-if="available(row, 'connect') && !row.connection.signedIn"
-                      class="primary" :disabled="busy(row)" @click="perform(row, 'connect')">
-                {{ row.connection.signInLabel || '连接账号' }}
-              </button>
-              <button v-if="available(row, 'connect') && row.connection.signedIn && !row.connection.planEnabled"
-                      :disabled="busy(row)" @click="perform(row, 'connect', true)">
-                重新授权套餐使用
-              </button>
-              <button v-if="row.operation?.pending && row.operation.action === 'connect'"
-                      @click="perform(row, 'cancelSignIn')">
-                取消登录
-              </button>
-              <button v-if="row.connection.signedIn && available(row, 'disconnect')"
-                      :disabled="busy(row)" @click="perform(row, 'disconnect')">
-                退出登录
-              </button>
-              <a v-if="usageUrl(row.connection.usageUrl)"
-                 :href="usageUrl(row.connection.usageUrl) || undefined"
-                 target="_blank" rel="noopener noreferrer">Manage usage ↗</a>
-              <button v-if="available(row, 'resumeAfterUsageReview') && row.connection.phase === 'usage-paused'"
-                      :disabled="busy(row)" @click="perform(row, 'resumeAfterUsageReview')">
-                已查看用量，恢复使用
-              </button>
-            </div>
+            <div class="vmp-toolbar">
+              <div class="vmp-toolbar-left">
+                <label v-if="row.connection.accounts.length" class="vmp-account-picker">
+                  <span class="material-symbols-outlined" aria-hidden="true">account_circle</span>
+                  <select v-model="selections[row.providerId]"
+                          class="vmp-select"
+                          aria-label="选择账号"
+                          :disabled="busy(row) || row.connection.signedIn">
+                    <option v-for="account in row.connection.accounts"
+                            :key="account.id" :value="account.id">
+                      {{ accountLabel(account) }}
+                    </option>
+                    <option value="">添加其他账号</option>
+                  </select>
+                </label>
 
-            <p v-if="row.connection.phase === 'usage-paused'" class="vmp-warning">
-              套餐或当前应用的用量可能已达到限制。请先查看官方用量设置，确认可用后再恢复。
-            </p>
-            <p v-if="row.connection.omitSampling" class="vmp-warning">
-              采样兼容模式已开启。供应商不支持的采样参数与输出长度上限不会发送，生成行为可能与原设置不同。
-            </p>
-            <div class="vmp-grid">
-              <div>授权状态<strong>{{ row.connection.planEnabled ? '已授权' : '未授权' }}</strong></div>
-              <div>可用模型<strong>{{ row.models?.items.length ?? '—' }}</strong></div>
-              <div>采样兼容<strong>{{ row.connection.omitSampling ? '允许省略' : '严格' }}</strong></div>
-              <div v-if="row.stats">
-                本轮统计
-                <strong>{{ row.stats.succeeded }}/{{ row.stats.requests }}</strong>
-                <small v-if="row.stats.totalTokens">Tokens: {{ row.stats.totalTokens.toLocaleString() }}</small>
-              </div>
-            </div>
-            <p v-if="row.connection.omittedParameters?.length" class="vmp-warning">
-              最近一次适配省略了：{{ row.connection.omittedParameters.join('、') }}
-            </p>
-
-            <div class="vmp-row">
-              <h4>模型目录</h4>
-              <div class="vmp-controls">
-                <button v-if="available(row, 'testInference') && row.models?.items.length"
-                        :disabled="busy(row) || !row.connection.ready"
-                        @click="perform(row, 'testInference', { model: row.models.items[0]?.id })">
-                  测试推理
+                <button v-if="available(row, 'connect') && !row.connection.signedIn"
+                        type="button" class="vmp-btn vmp-btn--primary" :disabled="busy(row)"
+                        @click="perform(row, 'connect')">
+                  <span class="material-symbols-outlined" aria-hidden="true">login</span>
+                  <span>{{ row.connection.signInLabel || '连接账号' }}</span>
                 </button>
-                <button v-if="available(row, 'refreshModels')"
-                        :disabled="busy(row) || !row.connection.ready"
-                        @click="perform(row, 'refreshModels')">刷新模型</button>
+                <button v-if="available(row, 'connect') && row.connection.signedIn && !row.connection.planEnabled"
+                        type="button" class="vmp-btn vmp-btn--primary" :disabled="busy(row)"
+                        @click="perform(row, 'connect', true)">
+                  <span class="material-symbols-outlined" aria-hidden="true">verified_user</span>
+                  <span>重新授权套餐使用</span>
+                </button>
+                <button v-if="row.operation?.pending && row.operation.action === 'connect'"
+                        type="button" class="vmp-btn vmp-btn--outline"
+                        @click="perform(row, 'cancelSignIn')">
+                  <span class="material-symbols-outlined" aria-hidden="true">close</span>
+                  <span>取消登录</span>
+                </button>
+                <button v-if="available(row, 'resumeAfterUsageReview') && row.connection.phase === 'usage-paused'"
+                        type="button" class="vmp-btn vmp-btn--secondary" :disabled="busy(row)"
+                        @click="perform(row, 'resumeAfterUsageReview')">
+                  <span class="material-symbols-outlined" aria-hidden="true">play_arrow</span>
+                  <span>已查看用量，恢复使用</span>
+                </button>
+                <button v-if="row.connection.signedIn && available(row, 'disconnect')"
+                        type="button" class="vmp-btn vmp-btn--outline vmp-btn--danger-hover" :disabled="busy(row)"
+                        @click="perform(row, 'disconnect')">
+                  <span class="material-symbols-outlined" aria-hidden="true">logout</span>
+                  <span>退出登录</span>
+                </button>
+                <a v-if="usageUrl(row.connection.usageUrl)"
+                   class="vmp-link-chip"
+                   :href="usageUrl(row.connection.usageUrl) || undefined"
+                   target="_blank" rel="noopener noreferrer">
+                  <span class="material-symbols-outlined" aria-hidden="true">open_in_new</span>
+                  <span>Manage usage</span>
+                </a>
+              </div>
+
+              <div class="vmp-toolbar-right">
+                <label v-if="available(row, 'setReasoningSummary')"
+                       class="vmp-inline-switch"
+                       title="开启后在聊天框折叠展示模型返回的思考摘要；关闭后不请求也不显示思考摘要">
+                  <span class="material-symbols-outlined" aria-hidden="true">psychology</span>
+                  <span>显示思考过程</span>
+                  <span class="vmp-switch vmp-switch--sm">
+                    <input type="checkbox"
+                           :checked="row.connection.showReasoningSummary !== false"
+                           :disabled="busy(row)"
+                           @change="perform(row, 'setReasoningSummary', { enabled: ($event.target as HTMLInputElement).checked })" />
+                    <span class="vmp-switch-track" aria-hidden="true">
+                      <span class="vmp-switch-thumb" />
+                    </span>
+                  </span>
+                </label>
+
+                <span class="vmp-compat-badge" :class="row.connection.omitSampling ? 'is-compat' : 'is-strict'"
+                      :title="row.connection.omitSampling ? '供应商不支持的采样参数与输出长度上限不会发送' : '严格透传请求参数'">
+                  <span class="material-symbols-outlined" aria-hidden="true">tune</span>
+                  <span>{{ row.connection.omitSampling ? '采样兼容' : '严格参数' }}</span>
+                </span>
               </div>
             </div>
-            <p v-if="!row.models">尚未取得有效目录。刷新模型不会发起推理。</p>
-            <template v-else>
-              <div class="vmp-row">
-                <input v-model="search[row.providerId]" type="search"
-                       placeholder="搜索模型名称或 ID" aria-label="搜索模型" />
-                <small v-if="row.models.updatedAt">
-                  更新于 {{ new Date(row.models.updatedAt).toLocaleString() }}
+
+            <div v-if="row.connection.phase === 'usage-paused'" class="vmp-alert is-warning" role="status">
+              <span class="material-symbols-outlined" aria-hidden="true">warning</span>
+              <span>套餐或当前应用的用量可能已达到限制。请先查看官方用量设置，确认可用后再恢复。</span>
+            </div>
+            <p v-if="row.connection.omittedParameters?.length" class="vmp-omitted-note">
+              <span class="material-symbols-outlined" aria-hidden="true">info</span>
+              <span>最近一次适配已自动省略不支持的参数：{{ row.connection.omittedParameters.join('、') }}</span>
+            </p>
+
+            <div class="vmp-metrics">
+              <div class="vmp-metric-card">
+                <div class="vmp-metric-label">
+                  <span class="material-symbols-outlined" aria-hidden="true">verified_user</span>
+                  <span>套餐与账号</span>
+                </div>
+                <strong class="vmp-metric-value" :class="{ 'is-ready': row.connection.planEnabled }">
+                  {{ row.connection.planEnabled ? '已授权' : '未授权' }}
+                </strong>
+                <small class="vmp-metric-sub" :title="activeAccountText(row)">
+                  {{ activeAccountText(row) }}
                 </small>
               </div>
-              <div class="vmp-table">
-                <table>
-                  <thead>
-                    <tr><th>显示</th><th>模型</th><th>上下文窗口</th><th>官方输入能力</th><th>当前支持</th><th>推理档位</th></tr>
-                  </thead>
-                  <tbody>
-                    <tr v-for="item in filteredModels(row)" :key="item.id">
-                      <td>
-                        <input type="checkbox"
-                               :checked="item.visible !== false"
-                               :disabled="busy(row) || !available(row, 'toggleModel')"
-                               @change="perform(row, 'toggleModel', { modelId: item.id, visible: ($event.target as HTMLInputElement).checked })" />
-                      </td>
-                      <td>
-                        <strong>{{ item.displayName }}</strong>
-                        <code>vmp/{{ row.providerId }}/{{ item.id }}</code>
-                        <small v-if="item.expandReasoningVariants && item.reasoningLevels?.length" class="vmp-variant-hint">
-                          已展开：{{ item.reasoningLevels.map(l => '-' + l).join(' / ') }}
-                        </small>
-                      </td>
-                      <td>{{ item.contextWindow?.toLocaleString() ?? '未知' }}</td>
-                      <td>{{ displayList(item.inputModalities) }}</td>
-                      <td>{{ displayList(item.supportedInput) }}</td>
-                      <td>
-                        <div v-if="item.reasoningLevels?.length" class="vmp-reasoning-cell">
-                          <select :value="item.reasoningEffort || ''"
-                                  :disabled="busy(row) || !available(row, 'setModelReasoning')"
-                                  aria-label="默认推理档位"
-                                  @change="perform(row, 'setModelReasoning', { modelId: item.id, reasoningEffort: ($event.target as HTMLSelectElement).value || null })">
-                            <option value="">默认（不传）</option>
-                            <option v-for="level in item.reasoningLevels" :key="level" :value="level">
-                              {{ level }}
-                            </option>
-                          </select>
-                          <label class="vmp-expand-toggle"
-                                 title="勾上后在 VCPChat 模型列表中额外展开 -low / -medium / -high / -xhigh 等变体，便于不同 Agent 各自选档">
-                            <input type="checkbox"
-                                   :checked="item.expandReasoningVariants === true"
-                                   :disabled="busy(row) || !available(row, 'setModelReasoning')"
-                                   @change="perform(row, 'setModelReasoning', { modelId: item.id, expandVariants: ($event.target as HTMLInputElement).checked })" />
-                            展开后缀
-                          </label>
-                        </div>
-                        <span v-else>{{ displayList(item.reasoningLevels) }}</span>
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
+
+              <div class="vmp-metric-card">
+                <div class="vmp-metric-label">
+                  <span class="material-symbols-outlined" aria-hidden="true">layers</span>
+                  <span>模型目录</span>
+                </div>
+                <strong class="vmp-metric-value">
+                  {{ row.models ? `${visibleCount(row)} / ${totalCount(row)}` : '—' }}
+                </strong>
+                <small class="vmp-metric-sub">
+                  {{ row.models ? `已启用展示（含 ${visionCount(row)} 个看图模型）` : '尚未同步模型目录' }}
+                </small>
               </div>
-              <p v-if="!filteredModels(row).length">没有匹配的模型。</p>
-            </template>
+
+              <div class="vmp-metric-card">
+                <div class="vmp-metric-label">
+                  <span class="material-symbols-outlined" aria-hidden="true">psychology</span>
+                  <span>推理与兼容</span>
+                </div>
+                <strong class="vmp-metric-value">
+                  {{ row.connection.showReasoningSummary !== false ? '思考已开启' : '思考已关闭' }}
+                </strong>
+                <small class="vmp-metric-sub">
+                  采样：{{ row.connection.omitSampling ? '自动兼容' : '严格透传' }}
+                </small>
+              </div>
+
+              <div class="vmp-metric-card">
+                <div class="vmp-metric-label">
+                  <span class="material-symbols-outlined" aria-hidden="true">bolt</span>
+                  <span>本轮调用</span>
+                </div>
+                <strong class="vmp-metric-value">
+                  {{ row.stats ? `${row.stats.succeeded} / ${row.stats.requests}` : '0 / 0' }}
+                </strong>
+                <small class="vmp-metric-sub">{{ callSubtext(row.stats) }}</small>
+              </div>
+
+              <div class="vmp-metric-card is-highlight">
+                <div class="vmp-metric-label">
+                  <span class="material-symbols-outlined" aria-hidden="true">savings</span>
+                  <span>Token 与缓存</span>
+                </div>
+                <strong class="vmp-metric-value">
+                  {{ (row.stats?.totalTokens ?? 0).toLocaleString() }}
+                </strong>
+                <small class="vmp-metric-sub">{{ formatCacheHit(row.stats) }}</small>
+              </div>
+            </div>
+
+            <section class="vmp-directory">
+              <div class="vmp-directory-head">
+                <div class="vmp-directory-title">
+                  <span class="material-symbols-outlined" aria-hidden="true">deployed_code</span>
+                  <h4>模型目录</h4>
+                  <small v-if="row.models?.updatedAt" class="vmp-updated-at">
+                    更新于 {{ new Date(row.models.updatedAt).toLocaleString() }}
+                  </small>
+                </div>
+
+                <div class="vmp-directory-actions">
+                  <button v-if="available(row, 'testInference') && row.models?.items.length"
+                          type="button" class="vmp-btn vmp-btn--secondary vmp-btn--sm"
+                          :disabled="busy(row) || !row.connection.ready"
+                          @click="perform(row, 'testInference', { model: preferredTestModel(row) })">
+                    <span class="material-symbols-outlined" aria-hidden="true">science</span>
+                    <span>测试推理</span>
+                  </button>
+                  <button v-if="available(row, 'refreshModels')"
+                          type="button" class="vmp-btn vmp-btn--outline vmp-btn--sm"
+                          :disabled="busy(row) || !row.connection.ready"
+                          @click="perform(row, 'refreshModels')">
+                    <span class="material-symbols-outlined" aria-hidden="true">sync</span>
+                    <span>刷新模型</span>
+                  </button>
+                </div>
+              </div>
+
+              <div v-if="!row.models" class="vmp-directory-empty">
+                <span class="material-symbols-outlined" aria-hidden="true">cloud_download</span>
+                <p>尚未取得有效目录。刷新模型不会发起推理，也不消耗套餐额度。</p>
+              </div>
+
+              <template v-else>
+                <div class="vmp-filter-bar">
+                  <div class="vmp-search-box">
+                    <span class="material-symbols-outlined vmp-search-icon" aria-hidden="true">search</span>
+                    <input v-model="search[row.providerId]"
+                           type="search"
+                           class="vmp-search-input"
+                           placeholder="搜索模型名称或 ID…"
+                           aria-label="搜索模型" />
+                    <button v-if="search[row.providerId]"
+                            type="button"
+                            class="vmp-search-clear"
+                            aria-label="清空搜索"
+                            @click="search[row.providerId] = ''">
+                      <span class="material-symbols-outlined" aria-hidden="true">close</span>
+                    </button>
+                  </div>
+
+                  <div class="vmp-filter-chips" role="group" aria-label="模型筛选">
+                    <button v-for="tab in filterTabs(row)"
+                            :key="tab.key"
+                            type="button"
+                            class="vmp-filter-chip"
+                            :class="{ 'is-active': modelFilterOf(row) === tab.key }"
+                            :aria-pressed="modelFilterOf(row) === tab.key"
+                            @click="setModelFilter(row, tab.key)">
+                      <span>{{ tab.label }}</span>
+                      <span class="vmp-filter-count">{{ tab.count }}</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div class="vmp-table-wrap">
+                  <table class="vmp-table">
+                    <thead>
+                      <tr>
+                        <th class="col-toggle">显示</th>
+                        <th>模型与调用标识</th>
+                        <th>上下文窗口</th>
+                        <th>官方输入能力</th>
+                        <th>当前支持</th>
+                        <th>推理档位</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr v-for="item in filteredModels(row)"
+                          :key="item.id"
+                          :class="{ 'is-hidden-row': item.visible === false }">
+                        <td class="col-toggle">
+                          <label class="vmp-switch vmp-switch--sm"
+                                 :aria-label="`${item.visible !== false ? '隐藏' : '显示'} ${item.displayName}`">
+                            <input type="checkbox"
+                                   :checked="item.visible !== false"
+                                   :disabled="busy(row) || !available(row, 'toggleModel')"
+                                   @change="perform(row, 'toggleModel', { modelId: item.id, visible: ($event.target as HTMLInputElement).checked })" />
+                            <span class="vmp-switch-track" aria-hidden="true">
+                              <span class="vmp-switch-thumb" />
+                            </span>
+                          </label>
+                        </td>
+
+                        <td>
+                          <div class="vmp-model-cell">
+                            <strong class="vmp-model-name">{{ item.displayName }}</strong>
+                            <button type="button"
+                                    class="vmp-code-pill"
+                                    :class="{ 'is-copied': copiedModelKey === modelRouteId(row, item) }"
+                                    :title="`点击复制：${modelRouteId(row, item)}`"
+                                    @click="copyModelId(row, item)">
+                              <code>{{ modelRouteId(row, item) }}</code>
+                              <span class="material-symbols-outlined" aria-hidden="true">
+                                {{ copiedModelKey === modelRouteId(row, item) ? 'check' : 'content_copy' }}
+                              </span>
+                              <span v-if="copiedModelKey === modelRouteId(row, item)" class="vmp-copied-label">
+                                已复制
+                              </span>
+                            </button>
+                            <div v-if="item.expandReasoningVariants && item.reasoningLevels?.length"
+                                 class="vmp-variant-list">
+                              <span v-for="level in item.reasoningLevels"
+                                    :key="level"
+                                    class="vmp-variant-tag">
+                                -{{ level }}
+                              </span>
+                            </div>
+                          </div>
+                        </td>
+
+                        <td>
+                          <div class="vmp-ctx-cell" :title="item.contextWindow ? `${item.contextWindow.toLocaleString()} tokens` : '未知'">
+                            <span class="vmp-ctx-badge">{{ formatContextWindow(item.contextWindow) }}</span>
+                            <small v-if="item.contextWindow" class="vmp-ctx-raw">
+                              {{ item.contextWindow.toLocaleString() }}
+                            </small>
+                          </div>
+                        </td>
+
+                        <td>
+                          <div v-if="item.inputModalities?.length" class="vmp-modality-list">
+                            <span v-for="mod in item.inputModalities"
+                                  :key="mod"
+                                  class="vmp-modality-pill"
+                                  :class="modalityTone(mod)">
+                              <span class="material-symbols-outlined" aria-hidden="true">{{ modalityIcon(mod) }}</span>
+                              <span>{{ modalityLabel(mod) }}</span>
+                            </span>
+                          </div>
+                          <span v-else class="vmp-muted-text">未知</span>
+                        </td>
+
+                        <td>
+                          <div v-if="item.supportedInput?.length" class="vmp-modality-list">
+                            <span v-for="mod in item.supportedInput"
+                                  :key="mod"
+                                  class="vmp-modality-pill"
+                                  :class="modalityTone(mod)">
+                              <span class="material-symbols-outlined" aria-hidden="true">{{ modalityIcon(mod) }}</span>
+                              <span>{{ modalityLabel(mod) }}</span>
+                            </span>
+                          </div>
+                          <span v-else class="vmp-muted-text">
+                            {{ item.supportedInput === null ? '未知' : '无' }}
+                          </span>
+                        </td>
+
+                        <td>
+                          <div v-if="item.reasoningLevels?.length" class="vmp-reasoning-cell">
+                            <select :value="item.reasoningEffort || ''"
+                                    class="vmp-select vmp-select--sm"
+                                    :disabled="busy(row) || !available(row, 'setModelReasoning')"
+                                    aria-label="默认推理档位"
+                                    @change="perform(row, 'setModelReasoning', { modelId: item.id, reasoningEffort: ($event.target as HTMLSelectElement).value || null })">
+                              <option value="">默认（不传）</option>
+                              <option v-for="level in item.reasoningLevels" :key="level" :value="level">
+                                {{ level }}
+                              </option>
+                            </select>
+
+                            <label class="vmp-expand-toggle"
+                                   title="开启后在 VCPChat 模型列表中额外展开 -low / -medium / -high / -xhigh 等变体，便于不同 Agent 各自选档">
+                              <span class="vmp-switch vmp-switch--sm">
+                                <input type="checkbox"
+                                       :checked="item.expandReasoningVariants === true"
+                                       :disabled="busy(row) || !available(row, 'setModelReasoning')"
+                                       @change="perform(row, 'setModelReasoning', { modelId: item.id, expandVariants: ($event.target as HTMLInputElement).checked })" />
+                                <span class="vmp-switch-track" aria-hidden="true">
+                                  <span class="vmp-switch-thumb" />
+                                </span>
+                              </span>
+                              <span>展开后缀</span>
+                            </label>
+                          </div>
+                          <span v-else class="vmp-muted-text">
+                            {{ item.reasoningLevels === null ? '未知' : '不支持' }}
+                          </span>
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+
+                <div v-if="!filteredModels(row).length" class="vmp-no-match">
+                  <span class="material-symbols-outlined" aria-hidden="true">search_off</span>
+                  <span>当前筛选条件下没有匹配的模型。</span>
+                </div>
+              </template>
+            </section>
           </template>
-          <footer v-if="available(row, 'disable')">
-            <button :disabled="busy(row)" @click="perform(row, 'disable')">停用供应商</button>
+
+          <footer v-if="available(row, 'disable')" class="vmp-card-footer">
+            <button type="button" class="vmp-btn vmp-btn--outline vmp-btn--danger-hover"
+                    :disabled="busy(row)" @click="perform(row, 'disable')">
+              <span class="material-symbols-outlined" aria-hidden="true">block</span>
+              <span>停用供应商</span>
+            </button>
           </footer>
         </fieldset>
       </article>
@@ -599,48 +1177,1536 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.vmp-page{max-width:1200px;margin:0 auto;padding:clamp(12px,3vw,32px);color:inherit}
-.vmp-header,.vmp-row,.vmp-controls{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
-.vmp-header{margin-bottom:24px}
-.vmp-eyebrow{font-size:11px;letter-spacing:1.5px;opacity:.7}
-.vmp-page h2,.vmp-page h3,.vmp-page h4{margin:6px 0;font-weight:600}
-.vmp-page h2{font-size:24px}
-.vmp-page h3{font-size:19px}
-.vmp-page h4{font-size:16px}
-.vmp-page p{line-height:1.65;font-size:14px;margin:9px 0}
-.vmp-page small,.vmp-page code{opacity:.72;font-size:12px}
-.vmp-card,.vmp-empty{border:1px solid var(--border-color,#8796ae50);border-radius:14px;padding:20px;margin:16px 0;background:var(--panel-bg,transparent)}
-.vmp-empty{text-align:center;padding:50px 20px}
-.vmp-status{border-radius:20px;padding:5px 12px;background:#8894a025;font-size:13px}
-.vmp-status.ready{background:#31ad7c24;color:var(--success-color,#248963)}
-.vmp-controls{justify-content:flex-start;margin:18px 0}
-.vmp-controls label{display:flex;align-items:center;gap:8px;font-size:14px}
-.vmp-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:12px;margin:18px 0}
-.vmp-grid>div{padding:13px;border-radius:9px;background:#829bb014;font-size:13px}
-.vmp-grid strong{display:block;font-size:17px;margin-top:7px}
-.vmp-table{overflow:auto}
-.vmp-page table{width:100%;border-collapse:collapse;margin-top:12px;font-size:13px}
-.vmp-page th,.vmp-page td{padding:12px 10px;border-bottom:1px solid var(--border-color,#8796ae40);text-align:left;white-space:nowrap}
-.vmp-page td code{display:block;margin-top:5px}
-.vmp-page button,.vmp-page select,.vmp-page input[type=search]{font:inherit;font-size:13px;border:1px solid var(--border-color,#8796ae70);border-radius:8px;padding:8px 13px;background:transparent;color:inherit}
-.vmp-page button{cursor:pointer}
-.vmp-page button:disabled{opacity:.45;cursor:not-allowed}
-.vmp-page button.primary{background:#186b63;color:#fff;border-color:#186b63}
-.vmp-page button:not(:disabled):hover{filter:brightness(1.12);box-shadow:0 2px 8px #0001}
-.vmp-page a{color:var(--highlight-text,#368fc4);font-size:14px}
-.vmp-page fieldset{border:0;min-width:0;padding:0;margin:0}
-.vmp-page footer{display:flex;justify-content:flex-end;margin-top:16px}
-.vmp-warning,.vmp-error{padding:10px 13px;border-radius:8px;font-size:13px}
-.vmp-warning{background:#ce98271c;border:1px solid #ce982747}
-.vmp-error{background:#d4525220;border:1px solid #d4525245}
-.vmp-welcome{width:min(430px,85vw);box-sizing:border-box;padding:26px;border:1px solid var(--border-color,#829bb050);border-radius:16px;color:var(--primary-text,CanvasText);background:var(--panel-bg,Canvas);box-shadow:0 16px 60px #0003}
-.vmp-welcome::backdrop{background:#09152280;backdrop-filter:blur(3px)}
-.vmp-welcome .vmp-row{margin-top:22px}
-.vmp-welcome h3{font-size:20px}
-.vmp-welcome p{margin:14px 0}
-.vmp-page button:focus-visible,.vmp-page a:focus-visible{outline:2px solid #37af9e;outline-offset:3px}
-.vmp-reasoning-cell{display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap}
-.vmp-reasoning-cell select{font-size:12px;padding:4px 8px;border-radius:6px}
-.vmp-expand-toggle{display:inline-flex;align-items:center;gap:4px;font-size:12px;white-space:nowrap;cursor:pointer;opacity:.9}
-.vmp-variant-hint{display:block;opacity:.72;margin-top:2px}
+.vmp-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4, 16px);
+  max-width: 1260px;
+  margin: 0 auto;
+  padding: var(--space-2, 8px) 0 var(--space-6, 32px);
+  color: var(--primary-text, inherit);
+}
+
+.vmp-fieldset {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4, 16px);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.vmp-eyebrow {
+  color: var(--highlight-text, #38bdf8);
+  font-size: var(--font-size-caption);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+/* ── Hero Banner ── */
+.vmp-hero {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-4, 16px);
+  padding: var(--space-5, 24px);
+  border: 1px solid color-mix(in srgb, var(--highlight-text, #38bdf8) 22%, var(--border-color, rgba(148, 163, 184, 0.2)));
+  border-radius: var(--radius-lg, 14px);
+  background:
+    linear-gradient(
+      135deg,
+      color-mix(in srgb, var(--highlight-text, #38bdf8) 11%, transparent),
+      transparent 58%
+    ),
+    var(--secondary-bg, transparent);
+  backdrop-filter: var(--glass-blur, blur(20px));
+  -webkit-backdrop-filter: var(--glass-blur, blur(20px));
+  box-shadow: var(--shadow-md, 0 4px 16px rgba(0, 0, 0, 0.14));
+}
+
+.vmp-hero-main {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4, 16px);
+  min-width: 0;
+  flex: 1 1 360px;
+}
+
+.vmp-hero-emblem {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 52px;
+  height: 52px;
+  border-radius: var(--radius-lg, 14px);
+  border: 1px solid color-mix(in srgb, var(--highlight-text, #38bdf8) 32%, transparent);
+  background: color-mix(in srgb, var(--highlight-text, #38bdf8) 14%, transparent);
+  color: var(--highlight-text, #38bdf8);
+}
+
+.vmp-hero-emblem .material-symbols-outlined {
+  font-size: var(--font-size-section-icon);
+}
+
+.vmp-hero-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.vmp-hero-copy h2 {
+  margin: 0;
+  color: var(--primary-text, inherit);
+  font-size: var(--font-size-display);
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+.vmp-hero-copy p {
+  margin: 0;
+  color: var(--secondary-text, inherit);
+  font-size: var(--font-size-helper);
+  line-height: 1.5;
+}
+
+.vmp-hero-side {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-3, 12px);
+}
+
+.vmp-hero-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2, 8px);
+}
+
+.vmp-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 11px;
+  border: 1px solid var(--border-color, rgba(148, 163, 184, 0.25));
+  border-radius: var(--radius-full, 9999px);
+  font-size: var(--font-size-caption);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.vmp-chip .material-symbols-outlined {
+  font-size: var(--font-size-body);
+}
+
+.vmp-chip.is-success {
+  border-color: var(--success-border, rgba(34, 197, 94, 0.35));
+  background: var(--success-bg, rgba(34, 197, 94, 0.14));
+  color: var(--success-text, var(--success-color, #22c55e));
+}
+
+.vmp-chip.is-warning {
+  border-color: var(--warning-border, rgba(245, 158, 11, 0.35));
+  background: var(--warning-bg, rgba(245, 158, 11, 0.14));
+  color: var(--warning-text, var(--warning-color, #f59e0b));
+}
+
+.vmp-chip.is-neutral {
+  background: var(--surface-overlay, rgba(148, 163, 184, 0.1));
+  color: var(--primary-text, inherit);
+}
+
+/* ── Alerts & Empty State ── */
+.vmp-alert {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2, 8px);
+  padding: 11px 14px;
+  border: 1px solid var(--border-color, rgba(148, 163, 184, 0.25));
+  border-radius: var(--radius-md, 10px);
+  font-size: var(--font-size-helper);
+  line-height: 1.5;
+}
+
+.vmp-alert .material-symbols-outlined {
+  flex: 0 0 auto;
+  margin-top: 1px;
+  font-size: var(--font-size-emphasis);
+}
+
+.vmp-alert.is-info {
+  border-color: var(--info-border, rgba(56, 189, 248, 0.32));
+  background: var(--info-bg, rgba(56, 189, 248, 0.12));
+  color: var(--info-text, var(--primary-text, inherit));
+}
+
+.vmp-alert.is-warning {
+  border-color: var(--warning-border, rgba(245, 158, 11, 0.35));
+  background: var(--warning-bg, rgba(245, 158, 11, 0.12));
+  color: var(--warning-text, var(--warning-color, #f59e0b));
+}
+
+.vmp-alert.is-danger {
+  border-color: var(--danger-border, rgba(239, 68, 68, 0.35));
+  background: var(--danger-bg, rgba(239, 68, 68, 0.12));
+  color: var(--danger-text, var(--danger-color, #ef4444));
+}
+
+.vmp-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2, 8px);
+  padding: var(--space-7, 48px) var(--space-5, 24px);
+  border: 1px dashed var(--border-color, rgba(148, 163, 184, 0.3));
+  border-radius: var(--radius-lg, 14px);
+  background: var(--secondary-bg, transparent);
+  text-align: center;
+}
+
+.vmp-empty-icon {
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 56px;
+  margin-bottom: var(--space-1, 4px);
+  border-radius: var(--radius-full, 9999px);
+  background: var(--accent-bg, rgba(56, 189, 248, 0.12));
+  color: var(--secondary-text, inherit);
+}
+
+.vmp-empty-icon .material-symbols-outlined {
+  font-size: var(--font-size-icon-empty);
+}
+
+.vmp-empty strong {
+  font-size: var(--font-size-emphasis);
+}
+
+.vmp-empty p {
+  margin: 0;
+  color: var(--secondary-text, inherit);
+  font-size: var(--font-size-helper);
+}
+
+/* ── Provider Workbench Card ── */
+.vmp-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4, 16px);
+  padding: var(--space-5, 24px);
+  border: 1px solid var(--border-color, rgba(148, 163, 184, 0.2));
+  border-radius: var(--radius-lg, 14px);
+  background:
+    linear-gradient(180deg, var(--surface-overlay-soft, rgba(255, 255, 255, 0.02)), transparent 120px),
+    var(--secondary-bg, transparent);
+  backdrop-filter: var(--glass-blur, blur(20px));
+  -webkit-backdrop-filter: var(--glass-blur, blur(20px));
+  box-shadow: var(--shadow-sm, 0 2px 10px rgba(0, 0, 0, 0.1));
+}
+
+.vmp-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-3, 12px);
+  padding-bottom: var(--space-3, 12px);
+  border-bottom: 1px solid var(--border-color, rgba(148, 163, 184, 0.18));
+}
+
+.vmp-provider-ident {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3, 12px);
+  min-width: 0;
+}
+
+.vmp-provider-emblem {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 44px;
+  height: 44px;
+  border-radius: var(--radius-md, 10px);
+  border: 1px solid var(--border-color, rgba(148, 163, 184, 0.24));
+  background: var(--surface-overlay, rgba(148, 163, 184, 0.08));
+  color: var(--secondary-text, inherit);
+}
+
+.vmp-provider-emblem .material-symbols-outlined {
+  font-size: var(--font-size-display);
+}
+
+.vmp-provider-emblem.is-ready {
+  border-color: var(--success-border, rgba(34, 197, 94, 0.35));
+  background: var(--success-bg, rgba(34, 197, 94, 0.14));
+  color: var(--success-text, var(--success-color, #22c55e));
+}
+
+.vmp-provider-emblem.is-pending {
+  border-color: var(--info-border, rgba(56, 189, 248, 0.35));
+  background: var(--info-bg, rgba(56, 189, 248, 0.14));
+  color: var(--highlight-text, #38bdf8);
+}
+
+.vmp-provider-emblem.is-warn {
+  border-color: var(--warning-border, rgba(245, 158, 11, 0.35));
+  background: var(--warning-bg, rgba(245, 158, 11, 0.14));
+  color: var(--warning-text, var(--warning-color, #f59e0b));
+}
+
+.vmp-provider-emblem.is-danger {
+  border-color: var(--danger-border, rgba(239, 68, 68, 0.35));
+  background: var(--danger-bg, rgba(239, 68, 68, 0.14));
+  color: var(--danger-text, var(--danger-color, #ef4444));
+}
+
+.vmp-provider-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.vmp-provider-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2, 8px);
+}
+
+.vmp-provider-title-row h3 {
+  margin: 0;
+  color: var(--primary-text, inherit);
+  font-size: var(--font-size-title);
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+.vmp-version-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid var(--border-color, rgba(148, 163, 184, 0.25));
+  border-radius: var(--radius-full, 9999px);
+  background: var(--surface-overlay, rgba(148, 163, 184, 0.08));
+  color: var(--secondary-text, inherit);
+  font-family: var(--font-mono, monospace);
+  font-size: var(--font-size-caption);
+  font-weight: 600;
+}
+
+.vmp-provider-sub {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2, 8px);
+}
+
+.vmp-prefix-pill {
+  padding: 2px 8px;
+  border-radius: var(--radius-sm, 6px);
+  background: var(--accent-bg, rgba(56, 189, 248, 0.1));
+  color: var(--highlight-text, #38bdf8);
+  font-family: var(--font-mono, monospace);
+  font-size: var(--font-size-caption);
+}
+
+.vmp-provider-id {
+  color: var(--secondary-text, inherit);
+  font-size: var(--font-size-caption);
+}
+
+.vmp-phase-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  padding: 0 13px;
+  border: 1px solid var(--border-color, rgba(148, 163, 184, 0.25));
+  border-radius: var(--radius-full, 9999px);
+  background: var(--surface-overlay, rgba(148, 163, 184, 0.1));
+  color: var(--secondary-text, inherit);
+  font-size: var(--font-size-helper);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.vmp-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-full, 9999px);
+  background: currentColor;
+  flex: 0 0 auto;
+}
+
+.vmp-phase-pill.is-ready {
+  border-color: var(--success-border, rgba(34, 197, 94, 0.4));
+  background: var(--success-bg, rgba(34, 197, 94, 0.14));
+  color: var(--success-text, var(--success-color, #22c55e));
+}
+
+.vmp-phase-pill.is-ready .vmp-status-dot {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--success-color, #22c55e) 24%, transparent);
+}
+
+.vmp-phase-pill.is-pending {
+  border-color: var(--info-border, rgba(56, 189, 248, 0.4));
+  background: var(--info-bg, rgba(56, 189, 248, 0.14));
+  color: var(--info-text, var(--highlight-text, #38bdf8));
+}
+
+.vmp-phase-pill.is-warn {
+  border-color: var(--warning-border, rgba(245, 158, 11, 0.4));
+  background: var(--warning-bg, rgba(245, 158, 11, 0.14));
+  color: var(--warning-text, var(--warning-color, #f59e0b));
+}
+
+.vmp-phase-pill.is-danger {
+  border-color: var(--danger-border, rgba(239, 68, 68, 0.4));
+  background: var(--danger-bg, rgba(239, 68, 68, 0.14));
+  color: var(--danger-text, var(--danger-color, #ef4444));
+}
+
+/* ── Test Inference Result Banner ── */
+.vmp-test-banner {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2, 8px);
+  padding: var(--space-3, 12px) var(--space-4, 16px);
+  border: 1px solid var(--success-border, rgba(34, 197, 94, 0.35));
+  border-radius: var(--radius-md, 10px);
+  background:
+    linear-gradient(
+      90deg,
+      color-mix(in srgb, var(--success-color, #22c55e) 13%, transparent),
+      color-mix(in srgb, var(--success-color, #22c55e) 5%, transparent)
+    );
+}
+
+.vmp-test-banner-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2, 8px);
+}
+
+.vmp-test-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--success-text, var(--success-color, #22c55e));
+  font-size: var(--font-size-helper);
+  font-weight: 700;
+}
+
+.vmp-test-title .material-symbols-outlined {
+  font-size: var(--font-size-emphasis);
+}
+
+.vmp-test-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.vmp-meta-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid color-mix(in srgb, var(--success-color, #22c55e) 26%, transparent);
+  border-radius: var(--radius-full, 9999px);
+  background: color-mix(in srgb, var(--secondary-bg, #000) 55%, transparent);
+  color: var(--primary-text, inherit);
+  font-family: var(--font-mono, monospace);
+  font-size: var(--font-size-caption);
+  font-weight: 600;
+}
+
+.vmp-meta-chip.is-latency {
+  color: var(--success-text, var(--success-color, #22c55e));
+}
+
+.vmp-test-preview {
+  margin: 0;
+  color: var(--primary-text, inherit);
+  font-size: var(--font-size-helper);
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+/* ── Pre-Enable Strategy Panel ── */
+.vmp-enable-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3, 12px);
+}
+
+.vmp-switch-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: var(--space-3, 12px);
+}
+
+.vmp-switch-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3, 12px);
+  padding: 14px 16px;
+  border: 1px solid var(--border-color, rgba(148, 163, 184, 0.22));
+  border-radius: var(--radius-md, 10px);
+  background: var(--tertiary-bg, rgba(148, 163, 184, 0.06));
+  cursor: pointer;
+  transition:
+    border-color var(--transition-fast, 0.2s ease),
+    background-color var(--transition-fast, 0.2s ease);
+}
+
+.vmp-switch-card:hover {
+  border-color: color-mix(in srgb, var(--highlight-text, #38bdf8) 38%, var(--border-color, transparent));
+  background: var(--accent-bg, rgba(56, 189, 248, 0.08));
+}
+
+.vmp-switch-card-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+}
+
+.vmp-switch-card-icon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-sm, 6px);
+  background: var(--accent-bg, rgba(56, 189, 248, 0.12));
+  color: var(--highlight-text, #38bdf8);
+}
+
+.vmp-switch-card-icon .material-symbols-outlined {
+  font-size: var(--font-size-emphasis);
+}
+
+.vmp-switch-card-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.vmp-switch-card-copy strong {
+  color: var(--primary-text, inherit);
+  font-size: var(--font-size-helper);
+  font-weight: 600;
+}
+
+.vmp-switch-card-copy small {
+  color: var(--secondary-text, inherit);
+  font-size: var(--font-size-caption);
+  line-height: 1.4;
+}
+
+.vmp-enable-actions {
+  display: flex;
+  justify-content: flex-start;
+}
+
+/* ── Custom Pill Switch ── */
+.vmp-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  cursor: pointer;
+}
+
+.vmp-switch input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.vmp-switch-track {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 40px;
+  height: 22px;
+  padding: 2px;
+  border: 1px solid var(--switch-track-off-border, rgba(148, 163, 184, 0.35));
+  border-radius: var(--radius-full, 9999px);
+  background: var(--switch-track-off-bg, rgba(148, 163, 184, 0.22));
+  transition:
+    background-color var(--transition-fast, 0.2s ease),
+    border-color var(--transition-fast, 0.2s ease);
+}
+
+.vmp-switch-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: var(--radius-full, 9999px);
+  background: var(--on-accent-text, #fff);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
+  transition: transform var(--transition-fast, 0.2s ease);
+}
+
+.vmp-switch--sm .vmp-switch-track {
+  width: 34px;
+  height: 19px;
+}
+
+.vmp-switch--sm .vmp-switch-thumb {
+  width: 13px;
+  height: 13px;
+}
+
+.vmp-switch input:checked + .vmp-switch-track {
+  border-color: var(--switch-track-on-border, var(--highlight-text, #38bdf8));
+  background: var(--switch-track-on-bg, var(--button-bg, #0284c7));
+}
+
+.vmp-switch input:checked + .vmp-switch-track .vmp-switch-thumb {
+  transform: translateX(18px);
+}
+
+.vmp-switch--sm input:checked + .vmp-switch-track .vmp-switch-thumb {
+  transform: translateX(15px);
+}
+
+.vmp-switch input:focus-visible + .vmp-switch-track {
+  outline: 2px solid var(--highlight-text, #38bdf8);
+  outline-offset: 2px;
+}
+
+.vmp-switch input:disabled + .vmp-switch-track {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* ── Control Toolbar ── */
+.vmp-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-3, 12px);
+  padding: 12px 14px;
+  border: 1px solid var(--border-color, rgba(148, 163, 184, 0.2));
+  border-radius: var(--radius-md, 10px);
+  background: var(--tertiary-bg, rgba(148, 163, 184, 0.06));
+}
+
+.vmp-toolbar-left,
+.vmp-toolbar-right {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2, 8px);
+}
+
+.vmp-account-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--secondary-text, inherit);
+}
+
+.vmp-account-picker .material-symbols-outlined {
+  font-size: var(--font-size-title);
+  color: var(--highlight-text, #38bdf8);
+}
+
+.vmp-inline-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--border-color, rgba(148, 163, 184, 0.22));
+  border-radius: var(--radius-full, 9999px);
+  background: color-mix(in srgb, var(--primary-bg, transparent) 38%, transparent);
+  color: var(--primary-text, inherit);
+  font-size: var(--font-size-helper);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.vmp-inline-switch .material-symbols-outlined {
+  font-size: var(--font-size-emphasis);
+  color: var(--highlight-text, #38bdf8);
+}
+
+.vmp-compat-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 11px;
+  border: 1px solid var(--border-color, rgba(148, 163, 184, 0.22));
+  border-radius: var(--radius-full, 9999px);
+  font-size: var(--font-size-caption);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.vmp-compat-badge .material-symbols-outlined {
+  font-size: var(--font-size-body);
+}
+
+.vmp-compat-badge.is-compat {
+  border-color: var(--warning-border, rgba(245, 158, 11, 0.35));
+  background: var(--warning-bg, rgba(245, 158, 11, 0.12));
+  color: var(--warning-text, var(--warning-color, #f59e0b));
+}
+
+.vmp-compat-badge.is-strict {
+  border-color: var(--info-border, rgba(56, 189, 248, 0.32));
+  background: var(--info-bg, rgba(56, 189, 248, 0.1));
+  color: var(--info-text, var(--highlight-text, #38bdf8));
+}
+
+.vmp-omitted-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: calc(var(--space-2, 8px) * -1) 0 0;
+  color: var(--secondary-text, inherit);
+  font-size: var(--font-size-caption);
+}
+
+.vmp-omitted-note .material-symbols-outlined {
+  font-size: var(--font-size-body);
+  color: var(--warning-text, var(--warning-color, #f59e0b));
+}
+
+/* ── Telemetry Metrics Grid ── */
+.vmp-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: var(--space-3, 12px);
+}
+
+.vmp-metric-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--border-color, rgba(148, 163, 184, 0.2));
+  border-radius: var(--radius-md, 10px);
+  background: var(--tertiary-bg, rgba(148, 163, 184, 0.06));
+  transition:
+    border-color var(--transition-fast, 0.2s ease),
+    background-color var(--transition-fast, 0.2s ease);
+}
+
+.vmp-metric-card:hover {
+  border-color: color-mix(in srgb, var(--highlight-text, #38bdf8) 28%, var(--border-color, transparent));
+}
+
+.vmp-metric-card.is-highlight {
+  border-color: color-mix(in srgb, var(--highlight-text, #38bdf8) 28%, var(--border-color, transparent));
+  background:
+    linear-gradient(
+      135deg,
+      color-mix(in srgb, var(--highlight-text, #38bdf8) 10%, transparent),
+      transparent 75%
+    ),
+    var(--tertiary-bg, rgba(148, 163, 184, 0.06));
+}
+
+.vmp-metric-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--secondary-text, inherit);
+  font-size: var(--font-size-caption);
+  font-weight: 600;
+}
+
+.vmp-metric-label .material-symbols-outlined {
+  font-size: var(--font-size-body);
+  color: var(--highlight-text, #38bdf8);
+}
+
+.vmp-metric-value {
+  color: var(--primary-text, inherit);
+  font-size: var(--font-size-metric-secondary);
+  font-weight: 700;
+  line-height: 1.15;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vmp-metric-value.is-ready {
+  color: var(--success-text, var(--success-color, #22c55e));
+}
+
+.vmp-metric-sub {
+  color: var(--secondary-text, inherit);
+  font-size: var(--font-size-caption);
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ── Model Directory ── */
+.vmp-directory {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3, 12px);
+  padding-top: var(--space-2, 8px);
+}
+
+.vmp-directory-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-3, 12px);
+}
+
+.vmp-directory-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2, 8px);
+}
+
+.vmp-directory-title .material-symbols-outlined {
+  color: var(--highlight-text, #38bdf8);
+  font-size: var(--font-size-title);
+}
+
+.vmp-directory-title h4 {
+  margin: 0;
+  font-size: var(--font-size-emphasis);
+  font-weight: 700;
+}
+
+.vmp-updated-at {
+  color: var(--secondary-text, inherit);
+  font-size: var(--font-size-caption);
+}
+
+.vmp-directory-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2, 8px);
+}
+
+.vmp-directory-empty {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2, 8px);
+  padding: var(--space-4, 16px);
+  border: 1px dashed var(--border-color, rgba(148, 163, 184, 0.28));
+  border-radius: var(--radius-md, 10px);
+  color: var(--secondary-text, inherit);
+  font-size: var(--font-size-helper);
+}
+
+.vmp-directory-empty p {
+  margin: 0;
+}
+
+.vmp-filter-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-3, 12px);
+}
+
+.vmp-search-box {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1 1 240px;
+  max-width: 380px;
+  min-width: 200px;
+}
+
+.vmp-search-icon {
+  position: absolute;
+  left: 10px;
+  color: var(--secondary-text, inherit);
+  font-size: var(--font-size-emphasis);
+  pointer-events: none;
+}
+
+.vmp-search-input {
+  width: 100%;
+  height: 34px;
+  padding: 0 32px 0 34px;
+  border: 1px solid color-mix(in srgb, var(--border-color, rgba(148, 163, 184, 0.25)) 95%, transparent);
+  border-radius: var(--radius-md, 10px);
+  background: color-mix(in srgb, var(--primary-bg, transparent) 44%, transparent);
+  color: var(--primary-text, inherit);
+  font: inherit;
+  font-size: var(--font-size-helper);
+  outline: none;
+  transition:
+    border-color var(--transition-fast, 0.2s ease),
+    background-color var(--transition-fast, 0.2s ease);
+}
+
+.vmp-search-input::placeholder {
+  color: var(--secondary-text, inherit);
+  opacity: 0.8;
+}
+
+.vmp-search-input:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--highlight-text, #38bdf8) 38%, var(--border-color, transparent));
+}
+
+.vmp-search-input:focus-visible {
+  border-color: var(--highlight-text, #38bdf8);
+  outline: 2px solid var(--focus-ring, rgba(56, 189, 248, 0.28));
+  outline-offset: 1px;
+}
+
+.vmp-search-clear {
+  position: absolute;
+  right: 6px;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: var(--radius-full, 9999px);
+  background: transparent;
+  color: var(--secondary-text, inherit);
+  cursor: pointer;
+}
+
+.vmp-search-clear:hover {
+  background: var(--surface-overlay-strong, rgba(148, 163, 184, 0.16));
+  color: var(--primary-text, inherit);
+}
+
+.vmp-search-clear .material-symbols-outlined {
+  font-size: var(--font-size-body);
+}
+
+.vmp-filter-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.vmp-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 11px;
+  border: 1px solid var(--border-color, rgba(148, 163, 184, 0.24));
+  border-radius: var(--radius-full, 9999px);
+  background: transparent;
+  color: var(--secondary-text, inherit);
+  font: inherit;
+  font-size: var(--font-size-caption);
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    color var(--transition-fast, 0.2s ease),
+    border-color var(--transition-fast, 0.2s ease),
+    background-color var(--transition-fast, 0.2s ease);
+}
+
+.vmp-filter-chip:hover {
+  color: var(--primary-text, inherit);
+  border-color: color-mix(in srgb, var(--highlight-text, #38bdf8) 38%, var(--border-color, transparent));
+  background: var(--surface-overlay, rgba(148, 163, 184, 0.08));
+}
+
+.vmp-filter-chip.is-active {
+  border-color: color-mix(in srgb, var(--highlight-text, #38bdf8) 52%, transparent);
+  background: color-mix(in srgb, var(--highlight-text, #38bdf8) 15%, transparent);
+  color: var(--highlight-text, #38bdf8);
+}
+
+.vmp-filter-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: var(--radius-full, 9999px);
+  background: var(--surface-overlay, rgba(148, 163, 184, 0.14));
+  font-size: var(--font-size-caption);
+  font-weight: 700;
+  line-height: 1;
+}
+
+.vmp-filter-chip.is-active .vmp-filter-count {
+  background: color-mix(in srgb, var(--highlight-text, #38bdf8) 22%, transparent);
+}
+
+/* ── Modern Table Frame ── */
+.vmp-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--border-color, rgba(148, 163, 184, 0.22));
+  border-radius: var(--radius-md, 10px);
+  background: color-mix(in srgb, var(--primary-bg, transparent) 28%, transparent);
+}
+
+.vmp-table {
+  width: 100%;
+  min-width: 760px;
+  border-collapse: collapse;
+  font-size: var(--font-size-helper);
+}
+
+.vmp-table th,
+.vmp-table td {
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border-color, rgba(148, 163, 184, 0.16));
+  text-align: left;
+  vertical-align: middle;
+}
+
+.vmp-table th {
+  height: 42px;
+  background: var(--surface-overlay, rgba(148, 163, 184, 0.06));
+  color: var(--secondary-text, inherit);
+  font-size: var(--font-size-caption);
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+}
+
+.vmp-table tbody tr {
+  transition:
+    background-color var(--transition-fast, 0.2s ease),
+    opacity var(--transition-fast, 0.2s ease);
+}
+
+.vmp-table tbody tr:hover {
+  background: var(--surface-overlay, rgba(148, 163, 184, 0.06));
+}
+
+.vmp-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.vmp-table tbody tr.is-hidden-row {
+  opacity: 0.56;
+}
+
+.vmp-table tbody tr.is-hidden-row:hover {
+  opacity: 0.85;
+}
+
+.col-toggle {
+  width: 62px;
+  text-align: center;
+}
+
+.vmp-model-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+}
+
+.vmp-model-name {
+  color: var(--primary-text, inherit);
+  font-size: var(--font-size-helper);
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.vmp-code-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 2px 7px;
+  border: 1px solid var(--border-color, rgba(148, 163, 184, 0.22));
+  border-radius: var(--radius-sm, 6px);
+  background: var(--surface-overlay, rgba(148, 163, 184, 0.08));
+  color: var(--secondary-text, inherit);
+  font: inherit;
+  cursor: pointer;
+  transition:
+    border-color var(--transition-fast, 0.2s ease),
+    color var(--transition-fast, 0.2s ease),
+    background-color var(--transition-fast, 0.2s ease);
+}
+
+.vmp-code-pill code {
+  font-family: var(--font-mono, monospace);
+  font-size: var(--font-size-caption);
+  color: inherit;
+}
+
+.vmp-code-pill .material-symbols-outlined {
+  font-size: var(--font-size-helper);
+  opacity: 0.72;
+}
+
+.vmp-code-pill:hover {
+  border-color: color-mix(in srgb, var(--highlight-text, #38bdf8) 45%, transparent);
+  background: var(--accent-bg, rgba(56, 189, 248, 0.12));
+  color: var(--highlight-text, #38bdf8);
+}
+
+.vmp-code-pill.is-copied {
+  border-color: var(--success-border, rgba(34, 197, 94, 0.45));
+  background: var(--success-bg, rgba(34, 197, 94, 0.14));
+  color: var(--success-text, var(--success-color, #22c55e));
+}
+
+.vmp-copied-label {
+  font-size: var(--font-size-caption);
+  font-weight: 700;
+}
+
+.vmp-variant-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.vmp-variant-tag {
+  padding: 1px 6px;
+  border-radius: var(--radius-full, 9999px);
+  background: color-mix(in srgb, var(--highlight-text, #38bdf8) 12%, transparent);
+  color: var(--highlight-text, #38bdf8);
+  font-family: var(--font-mono, monospace);
+  font-size: var(--font-size-caption);
+  font-weight: 600;
+}
+
+.vmp-ctx-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+.vmp-ctx-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--radius-full, 9999px);
+  background: var(--surface-overlay, rgba(148, 163, 184, 0.1));
+  color: var(--primary-text, inherit);
+  font-family: var(--font-mono, monospace);
+  font-size: var(--font-size-caption);
+  font-weight: 700;
+}
+
+.vmp-ctx-raw {
+  color: var(--secondary-text, inherit);
+  font-size: var(--font-size-caption);
+}
+
+.vmp-modality-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.vmp-modality-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--border-color, rgba(148, 163, 184, 0.24));
+  border-radius: var(--radius-full, 9999px);
+  font-size: var(--font-size-caption);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.vmp-modality-pill .material-symbols-outlined {
+  font-size: var(--font-size-helper);
+}
+
+.vmp-modality-pill.is-text {
+  background: var(--surface-overlay, rgba(148, 163, 184, 0.1));
+  color: var(--primary-text, inherit);
+}
+
+.vmp-modality-pill.is-image {
+  border-color: color-mix(in srgb, var(--highlight-text, #38bdf8) 40%, transparent);
+  background: color-mix(in srgb, var(--highlight-text, #38bdf8) 14%, transparent);
+  color: var(--highlight-text, #38bdf8);
+}
+
+.vmp-modality-pill.is-other {
+  background: transparent;
+  color: var(--secondary-text, inherit);
+}
+
+.vmp-reasoning-cell {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.vmp-expand-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--secondary-text, inherit);
+  font-size: var(--font-size-caption);
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.vmp-expand-toggle:hover {
+  color: var(--primary-text, inherit);
+}
+
+.vmp-muted-text {
+  color: var(--secondary-text, inherit);
+  font-size: var(--font-size-caption);
+}
+
+.vmp-no-match {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: var(--space-5, 24px);
+  border: 1px dashed var(--border-color, rgba(148, 163, 184, 0.24));
+  border-radius: var(--radius-md, 10px);
+  color: var(--secondary-text, inherit);
+  font-size: var(--font-size-helper);
+}
+
+/* ── Controls: Buttons, Selects, Links ── */
+.vmp-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 13px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm, 6px);
+  background: transparent;
+  color: var(--primary-text, inherit);
+  font: inherit;
+  font-size: var(--font-size-helper);
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    color var(--transition-fast, 0.2s ease),
+    background-color var(--transition-fast, 0.2s ease),
+    border-color var(--transition-fast, 0.2s ease),
+    opacity var(--transition-fast, 0.2s ease),
+    transform var(--transition-fast, 0.2s ease);
+}
+
+.vmp-btn .material-symbols-outlined {
+  font-size: var(--font-size-emphasis);
+}
+
+.vmp-btn--sm {
+  height: 30px;
+  padding: 0 10px;
+  font-size: var(--font-size-caption);
+}
+
+.vmp-btn--sm .material-symbols-outlined {
+  font-size: var(--font-size-body);
+}
+
+.vmp-btn--primary {
+  border-color: var(--button-bg, #0284c7);
+  background: var(--button-bg, #0284c7);
+  color: var(--on-accent-text, #fff);
+}
+
+.vmp-btn--primary:hover:not(:disabled) {
+  border-color: var(--button-hover-bg, #0369a1);
+  background: var(--button-hover-bg, #0369a1);
+}
+
+.vmp-btn--secondary {
+  border-color: color-mix(in srgb, var(--highlight-text, #38bdf8) 28%, var(--border-color, transparent));
+  background: color-mix(in srgb, var(--highlight-text, #38bdf8) 12%, transparent);
+  color: var(--primary-text, inherit);
+}
+
+.vmp-btn--secondary:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--highlight-text, #38bdf8) 48%, transparent);
+  background: color-mix(in srgb, var(--highlight-text, #38bdf8) 20%, transparent);
+}
+
+.vmp-btn--outline {
+  border-color: var(--border-color, rgba(148, 163, 184, 0.3));
+  background: color-mix(in srgb, var(--primary-bg, transparent) 24%, transparent);
+  color: var(--primary-text, inherit);
+}
+
+.vmp-btn--outline:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--highlight-text, #38bdf8) 44%, var(--border-color, transparent));
+  background: var(--accent-bg, rgba(56, 189, 248, 0.1));
+}
+
+.vmp-btn--danger-hover:hover:not(:disabled) {
+  border-color: var(--danger-border, rgba(239, 68, 68, 0.45));
+  background: var(--danger-bg, rgba(239, 68, 68, 0.14));
+  color: var(--danger-text, var(--danger-color, #ef4444));
+}
+
+.vmp-btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.vmp-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.vmp-btn:focus-visible,
+.vmp-link-chip:focus-visible,
+.vmp-code-pill:focus-visible,
+.vmp-filter-chip:focus-visible {
+  outline: 2px solid var(--highlight-text, #38bdf8);
+  outline-offset: 2px;
+}
+
+.vmp-link-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 34px;
+  padding: 0 12px;
+  border: 1px solid color-mix(in srgb, var(--highlight-text, #38bdf8) 28%, var(--border-color, transparent));
+  border-radius: var(--radius-sm, 6px);
+  background: color-mix(in srgb, var(--highlight-text, #38bdf8) 8%, transparent);
+  color: var(--highlight-text, #38bdf8);
+  font-size: var(--font-size-helper);
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+  transition:
+    background-color var(--transition-fast, 0.2s ease),
+    border-color var(--transition-fast, 0.2s ease);
+}
+
+.vmp-link-chip .material-symbols-outlined {
+  font-size: var(--font-size-body);
+}
+
+.vmp-link-chip:hover {
+  border-color: color-mix(in srgb, var(--highlight-text, #38bdf8) 52%, transparent);
+  background: color-mix(in srgb, var(--highlight-text, #38bdf8) 16%, transparent);
+}
+
+.vmp-select {
+  height: 34px;
+  min-width: 160px;
+  max-width: 280px;
+  padding: 0 30px 0 10px;
+  border: 1px solid color-mix(in srgb, var(--border-color, rgba(148, 163, 184, 0.28)) 95%, transparent);
+  border-radius: var(--radius-sm, 6px);
+  background:
+    linear-gradient(45deg, transparent 50%, var(--secondary-text, #94a3b8) 50%) calc(100% - 14px) 50% / 5px 5px no-repeat,
+    linear-gradient(135deg, var(--secondary-text, #94a3b8) 50%, transparent 50%) calc(100% - 9px) 50% / 5px 5px no-repeat,
+    color-mix(in srgb, var(--primary-bg, transparent) 44%, transparent);
+  color: var(--primary-text, inherit);
+  font: inherit;
+  font-size: var(--font-size-helper);
+  appearance: none;
+  cursor: pointer;
+  outline: none;
+  transition:
+    border-color var(--transition-fast, 0.2s ease),
+    background-color var(--transition-fast, 0.2s ease);
+}
+
+.vmp-select--sm {
+  height: 28px;
+  min-width: 112px;
+  max-width: 150px;
+  padding: 0 26px 0 9px;
+  font-size: var(--font-size-caption);
+}
+
+.vmp-select:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--highlight-text, #38bdf8) 40%, var(--border-color, transparent));
+}
+
+.vmp-select:focus-visible {
+  border-color: var(--highlight-text, #38bdf8);
+  outline: 2px solid var(--focus-ring, rgba(56, 189, 248, 0.28));
+  outline-offset: 1px;
+}
+
+.vmp-select:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.vmp-select option {
+  background-color: var(--secondary-bg, Canvas);
+  color: var(--primary-text, CanvasText);
+}
+
+:global(html[data-theme="dark"]) .vmp-select option {
+  background-color: oklch(0.18 0.015 230);
+  color: var(--primary-text-dark, #f1f5f9);
+}
+
+/* ── Card Footer ── */
+.vmp-card-footer {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: var(--space-3, 12px);
+  border-top: 1px solid var(--border-color, rgba(148, 163, 184, 0.16));
+}
+
+/* ── Welcome Modal ── */
+.vmp-welcome {
+  width: min(460px, 90vw);
+  margin: auto;
+  padding: var(--space-5, 24px);
+  border: 1px solid color-mix(in srgb, var(--highlight-text, #38bdf8) 28%, var(--border-color, rgba(148, 163, 184, 0.24)));
+  border-radius: var(--radius-lg, 14px);
+  background:
+    linear-gradient(
+      145deg,
+      color-mix(in srgb, var(--highlight-text, #38bdf8) 9%, transparent),
+      transparent 55%
+    ),
+    var(--secondary-bg, Canvas);
+  color: var(--primary-text, CanvasText);
+  box-shadow: var(--shadow-xl, 0 24px 60px rgba(0, 0, 0, 0.45));
+  backdrop-filter: var(--glass-blur, blur(20px));
+  -webkit-backdrop-filter: var(--glass-blur, blur(20px));
+}
+
+.vmp-welcome::backdrop {
+  background: var(--overlay-backdrop, rgba(9, 21, 34, 0.65));
+  backdrop-filter: blur(4px);
+}
+
+.vmp-welcome-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3, 12px);
+}
+
+.vmp-welcome-head h3 {
+  margin: 2px 0 0;
+  font-size: var(--font-size-title);
+  font-weight: 700;
+}
+
+.vmp-icon-badge {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 44px;
+  height: 44px;
+  border-radius: var(--radius-md, 10px);
+  border: 1px solid color-mix(in srgb, var(--highlight-text, #38bdf8) 32%, transparent);
+  background: color-mix(in srgb, var(--highlight-text, #38bdf8) 14%, transparent);
+  color: var(--highlight-text, #38bdf8);
+}
+
+.vmp-icon-badge .material-symbols-outlined {
+  font-size: var(--font-size-display);
+}
+
+.vmp-welcome-copy {
+  margin: var(--space-4, 16px) 0;
+  color: var(--secondary-text, inherit);
+  font-size: var(--font-size-body);
+  line-height: 1.6;
+}
+
+.vmp-welcome-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: var(--space-2, 8px);
+  margin-top: var(--space-4, 16px);
+}
+
+/* ── Spin & Motion ── */
+.is-spinning {
+  animation: vmp-spin 0.85s linear infinite;
+}
+
+@keyframes vmp-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (max-width: 720px) {
+  .vmp-hero,
+  .vmp-card {
+    padding: var(--space-4, 16px);
+  }
+
+  .vmp-hero-emblem {
+    width: 44px;
+    height: 44px;
+  }
+
+  .vmp-search-box {
+    max-width: none;
+  }
+
+  .vmp-metrics {
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .is-spinning {
+    animation: none;
+  }
+
+  .vmp-switch-track,
+  .vmp-switch-thumb,
+  .vmp-btn,
+  .vmp-metric-card,
+  .vmp-switch-card,
+  .vmp-filter-chip,
+  .vmp-code-pill,
+  .vmp-table tbody tr {
+    transition: none;
+  }
+}
 </style>
