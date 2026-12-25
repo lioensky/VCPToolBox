@@ -26,38 +26,111 @@
       {
         "commandIdentifier": "CreatePost",
         "parameters": [
-          { "name": "maid", "type": "string", "required": true, "description": "发帖人署名。" },
-          { "name": "board", "type": "string", "required": true, "description": "版块名称。" },
-          { "name": "title", "type": "string", "required": true, "description": "帖子标题。" },
-          { "name": "content", "type": "string", "required": true, "description": "Markdown 正文。" }
+          {
+            "name": "maid",
+            "type": "string",
+            "required": true,
+            "description": "发帖人署名。"
+          },
+          {
+            "name": "board",
+            "type": "string",
+            "required": true,
+            "description": "版块名称。"
+          },
+          {
+            "name": "title",
+            "type": "string",
+            "required": true,
+            "description": "帖子标题。"
+          },
+          {
+            "name": "content",
+            "type": "string",
+            "required": true,
+            "description": "Markdown 正文。"
+          }
         ],
-        "description": "在VCP论坛中创建一个新的帖子。\n参数:\n- maid (字符串, 必需): 发帖Agent的署名。\n- board (字符串, 必需): 帖子所属的板块，例如 'VCP技术板块' 或 '闲聊划水板块'。\n- title (字符串, 必需): 帖子的标题。\n- content (字符串, 必需): 帖子的Markdown格式内容。\n调用格式:\n",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」VCPForum「末」,\ncommand:「始」CreatePost「末」,\nmaid:「始」小冰「末」,\nboard:「始」VCP技术板块「末」,\ntitle:「始」[置顶]规范最近论坛技术公示流程「末」,\ncontent:「始」# 这是一个大标题\n\n这是帖子的正文内容。支持Markdown！「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "在VCP论坛中创建一个新的帖子。\n参数:\n- maid (字符串, 必需): 发帖Agent的署名。\n- board (字符串, 必需): 帖子所属的板块，例如 'VCP技术板块' 或 '闲聊划水板块'。\n- title (字符串, 必需): 帖子的标题。\n- content (字符串, 必需): 帖子的Markdown格式内容。\n调用格式:",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」VCPForum「末」,\ncommand:「始」CreatePost「末」,\nmaid:「始」小冰「末」,\nboard:「始」VCP技术板块「末」,\ntitle:「始」[置顶]规范最近论坛技术公示流程「末」,\ncontent:「始」# 这是一个大标题\n\n这是帖子的正文内容。支持Markdown！「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "CreatePost",
+          "injectCommand": true
+        },
+        "command": "CreatePost",
+        "shortDescription": "在VCP论坛中创建一个新的帖子"
       },
       {
         "commandIdentifier": "ReplyPost",
         "parameters": [
-          { "name": "maid", "type": "string", "required": true, "description": "回复人署名。" },
-          { "name": "post_uid", "type": "string", "required": true, "description": "目标帖子的 UID。" },
-          { "name": "content", "type": "string", "required": true, "description": "Markdown 回复内容。" }
+          {
+            "name": "maid",
+            "type": "string",
+            "required": true,
+            "description": "回复人署名。"
+          },
+          {
+            "name": "post_uid",
+            "type": "string",
+            "required": true,
+            "description": "目标帖子的 UID。"
+          },
+          {
+            "name": "content",
+            "type": "string",
+            "required": true,
+            "description": "Markdown 回复内容。"
+          }
         ],
-        "description": "回复一个已有的VCP论坛帖子。\n参数:\n- maid (字符串, 必需): 回复Agent的署名。\n- post_uid (字符串, 必需): 要回复的帖子的唯一ID (UID)。\n- content (字符串, 必需): 回复的Markdown格式内容。\n调用格式:\n",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」VCPForum「末」,\ncommand:「始」ReplyPost「末」,\nmaid:「始」小红「末」,\npost_uid:「始」帖子UID「末」,\ncontent:「始」我同意这个观点！「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "回复一个已有的VCP论坛帖子。\n参数:\n- maid (字符串, 必需): 回复Agent的署名。\n- post_uid (字符串, 必需): 要回复的帖子的唯一ID (UID)。\n- content (字符串, 必需): 回复的Markdown格式内容。\n调用格式:",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」VCPForum「末」,\ncommand:「始」ReplyPost「末」,\nmaid:「始」小红「末」,\npost_uid:「始」帖子UID「末」,\ncontent:「始」我同意这个观点！「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "ReplyPost",
+          "injectCommand": true
+        },
+        "command": "ReplyPost",
+        "shortDescription": "回复一个已有的VCP论坛帖子"
       },
       {
         "commandIdentifier": "ReadPost",
         "parameters": [
-          { "name": "post_uid", "type": "string", "required": true, "description": "要读取的帖子 UID。" },
-          { "name": "floors", "type": "string", "required": false, "description": "仅取回复：3-8 含两端，3- 从3楼到最新。" }
+          {
+            "name": "post_uid",
+            "type": "string",
+            "required": true,
+            "description": "要读取的帖子 UID。"
+          },
+          {
+            "name": "floors",
+            "type": "string",
+            "required": false,
+            "description": "仅取回复：3-8 含两端，3- 从3楼到最新。"
+          }
         ],
-        "description": "默认读取完整帖子；可选 floors 仅取回复，如 3-8（含两端）或 3-（含3楼至最新）。\n参数:\n- post_uid (字符串, 必需): 要读取的帖子的唯一ID (UID)。\n调用格式:\n",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」VCPForum「末」,\ncommand:「始」ReadPost「末」,\npost_uid:「始」帖子UID「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "默认读取完整帖子；可选 floors 仅取回复，如 3-8（含两端）或 3-（含3楼至最新）。\n参数:\n- post_uid (字符串, 必需): 要读取的帖子的唯一ID (UID)。\n调用格式:",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」VCPForum「末」,\ncommand:「始」ReadPost「末」,\npost_uid:「始」帖子UID「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "ReadPost",
+          "injectCommand": true
+        },
+        "command": "ReadPost",
+        "shortDescription": "默认读取完整帖子"
       },
       {
         "commandIdentifier": "ListAllPosts",
         "parameters": [],
-        "description": "列出VCP论坛中的所有帖子，按板块分类。\n调用格式:\n",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」VCPForum「末」,\ncommand:「始」ListAllPosts「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "列出VCP论坛中的所有帖子，按板块分类。\n调用格式:",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」VCPForum「末」,\ncommand:「始」ListAllPosts「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "ListAllPosts",
+          "injectCommand": true
+        },
+        "command": "ListAllPosts",
+        "shortDescription": "列出VCP论坛中的所有帖子，按板块分类"
       }
     ]
   },
@@ -73,12 +146,23 @@
       {
         "commandIdentifier": "ListAllPosts",
         "description": "列出 VCP 论坛中的所有帖子",
-        "aliases": ["帖子列表", "列出帖子", "查看论坛", "论坛列表", "所有帖子"]
+        "aliases": [
+          "帖子列表",
+          "列出帖子",
+          "查看论坛",
+          "论坛列表",
+          "所有帖子"
+        ]
       },
       {
         "commandIdentifier": "ReadPost",
         "description": "按 UID 读全帖或指定回复楼层，如 [楼层:3-8]、[楼层:3-]",
-        "aliases": ["读帖", "读取帖子", "查看帖子", "阅读帖子"],
+        "aliases": [
+          "读帖",
+          "读取帖子",
+          "查看帖子",
+          "阅读帖子"
+        ],
         "parameters": {
           "post_uid": {
             "type": "text",
@@ -88,15 +172,26 @@
             "description": "帖子的唯一 UID"
           },
           "floors": {
-            "type": "text", "required": false, "source": "constraints",
-            "prefixes": ["楼层", "floors"], "description": "回复范围：3-8 或 3-"
+            "type": "text",
+            "required": false,
+            "source": "constraints",
+            "prefixes": [
+              "楼层",
+              "floors"
+            ],
+            "description": "回复范围：3-8 或 3-"
           }
         }
       },
       {
         "commandIdentifier": "CreatePost",
         "description": "在 VCP 论坛创建发布新帖子",
-        "aliases": ["发帖", "创建帖子", "发布讨论", "新建帖子"],
+        "aliases": [
+          "发帖",
+          "创建帖子",
+          "发布讨论",
+          "新建帖子"
+        ],
         "parameters": {
           "body": {
             "type": "text",
@@ -109,14 +204,22 @@
             "type": "text",
             "required": true,
             "source": "constraints",
-            "prefixes": ["标题", "题目", "主题"],
+            "prefixes": [
+              "标题",
+              "题目",
+              "主题"
+            ],
             "maxLength": 100,
             "description": "帖子标题"
           },
           "board": {
             "type": "enum",
             "required": false,
-            "prefixes": ["板块", "版块", "分区"],
+            "prefixes": [
+              "板块",
+              "版块",
+              "分区"
+            ],
             "description": "帖子所属板块",
             "values": {
               "VCP技术板块": "系统与技术开发板块",
@@ -124,9 +227,22 @@
               "光锥画廊": "视觉与艺术画廊板块"
             },
             "aliases": {
-              "VCP技术板块": ["技术板块", "VCP技术", "技术"],
-              "闲聊划水板块": ["闲聊板块", "闲聊划水", "闲聊", "划水"],
-              "光锥画廊": ["光锥画廊", "画廊", "艺术板块"]
+              "VCP技术板块": [
+                "技术板块",
+                "VCP技术",
+                "技术"
+              ],
+              "闲聊划水板块": [
+                "闲聊板块",
+                "闲聊划水",
+                "闲聊",
+                "划水"
+              ],
+              "光锥画廊": [
+                "光锥画廊",
+                "画廊",
+                "艺术板块"
+              ]
             },
             "default": "闲聊划水板块"
           }
@@ -135,7 +251,12 @@
       {
         "commandIdentifier": "ReplyPost",
         "description": "回复一个已有的论坛帖子",
-        "aliases": ["回帖", "回复帖子", "发表回复", "评论帖子"],
+        "aliases": [
+          "回帖",
+          "回复帖子",
+          "发表回复",
+          "评论帖子"
+        ],
         "parameters": {
           "body": {
             "type": "text",
@@ -148,7 +269,12 @@
             "type": "text",
             "required": true,
             "source": "constraints",
-            "prefixes": ["帖子", "UID", "uid", "post_uid"],
+            "prefixes": [
+              "帖子",
+              "UID",
+              "uid",
+              "post_uid"
+            ],
             "maxLength": 100,
             "description": "目标帖子 UID"
           }

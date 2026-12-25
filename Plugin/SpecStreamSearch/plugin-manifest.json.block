@@ -33,7 +33,35 @@
       {
         "commandIdentifier": "SpecStreamSearch",
         "description": "使用 SpecStream 进行网页搜索，返回标题、链接、站点和摘要组成的 Markdown 列表；事实类问题会先给出答案和来源页。\n参数:\n- query (字符串, 必需): 搜索内容，可用任意语言的自然语句。\n- max_results (整数, 可选): 返回结果数，1-20。\n- site (字符串, 可选): 只搜索某个域名，例如 github.com。\n- published_after (字符串, 可选): 只返回该日期之后发布的页面，格式 YYYY-MM-DD。",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」SpecStreamSearch「末」,\nquery:「始」最近一周的 AI 智能体新闻「末」,\nmax_results:「始」5「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」SpecStreamSearch「末」,\nquery:「始」最近一周的 AI 智能体新闻「末」,\nmax_results:「始」5「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "injectCommand": false
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "query"
+          ],
+          "properties": {
+            "query": {
+              "type": "string",
+              "description": "自然语言搜索问题或关键词"
+            },
+            "max_results": {
+              "type": "integer",
+              "description": "返回结果数量上限（1..20）"
+            },
+            "site": {
+              "type": "string",
+              "description": "限定检索的目标站点域名（如 github.com）"
+            },
+            "published_after": {
+              "type": "string",
+              "description": "仅返回该日期之后发布的网页（YYYY-MM-DD）"
+            }
+          }
+        },
+        "shortDescription": "使用 SpecStream 检索网页与事实问答，支持限定站点域名与发布时间下界"
       }
     ]
   }

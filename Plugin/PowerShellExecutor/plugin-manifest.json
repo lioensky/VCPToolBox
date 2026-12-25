@@ -19,9 +19,44 @@
     "invocationCommands": [
       {
         "commandIdentifier": "PowerShellExecutor",
-        "description": "调用此工具执行指定的 PowerShell 命令并返回其输出。可以选择阻塞或后台执行。\n参数:\n- command (字符串, 必需): 要执行的 PowerShell 命令内容。\n- executionType (字符串, 必须): 执行类型。'blocking' 用于短期运行并立即返回结果；'background' 用于长期运行的服务类任务，将打开一个用户可见的PowerShell窗口。\n- tool_password (字符串, 可选): 验证码。如果指令被配置为敏感指令（如修改系统设置），则必须提供此参数以获得执行授权。\n调用格式:\n\n\n后台执行示例 (长期运行的服务类任务):\n\n\n敏感指令执行示例:\n",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ServerPowerShellExecutor「末」,\ncommand:「始」Get-ChildItem「末」,\nexecutionType:「始」blocking「末」\n<<<[END_TOOL_REQUEST]>>>\n\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」ServerPowerShellExecutor「末」,\ncommand:「始」ls -R「末」,\nexecutionType:「始」background「末」\n<<<[END_TOOL_REQUEST]>>>\n\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」ServerPowerShellExecutor「末」,\ncommand:「始」net user test /add「末」,\nexecutionType:「始」blocking「末」,\ntool_password:「始」123456「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "调用此工具执行指定的 PowerShell 命令并返回其输出。可以选择阻塞或后台执行。\n参数:\n- command (字符串, 必需): 要执行的 PowerShell 命令内容。\n- executionType (字符串, 必须): 执行类型。'blocking' 用于短期运行并立即返回结果；'background' 用于长期运行的服务类任务，将打开一个用户可见的PowerShell窗口。\n- tool_password (字符串, 可选): 验证码。如果指令被配置为敏感指令（如修改系统设置），则必须提供此参数以获得执行授权。\n调用格式:\n\n后台执行示例 (长期运行的服务类任务):\n\n敏感指令执行示例:",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ServerPowerShellExecutor「末」,\ncommand:「始」Get-ChildItem「末」,\nexecutionType:「始」blocking「末」\n<<<[END_TOOL_REQUEST]>>>\n\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」ServerPowerShellExecutor「末」,\ncommand:「始」ls -R「末」,\nexecutionType:「始」background「末」\n<<<[END_TOOL_REQUEST]>>>\n\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」ServerPowerShellExecutor「末」,\ncommand:「始」net user test /add「末」,\nexecutionType:「始」blocking「末」,\ntool_password:「始」123456「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "injectCommand": false,
+          "numberedBatch": "command1..N"
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "command"
+          ],
+          "properties": {
+            "command": {
+              "type": "string",
+              "description": "待执行的 PowerShell 命令或脚本（切换目录直接在命令内使用 Set-Location）"
+            },
+            "executionType": {
+              "type": "string",
+              "enum": [
+                "blocking",
+                "background"
+              ],
+              "default": "blocking",
+              "description": "执行模式：短期同步命令选 blocking（最长 600s），后台常驻脚本选 background"
+            },
+            "tool_password": {
+              "type": "string",
+              "description": "用户提供的 6 位动态管理员验证码（触及敏感命令策略时传入）"
+            },
+            "requireAdmin": {
+              "type": "string",
+              "description": "管理员动态验证码兼容字段（等同 tool_password）"
+            }
+          }
+        },
+        "shortDescription": "在服务端执行 PowerShell 命令或后台常驻脚本（支持管理员动态验证码授权与 command1..N 顺序批处理）"
       }
     ]
-  }
+  },
+  "infDescription": "核心契约: 短期同步命令设 `executionType=\"blocking\"`，长驻服务设 `\"background\"`；触及敏感策略时传入用户授权的 6 位动态验证码 `tool_password`；支持 `command1..N` 顺序批处理。"
 }

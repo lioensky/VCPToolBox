@@ -519,23 +519,38 @@ function buildTemporaryToolsSystemPrompt(injectToolsRaw) {
     try {
         const pluginManager = require('../../Plugin.js');
         const descriptionsMap = pluginManager.getIndividualPluginDescriptions();
+        const infDescriptionsMap = typeof pluginManager.getIndividualInfDescriptions === 'function'
+            ? pluginManager.getIndividualInfDescriptions()
+            : new Map();
         const sections = [];
 
         for (const toolName of toolNames) {
-            const plugin = pluginManager.getPlugin(toolName);
-            const target = plugin || (toolName.startsWith('VCP') && pluginManager.getPlugin(toolName.slice(3)));
-            if (target?.agentCallable === false) continue;
+            const isInfRequested = toolName.startsWith('Inf') && !pluginManager.getPlugin(toolName);
+            const resolvedBaseName = isInfRequested
+                ? toolName.slice(3)
+                : (toolName.startsWith('VCP') && !pluginManager.getPlugin(toolName) ? toolName.slice(3) : toolName);
+            const plugin = pluginManager.getPlugin(resolvedBaseName) || pluginManager.getPlugin(toolName);
+            if (plugin?.agentCallable === false) continue;
+
+            if (isInfRequested) {
+                const infDesc = infDescriptionsMap && infDescriptionsMap.get(`Inf${resolvedBaseName}`);
+                if (infDesc) {
+                    sections.push(infDesc);
+                    continue;
+                }
+            }
+
             // 兼容两种命名：工具名可能已经带 VCP 前缀（如 "VCPForum"），也可能不带（如 "Forum"）
-            const placeholderKey = toolName.startsWith('VCP') ? toolName : `VCP${toolName}`;
+            const placeholderKey = toolName.startsWith('VCP') ? toolName : `VCP${resolvedBaseName}`;
             const description = descriptionsMap && (descriptionsMap.get(placeholderKey) || descriptionsMap.get(`VCP${toolName}`));
 
             if (description) {
-                sections.push(`### ${plugin?.displayName || toolName} (${toolName})\n${description}`);
+                sections.push(`### ${plugin?.displayName || resolvedBaseName} (${resolvedBaseName})\n${description}`);
             } else {
                 const fallbackDescription = plugin?.description
                     ? `${plugin.description}\n\n[警告] 该工具缺少 invocationCommands 级别的详细描述，当前仅注入 manifest 描述。`
                     : '[警告] 未找到该工具的详细描述信息，请谨慎使用。';
-                sections.push(`### ${plugin?.displayName || toolName} (${toolName})\n${fallbackDescription}`);
+                sections.push(`### ${plugin?.displayName || resolvedBaseName} (${resolvedBaseName})\n${fallbackDescription}`);
             }
         }
 

@@ -26,8 +26,120 @@
     "invocationCommands": [
       {
         "commandIdentifier": "GenerateImage",
-        "description": "【统一文生图/图生图/多图参考】调用此工具使用 Agnes Image 2.1 Flash。无图片时自动文生图；提供 image/image_url/image_1/image_url_1/image_base64_1 等图片字段时自动进入图生图或多图参考模式。Agnes Image 2.1 Flash 对高信息密度图像、复杂视觉细节、丰富构图和清晰语义对齐进行了优化，适合创意设计、营销素材、海报草图、复杂场景生成、风格迁移、重新打光和背景转换。请在您的回复中，使用以下精确格式来请求图片生成，确保所有参数值都用「始」和「末」准确包裹：\n\n\n重要提示给AI：\n1. AgnesGen 不支持 negative_prompt 专用字段；如需规避内容，请直接写入 prompt，例如 \"avoid blurry details, distorted hands, low quality text\"。\n2. 执行完毕后，您将收到生成图片的可访问URL。请直接为用户以 Markdown 图片或 HTML `<img>` 标签展示，不要只描述图片内容。\n3. 高信息密度图像建议在 prompt 中清晰描述主体、背景环境、重要次要细节、风格光照、构图限制；图生图任务需要说明哪些内容应保持不变。",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」AgnesGen「末」,\ncommand:「始」generate「末」,\nprompt:「始」A luminous floating city above a misty canyon at sunrise, cinematic realism, wide-angle composition, rich architectural details, soft golden light, high visual density「末」,\nsize:「始」1024x768「末」,\nshowbase64:「始」false「末」\n<<<[END_TOOL_REQUEST]>>>\n\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」AgnesGen「末」,\ncommand:「始」edit「末」,\nprompt:「始」Transform the scene into a rain-soaked cyberpunk night with neon reflections while preserving the original composition and main subject layout.「末」,\nsize:「始」1024x768「末」,\nimage:「始」https://example.com/input-image.png「末」,\nshowbase64:「始」false「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "command": "generate",
+        "invocation": {
+          "routeKey": "command",
+          "command": "generate",
+          "injectCommand": true
+        },
+        "shortDescription": "调用 Agnes Image 模型根据文本提示词生成高细节图片",
+        "description": "【统一文生图/图生图/多图参考】调用此工具使用 Agnes Image 2.1 Flash。无图片时自动文生图；提供 image/image_url/image_1/image_url_1/image_base64_1 等图片字段时自动进入图生图或多图参考模式。Agnes Image 2.1 Flash 对高信息密度图像、复杂视觉细节、丰富构图和清晰语义对齐进行了优化，适合创意设计、营销素材、海报草图、复杂场景生成、风格迁移、重新打光和背景转换。请在您的回复中，使用以下精确格式来请求图片生成，确保所有参数值都用「始」和「末」准确包裹：\n\n重要提示给AI：\n1. AgnesGen 不支持 negative_prompt 专用字段；如需规避内容，请直接写入 prompt，例如 \"avoid blurry details, distorted hands, low quality text\"。\n2. 执行完毕后，您将收到生成图片的可访问URL。请直接为用户以 Markdown 图片或 HTML `<img>` 标签展示，不要只描述图片内容。\n3. 高信息密度图像建议在 prompt 中清晰描述主体、背景环境、重要次要细节、风格光照、构图限制；图生图任务需要说明哪些内容应保持不变。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」AgnesGen「末」,\ncommand:「始」generate「末」,\nprompt:「始」清晨阳光穿透森林薄雾，高细节插画「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "parameters": {
+          "type": "object",
+          "required": [
+            "prompt"
+          ],
+          "properties": {
+            "prompt": {
+              "type": "string",
+              "description": "画面主体、构图与光影描述提示词（需规避的元素直接以自然语言写入）"
+            },
+            "size": {
+              "type": "string",
+              "default": "1024x1024",
+              "description": "图像像素尺寸（如 1024x1024, 1024x768, 768x1024）"
+            },
+            "showbase64": {
+              "type": "boolean",
+              "default": false,
+              "description": "是否在回执中附带 Base64 图像数据"
+            }
+          }
+        }
+      },
+      {
+        "commandIdentifier": "edit",
+        "command": "edit",
+        "invocation": {
+          "routeKey": "command",
+          "command": "edit",
+          "injectCommand": true
+        },
+        "shortDescription": "基于单张输入图片与编辑指令调用 Agnes Image 执行图生图重绘",
+        "description": "传入单张参考图与编辑提示词执行图像修改。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」AgnesGen「末」,\ncommand:「始」edit「末」,\nprompt:「始」把画面改为黄昏暖色调「末」,\nimage:「始」https://example.com/in.png「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "parameters": {
+          "type": "object",
+          "required": [
+            "prompt",
+            "image"
+          ],
+          "properties": {
+            "prompt": {
+              "type": "string",
+              "description": "针对参考图的修改描述提示词"
+            },
+            "image": {
+              "type": "string",
+              "description": "单图编辑参考图 URL、file:// 路径或 data:image Base64"
+            },
+            "size": {
+              "type": "string",
+              "default": "1024x1024",
+              "description": "输出图像像素尺寸"
+            },
+            "showbase64": {
+              "type": "boolean",
+              "default": false,
+              "description": "是否在回执中附带 Base64 图像数据"
+            }
+          }
+        }
+      },
+      {
+        "commandIdentifier": "compose",
+        "command": "compose",
+        "invocation": {
+          "routeKey": "command",
+          "command": "compose",
+          "injectCommand": true
+        },
+        "shortDescription": "基于多张参考图片（image_1..N）调用 Agnes Image 执行多图融合创作",
+        "description": "传入多张参考图与融合提示词合成新画面。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」AgnesGen「末」,\ncommand:「始」compose「末」,\nprompt:「始」结合两张参考图的主体与画风生成海报「末」,\nimage_1:「始」https://example.com/1.png「末」,\nimage_2:「始」https://example.com/2.png「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "parameters": {
+          "type": "object",
+          "required": [
+            "prompt",
+            "image_1",
+            "image_2"
+          ],
+          "properties": {
+            "prompt": {
+              "type": "string",
+              "description": "多图融合画面描述提示词"
+            },
+            "image_1": {
+              "type": "string",
+              "description": "第 1 张参考图 URL、file:// 路径或 Base64"
+            },
+            "image_2": {
+              "type": "string",
+              "description": "第 2 张参考图 URL、file:// 路径或 Base64"
+            },
+            "size": {
+              "type": "string",
+              "default": "1024x1024",
+              "description": "输出图像像素尺寸"
+            },
+            "showbase64": {
+              "type": "boolean",
+              "default": false,
+              "description": "是否在回执中附带 Base64 图像数据"
+            }
+          }
+        }
       }
     ]
   },
@@ -43,7 +155,12 @@
       {
         "commandIdentifier": "GenerateImage",
         "description": "使用 Agnes Image 2.1 Flash 生成或重绘图像",
-        "aliases": ["Agnes生图", "生成图像", "创意生图", "画图"],
+        "aliases": [
+          "Agnes生图",
+          "生成图像",
+          "创意生图",
+          "画图"
+        ],
         "injectCommand": false,
         "parameters": {
           "prompt": {
@@ -63,9 +180,24 @@
               "1024x1024": "1:1 正方形画幅"
             },
             "aliases": {
-              "1024x768": ["横屏", "横版", "1024x768", "4:3"],
-              "768x1024": ["竖屏", "竖版", "768x1024", "3:4"],
-              "1024x1024": ["方图", "正方形", "1024x1024", "1:1"]
+              "1024x768": [
+                "横屏",
+                "横版",
+                "1024x768",
+                "4:3"
+              ],
+              "768x1024": [
+                "竖屏",
+                "竖版",
+                "768x1024",
+                "3:4"
+              ],
+              "1024x1024": [
+                "方图",
+                "正方形",
+                "1024x1024",
+                "1:1"
+              ]
             },
             "default": "1024x768"
           },
@@ -79,5 +211,6 @@
         }
       }
     ]
-  }
+  },
+  "infDescription": "核心契约: 支持 `generate` 文生图、`edit` 单图编辑与 `compose` 多图参考合成；需要规避的画面元素直接以自然语言融入 `prompt` 描述，生成完毕后使用回执可访问 URL 向用户展示图像。"
 }

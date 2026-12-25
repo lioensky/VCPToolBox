@@ -20,39 +20,119 @@
       {
         "command": "Scan",
         "parameters": [],
-        "description": "重建全量占位符索引。参数：command 固定为 Scan。调用格式：\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」PlaceholderExplorerCommand「末」,\ncommand:「始」Scan「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "重建全量占位符索引。参数：command 固定为 Scan。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」PlaceholderExplorerCommand「末」,\ncommand:「始」Scan「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "Scan",
+          "injectCommand": true
+        },
+        "shortDescription": "扫描全项目配置、提示词与插件目录并重建全量占位符关系索引"
       },
       {
         "command": "Locate",
         "parameters": [
-          { "name": "placeholder", "type": "string", "required": true, "description": "要定位的占位符。" }
+          {
+            "name": "placeholder",
+            "type": "string",
+            "required": true,
+            "description": "要定位的占位符。"
+          }
         ],
-        "description": "查询占位符的定义文件与行号、引用位置、可编辑性及完整嵌套链。参数：placeholder（必需，可传 VarToolList 或 {{VarToolList}}）。调用格式：\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」PlaceholderExplorerCommand「末」,\ncommand:「始」Locate「末」,\nplaceholder:「始」{{VarToolList}}「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "查询占位符的定义文件与行号、引用位置、可编辑性及完整嵌套链。参数：placeholder（必需，可传 VarToolList 或 `VarToolList`）。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」PlaceholderExplorerCommand「末」,\ncommand:「始」Locate「末」,\nplaceholder:「始」{{VarToolList}}「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "Locate",
+          "injectCommand": true
+        },
+        "shortDescription": "查询指定占位符的定义文件与行号、引用位置、可编辑性及完整嵌套链"
       },
       {
         "command": "Edit",
         "parameters": [
-          { "name": "placeholder", "type": "string", "required": true, "description": "要编辑的占位符。" },
-          { "name": "newValue", "type": "string", "required": true, "description": "新内容。" },
-          { "name": "scope", "type": "string", "required": false, "description": "definition 编辑定义，file 编辑文件。" }
+          {
+            "name": "placeholder",
+            "type": "string",
+            "required": true,
+            "description": "要编辑的占位符。"
+          },
+          {
+            "name": "newValue",
+            "type": "string",
+            "required": true,
+            "description": "新内容。"
+          },
+          {
+            "name": "scope",
+            "type": "string",
+            "required": false,
+            "description": "definition 编辑定义，file 编辑文件。"
+          }
         ],
-        "description": "安全编辑可写占位符。流程为读全文、内存修改、临时文件写入、校验、备份原文件、原子替换。参数：placeholder（必需）、newValue（必需）、scope（可选，definition 编辑 config.env/sarprompt.json 定义值，file 编辑该变量唯一指向的 TVStxt 文件正文）。内置、聚合、插件、表情包和声明式占位符只读。编辑 config.env 后必须重启 VCP 服务才生效。调用格式：\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」PlaceholderExplorerCommand「末」,\ncommand:「始」Edit「末」,\nplaceholder:「始」{{VarCity}}「末」,\nnewValue:「始」Shanghai「末」,\nscope:「始」definition「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "安全编辑可写占位符。流程为读全文、内存修改、临时文件写入、校验、备份原文件、原子替换。参数：placeholder（必需）、newValue（必需）、scope（可选，definition 编辑 config.env/sarprompt.json 定义值，file 编辑该变量唯一指向的 TVStxt 文件正文）。内置、聚合、插件、表情包和声明式占位符只读。编辑 config.env 后必须重启 VCP 服务才生效。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」PlaceholderExplorerCommand「末」,\ncommand:「始」Edit「末」,\nplaceholder:「始」{{VarCity}}「末」,\nnewValue:「始」Shanghai「末」,\nscope:「始」definition「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "Edit",
+          "injectCommand": true
+        },
+        "shortDescription": "自动备份原文件并原子更新可写占位符的定义值或关联的 TVStxt 文件正文"
       },
       {
         "command": "Preview",
         "parameters": [
-          { "name": "placeholder", "type": "string", "required": true, "description": "要预览的占位符。" },
-          { "name": "role", "type": "string", "required": false, "description": "消息角色，默认 system。" },
-          { "name": "model", "type": "string", "required": false, "description": "模型名称。" },
-          { "name": "text", "type": "string", "required": false, "description": "包含占位符的预览正文。" },
-          { "name": "context", "type": "string", "required": false, "description": "模拟的用户消息文本。" }
+          {
+            "name": "placeholder",
+            "type": "string",
+            "required": true,
+            "description": "要预览的占位符。"
+          },
+          {
+            "name": "role",
+            "type": "string",
+            "required": false,
+            "description": "消息角色，默认 system。"
+          },
+          {
+            "name": "model",
+            "type": "string",
+            "required": false,
+            "description": "模型名称。"
+          },
+          {
+            "name": "text",
+            "type": "string",
+            "required": false,
+            "description": "包含占位符的预览正文。"
+          },
+          {
+            "name": "context",
+            "type": "string",
+            "required": false,
+            "description": "模拟的用户消息文本。"
+          }
         ],
-        "description": "使用现有 messageProcessor.resolveAllVariables 路径干跑展开。参数：placeholder（必需）、model（可选）、role（可选，默认 system）、context（可选）、text（可选）。不会绕过角色判定；role=user 的普通内容不会获得 system 特权。独立进程无法读取主进程静态插件实时内存值。调用格式：\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」PlaceholderExplorerCommand「末」,\ncommand:「始」Preview「末」,\nplaceholder:「始」{{VarTimeNow}}「末」,\nrole:「始」system「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "使用现有 messageProcessor.resolveAllVariables 路径干跑展开。参数：placeholder（必需）、model（可选）、role（可选，默认 system）、context（可选）、text（可选）。不会绕过角色判定；role=user 的普通内容不会获得 system 特权。独立进程无法读取主进程静态插件实时内存值。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」PlaceholderExplorerCommand「末」,\ncommand:「始」Preview「末」,\nplaceholder:「始」{{VarTimeNow}}「末」,\nrole:「始」system「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "Preview",
+          "injectCommand": true
+        },
+        "shortDescription": "通过变量解析管线对指定占位符或模板文本执行无副作用的干跑展开预览"
       },
       {
         "command": "CheckDeadLinks",
         "parameters": [],
-        "description": "执行双向健康检查并返回死链、孤儿、缺失文件和扫描错误。参数：command 固定为 CheckDeadLinks。调用格式：\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」PlaceholderExplorerCommand「末」,\ncommand:「始」CheckDeadLinks「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "执行双向健康检查并返回死链、孤儿、缺失文件和扫描错误。参数：command 固定为 CheckDeadLinks。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」PlaceholderExplorerCommand「末」,\ncommand:「始」CheckDeadLinks「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "CheckDeadLinks",
+          "injectCommand": true
+        },
+        "shortDescription": "执行全项目占位符双向健康检查并返回死链引用、孤儿变量与缺失文件报告"
       }
     ]
   },
@@ -127,5 +207,6 @@
       "default": 1048576,
       "description": "单次编辑内容最大字节数。"
     }
-  }
+  },
+  "infDescription": "占位符索引与原子编辑契约: placeholder 参数兼容裸变量名（如 `VarToolList`）与双花括号包裹形式；修改变量前先调用 Locate 确认定义来源、引用链及可写属性，再用 Preview 验证模拟展开结果；Edit 采用备份后原子替换，scope='definition' 修改 config.env 或 sarprompt.json 定义值，scope='file' 修改唯一关联的 TVStxt 外部文本正文。"
 }

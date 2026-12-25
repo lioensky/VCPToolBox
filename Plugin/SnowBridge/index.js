@@ -66,12 +66,42 @@ function uniqueStrings(values) {
 	);
 }
 
+const {
+	normalizeCommandParameters,
+} = require('../../modules/manifestContractCompiler');
+
 function normalizeCommandName(command) {
 	if (!command || typeof command !== 'object') {
 		return null;
 	}
 
 	return command.commandIdentifier || command.command || null;
+}
+
+function normalizeBridgeParameters(command) {
+	if (
+		Array.isArray(command.parameters) &&
+		command.parameters.every(item => item && typeof item === 'object' && !Array.isArray(item))
+	) {
+		return command.parameters;
+	}
+
+	const normalized = normalizeCommandParameters(command, {
+		injectCommand: command.invocation?.injectCommand !== false,
+		routeKey: command.invocation?.routeKey || 'command',
+		routeValue: command.invocation?.command || command.command || null,
+		fallbackExtractFromDescription: false,
+		preserveExplicitMaid: true,
+	});
+
+	return normalized.params.map(param => ({
+		name: param.name,
+		type: param.jsonType,
+		required: param.required,
+		...(param.description ? { description: param.description } : {}),
+		...(param.default !== undefined ? { default: param.default } : {}),
+		...(param.enum ? { enum: param.enum } : {}),
+	}));
 }
 
 function normalizeInvocationCommand(command) {
@@ -83,7 +113,7 @@ function normalizeInvocationCommand(command) {
 	return {
 		commandName,
 		description: normalizeBridgeText(command.description || ''),
-		parameters: Array.isArray(command.parameters) ? command.parameters : [],
+		parameters: normalizeBridgeParameters(command),
 		example: normalizeBridgeText(command.example || ''),
 	};
 }

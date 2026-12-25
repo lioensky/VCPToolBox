@@ -18,6 +18,8 @@ const BUILTIN_PLACEHOLDERS = [
   ["Image_Key", "图床访问密钥，由 ImageServer 插件配置解析"],
   ["VCPDynamicTools", "动态工具注册表按上下文聚合生成"],
   ["VCPAllTools", "全部插件调用说明聚合生成"],
+  ["InfAllTools", "全部插件 Inf 紧凑契约聚合生成"],
+  ["InfCatalog", "全部可调用工具 M0 速查目录聚合生成"],
   ["VCPDistributedServerList", "分布式服务器运行时列表"],
 ];
 

@@ -17,7 +17,17 @@
       {
         "command": "ExecuteTest",
         "description": "测试 river 语法的命令",
-        "example": "river:「始」text「末」"
+        "example": "river:「始」text「末」",
+        "invocation": {
+          "routeKey": "command",
+          "command": "ExecuteTest",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {}
+        },
+        "shortDescription": "调试检验全局 river 上下文切片注入并将收到的消息流落盘记录"
       }
     ]
   }

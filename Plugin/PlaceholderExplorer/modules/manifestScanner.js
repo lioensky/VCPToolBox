@@ -44,21 +44,24 @@ async function scanPluginManifests(pluginRoot, options = {}) {
             if (manifest?.agentCallable === false) continue;
             const commands = manifest?.capabilities?.invocationCommands;
             if (manifest.name && Array.isArray(commands) && commands.length > 0) {
-                const placeholder = normalizePlaceholder(`VCP${manifest.name}`);
-                if (!definitions.some(item => item.placeholder === placeholder && item.file === relativeFile)) {
-                    definitions.push({
-                        placeholder,
-                        type: 'plugin_tool',
-                        file: relativeFile,
-                        line: findLine(content, '"invocationCommands"'),
-                        value: manifest.description || '',
-                        resolvesTo: null,
-                        editable: false,
-                        source: 'plugin_manifest_generated',
-                        pluginName: manifest.name,
-                        pluginType: manifest.pluginType || 'unknown',
-                        commandCount: commands.length
-                    });
+                const line = findLine(content, '"invocationCommands"');
+                for (const [prefix, defType] of [['VCP', 'plugin_tool'], ['Inf', 'plugin_tool_inf']]) {
+                    const placeholder = normalizePlaceholder(`${prefix}${manifest.name}`);
+                    if (!definitions.some(item => item.placeholder === placeholder && item.file === relativeFile)) {
+                        definitions.push({
+                            placeholder,
+                            type: defType,
+                            file: relativeFile,
+                            line,
+                            value: manifest.description || '',
+                            resolvesTo: null,
+                            editable: false,
+                            source: 'plugin_manifest_generated',
+                            pluginName: manifest.name,
+                            pluginType: manifest.pluginType || 'unknown',
+                            commandCount: commands.length
+                        });
+                    }
                 }
             }
         } catch (error) {

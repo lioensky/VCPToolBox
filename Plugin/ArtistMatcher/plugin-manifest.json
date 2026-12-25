@@ -20,16 +20,35 @@
       {
         "commandIdentifier": "FindArtist",
         "parameters": [
-          { "name": "artist_name", "type": "string", "required": true, "description": "待匹配的画师名。" }
+          {
+            "name": "artist_name",
+            "type": "string",
+            "required": true,
+            "description": "待匹配的画师名。"
+          }
         ],
-        "description": "【查询画师】调用此工具来查询一个画师的准确Tag。\n参数:\n- command (字符串, 必需): 固定为 'FindArtist'。\n- artist_name (字符串, 必需): 你想要查询的画师名称，英文名或者罗马音字母名。\n调用格式:\n",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ArtistMatcher「末」,\ncommand:「始」FindArtist「末」,\nartist_name:「始」Krenz Cushart「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "【查询画师】调用此工具来查询一个画师的准确Tag。\n参数:\n- command (字符串, 必需): 固定为 'FindArtist'。\n- artist_name (字符串, 必需): 你想要查询的画师名称，英文名或者罗马音字母名。\n调用格式:",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ArtistMatcher「末」,\ncommand:「始」FindArtist「末」,\nartist_name:「始」Krenz Cushart「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "FindArtist",
+          "injectCommand": true
+        },
+        "shortDescription": "按英文或罗马音画师名模糊匹配 Danbooru 标准绘画触发词 (Trigger Tag) 与拟合度",
+        "command": "FindArtist"
       },
       {
         "commandIdentifier": "GetRandomArtistString",
         "parameters": [],
-        "description": "【获取随机画师串】当你选择困难时，调用此工具会随机返回3-6个优质画师的trigger tag组合，并自动分配好权重，可直接用于AI绘画。\n参数:\n- command (字符串, 必需): 固定为 'GetRandomArtistString'。\n调用格式:\n",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ArtistMatcher「末」,\ncommand:「始」GetRandomArtistString「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "【获取随机画师串】当你选择困难时，调用此工具会随机返回3-6个优质画师的trigger tag组合，并自动分配好权重，可直接用于AI绘画。\n参数:\n- command (字符串, 必需): 固定为 'GetRandomArtistString'。\n调用格式:",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ArtistMatcher「末」,\ncommand:「始」GetRandomArtistString「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "GetRandomArtistString",
+          "injectCommand": true
+        },
+        "shortDescription": "随机抽取 3-6 位高拟合度画师并自动分配归一化权重生成绘画风格串",
+        "command": "GetRandomArtistString"
       }
     ]
   },
@@ -45,7 +64,13 @@
       {
         "commandIdentifier": "FindArtist",
         "description": "查询画师的准确 Tag 与拟合度",
-        "aliases": ["查询画师", "搜画师", "画师Tag", "找画师", "匹配画师"],
+        "aliases": [
+          "查询画师",
+          "搜画师",
+          "画师Tag",
+          "找画师",
+          "匹配画师"
+        ],
         "parameters": {
           "artist_name": {
             "type": "text",
@@ -59,7 +84,13 @@
       {
         "commandIdentifier": "GetRandomArtistString",
         "description": "随机生成带权重的优质画师组合串",
-        "aliases": ["随机画师", "随机画师串", "画师灵感", "抽画师", "灵感画师"]
+        "aliases": [
+          "随机画师",
+          "随机画师串",
+          "画师灵感",
+          "抽画师",
+          "灵感画师"
+        ]
       }
     ]
   }

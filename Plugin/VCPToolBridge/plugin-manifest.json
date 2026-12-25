@@ -36,7 +36,13 @@
         "command": "GetStatus",
         "parameters": [],
         "description": "获取桥接器运行状态",
-        "example": "{\"command\": \"GetStatus\"}"
+        "example": "{\"command\": \"GetStatus\"}",
+        "invocation": {
+          "routeKey": "command",
+          "command": "GetStatus",
+          "injectCommand": true
+        },
+        "shortDescription": "获取桥接器运行状态"
       }
     ]
   }

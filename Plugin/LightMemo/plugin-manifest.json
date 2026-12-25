@@ -68,63 +68,243 @@
   "capabilities": {
     "invocationCommands": [
       {
-                "commandIdentifier": "Investigate",
-        "invocation": { "command": "investigate" },
+        "commandIdentifier": "Investigate",
+        "invocation": {
+          "command": "investigate"
+        },
         "parameters": [
-          { "name": "query", "type": "string", "required": true, "description": "要调查的主题。" },
-          { "name": "subqueries", "type": "array", "required": false, "description": "最多 8 个子查询，元素为字符串或含 text 和 weight 的对象，权重范围 (0,1]。" },
-          { "name": "folder", "type": "string", "required": false, "description": "用竖线分隔的索引名，与全库搜索二选一。" },
-          { "name": "search_all_knowledge_bases", "type": "boolean", "required": false, "description": "搜索所有可用索引，与 folder 互斥。" },
-          { "name": "tokenBudget", "type": "integer", "required": false, "description": "返回的原文 token 预算，默认 12000。" }
+          {
+            "name": "query",
+            "type": "string",
+            "required": true,
+            "description": "要调查的主题。"
+          },
+          {
+            "name": "subqueries",
+            "type": "array",
+            "required": false,
+            "description": "最多 8 个子查询，元素为字符串或含 text 和 weight 的对象，权重范围 (0,1]。"
+          },
+          {
+            "name": "folder",
+            "type": "string",
+            "required": false,
+            "description": "用竖线分隔的索引名，与全库搜索二选一。"
+          },
+          {
+            "name": "search_all_knowledge_bases",
+            "type": "boolean",
+            "required": false,
+            "description": "搜索所有可用索引，与 folder 互斥。"
+          },
+          {
+            "name": "tokenBudget",
+            "type": "integer",
+            "required": false,
+            "description": "返回的原文 token 预算，默认 12000。"
+          }
         ],
         "description": "command=investigate 调查模式。query 为主查询；subqueries 可选 JSON 数组，元素为字符串或 {text,weight}，最多8条，0<weight<=1。folder 以 | 分隔索引，或 search_all_knowledge_bases=true，全库与手选互斥。按时间返回原块，tokenBudget 默认32000，允许1至200000的整数，用于原文片段的预算筛选，不以 k 截断。",
-        "example": "command=investigate, query=盛欣经营变化, subqueries=[{\"text\":\"迁址与菜单\",\"weight\":0.7}], folder=公共的日常|公共的知识"
+        "example": "command=investigate, query=盛欣经营变化, subqueries=[{\"text\":\"迁址与菜单\",\"weight\":0.7}], folder=公共的日常|公共的知识",
+        "shortDescription": "执行多子查询加权融合与日记脉络扩展的 V 脉络深度记忆调查"
       },
       {
         "commandIdentifier": "SearchRAG",
-        "invocation": { "injectCommand": false },
+        "invocation": {
+          "injectCommand": false
+        },
         "parameters": [
-          { "name": "query", "type": "string", "required": true, "description": "查询文本，可在方括号中附日期或时间范围。" },
-          { "name": "maid", "type": "string", "required": false, "description": "署名，可用 [目录]署名 格式限定范围。" },
-          { "name": "folder", "type": "string", "required": false, "description": "日记目录，多个目录用逗号分隔。" },
-          { "name": "search_all_knowledge_bases", "type": "boolean", "required": false, "description": "全库检索；常规检索请指定 maid、folder 或显式开启全库。" },
-          { "name": "enginemode", "type": "string", "required": false, "description": "rivermemo 或 knn。" },
-          { "name": "bm25", "type": "boolean", "required": false, "description": "为 RiverMemo 启用 BM25 召回。" },
-          { "name": "core_tags", "type": "array", "required": false, "description": "核心标签的字符串数组。" },
-          { "name": "tag_boost", "type": "number", "required": false, "description": "标签增强系数，默认 0.5。" },
-          { "name": "core_boost_factor", "type": "number", "required": false, "description": "核心标签增强倍数，默认 1.33。" },
-          { "name": "k", "type": "integer", "required": false, "description": "返回条数，默认 5，最大 1000。" },
-          { "name": "knowledge_base", "type": "string", "required": false, "description": "冷知识库名称，多个库用逗号分隔。" },
-          { "name": "rerank", "type": "boolean", "required": false, "description": "重新排序候选结果。" },
-          { "name": "jev", "type": "boolean", "required": false, "description": "使用 JEV 重排，优先于 rerank。" },
-          { "name": "aimemo", "type": "boolean", "required": false, "description": "通过 AIMemo 汇总最终候选。" },
-          { "name": "aimemo_preset", "type": "string", "required": false, "description": "指定 AIMemo 预设并启用汇总。" }
+          {
+            "name": "query",
+            "type": "string",
+            "required": true,
+            "description": "查询文本，可在方括号中附日期或时间范围。"
+          },
+          {
+            "name": "maid",
+            "type": "string",
+            "required": false,
+            "description": "署名，可用 [目录]署名 格式限定范围。"
+          },
+          {
+            "name": "folder",
+            "type": "string",
+            "required": false,
+            "description": "日记目录，多个目录用逗号分隔。"
+          },
+          {
+            "name": "search_all_knowledge_bases",
+            "type": "boolean",
+            "required": false,
+            "description": "全库检索；常规检索请指定 maid、folder 或显式开启全库。"
+          },
+          {
+            "name": "enginemode",
+            "type": "string",
+            "required": false,
+            "description": "rivermemo 或 knn。"
+          },
+          {
+            "name": "bm25",
+            "type": "boolean",
+            "required": false,
+            "description": "为 RiverMemo 启用 BM25 召回。"
+          },
+          {
+            "name": "core_tags",
+            "type": "array",
+            "required": false,
+            "description": "核心标签的字符串数组。"
+          },
+          {
+            "name": "tag_boost",
+            "type": "number",
+            "required": false,
+            "description": "标签增强系数，默认 0.5。"
+          },
+          {
+            "name": "core_boost_factor",
+            "type": "number",
+            "required": false,
+            "description": "核心标签增强倍数，默认 1.33。"
+          },
+          {
+            "name": "k",
+            "type": "integer",
+            "required": false,
+            "description": "返回条数，默认 5，最大 1000。"
+          },
+          {
+            "name": "knowledge_base",
+            "type": "string",
+            "required": false,
+            "description": "冷知识库名称，多个库用逗号分隔。"
+          },
+          {
+            "name": "rerank",
+            "type": "boolean",
+            "required": false,
+            "description": "重新排序候选结果。"
+          },
+          {
+            "name": "jev",
+            "type": "boolean",
+            "required": false,
+            "description": "使用 JEV 重排，优先于 rerank。"
+          },
+          {
+            "name": "aimemo",
+            "type": "boolean",
+            "required": false,
+            "description": "通过 AIMemo 汇总最终候选。"
+          },
+          {
+            "name": "aimemo_preset",
+            "type": "string",
+            "required": false,
+            "description": "指定 AIMemo 预设并启用汇总。"
+          }
         ],
         "description": "Search diary memory with enginemode=rivermemo (default: native warped RiverMemo V5 with warped ANN fallback) or knn (pure warped Chunk ANN). Retired TagMemo modes are rejected. query required; maid/folder or search_all_knowledge_bases defines scope. k defaults to 5. Date constraints are preserved. BM25 applies only to RiverMemo; KNN uses global warped geometry without Tag sensing; scores are negative exact warped distances, not probabilities. Legacy TDB ANN and RiverMemo V3/4 are AB-only. Numeric tag_boost and core_tags/core_boost_factor configure shared RiverMemo sensing; + suffix is retired. Optional rerank/jev consume at most 2*K; jev wins if both enabled. aimemo/aimemo_preset summarize final candidates. TDB knowledge_base routing remains independent.",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」LightMemo「末」,\nenginemode:「始」rivermemo「末」,\nfolder:「始」VCP开发「末」,\nquery:「始」RiverMemo如何恢复连续记忆中的逻辑链「末」,\nk:「始」5「末」,\ntag_boost:「始」0.6「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」LightMemo「末」,\nenginemode:「始」rivermemo「末」,\nfolder:「始」VCP开发「末」,\nquery:「始」RiverMemo如何恢复连续记忆中的逻辑链「末」,\nk:「始」5「末」,\ntag_boost:「始」0.6「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "shortDescription": "使用 RiverMemo V5 浪潮算法或分块向量 ANN 检索日记与冷知识库记忆"
       },
       {
         "commandIdentifier": "MemoryAB",
-        "invocation": { "command": "memory_ab" },
+        "invocation": {
+          "command": "memory_ab"
+        },
         "parameters": [
-          { "name": "query", "type": "string", "required": true, "description": "查询文本，可在方括号中附日期或时间范围。" },
-          { "name": "maid", "type": "string", "required": false, "description": "署名，可用 [目录]署名 格式限定范围。" },
-          { "name": "folder", "type": "string", "required": false, "description": "日记目录，多个目录用逗号分隔。" },
-          { "name": "search_all_knowledge_bases", "type": "boolean", "required": false, "description": "全库检索；常规检索请指定 maid、folder 或显式开启全库。" },
-          { "name": "enginemode", "type": "string", "required": false, "description": "rivermemo 或 knn。" },
-          { "name": "bm25", "type": "boolean", "required": false, "description": "为 RiverMemo 启用 BM25 召回。" },
-          { "name": "core_tags", "type": "array", "required": false, "description": "核心标签的字符串数组。" },
-          { "name": "tag_boost", "type": "number", "required": false, "description": "标签增强系数，默认 0.5。" },
-          { "name": "core_boost_factor", "type": "number", "required": false, "description": "核心标签增强倍数，默认 1.33。" },
-          { "name": "k", "type": "integer", "required": false, "description": "各组返回条数，默认 5，最大 100。" },
-          { "name": "candidate_k", "type": "integer", "required": false, "description": "每路候选召回深度，默认及最大 100。" },
-          { "name": "compare_rerank", "type": "boolean", "required": false, "description": "外部 Rerank 对照，默认关闭。" },
-          { "name": "compare_jev", "type": "boolean", "required": false, "description": "比较 JEV 结果，默认开启。" },
-          { "name": "ab_details", "type": "boolean", "required": false, "description": "附加数学诊断、完整结果 Chunk 与文件有序 Tag 链，✦ 表示数据库内仅此文件引用。" }
+          {
+            "name": "query",
+            "type": "string",
+            "required": true,
+            "description": "查询文本，可在方括号中附日期或时间范围。"
+          },
+          {
+            "name": "maid",
+            "type": "string",
+            "required": false,
+            "description": "署名，可用 [目录]署名 格式限定范围。"
+          },
+          {
+            "name": "folder",
+            "type": "string",
+            "required": false,
+            "description": "日记目录，多个目录用逗号分隔。"
+          },
+          {
+            "name": "search_all_knowledge_bases",
+            "type": "boolean",
+            "required": false,
+            "description": "全库检索；常规检索请指定 maid、folder 或显式开启全库。"
+          },
+          {
+            "name": "enginemode",
+            "type": "string",
+            "required": false,
+            "description": "rivermemo 或 knn。"
+          },
+          {
+            "name": "bm25",
+            "type": "boolean",
+            "required": false,
+            "description": "为 RiverMemo 启用 BM25 召回。"
+          },
+          {
+            "name": "core_tags",
+            "type": "array",
+            "required": false,
+            "description": "核心标签的字符串数组。"
+          },
+          {
+            "name": "tag_boost",
+            "type": "number",
+            "required": false,
+            "description": "标签增强系数，默认 0.5。"
+          },
+          {
+            "name": "core_boost_factor",
+            "type": "number",
+            "required": false,
+            "description": "核心标签增强倍数，默认 1.33。"
+          },
+          {
+            "name": "k",
+            "type": "integer",
+            "required": false,
+            "description": "各组返回条数，默认 5，最大 100。"
+          },
+          {
+            "name": "candidate_k",
+            "type": "integer",
+            "required": false,
+            "description": "每路候选召回深度，默认及最大 100。"
+          },
+          {
+            "name": "compare_rerank",
+            "type": "boolean",
+            "required": false,
+            "description": "外部 Rerank 对照，默认关闭。"
+          },
+          {
+            "name": "compare_jev",
+            "type": "boolean",
+            "required": false,
+            "description": "比较 JEV 结果，默认开启。"
+          },
+          {
+            "name": "ab_details",
+            "type": "boolean",
+            "required": false,
+            "description": "附加数学诊断、完整结果 Chunk 与文件有序 Tag 链，✦ 表示数据库内仅此文件引用。"
+          }
         ],
         "description": "command=memory_ab runs six tracks: native TDB-SM recall with original cosine ranking; external Rerank; Jev; existing RiverMemo V3/4 on TDB candidates; global warped Chunk ANN ranked by negative exact warped distance; production warped RiverMemo V5 on warped Chunk candidates with warped Tag observation. The report keeps the full Top-K ranking table and shows a short math summary by default; set ab_details=true (alias abDetails) to append full diagnostics. Both RiverMemo tracks use the same existing native readout algorithm to rescore, not the ANN order; V5 denotes the pipeline, not a new readout algorithm. Chunk recall and readout share one SQL snapshot and scope; Tag observations are prepared separately with the same artifact signature, not one globally atomic snapshot. query and explicit scope required. k defaults to 5 (maximum 100); candidate_k defaults to 100 per retriever (maximum 100, at least k). compare_rerank/compare_jev (aliases compareRerank/compareJev) default false/true respectively. External tracks use the deduplicated union, at most 200 candidates, subject to JevRerankMaxChoices. This is end-to-end comparison, not fixed-pool ablation or measured exact recall. Small scopes use exact warped scoring over shared geometry. First warped query may build/persist a global derived sidecar, while daily writes synchronize live membership without rebuilding frozen geometry; existing Tag-threshold or explicit full training replaces geometry. Tag initialization fallback makes V5 unavailable; invalid assets or vector/I/O errors explicitly fail rather than impersonate warped results. Ordinary search defaults to V5 with warped ANN fallback; this explicit laboratory is the only caller that loads legacy TDB/V3/4 recall tracks. BM25 is candidate-local evidence, not global lexical recall.",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」LightMemo「末」,\ncommand:「始」memory_ab「末」,\nfolder:「始」VCP开发「末」,\nquery:「始」RiverMemo如何恢复连续记忆中的逻辑链「末」,\nk:「始」8「末」,\ncandidate_k:「始」100「末」,\ncompare_rerank:「始」false「末」,\ncompare_jev:「始」true「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」LightMemo「末」,\ncommand:「始」memory_ab「末」,\nfolder:「始」VCP开发「末」,\nquery:「始」RiverMemo如何恢复连续记忆中的逻辑链「末」,\nk:「始」8「末」,\ncandidate_k:「始」100「末」,\ncompare_rerank:「始」false「末」,\ncompare_jev:「始」true「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "shortDescription": "并行运行六轨记忆召回与重排对比实验（原生余弦、Rerank、JEV 与 RiverMemo）"
       }
     ]
-  }
+  },
+  "infDescription": "核心契约: 日常浪潮记忆检索直接调用 `SearchRAG`（省略 `command`，默认 `enginemode='rivermemo'`）；多跳子查询深度调查传 `command='investigate'`（可配最多 8 条带权重 `subqueries`）；六轨召回对比实验传 `command='memory_ab'`；需并搜冷知识库时附带 `[知识库]` 或 `libraries`。"
 }

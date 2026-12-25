@@ -80,193 +80,925 @@
     "invocationCommands": [
       {
         "commandIdentifier": "daily_brief",
-        "description": "[GuanLan 结构化盘后简报] 只读，禁止传symbol或symbols。params可含report_date=YYYY-MM-DD、view=facts|tables|plain，默认facts。核对实际交易日、账户完整性、缺失证券、估值及对账状态，实盘和模拟盘分开。view=prepare另需expected_business_digest、sections、summary，重新取得当前事实并核验定稿；view=missing_notice仅传report_date及view，用于核心行情缺失说明。prepared和notice_prepared均不构成投递许可，不执行通知、交易或记账。"
+        "description": "[GuanLan 结构化盘后简报] 只读，禁止传symbol或symbols。params可含report_date=YYYY-MM-DD、view=facts|tables|plain，默认facts。核对实际交易日、账户完整性、缺失证券、估值及对账状态，实盘和模拟盘分开。view=prepare另需expected_business_digest、sections、summary，重新取得当前事实并核验定稿；view=missing_notice仅传report_date及view，用于核心行情缺失说明。prepared和notice_prepared均不构成投递许可，不执行通知、交易或记账。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "daily_brief",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "params": {
+              "type": "object",
+              "description": "简报参数对象，支持 report_date(YYYY-MM-DD)、view(facts|tables|plain|prepare|missing_notice，默认 facts)，prepare 视图另含 expected_business_digest、sections、summary"
+            }
+          }
+        },
+        "shortDescription": "生成结构化盘后账本简报，核对实盘与模拟盘持仓估值及对账状态",
+        "command": "daily_brief"
       },
       {
         "commandIdentifier": "daily_pack",
         "description": "[GuanLan 紧凑盘后研究事实包] 只读聚合、零宿主改造依赖，不写账本不发通知。可选params含date/report_date、include_market/include_rotation/include_pools/include_holdings/include_pending(布尔)、max_pool_items(1..50默认25)、offline(默认false)。一次返回市场+宽度+行业轮动摘要、趋势终池与左侧双轨池(含event_flags排雷标红)、实盘+模拟盘精简风险卡(含needs_deep_review与review_triggers)及待办/盲评计数；空账本/无本地池/无SQLite/无TushareToken均优雅降级不报错。与daily_brief配合2次调用拿齐全部确定性事实。",
-        "example": "tool_name: GuanLan, command: daily_pack, params: {\"date\":\"2026-12-18\"}"
+        "example": "tool_name: GuanLan, command: daily_pack, params: {\"date\":\"2026-12-18\"}",
+        "invocation": {
+          "routeKey": "command",
+          "command": "daily_pack",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "params": {
+              "type": "object",
+              "description": "聚合选项对象，支持 date 或 report_date、include_market、include_rotation、include_pools、include_holdings、include_pending、max_pool_items(1-50) 及 offline"
+            }
+          }
+        },
+        "shortDescription": "只读聚合大盘宽度、行业轮动、双轨候选池与持仓风险卡的紧凑盘后研究事实包",
+        "command": "daily_pack"
       },
       {
         "commandIdentifier": "judgment_preflight",
-        "description": "[GuanLan 判断登记预检] 只读，symbol顶层六位代码，params沿用judgment_record完整参数。检查字段位置、数据类型、日期、预测与推荐层级、入场区间和止损目标约束。validated只表示输入通过预检，不证明存在登记回执、筛选资格、交易日、最新版本或监控生效。正式登记仍须使用judgment_record并按judgment_id独立读回。"
+        "description": "[GuanLan 判断登记预检] 只读，symbol顶层六位代码，params沿用judgment_record完整参数。检查字段位置、数据类型、日期、预测与推荐层级、入场区间和止损目标约束。validated只表示输入通过预检，不证明存在登记回执、筛选资格、交易日、最新版本或监控生效。正式登记仍须使用judgment_record并按judgment_id独立读回。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "judgment_preflight",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "symbol",
+            "params"
+          ],
+          "properties": {
+            "symbol": {
+              "type": "string",
+              "description": "顶层六位 A 股或 ETF 证券代码"
+            },
+            "params": {
+              "type": "object",
+              "description": "与 judgment_record 同构的完整判断参数对象，用于正式落账前的结构与约束校验"
+            }
+          }
+        },
+        "shortDescription": "只读预检判断登记字段结构、预测时间窗与推荐区间止损约束",
+        "command": "judgment_preflight"
       },
       {
         "commandIdentifier": "booking_followup_review_list",
-        "description": "只读复核待办。params 可选 statuses、offset、limit，按 next_offset 翻页。evidence_ready 只表示证据已备。"
+        "description": "只读复核待办。params 可选 statuses、offset、limit，按 next_offset 翻页。evidence_ready 只表示证据已备。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "booking_followup_review_list",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "params": {
+              "type": "object",
+              "description": "筛选翻页对象，可选 statuses 状态数组、offset 偏移量与 limit 条数上限"
+            }
+          }
+        },
+        "shortDescription": "只读分页列出成交后取证与退出计划复核待办队列",
+        "command": "booking_followup_review_list"
       },
       {
         "commandIdentifier": "booking_followup_review_read",
-        "description": "原样传入 intent 的 domain、event_id、position_id、work_kind；读本次证据、basis_digest 或已落档结果。"
+        "description": "原样传入 intent 的 domain、event_id、position_id、work_kind；读本次证据、basis_digest 或已落档结果。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "booking_followup_review_read",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "params"
+          ],
+          "properties": {
+            "params": {
+              "type": "object",
+              "description": "定位对象，必填 domain、event_id、position_id、work_kind 四项，可选 view='with_submit_template'"
+            }
+          }
+        },
+        "shortDescription": "按成交后复核任务四元组读取本次取证详情、摘要指纹与已落档结论",
+        "command": "booking_followup_review_read"
       },
       {
         "commandIdentifier": "booking_followup_review_submit",
-        "description": "传原 intent 四字段、本次 basis_digest 和 decision。业务状态 recorded 才表示已落档；结果不明先读回。只写评判，不发布计划、不改成交账。"
+        "description": "传原 intent 四字段、本次 basis_digest 和 decision。业务状态 recorded 才表示已落档；结果不明先读回。只写评判，不发布计划、不改成交账。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "booking_followup_review_submit",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "params"
+          ],
+          "properties": {
+            "params": {
+              "type": "object",
+              "description": "提交对象，必填 domain、event_id、position_id、work_kind、basis_digest 与 decision"
+            }
+          }
+        },
+        "shortDescription": "提交成交后取证复核评判结论并持久化落档",
+        "command": "booking_followup_review_submit"
       },
       {
         "commandIdentifier": "booking_followup_plan_confirm",
-        "description": "发布已落档的成交后退出计划建议（不重填价位）。双模式互斥：人类确认传原 intent 四字段、review_digest 与 confirm=true（可下调止损或放宽确认方式）；自主单向棘轮传 autonomous=true 与可选 reason_code（默认 daily_review_sync）/basis_summary，强制 hard_stop 不下移、intraday 不放宽为 close，盘中无人值守快扫禁止调用。"
+        "description": "发布已落档的成交后退出计划建议（不重填价位）。双模式互斥：人类确认传原 intent 四字段、review_digest 与 confirm=true（可下调止损或放宽确认方式）；自主单向棘轮传 autonomous=true 与可选 reason_code（默认 daily_review_sync）/basis_summary，强制 hard_stop 不下移、intraday 不放宽为 close，盘中无人值守快扫禁止调用。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "booking_followup_plan_confirm",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "params"
+          ],
+          "properties": {
+            "params": {
+              "type": "object",
+              "description": "确认对象，必填 domain、event_id、position_id、work_kind、review_digest，并二选一传入 confirm:true（人工确认）或 autonomous:true（配可选 reason_code、basis_summary）"
+            }
+          }
+        },
+        "shortDescription": "按人工确认或自主单向棘轮模式发布已落档的成交后退出计划建议",
+        "command": "booking_followup_plan_confirm"
       },
       {
         "commandIdentifier": "sell_check",
         "description": "[GuanLan 卖出参考] 只读决策参考，不下单、不改止损、不写成交，也不是已成交登记的前置条件。symbol 顶层六位字符串；params 可选 domain(real|paper，默认real)、fast、force_refresh，后两项只收 JSON 布尔值且不可同时为真。完整检查自动调用 VCP 已有 YouSearch，必要时降级 TavilySearch；快检跳过热点与补充研究，仍取行情。分别报告计划价、触发观测、当前执行参考、可卖凭证及本地成交；缺项不推断。完整检查总上限240秒。正式启用前返回未启用；以业务状态为准。",
-        "example": "tool_name: GuanLan, command: sell_check, symbol: 600000, params: {\"domain\":\"real\"}"
+        "example": "tool_name: GuanLan, command: sell_check, symbol: 600000, params: {\"domain\":\"real\"}",
+        "invocation": {
+          "routeKey": "command",
+          "command": "sell_check",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "symbol"
+          ],
+          "properties": {
+            "symbol": {
+              "type": "string",
+              "description": "顶层六位证券代码"
+            },
+            "params": {
+              "type": "object",
+              "description": "可选检查参数对象，支持 domain(real|paper，默认 real) 及互斥布尔开关 fast、force_refresh"
+            }
+          }
+        },
+        "shortDescription": "执行持仓卖出只读参考检查，汇总退出计划价、触发观测、行情与可卖凭证",
+        "command": "sell_check"
       },
       {
         "commandIdentifier": "sell_plan_confirm",
         "description": "[GuanLan 确认退出计划] symbol 顶层六位字符串；双模式互斥：人类确认传 confirm=true(JSON布尔)；自主单向棘轮传 autonomous=true(JSON布尔) + reason_code(initial_plan_sync|target_reached_trend_extend|trail_profit_lock|structure_tighten|catalyst_refresh|daily_review_sync) + 可选 basis_summary，代码层强制 hard_stop 不低于旧版/账本初始止损且禁止 intraday 放宽为 close，无实质变化幂等返回 unchanged，盘中无人值守快扫禁止调用。其余传 position_id、expected_version(首版0)、thesis、invalidation、hard_stop、confirmation(intraday|close)，可选 domain、结构复核、催化复核日及目标动作（见 docs/sell_check_contract_v1.md）。成功返回 previous_version 与 changes 差异；只写退出计划，不改持仓、现金或成交。",
-        "example": "tool_name: GuanLan, command: sell_plan_confirm, symbol: 600000, params: {\"confirm\":true,\"position_id\":\"pos.real.example\",\"expected_version\":0,\"thesis\":\"仅示例\",\"invalidation\":\"仅示例\",\"hard_stop\":9.5,\"confirmation\":\"close\"}"
+        "example": "tool_name: GuanLan, command: sell_plan_confirm, symbol: 600000, params: {\"confirm\":true,\"position_id\":\"pos.real.example\",\"expected_version\":0,\"thesis\":\"仅示例\",\"invalidation\":\"仅示例\",\"hard_stop\":9.5,\"confirmation\":\"close\"}",
+        "invocation": {
+          "routeKey": "command",
+          "command": "sell_plan_confirm",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "symbol",
+            "params"
+          ],
+          "properties": {
+            "symbol": {
+              "type": "string",
+              "description": "顶层六位证券代码"
+            },
+            "params": {
+              "type": "object",
+              "description": "退出计划对象，含互斥的 confirm:true 或 autonomous:true（配 reason_code、可选 basis_summary），以及 position_id、expected_version、thesis、invalidation、hard_stop、confirmation(intraday|close) 与可选 domain"
+            }
+          }
+        },
+        "shortDescription": "按人工确认或自主单向棘轮模式登记并更新持仓正式退出计划",
+        "command": "sell_plan_confirm"
       },
       {
         "commandIdentifier": "sell_evidence_record",
         "description": "[GuanLan 卖出凭证登记] 仅转录已人工核对且明确确认的凭证。symbol 顶层六位字符串；params 传 confirm=true(JSON布尔)、kind、position_id、evidence_ref 及对应字段。kind=sellable 录带时区的 observed_at 和 sellable_shares；kind=dividend_lots 录对齐的分红批次；kind=hard_trigger 录当时生效版本及带时区的触发观测。完整字段见 docs/sell_check_contract_v1.md。只写卖出证据，不查询券商、不下单、不改账。正式启用前返回未启用。",
-        "example": "tool_name: GuanLan, command: sell_evidence_record, symbol: 600000, params: {\"confirm\":true,\"kind\":\"sellable\",\"position_id\":\"pos.real.example\",\"evidence_ref\":\"仅示例，勿用于生产\",\"observed_at\":\"2026-12-04T10:05:00+08:00\",\"sellable_shares\":100}"
+        "example": "tool_name: GuanLan, command: sell_evidence_record, symbol: 600000, params: {\"confirm\":true,\"kind\":\"sellable\",\"position_id\":\"pos.real.example\",\"evidence_ref\":\"仅示例，勿用于生产\",\"observed_at\":\"2026-12-04T10:05:00+08:00\",\"sellable_shares\":100}",
+        "invocation": {
+          "routeKey": "command",
+          "command": "sell_evidence_record",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "symbol",
+            "params"
+          ],
+          "properties": {
+            "symbol": {
+              "type": "string",
+              "description": "顶层六位证券代码"
+            },
+            "params": {
+              "type": "object",
+              "description": "凭证对象，必填 confirm:true、kind(sellable|dividend_lots|hard_trigger)、position_id、evidence_ref 及对应类型的观测字段"
+            }
+          }
+        },
+        "shortDescription": "转录经人工核实的持仓可卖股数、分红批次或硬止损触发观测凭证",
+        "command": "sell_evidence_record"
       },
       {
         "commandIdentifier": "position_increase",
         "description": "[GuanLan 真实盘加仓记账] 仅登记券商已确认的新增成交，不向券商下单。symbol顶层六位代码；params必填cost(本次裸成交价，禁止传含费持仓成本)、shares(本次新增正整数股数)、request_id(稳定唯一字符串)。仅允许恰好一条活跃持仓；只扣本次成交金额及_calc_fees费用，加权更新整体成本，保留原建仓日期和HWM。stop_loss/target可选，缺省继承，不允许通过加仓下移止损。按合并后的整体仓位核算单笔预算及组合总敞口。override_market/override_budget须为params内JSON布尔值，并提供override_by/override_reason；不可穿透连亏、日熔断及月度总闸。重复同ID同参数返回原回执，不重复扣款；同ID异参数拒绝。失败、超时或committed_needs_reconciliation须先核账，禁止换ID盲目重试。不能用于修复既有重复流水或重复扣款。核心隔离回归及四项专属并发、进程崩溃恢复测试通过；发布副本同步和宿主入口验收尚未完成。",
-        "example": "tool_name: GuanLan, command: position_increase, symbol: 600000, params: {cost: 10.0, shares: 100, request_id: demo.increase.001, reason: confirmed_additional_fill}"
+        "example": "tool_name: GuanLan, command: position_increase, symbol: 600000, params: {cost: 10.0, shares: 100, request_id: demo.increase.001, reason: confirmed_additional_fill}",
+        "invocation": {
+          "routeKey": "command",
+          "command": "position_increase",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "symbol",
+            "params"
+          ],
+          "properties": {
+            "symbol": {
+              "type": "string",
+              "description": "顶层六位证券代码"
+            },
+            "params": {
+              "type": "object",
+              "description": "加仓记账对象，必填 cost（本次裸成交单价）、shares（新增正整数股数）、request_id；可选 stop_loss、target、reason、judgment_id 及人工越闸四键 override_market、override_budget、override_by、override_reason"
+            }
+          }
+        },
+        "shortDescription": "登记实盘已有活跃持仓的新增确认成交并加权更新含费持仓成本",
+        "command": "position_increase"
       },
       {
         "commandIdentifier": "judgment_record",
         "description": "[GuanLan 判断登记] symbol顶层，params对象必填request_id、domain(real|paper)、record_kind(directional_forecast|action_rationale)、thesis、invalidation、evidence_dims。证据维度仅technical/capital_flow/sector/market/macro_catalyst，各含as_of和summary。方向预测另需direction、probability(0至1)和晚于登记日的time_window_end；操作理由不传预测字段、不计分。实盘首次建仓推荐另传recommendation对象：tier(formal|conditional|research_only|withdrawn)、valid_on(明确适用交易日YYYY-MM-DD)、screening_scope(原筛选资格)、conditions；formal和conditional仅允许screened_candidate，须entry_low、entry_high及外层stop_loss、target，满足止损<下沿≤上沿<目标；可选外层planned_entry须位于区间。研究及撤销不带区间。同代码同适用日修订须previous_id及change_reason，不与corrects混用。只校验申报结构，不认证上游筛选证据和交易日。仅status=recorded确认登记，不下单、不改持仓。",
-        "example": "tool_name: GuanLan, command: judgment_record, symbol: 600000, params: {\"request_id\":\"demo.rationale.001\",\"domain\":\"real\",\"record_kind\":\"action_rationale\",\"thesis\":\"示例持仓复核\",\"invalidation\":\"示例条件失效\",\"evidence_dims\":{\"technical\":{\"as_of\":\"2026-11-19\",\"summary\":\"合成示例\"}}}"
+        "example": "tool_name: GuanLan, command: judgment_record, symbol: 600000, params: {\"request_id\":\"demo.rationale.001\",\"domain\":\"real\",\"record_kind\":\"action_rationale\",\"thesis\":\"示例持仓复核\",\"invalidation\":\"示例条件失效\",\"evidence_dims\":{\"technical\":{\"as_of\":\"2026-11-19\",\"summary\":\"合成示例\"}}}",
+        "invocation": {
+          "routeKey": "command",
+          "command": "judgment_record",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "symbol",
+            "params"
+          ],
+          "properties": {
+            "symbol": {
+              "type": "string",
+              "description": "顶层六位证券代码"
+            },
+            "params": {
+              "type": "object",
+              "description": "判断登记对象，必填 request_id、domain(real|paper)、record_kind(directional_forecast|action_rationale)、thesis、invalidation、evidence_dims；方向预测另含 direction、probability、time_window_end，建仓推荐另支持 recommendation、stop_loss、target、planned_entry"
+            }
+          }
+        },
+        "shortDescription": "向结构化判断账本正式登记方向预测、操作理由或实盘首次建仓推荐",
+        "command": "judgment_record"
       },
       {
         "commandIdentifier": "review_submit",
         "description": "[GuanLan 平仓复盘] params必填request_id、domain(real|paper)、position_id或event_id（二选一）、plan_adherence(followed_plan|broke_plan|unknown)、thesis_verification、lesson_hypothesis；competing_explanation可选。仅复盘有编号的已平仓持仓；证据不足时盈亏或R倍数留空，不调账。检查result.status，同一请求重试用原编号。",
-        "example": "tool_name: GuanLan, command: review_submit, params: {request_id: demo.review.1, domain: real, position_id: pos.real.example, plan_adherence: unknown, thesis_verification: 待核实, lesson_hypothesis: 先核实原始执行证据}"
+        "example": "tool_name: GuanLan, command: review_submit, params: {request_id: demo.review.1, domain: real, position_id: pos.real.example, plan_adherence: unknown, thesis_verification: 待核实, lesson_hypothesis: 先核实原始执行证据}",
+        "invocation": {
+          "routeKey": "command",
+          "command": "review_submit",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "params"
+          ],
+          "properties": {
+            "params": {
+              "type": "object",
+              "description": "平仓复盘对象，必填 request_id、domain(real|paper)、position_id 或 event_id、plan_adherence(followed_plan|broke_plan|unknown)、thesis_verification、lesson_hypothesis，可选 competing_explanation"
+            }
+          }
+        },
+        "shortDescription": "为已平仓持仓提交计划遵守度、逻辑验证与经验假设复盘记录",
+        "command": "review_submit"
       },
       {
         "commandIdentifier": "paper_sample_weekly",
         "description": "[GuanLan 模拟盘周度对照采样] params传selected_symbols（本周exp及ctrl_a已建仓代码数组）、ticket_budget=6000、stop_pct=0.05、target_pct=0.10。本周首个已确认开市日09:26后可抽样，非连续竞价仅预览。完整三层提案保存私有操作凭据，不成交、不预留资金。必须等待ready_for_recheck、proposal_persisted=true及proposal_id，再按原始提案逐只复核。回执丢失仅传read_existing=true读回，不重新抽签。历史提案不代表当日有效或未成交。",
-        "example": "tool_name: GuanLan, command: paper_sample_weekly, params: {\"selected_symbols\":[],\"ticket_budget\":6000,\"stop_pct\":0.05,\"target_pct\":0.10}"
+        "example": "tool_name: GuanLan, command: paper_sample_weekly, params: {\"selected_symbols\":[],\"ticket_budget\":6000,\"stop_pct\":0.05,\"target_pct\":0.10}",
+        "invocation": {
+          "routeKey": "command",
+          "command": "paper_sample_weekly",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "params"
+          ],
+          "properties": {
+            "params": {
+              "type": "object",
+              "description": "周度采样对象，抽样传 selected_symbols、ticket_budget、stop_pct、target_pct；读回已有提案传 read_existing:true"
+            }
+          }
+        },
+        "shortDescription": "签发或读回模拟盘周度随机对照组三层抽样提案",
+        "command": "paper_sample_weekly"
       },
       {
         "commandIdentifier": "paper_update",
         "description": "[GuanLan 模拟盘调参] symbol顶层；params必填request_id、reason、reason_code(trail_stop|target_adjust|logic_tighten)，并至少提供stop_loss或target之一。止损只准上移；同请求不会重复留痕。不下单，不改真实持仓或现金。",
-        "example": "tool_name: GuanLan, command: paper_update, symbol: 600000, params: {request_id: demo.paper.update.1, target: 12, reason_code: target_adjust, reason: 仅示例}"
+        "example": "tool_name: GuanLan, command: paper_update, symbol: 600000, params: {request_id: demo.paper.update.1, target: 12, reason_code: target_adjust, reason: 仅示例}",
+        "invocation": {
+          "routeKey": "command",
+          "command": "paper_update",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "symbol",
+            "params"
+          ],
+          "properties": {
+            "symbol": {
+              "type": "string",
+              "description": "顶层六位证券代码"
+            },
+            "params": {
+              "type": "object",
+              "description": "调参对象，必填 request_id、reason、reason_code(trail_stop|target_adjust|logic_tighten)，并至少提供 stop_loss 或 target 之一，可选 judgment_id"
+            }
+          }
+        },
+        "shortDescription": "单向上调模拟盘活跃持仓的止损价或调整目标价并记录风控版本事件",
+        "command": "paper_update"
       },
       {
         "commandIdentifier": "calibration_report",
         "description": "[GuanLan 判断校准] 可选params.month=YYYY-MM，不传查全部月份。只读本地账本，不联网、不触发结算或恢复。方向评分、止损路径和复盘分类分开；预测按登记月，复盘按复盘登记月。少于30条匹配样本不评价校准好坏；旧止损记录没有窗口终点时不进入方向评分。核对result.status。",
-        "example": "tool_name: GuanLan, command: calibration_report, params: {month: 2026-11}"
+        "example": "tool_name: GuanLan, command: calibration_report, params: {month: 2026-11}",
+        "invocation": {
+          "routeKey": "command",
+          "command": "calibration_report",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "params": {
+              "type": "object",
+              "description": "可选查询对象，支持 month(YYYY-MM)，省略时统计全部月份"
+            }
+          }
+        },
+        "shortDescription": "只读汇总本地判断账本的方向预测校准度、止损路径与复盘分类报告",
+        "command": "calibration_report"
       },
       {
         "commandIdentifier": "audit_queue",
         "description": "[GuanLan 审计待办] 可选params.domain=all|real|paper、since_date=YYYY-MM-DD。只读本地账本，不联网、不修复历史。核对result.status；partial表示缺少来源，blocked表示有待恢复事务，unavailable表示无法核验。旧记录缺编号单独统计，空列表不等于已清账。",
-        "example": "tool_name: GuanLan, command: audit_queue, params: {domain: real}"
+        "example": "tool_name: GuanLan, command: audit_queue, params: {domain: real}",
+        "invocation": {
+          "routeKey": "command",
+          "command": "audit_queue",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "params": {
+              "type": "object",
+              "description": "可选过滤对象，支持 domain(all|real|paper)、since_date(YYYY-MM-DD) 与 unlinked_days"
+            }
+          }
+        },
+        "shortDescription": "只读巡检本地实盘与模拟账本中待复盘、待关联或待核验的审计队列",
+        "command": "audit_queue"
       },
       {
         "commandIdentifier": "account_cash_event",
         "description": "[GuanLan 已发生资金事件登记] 不执行转账，不自动补差。普通事件params传request_id、event_type(deposit/withdraw/dividend/tax_adjust)、amount(正数精确到分)、effective_date、note。分红和红利税须六位symbol。入出金调整本金及现金，分红和税款只调整现金及净分红。另有balance_calibration，仅供人工明确确认已发生的余额校准，严格传request_id、event_type、confirm=true、effective_date、cash_before、cash_after、expected_cash、evidence_ref、note；不传amount或symbol。只补凭证，不再次调整现金、不改本金和收益，禁止定时任务调用。核对业务回执，重放沿用原编号。",
-        "example": "tool_name: GuanLan, command: account_cash_event, params: {request_id: demo.cash.001, event_type: dividend, symbol: 600000, amount: 12.50, effective_date: 2026-11-19, note: 示例凭证，勿用于生产测试}"
+        "example": "tool_name: GuanLan, command: account_cash_event, params: {request_id: demo.cash.001, event_type: dividend, symbol: 600000, amount: 12.50, effective_date: 2026-11-19, note: 示例凭证，勿用于生产测试}",
+        "invocation": {
+          "routeKey": "command",
+          "command": "account_cash_event",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "params"
+          ],
+          "properties": {
+            "params": {
+              "type": "object",
+              "description": "资金事件对象，普通事件含 request_id、event_type(deposit|withdraw|dividend|tax_adjust)、amount、effective_date、note 及分红关联 symbol；余额校准 balance_calibration 含 request_id、event_type、confirm:true、effective_date、cash_before、cash_after、expected_cash、evidence_ref、note"
+            },
+            "symbol": {
+              "type": "string",
+              "description": "分红或红利税关联的可选顶层六位证券代码"
+            }
+          }
+        },
+        "shortDescription": "登记实盘账户已发生的入出金、现金分红、红利税或有据余额校准事件",
+        "command": "account_cash_event"
       },
       {
         "commandIdentifier": "alert_reserve",
         "description": "[GuanLan 告警发送前占位] params.channel为email或wecom。持仓及自选告警传本轮原样delivery_events子集至events（1至32项）；推荐买点另用entry_review对象，二者互斥。entry_review严格包含symbol、valid_on、judgment_id、price、observed_at（带时区源时间，当前交易时段内且不超过120秒）、source、review_state（conditions_met或price_only）。先独立核实开市、报价与条件。仅业务reserved允许立即发送获准事件（回执附 recommended_first_line 与 signal_guidance 供邮件/企微首行标明信号性质），再用alert_delivery_ack登记。入场提醒按北京时间日期、代码及渠道共用一次配额，推荐改版不重置。失败不自动重发，在途或未知须核原回执。占位不发送消息。",
-        "example": "tool_name: GuanLan, command: alert_reserve, params: {channel: email, events: 本轮扫描返回的事件对象数组}"
+        "example": "tool_name: GuanLan, command: alert_reserve, params: {channel: email, events: 本轮扫描返回的事件对象数组}",
+        "invocation": {
+          "routeKey": "command",
+          "command": "alert_reserve",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "params"
+          ],
+          "properties": {
+            "params": {
+              "type": "object",
+              "description": "占位对象，必填 channel(email|wecom)，并二选一传入持仓自选事件数组 events 或首买复核对象 entry_review"
+            }
+          }
+        },
+        "shortDescription": "在盘中告警发送前按通知渠道执行冷却与配额占位校验",
+        "command": "alert_reserve"
       },
       {
         "commandIdentifier": "alert_delivery_ack",
         "description": "[GuanLan 告警逐通道回执] params传原channel、attempt_id、outcome(delivered/failed/unknown)。仅渠道明确成功填delivered，超时不明填unknown，核实后用原编号补登记。推荐提醒同日已送达、在途、未知或明确失败均不得自动再发。持仓及自选沿用原有冷却，旧风控版本迟到回执不启动新版本冷却。只登记，不发送消息。",
-        "example": "tool_name: GuanLan, command: alert_delivery_ack, params: {channel: email, attempt_id: 占位返回的编号, outcome: delivered}"
+        "example": "tool_name: GuanLan, command: alert_delivery_ack, params: {channel: email, attempt_id: 占位返回的编号, outcome: delivered}",
+        "invocation": {
+          "routeKey": "command",
+          "command": "alert_delivery_ack",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "params"
+          ],
+          "properties": {
+            "params": {
+              "type": "object",
+              "description": "送达回执对象，必填 channel(email|wecom)、attempt_id 与 outcome(delivered|failed|unknown)"
+            }
+          }
+        },
+        "shortDescription": "按占位编号逐通道登记盘中告警的实际送达结果回执",
+        "command": "alert_delivery_ack"
       },
       {
         "commandIdentifier": "self_check",
         "description": "[GuanLan 版本自检] 无参数。只读检查已登记命令是否有代码入口，返回声明版本、main.py的SHA-256和缺失清单。MATCH不代表数据源连通、账目对平或定时任务送达。",
-        "example": "tool_name: GuanLan, command: self_check"
+        "example": "tool_name: GuanLan, command: self_check",
+        "invocation": {
+          "routeKey": "command",
+          "command": "self_check",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {}
+        },
+        "shortDescription": "只读校验声明版本、入口源码哈希与全部注册指令的代码分支覆盖一致性",
+        "command": "self_check"
       },
       {
         "commandIdentifier": "index_realtime",
         "description": "[GuanLan 盘中大盘实时读数] 只读、轻量（纯 requests，不拉起 pandas/akshare）。默认返回沪深300(sh000300)、上证指数(sh000001)、深证成指(sz399001)、创业板指(sz399006)的现价、涨跌点/幅、今开、盘中高低、成交额(亿元)、源时间戳(+08:00)及is_today新鲜度标记。可选params.indices按白名单指定指数（拒绝裸六位代码防与个股混淆）。腾讯主源+新浪只读兜底；双源均不可用时返回unavailable，严禁回落日频旧数据。与market_check(日频开盘天气与risk_factor)分工独立。",
-        "example": "tool_name: GuanLan, command: index_realtime"
+        "example": "tool_name: GuanLan, command: index_realtime",
+        "invocation": {
+          "routeKey": "command",
+          "command": "index_realtime",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "params": {
+              "type": "object",
+              "description": "可选参数对象，支持 indices 白名单指数代码数组（如 sh000300、sh000001、sz399001、sz399006）"
+            },
+            "symbols": {
+              "type": "array",
+              "description": "可选的白名单指数代码数组别名"
+            }
+          }
+        },
+        "shortDescription": "轻量读取沪深核心宽基指数的盘中实时报价、涨跌幅、成交额与源时间戳",
+        "command": "index_realtime"
       },
       {
         "commandIdentifier": "daily_reconcile",
         "description": "[GuanLan 内部账本对账] 无参数。复用原账本锁及恢复机制。核对现金＋剩余持仓成本与本金＋已实现盈亏＋净分红＋有据余额校准，校验流水股数及更新时间。精确成本使用整数分总额；旧仓估算单列。保留uncalibrated_diff、balance_calibration_total、diff及legacy_basis_symbols。核对业务PASS/WARN/FAIL，不自动补差、不联网、不代替券商核对。",
-        "example": "tool_name: GuanLan, command: daily_reconcile"
+        "example": "tool_name: GuanLan, command: daily_reconcile",
+        "invocation": {
+          "routeKey": "command",
+          "command": "daily_reconcile",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {}
+        },
+        "shortDescription": "执行实盘本地账本现金、持仓成本、本金、已实现盈亏与分红校准恒等式对账",
+        "command": "daily_reconcile"
       },
       {
         "commandIdentifier": "harvest_judgments",
         "description": "[GuanLan 判断账本] 收割日记中的JUDGE判断块入judgments.jsonl账本。幂等: mtime水位线+内容指纹去重, 重复调用零副作用。返回五格收割报告。非零退出或非法报告返回外层status=error；有效报告仍须核对result.exit_code及业务字段。失败或超时不代表账本必然未写入，先核对状态再重试。无参数。",
-        "example": "tool_name: GuanLan, command: harvest_judgments (无参数)"
+        "example": "tool_name: GuanLan, command: harvest_judgments (无参数)",
+        "invocation": {
+          "routeKey": "command",
+          "command": "harvest_judgments",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {}
+        },
+        "shortDescription": "幂等扫描投研日记中的 JUDGE 判断块并归集写入本地判断账本",
+        "command": "harvest_judgments"
       },
       {
         "commandIdentifier": "judgment_list",
         "description": "[GuanLan 判断账本] 只读、不联网。默认返回历史登记快照，支持date/start_date/end_date/symbol/domain/record_kind/judgment_id/limit/offset/full。实盘当日首买复核使用params={domain:real,recommendation_date:北京时间今日YYYY-MM-DD,limit:100,offset:0}，不可混用历史日期、判断编号、记录类型或full=true。核对status=ok、view=entry_watch、valid_on、coverage及next_offset，按页读完。仅watch_eligible=true且状态为review_entry或review_conditions才进入复核；已持仓、当日已成交、仅研究或已撤销不发首次买点提醒。no_structured_records表示没有结构化登记，不证明全池已筛完或零推荐。blocked/unavailable表示待核。calendar_verified=false，须另核交易日、实时行情及全部触发条件；不下单、不发送通知。",
-        "example": "tool_name: GuanLan, command: judgment_list, params: {\"domain\":\"real\",\"limit\":20,\"offset\":0}"
+        "example": "tool_name: GuanLan, command: judgment_list, params: {\"domain\":\"real\",\"limit\":20,\"offset\":0}",
+        "invocation": {
+          "routeKey": "command",
+          "command": "judgment_list",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "params": {
+              "type": "object",
+              "description": "查询筛选对象，支持 domain、recommendation_date、date、start_date、end_date、symbol、record_kind、judgment_id、limit、offset、full"
+            },
+            "symbol": {
+              "type": "string",
+              "description": "可选的顶层六位证券代码筛选条件"
+            }
+          }
+        },
+        "shortDescription": "只读分页检索结构化判断账本历史快照或当日实盘首买观察清单",
+        "command": "judgment_list"
       },
       {
         "commandIdentifier": "funnel_daily",
         "description": "[GuanLan 全市场漏斗] 读取目标交易日候选池或启动异步生成。params.date使用YYYYMMDD；已有合格产物时直接返回，运行中返回进度。以目标日实际产物、数据来源及完整性为准；running不是筛选成功，不以旧终池填补目标日缺失。调度由用户在任务中心配置。",
-        "example": "tool_name: GuanLan, command: funnel_daily (可选: params传date=YYYYMMDD补跑)"
+        "example": "tool_name: GuanLan, command: funnel_daily (可选: params传date=YYYYMMDD补跑)",
+        "invocation": {
+          "routeKey": "command",
+          "command": "funnel_daily",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "params": {
+              "type": "object",
+              "description": "可选参数对象，支持 date(YYYYMMDD) 指定目标交易日，省略时默认今日"
+            }
+          }
+        },
+        "shortDescription": "读取目标交易日全市场四层漏斗终池缓存或后台异步启动生成任务",
+        "command": "funnel_daily"
       },
       {
         "commandIdentifier": "position_size",
         "description": "[GuanLan 含费仓位上限] symbol必填，entry可选。以ATR止损距离、单笔风险预算×市场系数和可用现金计算最大整手数量。shares_final/max_affordable_risk_shares是该参考价和本次ATR止损下的数量上限，不等于推荐数量或风控批准。返回预计买入费、止损卖出费、final_risk_amount及projected_cash_after_buy。实际建议另核固定计划止损、价格区间上沿、组合总仓位、行业集中度和月度敞口。OK/SKIP_SIGNAL/DOWNSIZE_CASH/SKIP_CASH为算仓结果；费用不含滑点和跳空。",
-        "example": "tool_name: GuanLan, command: position_size, symbol: 601899"
+        "example": "tool_name: GuanLan, command: position_size, symbol: 601899",
+        "invocation": {
+          "routeKey": "command",
+          "command": "position_size",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "symbol"
+          ],
+          "properties": {
+            "symbol": {
+              "type": "string",
+              "description": "顶层六位证券代码"
+            },
+            "params": {
+              "type": "object",
+              "description": "可选算仓参数对象，支持 entry、entry_high、stop_loss、capital_override、cash_override、capital_tiers"
+            }
+          }
+        },
+        "shortDescription": "按 ATR 止损距离、单笔风险预算、市场系数与可用现金测算含费最大整手股数",
+        "command": "position_size"
       },
       {
         "commandIdentifier": "update_trailing_stops",
         "description": "[GuanLan 风控栈] 吊灯止损巡检：按持仓最高水位HWM及ATR回撤分层使用3.0、2.5、2.0倍数，保护线只上移。无参数。可由已授权的盘后任务或用户手动调用。仅按实际回执报告调整，账面止损、正式退出计划和实际监控采用版本须分别核验。",
-        "example": "tool_name: GuanLan, command: update_trailing_stops (无参数)"
+        "example": "tool_name: GuanLan, command: update_trailing_stops (无参数)",
+        "invocation": {
+          "routeKey": "command",
+          "command": "update_trailing_stops",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {}
+        },
+        "shortDescription": "按持仓最高水位与 ATR 分层倍数执行吊灯跟踪止损只上移巡检",
+        "command": "update_trailing_stops"
       },
       {
         "commandIdentifier": "risk_halt_reset",
         "description": "[GuanLan 风控栈] 连亏停手人工解除: 必须附evidence(复盘结论/日记指针), 解除仅对到指定日为止的连亏有效, 之后新亏损重新计数。设计为supervised使用(用户在场), 不进日报自动任务白名单。参数走params对象: cleared_until必填(YYYY-MM-DD); reset_by必填; evidence必填(无凭据拒绝解除)。",
-        "example": "tool_name: GuanLan, command: risk_halt_reset, params: {\"cleared_until\":\"2026-09-10\",\"reset_by\":\"demo-user\",\"evidence\":\"虚构示例，仅限隔离环境；真实解除须用户明确授权及有效依据\"}"
+        "example": "tool_name: GuanLan, command: risk_halt_reset, params: {\"cleared_until\":\"2026-09-10\",\"reset_by\":\"demo-user\",\"evidence\":\"虚构示例，仅限隔离环境；真实解除须用户明确授权及有效依据\"}",
+        "invocation": {
+          "routeKey": "command",
+          "command": "risk_halt_reset",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "params"
+          ],
+          "properties": {
+            "params": {
+              "type": "object",
+              "description": "解除凭证对象，必填 cleared_until(YYYY-MM-DD)、reset_by（授权人）与 evidence（复盘结论或日记依据）"
+            }
+          }
+        },
+        "shortDescription": "凭有效复盘依据人工解除指定日期及以前的连亏停手冷静期限制",
+        "command": "risk_halt_reset"
       },
       {
         "description": "[GuanLan 风控栈] 弱市豁免三证明：板块相对强度排名前1/3且非downtrend；个股20日表现跑赢沪深300且均线多头；最近两个已完成交易日的大单加特大单合计为正且最新日不流出。三项通过才具备弱市半预算复核条件，不代表自动批准交易。核对板块、资金日期和证据完整性。参数symbol必填，六位字符串。",
         "commandIdentifier": "exemption_check",
-        "example": "tool_name: GuanLan, command: exemption_check, symbol: 601899"
+        "example": "tool_name: GuanLan, command: exemption_check, symbol: 601899",
+        "invocation": {
+          "routeKey": "command",
+          "command": "exemption_check",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "symbol"
+          ],
+          "properties": {
+            "symbol": {
+              "type": "string",
+              "description": "顶层六位证券代码"
+            }
+          }
+        },
+        "shortDescription": "核验单只标的弱市豁免三证明（板块庇护、个股独立走强与主力资金续流）",
+        "command": "exemption_check"
       },
       {
         "description": "[GuanLan #43 轨道B·左侧双轨筛选] 左侧错杀/均值回归独立只读筛选(最多30只): 支持params.mode=short_rebound(默认短期超跌：市值>=100亿+PE(0,25]+超跌+地量企稳)、quality_mispriced(优质企业错杀：市值>=100亿+回调+5年估值分位<=30%+ROE>=8%+非银ocf_to_or>=0.05，先硬门禁短路再拉重接口)或both(单次拉数并行输出两轨及去重passed_symbols)。内置max_seconds=120软超时护栏，防撞爆宿主300秒强杀。",
         "commandIdentifier": "oversold_screen",
-        "example": "tool_name: GuanLan, command: oversold_screen, params: {\"symbols\":[\"600519\",\"000858\"]}"
+        "example": "tool_name: GuanLan, command: oversold_screen, params: {\"symbols\":[\"600519\",\"000858\"]}",
+        "invocation": {
+          "routeKey": "command",
+          "command": "oversold_screen",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "params": {
+              "type": "object",
+              "description": "筛选参数对象，支持 symbols（六位代码数组，最多 30 只）与 mode(short_rebound|quality_mispriced|both，默认 short_rebound)"
+            }
+          }
+        },
+        "shortDescription": "执行左侧短期超跌企稳与优质企业错杀双轨只读筛选",
+        "command": "oversold_screen"
       },
       {
         "description": "[GuanLan 决策层] 批量筛选：复用stock_screen五风格筛选内核，params.symbols必填，每批最多30只，代码使用六位字符串。with_flow默认true、with_exemption默认false、compact=true精简返回。异步运行中按原参数有限回收；核对各批代码覆盖、失败、缺项及框架指纹。verdict=PASS不等于正式推荐，还须核实screening_scope、Q5状态、资金日期与风险证据。research_only仅供研究，不得直接提升为正式推荐或条件买点。",
         "commandIdentifier": "batch_screen",
-        "example": "tool_name: GuanLan, command: batch_screen, params: {\"symbols\":[\"601899\",\"000807\"],\"with_flow\":true,\"compact\":true}"
+        "example": "tool_name: GuanLan, command: batch_screen, params: {\"symbols\":[\"601899\",\"000807\"],\"with_flow\":true,\"compact\":true}",
+        "invocation": {
+          "routeKey": "command",
+          "command": "batch_screen",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "params"
+          ],
+          "properties": {
+            "params": {
+              "type": "object",
+              "description": "批量筛选对象，必填 symbols（六位代码数组或逗号分隔串，最多 30 只），可选 with_flow（默认 true）、with_exemption（默认 false）、compact（默认 false）"
+            }
+          }
+        },
+        "shortDescription": "按五风格筛选内核批量评估最多 30 只候选标的并返回缓存或后台批号",
+        "command": "batch_screen"
       },
       {
         "commandIdentifier": "paper_buy",
         "description": "[GuanLan GL-JCL模拟建仓] symbol顶层，params必填group(exp/ctrl_a/ctrl_b)、intent、expectation、shares、stop_loss、target，使用稳定request_id。exp与ctrl_a可选conviction。ctrl_b仅接受当日已签发的有效原始周度提案，完整原样传入提案params及对应symbol，含原proposal_id、request_id、reason、100股及原始风控线；禁止自行拼装、附加概率或越闸。实际成交须满足止损<实价<目标且一手含费支出不超过6000元。采样与建仓不得并发。所有模拟成交限中国时间09:30至11:30、13:00至14:57（右端不含），须确认开市及行情时效，保留T+1等制度约束。超时先核实，不换ID盲重试。",
-        "example": "tool_name: GuanLan, command: paper_buy, symbol: 600000, params: {\"group\":\"exp\",\"intent\":\"trend_follow\",\"expectation\":\"合成示例，仅限隔离环境\",\"shares\":100,\"stop_loss\":9.0,\"target\":11.0,\"request_id\":\"demo.paper.001\"}"
+        "example": "tool_name: GuanLan, command: paper_buy, symbol: 600000, params: {\"group\":\"exp\",\"intent\":\"trend_follow\",\"expectation\":\"合成示例，仅限隔离环境\",\"shares\":100,\"stop_loss\":9.0,\"target\":11.0,\"request_id\":\"demo.paper.001\"}",
+        "invocation": {
+          "routeKey": "command",
+          "command": "paper_buy",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "symbol",
+            "params"
+          ],
+          "properties": {
+            "symbol": {
+              "type": "string",
+              "description": "顶层六位证券代码"
+            },
+            "params": {
+              "type": "object",
+              "description": "模拟建仓对象，必填 group(exp|ctrl_a|ctrl_b)、intent、expectation、shares（100 股整数倍）、stop_loss、target、request_id；可选 conviction、reason、proposal_id、judgment_id"
+            }
+          }
+        },
+        "shortDescription": "在连续竞价时段按实时行情、制度等价规则与风控门执行模拟盘建仓",
+        "command": "paper_buy"
       },
       {
         "commandIdentifier": "paper_sell",
         "description": "[GuanLan GL-JCL模拟盘] 虚拟卖出。symbol顶层，params必填intent(stop_loss_hit/target_hit/logic_invalidated/time_expiry/discipline/partial_profit)，使用稳定request_id。全平省略shares，显式数量须为正整数且不超过持仓。部分卖出按剩余含费总成本分摊，不重复扣减成本。兼容status=closed只表示该笔卖出结果，必须核对sold_shares、shares_before、remaining_shares、position_closed、position_status、sale_kind及position_id，不得据status认定整仓关闭。仅开市连续竞价有效报价允许成交。T+1当日止损及一字跌停按规则deferred，保留首次触发证据，部分卖出保留余仓顺延记录；后续调用按该次有效报价执行，不保证次日开盘首价。结果未知先核回执和库存，不换号重试。",
-        "example": "tool_name: GuanLan, command: paper_sell, symbol: 600674, params: {intent: stop_loss_hit}"
+        "example": "tool_name: GuanLan, command: paper_sell, symbol: 600674, params: {intent: stop_loss_hit}",
+        "invocation": {
+          "routeKey": "command",
+          "command": "paper_sell",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "symbol",
+            "params"
+          ],
+          "properties": {
+            "symbol": {
+              "type": "string",
+              "description": "顶层六位证券代码"
+            },
+            "params": {
+              "type": "object",
+              "description": "模拟卖出对象，必填 intent(stop_loss_hit|target_hit|logic_invalidated|time_expiry|discipline|partial_profit)，可选 request_id、shares（省略为全平）、reason、judgment_id"
+            }
+          }
+        },
+        "shortDescription": "在连续竞价时段执行模拟盘整仓或分批卖出，自动遵守 T+1 与跌停顺延规则",
+        "command": "paper_sell"
       },
       {
         "commandIdentifier": "paper_portfolio",
         "description": "[GuanLan GL-JCL模拟盘] 虚拟盘总览(只读)，无参数。返回持仓、盈亏、距止损目标、分组统计、实盘对照、资金耗尽监控及ledger_reconciliation独立对账。分别核对valuation_complete、inventory_verified、performance_verified及账务状态PASS/WARN/FAIL/INCOMPLETE/UNAVAILABLE。缺报价不填零，现金对平不等于库存正确，未验证绩效不得用于策略评价。仅核对，不自动修复历史数据。",
-        "example": "tool_name: GuanLan, command: paper_portfolio (无参数)"
+        "example": "tool_name: GuanLan, command: paper_portfolio (无参数)",
+        "invocation": {
+          "routeKey": "command",
+          "command": "paper_portfolio",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {}
+        },
+        "shortDescription": "只读获取模拟盘持仓估值、分组统计、实盘对照与账本独立对账报告",
+        "command": "paper_portfolio"
       },
       {
         "commandIdentifier": "settle_results",
         "description": "[GuanLan 校准层] 到期判断自动结算: 扫judgments账本找time_window_end<=今日且未结算的判断, 拉判断日与窗口末日收盘价(本地kline库优先), 按口径结算(actual_direction含flat带±3.5%/涨跌幅/止损触发语义scan_stop_hit)写入results.jsonl。已结算跳过；止损扫描覆盖未知时挂起，不把缺行情当成未触止损。非零退出或非法报告返回error，失败后须先核对结果账本。无日期补跑参数；独立脚本支持--dry-run，插件入口不透传该选项。挂日报调用不等于所有判断必能当日结清。",
-        "example": "tool_name: GuanLan, command: settle_results (无参数)"
+        "example": "tool_name: GuanLan, command: settle_results (无参数)",
+        "invocation": {
+          "routeKey": "command",
+          "command": "settle_results",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {}
+        },
+        "shortDescription": "扫描到期未结算判断并基于本地 K 线库核算实际涨跌方向与止损触发结果",
+        "command": "settle_results"
       },
       {
         "commandIdentifier": "import_fill",
         "description": "[GuanLan 已成交登记] 券商已确认成交按事实登记，不下单，不因策略不赞成而拒绝记账。symbol顶层，params传稳定request_id、side、price(裸成交均价)、shares、evidence_type、evidence_ref。精确时刻模式传execution_id、executed_at(带+08:00)、fee_mode=actual及total_fee；人工日期模式传trade_date(YYYY-MM-DD)、fee_mode=estimated、evidence_type=manual_confirmation，不传executed_at及total_fee，不虚构时刻。可选name、stop_loss、target、judgment_id(须单独传结构化字段)。booking_status与policy_status分开；买入缺止损保留FAIL/stop_loss_unset；市场证据不足为UNKNOWN，适用时列0.5/0.7/1.0三档预算；各档均超限或其他明确拒绝仍为FAIL。成交后评价是登记时点有限复核，不是成交时合规认证。未传判断编号的首次买入可返回entry_candidate供复核，非正式关联、非因果归因、不计分。超时或待核先核原账，不换号盲重试；不要求非必要凭证。",
-        "example": "tool_name: GuanLan, command: import_fill, symbol: 600000, params: {\"request_id\":\"demo.fill.001\",\"trade_date\":\"2026-11-19\",\"side\":\"buy\",\"price\":10,\"shares\":100,\"fee_mode\":\"estimated\",\"evidence_type\":\"manual_confirmation\",\"evidence_ref\":\"虚构示例，仅限隔离环境\"}"
+        "example": "tool_name: GuanLan, command: import_fill, symbol: 600000, params: {\"request_id\":\"demo.fill.001\",\"trade_date\":\"2026-11-19\",\"side\":\"buy\",\"price\":10,\"shares\":100,\"fee_mode\":\"estimated\",\"evidence_type\":\"manual_confirmation\",\"evidence_ref\":\"虚构示例，仅限隔离环境\"}",
+        "invocation": {
+          "routeKey": "command",
+          "command": "import_fill",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "symbol",
+            "params"
+          ],
+          "properties": {
+            "symbol": {
+              "type": "string",
+              "description": "顶层六位证券代码"
+            },
+            "params": {
+              "type": "object",
+              "description": "已成交登记对象，必填 request_id、side(buy|sell)、price（裸成交均价）、shares、evidence_type、evidence_ref；精确时刻模式另含 execution_id、executed_at、fee_mode='actual'、total_fee，人工日期模式另含 trade_date(YYYY-MM-DD)、fee_mode='estimated'；可选 name、stop_loss、target、judgment_id"
+            }
+          }
+        },
+        "shortDescription": "按券商已确认成交事实登记实盘买入或卖出流水并同步产出策略复核摘要",
+        "command": "import_fill"
       },
       {
         "commandIdentifier": "blind_eval",
         "description": "[GuanLan E线·独立判断盲评对照] 独立追加式台账(blind_eval_ledger.jsonl)，不触碰实盘/模拟账本。params.action支持status|seal|judge|reveal|settle|report。seal白名单封存事实包与隐藏Q基线并执行泄漏检查；judge锁定不可覆盖首判I(未完成I禁止揭晓)；reveal分支H揭晓Q并记录综合判断，分支I2做等预算二次盲看；settle基于本地kline_archive按T+1/涨跌停/真实费率结算5/20日结果；report输出含零差全分母及等量随机删票基线的配对统计(不足30条标INSUFFICIENT_SAMPLE_DESCRIPTIVE_ONLY)。",
-        "example": "tool_name: GuanLan, command: blind_eval, params: {\"action\":\"status\"}"
+        "example": "tool_name: GuanLan, command: blind_eval, params: {\"action\":\"status\"}",
+        "invocation": {
+          "routeKey": "command",
+          "command": "blind_eval",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "params"
+          ],
+          "properties": {
+            "params": {
+              "type": "object",
+              "description": "盲评参数对象，必填 action(status|seal|judge|reveal|settle|report) 及对应阶段的业务字段"
+            }
+          }
+        },
+        "shortDescription": "管理独立盲评对照台账的封存、首判锁定、揭晓复核、到期结算与统计报告",
+        "command": "blind_eval"
       },
       {
         "commandIdentifier": "swap_compare",
         "description": "[GuanLan 换股净优势比较] 只读确定性计算。params传current_holding(symbol/price/shares/expected_return_pct/可选stop_loss/hard_stop_triggered)与candidate(symbol/price/expected_return_pct/可选stop_loss)，可选horizon_days(默认20)/cash_yield_ann/slippage_bps/no_trade_buffer_pct。同期限比较续持、换股(整手、摩擦只扣一次)与卖出持现；硬止损已触发强制返回EXIT_CURRENT_FIRST，不因换股拖延止损。",
-        "example": "tool_name: GuanLan, command: swap_compare, params: {\"current_holding\":{\"symbol\":\"600000\",\"price\":10,\"shares\":500,\"expected_return_pct\":2},\"candidate\":{\"symbol\":\"600036\",\"price\":35,\"expected_return_pct\":8}}"
+        "example": "tool_name: GuanLan, command: swap_compare, params: {\"current_holding\":{\"symbol\":\"600000\",\"price\":10,\"shares\":500,\"expected_return_pct\":2},\"candidate\":{\"symbol\":\"600036\",\"price\":35,\"expected_return_pct\":8}}",
+        "invocation": {
+          "routeKey": "command",
+          "command": "swap_compare",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "params"
+          ],
+          "properties": {
+            "params": {
+              "type": "object",
+              "description": "换股比较对象，必填 current_holding 与 candidate 两个标的对象，可选 horizon_days（默认 20）、cash_yield_ann、slippage_bps、no_trade_buffer_pct"
+            }
+          }
+        },
+        "shortDescription": "只读测算同期限下续持现仓、整手换股与卖出持现的含摩擦净收益优势对比",
+        "command": "swap_compare"
       }
     ]
-  }
+  },
+  "infDescription": "投研与账本契约: 单标的指令以顶层六位字符串传 symbol，业务明细字段统一封装在顶层 params JSON 对象内；daily_brief 仅读取在册持仓且仅接受 params；所有实盘与模拟盘记账、调参及资金事件均使用稳定唯一的 request_id 保障幂等，遇超时或状态待核时先行对账或按原 request_id 核验。"
 }

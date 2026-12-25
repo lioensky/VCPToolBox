@@ -70,19 +70,138 @@
     "invocationCommands": [
       {
         "commandIdentifier": "NanoBananaGenerate",
-        "description": "文生图。通过 NanoBanana 模型生成图片。\n",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」NanoBananaGen2「末」,\ncommand:「始」generate「末」,\nprompt:「始」A beautiful sunset over mountains with dramatic clouds「末」,\nimage_size:「始」4K「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "文生图。通过 NanoBanana 模型生成图片。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」NanoBananaGen2「末」,\ncommand:「始」generate「末」,\nprompt:「始」A beautiful sunset over mountains with dramatic clouds「末」,\nimage_size:「始」4K「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "generate",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "prompt"
+          ],
+          "properties": {
+            "prompt": {
+              "type": "string",
+              "description": "图像生成提示词"
+            },
+            "image_size": {
+              "type": "string",
+              "description": "输出画质尺寸档位",
+              "enum": [
+                "1K",
+                "2K",
+                "4K"
+              ]
+            },
+            "showbase64": {
+              "type": "boolean",
+              "description": "是否在回执中附带 Base64 图像供多模态查看",
+              "default": false
+            }
+          }
+        },
+        "shortDescription": "通过 NanoBanana 多渠道模型执行高清文生图",
+        "command": "generate"
       },
       {
         "commandIdentifier": "NanoBananaEdit",
-        "description": "图生图/编辑。基于已有图片进行修改。\n",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」NanoBananaGen2「末」,\ncommand:「始」edit「末」,\nprompt:「始」Add a rainbow and make colors more vibrant「末」,\nimage_url:「始」https://example.com/photo.jpg「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "图生图/编辑。基于已有图片进行修改。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」NanoBananaGen2「末」,\ncommand:「始」edit「末」,\nprompt:「始」Add a rainbow and make colors more vibrant「末」,\nimage_url:「始」https://example.com/photo.jpg「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "edit",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "prompt",
+            "image_url"
+          ],
+          "properties": {
+            "prompt": {
+              "type": "string",
+              "description": "图像编辑修改指令"
+            },
+            "image_url": {
+              "type": "string",
+              "description": "源图片 HTTP(S) URL、file:// 路径或 data:image Base64（兼容 image）"
+            },
+            "image_size": {
+              "type": "string",
+              "description": "输出画质尺寸档位",
+              "enum": [
+                "1K",
+                "2K",
+                "4K"
+              ]
+            },
+            "showbase64": {
+              "type": "boolean",
+              "description": "是否附带 Base64 图像数据",
+              "default": false
+            }
+          }
+        },
+        "shortDescription": "基于单张参考图片通过 NanoBanana 模型执行修图与风格编辑",
+        "command": "edit"
       },
       {
         "commandIdentifier": "NanoBananaCompose",
-        "description": "多图合成。将多张图片按指令合成新图。\n",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」NanoBananaGen2「末」,\ncommand:「始」compose「末」,\nprompt:「始」Use background from first image, character from second「末」,\nimage_url_1:「始」https://example.com/bg.jpg「末」,\nimage_url_2:「始」https://example.com/char.png「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "多图合成。将多张图片按指令合成新图。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」NanoBananaGen2「末」,\ncommand:「始」compose「末」,\nprompt:「始」Use background from first image, character from second「末」,\nimage_url_1:「始」https://example.com/bg.jpg「末」,\nimage_url_2:「始」https://example.com/char.png「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "compose",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "prompt",
+            "image_url_1",
+            "image_url_2"
+          ],
+          "properties": {
+            "prompt": {
+              "type": "string",
+              "description": "多图融合构图与角色场景指令"
+            },
+            "image_url_1": {
+              "type": "string",
+              "description": "第 1 张参考图 URL、file:// 路径或 Base64"
+            },
+            "image_url_2": {
+              "type": "string",
+              "description": "第 2 张参考图 URL、file:// 路径或 Base64"
+            },
+            "image_url_3": {
+              "type": "string",
+              "description": "第 3 张参考图 URL、file:// 路径或 Base64（可按 image_url_N 递增）"
+            },
+            "image_size": {
+              "type": "string",
+              "description": "输出画质尺寸档位",
+              "enum": [
+                "1K",
+                "2K",
+                "4K"
+              ]
+            },
+            "showbase64": {
+              "type": "boolean",
+              "description": "是否附带 Base64 图像数据",
+              "default": false
+            }
+          }
+        },
+        "shortDescription": "将多张参考图片按自然语言指令通过 NanoBanana 模型融合为新图像",
+        "command": "compose"
       }
     ]
-  }
+  },
+  "infDescription": "核心契约: 3 个指令分别映射运行时 `command` 为 `generate / edit / compose`，支持多渠道故障自动切换与重试；`image_size` 支持 `'1K' | '2K' | '4K'`，生成结果落盘至本地图床并返回 URL。"
 }

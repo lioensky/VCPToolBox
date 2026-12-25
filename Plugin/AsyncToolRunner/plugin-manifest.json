@@ -26,9 +26,37 @@
     "invocationCommands": [
       {
         "commandIdentifier": "Run",
-        "description": "把耗时的工具放到后台运行，立刻返回，不占用本轮回复。适合要几分钟以上的调用：画图、生成视频、长时间运行的命令。\n调用后立刻返回任务 ID 和一个异步结果占位符；把占位符原文写进回复，工具完成后结果会自动填入，期间无需轮询。\n被运行工具的审批、权限和调用记录照常生效。服务重启或插件重载时仍在运行的任务会中断，结果记为失败。\n\n参数：\n- tool（必需）：要在后台运行的工具名。\n- tool_command（可选）：该工具自己的 command。\n- 其余参数原样传给该工具，写法与直接调用它时相同。\n\n调用格式:\n<<<[TOOL_REQUEST]>>>\nmaid:「始」Nova「末」,\ntool_name:「始」AsyncToolRunner「末」,\ncommand:「始」Run「末」,\ntool:「始」ComfyUIGen「末」,\ntool_command:「始」ComfyUIGenerateImage「末」,\nprompt:「始」一只在窗边晒太阳的橘猫「末」\n<<<[END_TOOL_REQUEST]>>>",
-        "example": "<<<[TOOL_REQUEST]>>>\nmaid:「始」Nova「末」,\ntool_name:「始」AsyncToolRunner「末」,\ncommand:「始」Run「末」,\ntool:「始」ComfyUIGen「末」,\ntool_command:「始」ComfyUIGenerateImage「末」,\nprompt:「始」一只在窗边晒太阳的橘猫「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "把耗时的工具放到后台运行，立刻返回，不占用本轮回复。适合要几分钟以上的调用：画图、生成视频、长时间运行的命令。\n调用后立刻返回任务 ID 和一个异步结果占位符；把占位符原文写进回复，工具完成后结果会自动填入，期间无需轮询。\n被运行工具的审批、权限和调用记录照常生效。服务重启或插件重载时仍在运行的任务会中断，结果记为失败。\n\n参数：\n- tool（必需）：要在后台运行的工具名。\n- tool_command（可选）：该工具自己的 command。\n- 其余参数原样传给该工具，写法与直接调用它时相同。",
+        "example": "<<<[TOOL_REQUEST]>>>\nmaid:「始」Nova「末」,\ntool_name:「始」AsyncToolRunner「末」,\ncommand:「始」Run「末」,\ntool:「始」ComfyUIGen「末」,\ntool_command:「始」ComfyUIGenerateImage「末」,\nprompt:「始」一只在窗边晒太阳的橘猫「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "Run",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "tool"
+          ],
+          "properties": {
+            "tool": {
+              "type": "string",
+              "description": "要在后台运行的目标插件正式名称（如 'ComfyUIGen'）"
+            },
+            "tool_command": {
+              "type": "string",
+              "description": "传给目标插件的子命令名（即目标工具自身的 command 值）"
+            },
+            "prompt": {
+              "type": "string",
+              "description": "透传给生图、生视频等目标工具的常用提示词参数（其余目标业务参数亦同级平铺传入）"
+            }
+          }
+        },
+        "shortDescription": "将任意耗时工具放入后台异步运行并立即返回自动回填的结果占位符",
+        "command": "Run"
       }
     ]
-  }
+  },
+  "infDescription": "核心契约: 将耗时同步工具放入后台执行并立即返回任务 ID 与 `VCP_ASYNC_RESULT` 结果占位符；将回执提供的占位符原文原样保留在回复正文中，待后台工具执行完毕后系统自动回填结果并推送通知；目标工具自身的业务参数直接平铺在同级字段原样透传。"
 }

@@ -4,10 +4,19 @@ const fs = require("fs").promises;
 const path = require("path");
 const dotenv = require("dotenv");
 const { normalizePlaceholder, pathExists } = require("./pathUtils");
+const {
+  resolveRouteContract,
+  compileInfPlugin,
+  compileInfCatalog,
+} = require("../../../modules/manifestContractCompiler");
 
 async function buildPluginDescriptions(pluginRoot) {
   const descriptions = new Map();
-  if (!(await pathExists(pluginRoot))) return descriptions;
+  const infDescriptions = new Map();
+  const manifests = [];
+  if (!(await pathExists(pluginRoot))) {
+    return { descriptions, infDescriptions, infCatalogText: compileInfCatalog([]) };
+  }
   const folders = await fs.readdir(pluginRoot, { withFileTypes: true });
   for (const folder of folders) {
     if (!folder.isDirectory()) continue;
@@ -23,23 +32,30 @@ async function buildPluginDescriptions(pluginRoot) {
       const commands = manifest?.capabilities?.invocationCommands;
       if (!manifest.name || !Array.isArray(commands) || commands.length === 0)
         continue;
+      manifests.push(manifest);
       const text = commands
         .filter((command) => command?.description)
-        .map(
-          (command) =>
-            `- ${manifest.displayName || manifest.name} (${
-              manifest.name
-            }) - 命令: ${
-              command.commandIdentifier || command.command || "N/A"
-            }:\n${command.description}`
-        )
+        .map((command) => {
+          const route = resolveRouteContract(manifest, command);
+          return `- ${manifest.displayName || manifest.name} (${
+            manifest.name
+          }) - ${route.legacyHeaderLabel}:\n${command.description}`;
+        })
         .join("\n\n");
       if (text) descriptions.set(`VCP${manifest.name}`, text);
+      const compiledInf = compileInfPlugin(manifest);
+      if (compiledInf?.infText) {
+        infDescriptions.set(`Inf${manifest.name}`, compiledInf.infText);
+      }
     } catch (error) {
       // 无效 manifest 已由扫描器报告；预览跳过即可。
     }
   }
-  return descriptions;
+  return {
+    descriptions,
+    infDescriptions,
+    infCatalogText: compileInfCatalog(manifests),
+  };
 }
 
 async function loadEmojiLists(projectRoot) {
@@ -101,13 +117,17 @@ async function previewPlaceholder(placeholder, options = {}) {
     sarPromptManager.loadPrompts(),
   ]);
 
-  const individualPluginDescriptions = await buildPluginDescriptions(
-    config.pluginRoot
-  );
+  const {
+    descriptions: individualPluginDescriptions,
+    infDescriptions: individualInfDescriptions,
+    infCatalogText,
+  } = await buildPluginDescriptions(config.pluginRoot);
   const pluginManager = {
     messagePreprocessors: new Map(),
     getAllPlaceholderValues: () => new Map(),
     getIndividualPluginDescriptions: () => individualPluginDescriptions,
+    getIndividualInfDescriptions: () => individualInfDescriptions,
+    getInfCatalogText: () => infCatalogText,
     getResolvedPluginConfigValue: (_pluginName, key) => process.env[key],
   };
   const role = options.role || "system";

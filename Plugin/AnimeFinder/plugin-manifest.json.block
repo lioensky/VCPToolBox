@@ -19,8 +19,24 @@
     "invocationCommands": [
       {
         "commandIdentifier": "findAnimeByUrl",
-        "description": "调用此工具通过图片URL或file://路径查找动漫信息。\n参数:\n- imageUrl (字符串, 必需): 需要识别的图片URL（支持http, https, file协议）。\n调用格式:\n",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」AnimeFinder「末」,\nimageUrl:「始」https://images.plurk.com/32B15UXxymfSMwKGTObY5e.jpg「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "description": "调用此工具通过图片URL或file://路径查找动漫信息。\n参数:\n- imageUrl (字符串, 必需): 需要识别的图片URL（支持http, https, file协议）。\n调用格式:",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」AnimeFinder「末」,\nimageUrl:「始」https://images.plurk.com/32B15UXxymfSMwKGTObY5e.jpg「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "injectCommand": false
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "imageUrl"
+          ],
+          "properties": {
+            "imageUrl": {
+              "type": "string",
+              "description": "待识别的动漫截图 URL（支持 http、https 或 file:// 路径）"
+            }
+          }
+        },
+        "shortDescription": "根据动漫截图 URL 或本地 file:// 图片路径识别番剧名称、集数与时间点"
       }
     ]
   }

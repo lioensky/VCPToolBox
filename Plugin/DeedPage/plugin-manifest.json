@@ -20,18 +20,93 @@
       {
         "commandIdentifier": "publish_site",
         "description": "command=publish_site：html 为完整的 HTML 文档（作为 index.html 发布）。可选 slug（小写字母、数字和连字符，1–63 字符；省略则随机生成）、ttl_seconds（正整数秒，省略则永久保留）、token（本次操作使用的 deed_tok_ 令牌）。新建无需 token，返回公开 url、slug 和 token，请提醒用户按站点妥善保存令牌。编辑已有网站仍使用此命令，必须显式传入原 slug、对应 token 和新 html。不同网站可分别传入各自的 token，不读取环境变量。网页对任何持有链接的人公开，不要发布密钥或隐私内容。",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」DeedPage「末」,\ncommand:「始」publish_site「末」,\nhtml:「始」<!doctype html><meta charset=\"utf-8\"><title>周报</title><h1>本周进展</h1>「末」,\nttl_seconds:「始」86400「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」DeedPage「末」,\ncommand:「始」publish_site「末」,\nhtml:「始」<!doctype html><meta charset=\"utf-8\"><title>周报</title><h1>本周进展</h1>「末」,\nttl_seconds:「始」86400「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "publish_site",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "html"
+          ],
+          "properties": {
+            "html": {
+              "type": "string",
+              "description": "作为站点 index.html 发布的完整 HTML 文档内容"
+            },
+            "slug": {
+              "type": "string",
+              "description": "可选站点标识名（1-63 位小写字母、数字和连字符，收尾为字母或数字），新建省略时随机生成"
+            },
+            "ttl_seconds": {
+              "type": "integer",
+              "description": "可选的网页存活有效秒数（正整数），省略时永久保留"
+            },
+            "token": {
+              "type": "string",
+              "description": "更新已有站点时显式传入的该站点专属 deed_tok_ 管理令牌"
+            }
+          }
+        },
+        "shortDescription": "新建公开静态 HTML 网页或凭原站点 slug 与 token 更新已有网页内容",
+        "command": "publish_site"
       },
       {
         "commandIdentifier": "get_site",
         "description": "command=get_site：slug 为站点名。返回站点的公开信息，例如 url、版本和到期时间。",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」DeedPage「末」,\ncommand:「始」get_site「末」,\nslug:「始」weekly-report「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」DeedPage「末」,\ncommand:「始」get_site「末」,\nslug:「始」weekly-report「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "get_site",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "slug"
+          ],
+          "properties": {
+            "slug": {
+              "type": "string",
+              "description": "目标站点的 slug 标识名"
+            }
+          }
+        },
+        "shortDescription": "按站点标识名 slug 查询公开网页的访问地址、版本号与到期时间",
+        "command": "get_site"
       },
       {
         "commandIdentifier": "delete_site",
         "description": "command=delete_site：必须显式传入 slug（要删除的站点）和 token（拥有该站点的 deed_tok_ 令牌）。不读取环境变量。删除前请先征得用户确认。",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」DeedPage「末」,\ncommand:「始」delete_site「末」,\nslug:「始」weekly-report「末」,\ntoken:「始」deed_tok_example「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」DeedPage「末」,\ncommand:「始」delete_site「末」,\nslug:「始」weekly-report「末」,\ntoken:「始」deed_tok_example「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "invocation": {
+          "routeKey": "command",
+          "command": "delete_site",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "slug",
+            "token"
+          ],
+          "properties": {
+            "slug": {
+              "type": "string",
+              "description": "待删除站点的 slug 标识名"
+            },
+            "token": {
+              "type": "string",
+              "description": "首次发布该站点时返回的 deed_tok_ 管理令牌"
+            }
+          }
+        },
+        "shortDescription": "凭站点 slug 与专属管理令牌 token 删除已发布的公开网页",
+        "command": "delete_site"
       }
     ]
-  }
+  },
+  "infDescription": "公开网页发布契约: 网页发布后对所有持有链接者公开可见，仅用于发布公开非敏感 HTML 文档；首次调用 publish_site 返回专属 slug 与 deed_tok_ 管理令牌，请提示用户按站点妥善保存；更新或删除已有站点时均需显式传入该站点对应的 slug 与 token。"
 }

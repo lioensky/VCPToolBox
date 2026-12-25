@@ -48,6 +48,11 @@ const {
     createDefaultExecutionBridgeRegistry
 } = require('./modules/pluginBridgeRegistry');
 const jevThirdPartyRegistry = require('./modules/jevThirdPartyRegistry');
+const {
+    resolveRouteContract,
+    compileInfPlugin,
+    compileInfCatalog
+} = require('./modules/manifestContractCompiler');
 
 const PLUGIN_DIR = path.join(__dirname, 'Plugin');
 const manifestFileName = 'plugin-manifest.json';
@@ -170,6 +175,8 @@ class PluginManager extends EventEmitter {
         this.serviceModules = new Map();
         this.projectBasePath = null;
         this.individualPluginDescriptions = new Map(); // New map for individual descriptions
+        this.individualInfDescriptions = new Map(); // 对偶紧凑 Inf 契约表（与 VCPAllTools 物理隔离）
+        this.infCatalogText = '';
         this.debugMode = (process.env.DebugMode || "False").toLowerCase() === "true";
         this.webSocketServer = null; // 为 WebSocketServer 实例占位
         this.isReloading = false;
@@ -1160,8 +1167,17 @@ class PluginManager extends EventEmitter {
     }
 
     buildVCPDescription() {
-        this.individualPluginDescriptions.clear(); // Clear previous descriptions
-        let overallLog = ['[PluginManager] Building individual VCP descriptions:'];
+        if (!Object.prototype.hasOwnProperty.call(this, 'individualPluginDescriptions') || !(this.individualPluginDescriptions instanceof Map)) {
+            this.individualPluginDescriptions = new Map();
+        } else {
+            this.individualPluginDescriptions.clear();
+        }
+        if (!Object.prototype.hasOwnProperty.call(this, 'individualInfDescriptions') || !(this.individualInfDescriptions instanceof Map)) {
+            this.individualInfDescriptions = new Map();
+        } else {
+            this.individualInfDescriptions.clear();
+        }
+        let overallLog = ['[PluginManager] Building individual VCP & Inf descriptions:'];
 
         for (const plugin of this.plugins.values()) {
             if (plugin.agentCallable === false) continue;
@@ -1169,7 +1185,8 @@ class PluginManager extends EventEmitter {
                 let pluginSpecificDescriptions = [];
                 plugin.capabilities.invocationCommands.forEach(cmd => {
                     if (cmd.description) {
-                        let commandDescription = `- ${plugin.displayName} (${plugin.name}) - 命令: ${cmd.command || 'N/A'}:\n`; // Assuming cmd might have a 'command' field or similar identifier
+                        const route = resolveRouteContract(plugin, cmd);
+                        let commandDescription = `- ${plugin.displayName} (${plugin.name}) - ${route.legacyHeaderLabel}:\n`;
                         const indentedCmdDescription = cmd.description.split('\n').map(line => `    ${line}`).join('\n');
                         commandDescription += `${indentedCmdDescription}`;
 
@@ -1188,8 +1205,17 @@ class PluginManager extends EventEmitter {
                     this.individualPluginDescriptions.set(placeholderKey, fullDescriptionForPlugin);
                     overallLog.push(`  - Generated description for {{${placeholderKey}}} (Length: ${fullDescriptionForPlugin.length})`);
                 }
+
+                const compiledInf = compileInfPlugin(plugin);
+                if (compiledInf && compiledInf.infText) {
+                    const infPlaceholderKey = `Inf${plugin.name}`;
+                    this.individualInfDescriptions.set(infPlaceholderKey, compiledInf.infText);
+                    overallLog.push(`  - Generated Inf contract for {{${infPlaceholderKey}}} (Length: ${compiledInf.infText.length})`);
+                }
             }
         }
+
+        this.infCatalogText = compileInfCatalog(this.plugins.values());
 
         if (this.individualPluginDescriptions.size === 0) {
             overallLog.push("  - No VCP plugins with invocation commands found to generate descriptions for.");
@@ -1200,6 +1226,20 @@ class PluginManager extends EventEmitter {
     // New method to get all individual descriptions
     getIndividualPluginDescriptions() {
         return this.individualPluginDescriptions;
+    }
+
+    getIndividualInfDescriptions() {
+        if (!Object.prototype.hasOwnProperty.call(this, 'individualInfDescriptions') || !(this.individualInfDescriptions instanceof Map)) {
+            return new Map();
+        }
+        return this.individualInfDescriptions;
+    }
+
+    getInfCatalogText() {
+        if (Object.prototype.hasOwnProperty.call(this, 'infCatalogText') && typeof this.infCatalogText === 'string' && this.infCatalogText) {
+            return this.infCatalogText;
+        }
+        return compileInfCatalog(this.plugins ? this.plugins.values() : []);
     }
 
     /**
@@ -2510,6 +2550,9 @@ class PluginManager extends EventEmitter {
                 command: cmd.command || null,
                 name: cmd.name || null,
                 identifier,
+                shortDescription: cmd.shortDescription || null,
+                invocation: cmd.invocation || null,
+                parameters: cmd.parameters || cmd.args || null,
                 description: cmd.description || '',
                 example: cmd.example || null
             };
@@ -2520,6 +2563,7 @@ class PluginManager extends EventEmitter {
         const isDistributed = !!manifest.isDistributed;
         const commands = this._normalizePluginCommands(manifest);
         const placeholderKey = `VCP${manifest.name}`;
+        const infPlaceholderKey = `Inf${manifest.name}`;
         return {
             name: manifest.name,
             displayName: manifest.displayName || manifest.name,
@@ -2538,6 +2582,7 @@ class PluginManager extends EventEmitter {
             commands: commands.map(cmd => cmd.identifier),
             agentCallable: manifest.agentCallable !== false,
             placeholder: commands.length > 0 && manifest.agentCallable !== false ? `{{${placeholderKey}}}` : null,
+            infPlaceholder: commands.length > 0 && manifest.agentCallable !== false ? `{{${infPlaceholderKey}}}` : null,
             basePath: manifest.basePath || null,
             manifestFile: extra.manifestFile || (enabled ? manifestFileName : `${manifestFileName}.block`),
             folderName: extra.folderName || null
@@ -2632,7 +2677,9 @@ class PluginManager extends EventEmitter {
 
         const commands = this._normalizePluginCommands(manifest);
         const placeholderKey = `VCP${manifest.name}`;
+        const infPlaceholderKey = `Inf${manifest.name}`;
         const descriptionEntry = this.individualPluginDescriptions.get(placeholderKey) || null;
+        const infDescriptionEntry = this.getIndividualInfDescriptions().get(infPlaceholderKey) || null;
 
         return {
             status: 'success',
@@ -2646,6 +2693,7 @@ class PluginManager extends EventEmitter {
                 capabilities: manifest.capabilities || null,
                 commands,
                 placeholderDescription: descriptionEntry,
+                infPlaceholderDescription: infDescriptionEntry,
                 rawManifest: manifest
             }
         };
@@ -2933,6 +2981,9 @@ class PluginManager extends EventEmitter {
                 version: freshManifest.version,
                 author: freshManifest.author,
                 agentCallable: freshManifest.agentCallable,
+                shortDescription: freshManifest.shortDescription,
+                infDescription: freshManifest.infDescription,
+                invocation: freshManifest.invocation,
                 capabilities: mergedCapabilities,
                 // jev 声明是纯提示词素材，不影响运行实例，可随元数据热更新。
                 jev: freshManifest.jev

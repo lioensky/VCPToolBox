@@ -1449,6 +1449,62 @@ async function replaceOtherVariables(text, model, role, context) {
             }
         }
 
+        const individualInfDescriptions = typeof pluginManager.getIndividualInfDescriptions === 'function'
+            ? pluginManager.getIndividualInfDescriptions()
+            : null;
+        if (individualInfDescriptions && individualInfDescriptions.size > 0) {
+            for (const [infKey, infText] of individualInfDescriptions) {
+                const fullInfPlaceholder = `{{${infKey}}}`;
+                if (!processedText.includes(fullInfPlaceholder)) continue;
+
+                if (context.expandedVcpTools && context.expandedVcpTools.has(infKey)) {
+                    if (DEBUG_MODE) {
+                        console.log(`[ToolGuard] Inf 工具占位符 ${fullInfPlaceholder} 已在之前消息中展开，跳过重复展开`);
+                    }
+                    processedText = processedText.replaceAll(fullInfPlaceholder, '');
+                    continue;
+                }
+
+                const replacement = infText || `[${infKey} 信息不可用]`;
+                processedText = replaceFirstPlaceholder(processedText, fullInfPlaceholder, replacement);
+
+                if (context.expandedVcpTools) {
+                    context.expandedVcpTools.add(infKey);
+                }
+            }
+        }
+
+        if (processedText.includes('{{InfAllTools}}')) {
+            if (context.expandedGlobalPlaceholders && context.expandedGlobalPlaceholders.has('InfAllTools')) {
+                processedText = processedText.replaceAll('{{InfAllTools}}', '');
+            } else {
+                const infDescriptionsList = individualInfDescriptions && individualInfDescriptions.size > 0
+                    ? [...individualInfDescriptions.values()]
+                    : [];
+                const allInfToolsString = infDescriptionsList.length > 0
+                    ? infDescriptionsList.join('\n\n')
+                    : '没有可用的 Inf 工具契约信息';
+                processedText = replaceFirstPlaceholder(processedText, '{{InfAllTools}}', allInfToolsString);
+                if (context.expandedGlobalPlaceholders) {
+                    context.expandedGlobalPlaceholders.add('InfAllTools');
+                }
+            }
+        }
+
+        if (processedText.includes('{{InfCatalog}}')) {
+            if (context.expandedGlobalPlaceholders && context.expandedGlobalPlaceholders.has('InfCatalog')) {
+                processedText = processedText.replaceAll('{{InfCatalog}}', '');
+            } else {
+                const infCatalogString = typeof pluginManager.getInfCatalogText === 'function'
+                    ? pluginManager.getInfCatalogText()
+                    : '当前无可用工具目录。';
+                processedText = replaceFirstPlaceholder(processedText, '{{InfCatalog}}', infCatalogString);
+                if (context.expandedGlobalPlaceholders) {
+                    context.expandedGlobalPlaceholders.add('InfCatalog');
+                }
+            }
+        }
+
         if (process.env.PORT) {
             const portVal = String(process.env.PORT);
             processedText = processedText.replaceAll('{{Port}}', () => portVal);

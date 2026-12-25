@@ -28,15 +28,38 @@
     "invocationCommands": [
       {
         "commandIdentifier": "KeenableSearch",
-        "invocation": { "injectCommand": false },
+        "invocation": {
+          "injectCommand": false
+        },
         "parameters": [
-          { "name": "query", "type": "string", "required": true, "description": "搜索关键词。" },
-          { "name": "max_results", "type": "integer", "required": false, "description": "返回条数，范围 1–20。" },
-          { "name": "site", "type": "string", "required": false, "description": "限定搜索站点。" },
-          { "name": "published_after", "type": "string", "required": false, "description": "仅检索此日期之后的内容，格式 YYYY-MM-DD。" }
+          {
+            "name": "query",
+            "type": "string",
+            "required": true,
+            "description": "搜索关键词。"
+          },
+          {
+            "name": "max_results",
+            "type": "integer",
+            "required": false,
+            "description": "返回条数，范围 1–20。"
+          },
+          {
+            "name": "site",
+            "type": "string",
+            "required": false,
+            "description": "限定搜索站点。"
+          },
+          {
+            "name": "published_after",
+            "type": "string",
+            "required": false,
+            "description": "仅检索此日期之后的内容，格式 YYYY-MM-DD。"
+          }
         ],
         "description": "使用 Keenable 进行网页搜索，返回标题、链接和摘要组成的 Markdown 列表。\n参数:\n- query (字符串, 必需): 搜索关键词。\n- max_results (整数, 可选): 返回结果数，1-20。\n- site (字符串, 可选): 只搜索某个域名，例如 github.com。\n- published_after (字符串, 可选): 只返回该日期之后发布的页面，格式 YYYY-MM-DD。",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」KeenableSearch「末」,\nquery:「始」最近一周的 AI 智能体新闻「末」,\nmax_results:「始」5「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」KeenableSearch「末」,\nquery:「始」最近一周的 AI 智能体新闻「末」,\nmax_results:「始」5「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "shortDescription": "使用 Keenable 进行网页搜索，返回标题、链接和摘要组成的 Markdown 列表"
       }
     ]
   },
