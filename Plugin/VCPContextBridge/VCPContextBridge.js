@@ -10,7 +10,8 @@ const STATIC_NAMES = new Set([
     'ArxivDailyPapersData', 'CrossRefDailyPapersData'
 ]);
 const TOOL_GUIDES = new Set(['VarJEVTool', 'VarCommand1Support', 'VarToolList',
-    'VCPJevToolCatalog', 'VCPDynamicTools', 'VCPAllTools', 'VCPDistributedServerList']);
+    'VCPJevToolCatalog', 'VCPDynamicTools', 'VCPAllTools', 'InfAllTools', 'InfCatalog',
+    'VCPDistributedServerList']);
 const allowVariable = name => !TOOL_GUIDES.has(name) && /^(?:Tar|Var)[\w\u3040-\u9fff]+$/.test(name);
 const MEMORY = /\[\[[^\]]*(?:日记本|知识库|VCP元思考|AIMemo=True|VCPTimeLine)[^\]]*\]\]|<<[^>]*日记本[^>]*>>|《《[^》]*(?:日记本|知识库)[^》]*》》|\{\{[^}]*日记本[^}]*\}\}/;
 
@@ -89,6 +90,9 @@ async function prepareEnvironment(args, manager, signal) {
     const selected = new Set(args.environment);
     const values = staticValues(manager);
     const tools = manager.getIndividualPluginDescriptions();
+    const infTools = typeof manager.getIndividualInfDescriptions === 'function'
+        ? manager.getIndividualInfDescriptions()
+        : new Map();
     // Hold plugin output until after retrieval. A forum post containing a diary
     // directive or another static placeholder must remain plain text.
     const deferred = [];
@@ -110,7 +114,7 @@ async function prepareEnvironment(args, manager, signal) {
         }
         const rendered = await processor.replaceAgentVariables(text, args.model || '', 'system', context);
         const prompt = rendered.replace(/\{\{([^{}]+)\}\}/g, (raw, key) =>
-            TOOL_GUIDES.has(key) || (tools.has(key) && !values.has(key)) ? '' : raw);
+            TOOL_GUIDES.has(key) || ((tools.has(key) || infTools.has(key)) && !values.has(key)) ? '' : raw);
         return processor.injectStaticPluginPlaceholders(prompt, context);
     };
     // Preserve request order and share deduplication state across text parts.
