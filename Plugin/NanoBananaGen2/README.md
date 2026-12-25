@@ -65,7 +65,7 @@ notepad config.env
 
 ## ⚙️ 配置项
 
-> **重要：** `API_URL` 请填写到 `/v1` 为止，插件会自动拼接 `/chat/completions`。
+> `API_URL` 可填服务根地址（自动拼接 `/v1/chat/completions`），也可填写渠道提供的 API 前缀，如 `/api/v1`；插件会在该前缀后拼接 `/chat/completions`。多渠道配置中的 URL 同理。
 
 正确示例：
 
@@ -87,7 +87,7 @@ API_URL=https://openrouter.ai/api/v1/chat/completions
 
 | 变量 | 必需 | 默认值 | 说明 |
 |------|------|--------|------|
-| `API_URL` | ✅ | `http://127.0.0.1:3106/v1` | API 地址（填到 `/v1` 为止） |
+| `API_URL` | ✅ | `http://127.0.0.1:3106/v1` | API 根地址或渠道的 API 前缀 |
 | `API_KEY` | ❌ | — | API 密钥；不需要鉴权则留空 |
 | `NANO_BANANA_MODEL` | ❌ | `hyb-Optimal/antigravity/gemini-3-pro-image` | 模型名称；多个用英文逗号隔开，每次调用随机选一个 |
 
@@ -217,7 +217,7 @@ image_size:「始」1K「末」
 ### API 协议
 
 - 使用 OpenAI Chat Completions 兼容格式
-- 请求端点：`{API_URL}/chat/completions`
+- 请求端点：根地址使用 `/v1/chat/completions`，有 API 前缀时在前缀后追加 `/chat/completions`
 - 图片输入：`messages[].content[].image_url`
 - 模型名：由配置动态注入到请求体 `model`
 - 支持 `image_config.image_size`
