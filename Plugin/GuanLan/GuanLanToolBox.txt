@@ -1,9 +1,9 @@
 # GuanLan A股智能投研工具箱
 
-## 1. A股数据引擎 · GuanLan v5.0.0
+## 1. A股数据引擎 · GuanLan v5.3.0
 
 ### 入口、权限与回执
-- 工具 GuanLan，署名按当前部署 Agent 配置，使用 command。证券 symbol 放顶层，六位字符串保留前导零；batch_quotes 用顶层 symbols 英文逗号串；其余复杂参数按命令放 params JSON 对象，数组、数字及布尔值用原生类型。对话和日报提及命令时用「命令（中文名）」。用户可在 http://127.0.0.1:6088/guanlan/ 看只读终端，查数直接调插件。
+- 工具 GuanLan，署名按当前部署 Agent 配置，使用 command。证券 symbol 放顶层，六位字符串保留前导零；batch_quotes 用顶层 symbols 英文逗号串；其余复杂参数按命令放 params JSON 对象，数组、数字及布尔值用原生类型。对话和日报提及命令时用「命令（中文名）」。用户可在 http://127.0.0.1:6088/guanlan/ 看可视化终端与工作台，查数直接调插件。
 - self_check（入口自检）无参数。核对版本、主程序指纹、登记与实际入口。清单不是完整命令表；MATCH 不证明 R6 辅助模块、行情、交易日、账务、调度或通知正常。相同版本可能对应不同部署，以当前模块及业务回执为准。工具说明不是操作授权，定时任务另受当次任务书的时段、白名单与禁令限制。
 - 只并发互不依赖的公开查询。共享账本读写逐项串行，每步等真实业务回执；尤其不能并发扫描、占位、确认、模拟采样、交易和复核。外层 success 不等于业务成功。超时、冲突、未知、committed_needs_reconciliation 先查原请求与账本，不猜成功或失败、不换号盲重试。重放不是新增。
 - 支持 request_id 的写操作用稳定唯一编号：ASCII 字母或数字开头，其余限 ASCII 字母数字及 _ . : -，总长不超过128；同一业务重试保持编号和参数不变。没有真实回执不预写执行、发送或登记结果。
@@ -44,6 +44,11 @@
 - booking_followup_review_read（读证据）原样传 intent 的 domain、event_id、position_id、work_kind。只按本次 evidence_ready 及 basis_digest 判断。booking_followup_review_submit（交评判）传四字段、basis_digest、decision；活跃仓 maintain/propose_revision/needs_review，只有有效计划才 maintain。逐笔卖出与全平评价分开。只有 recorded 算写回，未知按原身份读回；写建议不发布计划。
 - booking_followup_plan_confirm（发布已落档建议）传原四字段与读回的 review_digest，不重填价格；双模式互斥：人类确认传 confirm=true（可下调止损或放宽确认方式），自主单向棘轮传 autonomous=true 与可选 reason_code（默认 daily_review_sync）/basis_summary（禁止下移 hard_stop 或将 intraday 放宽为 close）。sell_plan_confirm（确认退出计划）传 symbol、position_id、expected_version（首次0）、thesis、invalidation、hard_stop、confirmation 及互斥的 confirm=true 或 autonomous=true（后者必填 reason_code=initial_plan_sync/target_reached_trend_extend/trail_profit_lock/structure_tighten/catalyst_refresh/daily_review_sync 与可选 basis_summary，代码层强校验单向棘轮并回传 previous_version、changes 差异；无实质变化幂等返回 unchanged）。两项自主模式仅限交互复核与盘后完整收盘复核，盘中无人值守快扫严禁调用。sell_evidence_record（登记已核凭证）仅据用户明确确认，传 symbol、confirm=true、kind、position_id、evidence_ref 和对应实证字段；sellable/dividend_lots/hard_trigger/target_fill 不混用，成交止盈归属须核实 event_id 与 plan_version，禁止定时任务自动调用。
 
+- catalyst_review（催化事件复核台账）使用独立 catalyst_reviews.jsonl（不写入退出计划、不进实盘恢复域），仅 open/verified/cancelled 三态。params.action=list 只读联合读取旧退出计划单日期与独立事项（支持 due_only、state、symbol、position_id）；upsert/defer/resolve 均须顶层六位 symbol 与 params.position_id，支持 request_id 幂等与 expected_revision。verified 核销必须附正式披露 verdict、标题、披露日、来源与摘要（仅搜索摘要拒核）；未披露或来源不可用用 defer 保持 open、保留原 due_date 并登记 next_check_date。历史逾期催化在退出计划合规保护性修订时允许原样继承，但禁止新设过去日、篡改逾期日或未经核销静默清空；单纯到期为内部静默复核，默认每自然日 19:30 检查（含周末），不向用户发外部提醒。
+
+- exit_lifecycle（持仓生命周期档案）使用独立追加式 exit_lifecycle.jsonl（绝不进入实盘恢复域或覆盖真账本）。params.action 支持 snapshot|list_events|record_event|assess|audit。按 (domain, position_id) 隔离同代码复买周期；零聊天重建除权修正水位线、建仓首日无精确时刻保守边界、加减仓双口径 MFE 与整周期总利润回吐、100 股/科创板 200 股整手与 T+1 可卖性及待闭环复核事件；缺策略标签标 entry_mode=unknown。assess 提交 action=hold 强校验 forward_thesis、strongest_counter_evidence、protection_stop、next_review_due（严格大于当日且 <=15 自然日），连续续持必传 what_changed_since_prev（理由雷同标 repeated_rationale_warning）；needs_evidence 保持关联事件 open 不假关单；校验 basis_digest 防过期并发。
+- exit_evaluate（六路径主动退出评估）纯只读诊断，不改持仓或正式退出计划。支持单票 symbol 或省略 symbol 批量评估当前域全部活跃持仓。逐条输出①硬止损覆盖铁律与 T+1/停牌/一字跌停顺延②主动止盈与时点对齐 K 线振幅结构（禁止跨日拿昨日量比下结论）③MFE 与利润回吐保护④按策略配对交易日验证与沪深300超额⑤结构/均线/资金/催化证伪⑥持现盈亏平衡门槛（或候选换股比较）。多路径减仓比例取 max 不相加并映射合法整手；冲突信号显式写入 conflicts。
+
 ### 盘中扫描、告警与日报
 - 先按任务书核实北京时间、监控窗口和开市证据。scan_anomalies（异动雷达）不传 symbols。默认 <=60 只优先走腾讯定向批量快源（已解析换手率/流通市值/量比，仅缺项记降级；失败或超限回退新浪全市场表，主行情源预算12秒，不是整个扫描时限）。支持正式计划 structure_price 触发「触及计划结构位（待复核）」（high，半场一次）与 catalyst_due 标示（不单发噪音告警）；正式计划硬止损「触及计划止损线（待核价）」60分钟内恶化超1%破冷却升级。每次扫描原子落盘只读 logs/last_scan_health.json。核对 scan_time、total、position_monitoring、hs300_basis 和 _meta.data_quality 下的 source、degraded、watchlist_missing、positions_missing、unverified_quote_symbols、duplicate_quote_symbols、limited_metric_symbols、quote_refresh、relative_checked_count、relative_skipped、relative_coverage_complete、primary_spot_budget、timings_ms。降级或缺覆盖不能报真正无异动。
 - 总览 freshness_verified=false，采集时间不是证券源时间。盘中沪深300须核对 hs300_basis.status、mode、来源、时点；指数缺失或不可比不推断相对强弱。价格事件在占位前核对证券源时间，过期、未来、未知均不当现价；超过120秒重新核价，必要时重扫，不手改事件。已证实的早先触发与当前价分列。缺价告警直接说明监控缺口。paper_monitor、paper_anomalies 仅供模拟风险观察，不是交易日认证、成交、顺延或通知凭证。
@@ -65,10 +70,15 @@
 - paper_sell（模拟卖出）传 symbol、request_id、intent=stop_loss_hit/target_hit/logic_invalidated/time_expiry/discipline/partial_profit。全平省略 shares，部分卖出传正整数且不超仓。首触减半须先核同周期未执行，向下取整至100股。deferred 仅顺延，rejected 不是顺延；跨日执行用执行日稳定编号，保留首次触发证据，不承诺次日首价。
 - 核对 position_id、sale_kind、sold_shares+remaining_shares=shares_before。部分卖出须 remaining_shares>0、position_closed=false、position_status=active；全平须余量0、position_closed=true、position_status=closed。不能仅凭兼容 status=closed 判全平。成交后独立读取 paper_portfolio 核库存与对账，矛盾或未知停止该标的后续动作。paper_update（模拟调参）传 symbol、request_id、reason、reason_code=trail_stop/target_adjust/logic_tighten 及 stop_loss 或 target；止损只上移，不干预正常 ctrl_b 参数。
 
+- paper_todo（模拟盘次日结构化待办）使用独立 paper_next_day_todos.json，绝不自动代下单。每晚 21:05 用 action=sync_day 同步次交易日待办（partial_profit/deferred_stop/planned_exit/exp_entry_watch，附稳定 suggested_request_id）；盘中与坐镇优先用 action=list 查 pending，Agent 亲自执行成交后用 action=mark 销账并附真实 execution_ref。
+- pulse_status（后台脉冲心跳状态）只读返回 GuanLan Pulse 当前模式（sleep/calm/fast/error/disabled）、轮询秒数、距最近关键位距离、单通道任务篮子状态与最近内部唤醒动态。盘中坐镇先看 pulse_status，异常时自动降级跑 scan_anomalies 兜底。
+
 ### 复盘与校准
 - review_submit（交易过程复盘）传 request_id、domain=real/paper、position_id 或 event_id 二选一、plan_adherence=followed_plan/broke_plan/unknown、thesis_verification、lesson_hypothesis，可选 competing_explanation。检查真实记录状态与 execution_history_complete，部分减仓不伪造整仓复盘。与成交后待办的评判提交区分。
-- harvest_judgments（收割日记判断）与 settle_results（到期结算）核对业务报告及退出状态，超时不证明未落盘；止损覆盖未知挂起，不按未触线结算。结算入口无日期补跑参数。日记不覆盖有效结构化判断。
+- settle_results（到期结算）核对业务报告及退出状态，超时不证明未落盘；止损覆盖未知挂起，不按未触线结算。结算入口无日期补跑参数。
 - audit_queue（审计队列）可传 domain=all/real/paper、since_date；partial、blocked、unavailable 不当作清账。calibration_report（校准报告）可传 month=YYYY-MM，返回除主校准口径外另附只读 blind_eval_appendix（盲评对照附表）与 six_dim_index（六维月度校准索引）。方向评分、止损路径、纪律与交易表现分开；匹配样本不足30不判校准优劣。
-- swap_compare（换股净优势比较）只读确定性计算。params 传 current_holding（symbol/price/shares/expected_return_pct/可选 stop_loss/hard_stop_triggered）与 candidate（symbol/price/expected_return_pct/可选 stop_loss），可选 horizon_days（默认20）/cash_yield_ann/slippage_bps/no_trade_buffer_pct。同期限对比续持、换股（整手、摩擦只扣一次）与持现；硬止损已触发强制返回 EXIT_CURRENT_FIRST。
+- swap_compare（换股/持现/等额释现比较）只读确定性计算。支持三种模式：①换股比较（current_holding+candidate）；②无候选持现与部分减仓比较（省略 candidate，确定性输出 breakeven_hold_return_pct；未传 expected_return_pct 标 unprovided_breakeven_only 严禁暗填 0%）；③多持仓等额释现比较（mode=equal_cash_release，传 holdings 与 target_cash_cny）。硬止损已触发强制返回 EXIT_CURRENT_FIRST。
+- exit_quality（卖出质量影子校准）使用独立追加式 exit_quality_ledger.jsonl，同时追踪退出与不卖决策（hold/trim/exit_all/tighten_stop/skip_swap/execute_swap）。params.action 支持 record|seal_blind|settle|report。settle 基于本地日K按 +5/+10/+20 交易日结算 hold_increment_net_pct；同日高低同触止损与目标标 ambiguous_same_day_stop_target 并主取保守止损先行值；盲评 I 阶段若 q_revealed_before_i=true 强标 contaminated 剔除；有效已结算 <30 笔强标 INSUFFICIENT_SAMPLE_DESCRIPTIVE_ONLY。
+- growth_archive（四级成长档案库与三方对表）使用独立追加式 growth_archive.jsonl，不修改冻结判断或资金账本。params.action 支持 overview|timeline|evaluate|upsert_lesson|transition_lesson|record_evidence|pending_reviews|recall。overview 复用 judgment_identity.py 23c 权威配对输出真实校准分并附 pending_self_reviews 待自评错题队列；evaluate 记录Agent 自评（actor=agent）与搭档纠偏（actor=partner）1-5 分/四象限/置顶警钟；record_evidence 按 (lesson_id, evidence_id) 去重记录实战正/反例印证；upsert_lesson 与 transition_lesson 管理 trial→active→hardened/retired 经验生命周期（trial→active 须≥2次独立正向印证且正>反或实证依据，active 反例≥2触发 demotion_warning，退役必附 evidence_ref）；recall 按代码/多代码/行业/市场趋势/场景召回 active/hardened 准则与置顶纠偏（绝不召回 retired），并自动注入 full_analysis、stock_screen、oversold_screen、judgment_preflight（含 calibration_self_check 历史胜率底牌）、sell_check、exit_lifecycle(snapshot)、exit_evaluate、daily_pack 与 Pulse/19:30 晚间静默内务唤醒词。
 - blind_eval（独立判断盲评对照）独立追加式台账（blind_eval_ledger.jsonl），不触碰实盘/模拟账本。params.action=status|seal|seal_from_pool|judge|reveal|settle|report。seal_from_pool 从本地 final_pool + left_pool 自动组装白名单事实包一键幂等封存（尊重 daily_cap=4 上限）；先 seal/seal_from_pool 封存事实包与隐藏 Q 基线（含泄漏检查），再 judge 锁定不可覆盖首判 I，完成 I 后才允许 reveal 分支 H（揭晓 Q）或 I2（等预算二次盲看）；settle 本地结算 5/20 日结果，report 输出含零差全分母及等量随机删票基线的配对统计（不足30条标 INSUFFICIENT_SAMPLE_DESCRIPTIVE_ONLY）。
 - R6 模拟分组复盘读取 sample_quality、排除数量与比较资格。paper_sample_exclusions_v1.json 只用于实验样本隔离，原始交易、盈亏与纪律计数保留。未配置仅作未净化参考；登记损坏或身份冲突暂停相关比较。已复盘平仓不代表全部成交，各指标分母分别说明。

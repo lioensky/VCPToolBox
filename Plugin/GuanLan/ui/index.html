@@ -97,12 +97,83 @@
     .crowding-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .pos-flags-row { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
     .research-limits { margin-top: 10px; padding: 10px 12px; border-radius: 8px; background: var(--bg); border: 1px solid var(--border); font-size: 11.5px; color: var(--muted); line-height: 1.6; }
+    /* GL-STUDIO & GL-GROWTH 统一工作台与四级成长档案样式（兼容 dark / cyberpunk / light） */
+    .subtab-bar { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+    .subtab-btn { background: var(--bg); color: var(--muted); border: 1px solid var(--border); border-radius: 8px; padding: 6px 12px; font-size: 12px; font-weight: 600; cursor: pointer; transition: all .15s ease; }
+    .subtab-btn:hover { border-color: var(--accent); color: var(--text); }
+    .subtab-btn.active { background: var(--accent-bg); color: var(--accent); border-color: var(--accent); }
+    .growth-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-top: 12px; }
+    @media (max-width: 1180px) { .growth-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    @media (max-width: 640px) { .growth-grid { grid-template-columns: 1fr; } }
+    .growth-card { background: var(--card); border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 10px; padding: 13px 15px; display: flex; flex-direction: column; gap: 5px; }
+    .growth-card.s2 { border-left-color: var(--down); }
+    .growth-card.s3 { border-left-color: var(--warn); }
+    .growth-card.s4 { border-left-color: var(--up); }
+    .growth-stage { font-size: 10.5px; font-weight: 700; color: var(--accent); letter-spacing: 0.04em; }
+    .growth-val { font-size: 19px; font-weight: 800; color: var(--text-strong); }
+    .growth-sub { font-size: 11.5px; color: var(--muted); line-height: 1.45; }
+    .archive-list { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
+    .archive-item { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
+    .archive-item.pinned { border-color: var(--warn); box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.25); }
+    .archive-item.retired { opacity: 0.72; border-style: dashed; }
+    .archive-item-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .archive-voices { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; font-size: 11.5px; }
+    @media (max-width: 960px) { .archive-voices { grid-template-columns: 1fr; } }
+    .voice-box { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; line-height: 1.5; }
+    .voice-lbl { font-size: 10.5px; font-weight: 700; color: var(--muted); margin-bottom: 3px; }
+    .eval-form-inline { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding-top: 6px; border-top: 1px dashed var(--border); }
+    .eval-form-inline select, .eval-form-inline input[type="text"], .eval-form-inline input[type="number"], .eval-form-inline input[type="date"], .eval-form-inline input[type="time"],
+    .studio-form input, .studio-form select, .studio-form textarea { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 7px; padding: 6px 9px; font-size: 12px; outline: none; font-family: inherit; }
+    .studio-form input:focus, .studio-form select:focus, .studio-form textarea:focus { border-color: var(--accent); }
+    .studio-form textarea { width: 100%; min-height: 160px; resize: vertical; line-height: 1.55; }
+    .studio-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+    @media (max-width: 1100px) { .studio-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    @media (max-width: 640px) { .studio-grid { grid-template-columns: 1fr; } }
+    .chip-row { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+    .var-chip { background: var(--accent-bg); color: var(--accent); border: 1px solid transparent; border-radius: 999px; padding: 3px 9px; font-size: 11px; font-weight: 600; cursor: pointer; font-family: monospace; }
+    .var-chip:hover { border-color: var(--accent); }
+    .safety-lock-box { margin-top: 8px; padding: 8px 11px; border-radius: 8px; border: 1px dashed var(--warn); background: var(--warn-bg); font-size: 11.5px; color: var(--text); white-space: pre-wrap; line-height: 1.5; }
+    .preview-box { margin-top: 10px; padding: 10px 12px; border-radius: 8px; background: var(--bg); border: 1px solid var(--border); font-size: 11.5px; white-space: pre-wrap; max-height: 280px; overflow: auto; color: var(--text); line-height: 1.55; }
+    .diary-reader { margin-top: 12px; padding: 14px; border-radius: 10px; background: var(--bg); border: 1px solid var(--accent); max-height: 460px; overflow: auto; white-space: pre-wrap; font-size: 12.5px; line-height: 1.65; }
+    .quad-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 10px; }
+    @media (max-width: 900px) { .quad-grid { grid-template-columns: 1fr; } }
+    .quad-card { border-radius: 10px; padding: 10px 12px; background: var(--bg); border: 1px solid var(--border); }
+    .quad-card.q1 { border-left: 3px solid var(--down); }
+    .quad-card.q2 { border-left: 3px solid var(--accent); }
+    .quad-card.q3 { border-left: 3px solid var(--warn); }
+    .quad-card.q4 { border-left: 3px solid var(--up); }
+    .demo-lock-banner { padding: 8px 12px; border-radius: 8px; background: var(--warn-bg); color: var(--warn); font-size: 12px; font-weight: 600; margin-bottom: 12px; display: none; }
+    /* GL-UX-06 大白话买卖策略手册与当前买卖执行作战总表样式 */
+    .playbook-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-top: 12px; }
+    @media (max-width: 1080px) { .playbook-grid { grid-template-columns: 1fr; } }
+    .playbook-col { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
+    .playbook-col.buy { border-top: 3px solid var(--up); }
+    .playbook-col.sell { border-top: 3px solid var(--down); }
+    .playbook-col-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .playbook-col-head h3 { font-size: 14px; font-weight: 800; color: var(--text-strong); margin: 0; }
+    .playbook-step { display: flex; gap: 10px; align-items: flex-start; padding: 8px 10px; background: var(--card); border: 1px solid var(--border); border-radius: 8px; }
+    .playbook-num { flex: 0 0 22px; height: 22px; border-radius: 999px; background: var(--accent-bg); color: var(--accent); font-size: 11px; font-weight: 800; display: inline-flex; align-items: center; justify-content: center; margin-top: 1px; }
+    .playbook-step-body { font-size: 12px; line-height: 1.55; color: var(--text); }
+    .playbook-step-body b { color: var(--text-strong); }
+    .playbook-pills { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+    .exec-subhead { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin: 12px 0 8px; font-size: 13px; font-weight: 700; color: var(--text-strong); }
+    .exec-plan-table td { vertical-align: top; line-height: 1.5; }
+    .exec-cell-sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
+    .exec-cat-item { font-size: 11.5px; line-height: 1.45; margin-bottom: 3px; }
+    .exec-empty { padding: 12px 14px; border-radius: 8px; background: var(--bg); border: 1px dashed var(--border); font-size: 12px; color: var(--muted); line-height: 1.6; }
+    .todo-card-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 8px; }
+    @media (max-width: 960px) { .todo-card-grid { grid-template-columns: 1fr; } }
+    .todo-item-card { background: var(--bg); border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 9px; padding: 10px 12px; font-size: 12px; line-height: 1.5; cursor: pointer; }
+    .todo-item-card.pending { border-left-color: var(--warn); }
+    .todo-item-card.done { opacity: 0.72; border-left-color: var(--down); }
+    .todo-item-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 4px; }
     [data-theme="cyberpunk"] .cockpit-card,
     [data-theme="cyberpunk"] .const-card,
     [data-theme="cyberpunk"] .six-dim-card,
     [data-theme="cyberpunk"] .swap-path-card,
     [data-theme="cyberpunk"] .blind-step,
-    [data-theme="cyberpunk"] .track-card {
+    [data-theme="cyberpunk"] .track-card,
+    [data-theme="cyberpunk"] .playbook-col {
       border-radius: 2px;
       background: linear-gradient(180deg, rgba(0, 240, 255, 0.06) 0%, rgba(8, 11, 28, 0.72) 100%);
       backdrop-filter: blur(10px);
@@ -127,7 +198,7 @@
       <div class="brand-logo">GL</div>
       <div class="brand-meta">
         <div class="brand-title">GuanLan Terminal</div>
-        <div class="brand-sub">观澜只读投研终端 · <span id="hdr-version">v5.0.0</span></div>
+        <div class="brand-sub">观澜投研与校准工作台（账本只读 · 配置可调） · <span id="hdr-version">v5.3.0</span></div>
       </div>
     </div>
 
@@ -189,10 +260,16 @@
       <span class="tab-icon">▤</span>交易与复盘台账
     </button>
     <button class="nav-tab" data-tab="research">
-      <span class="tab-icon">◬</span>三年实证与红线
+      <span class="tab-icon">◬</span>买卖策略与实证
     </button>
     <button class="nav-tab" data-tab="health">
       <span class="tab-icon">✦</span>系统健康与监控
+    </button>
+    <button class="nav-tab" data-tab="archive">
+      <span class="tab-icon">📚</span>成长档案库
+    </button>
+    <button class="nav-tab" data-tab="studio">
+      <span class="tab-icon">🎛️</span>唤醒与规则台
     </button>
     <div class="nav-spacer"></div>
     <div class="nav-search">
@@ -214,6 +291,23 @@
         <span class="hint">点击任意持仓卡片打开右侧 K 线与退出计划抽屉 · 红涨绿跌</span>
       </div>
       <div class="position-cards" id="real-position-cards"></div>
+
+      <div class="card mt-20" id="real-execution-playbook-card">
+        <div class="card-head">
+          <h3>🎯 当前实盘买卖执行总表（不用逐个点抽屉 · 一眼看清）</h3>
+          <button class="btn-sm ghost" type="button" data-goto-tab="research">查看完整买卖策略手册 →</button>
+        </div>
+        <div class="exec-subhead">
+          <span>📥 待买与重点观察预案</span>
+          <span class="muted" id="real-entry-plans-meta" style="font-size:11.5px;font-weight:400;">加载中…</span>
+        </div>
+        <div id="real-entry-plans-box"></div>
+        <div class="exec-subhead mt-16">
+          <span>📤 在仓持仓卖出执行策略总表</span>
+          <span class="muted" id="real-exit-plans-meta" style="font-size:11.5px;font-weight:400;">点击任意一行打开 K 线与详情抽屉</span>
+        </div>
+        <div id="real-exit-plans-box"></div>
+      </div>
 
       <div class="two-col mt-20">
         <div class="card">
@@ -275,15 +369,15 @@
             <input type="number" step="0.01" id="swap-cur-stop" style="width:76px;" placeholder="可选" />
           </label>
           <label class="swap-field">原仓预期%
-            <input type="number" step="0.5" id="swap-cur-ret" value="2" style="width:74px;" />
+            <input type="number" step="0.5" id="swap-cur-ret" style="width:74px;" placeholder="选填" />
           </label>
           <label class="swap-check" title="勾选后模拟硬止损已触发，优先退出原仓">
             <input type="checkbox" id="swap-hard-stop" />
             <span>已触硬止损</span>
           </label>
-          <label class="swap-field">备选代码
+          <label class="swap-field">备选代码(选填)
             <div style="display:flex;gap:5px;">
-              <input type="text" id="swap-cand-symbol" maxlength="6" style="width:84px;" placeholder="6位代码" />
+              <input type="text" id="swap-cand-symbol" maxlength="6" style="width:96px;" placeholder="留空算持现保本" />
               <button class="btn-sm ghost" type="button" id="swap-fetch-cand-btn">拉价</button>
             </div>
           </label>
@@ -301,7 +395,7 @@
           </label>
           <button class="btn-sm" type="button" id="swap-run-btn" style="background:var(--accent-bg);color:var(--accent);border-color:var(--accent);font-weight:700;">三路径试算</button>
         </div>
-        <div id="real-swap-result" class="muted" style="margin-top:10px;font-size:12px;">选择一笔实盘持仓并输入备选代码，点「拉价」后「三路径试算」（只读调用后端 <code>gl_swap_compare.py</code>）。</div>
+        <div id="real-swap-result" class="muted" style="margin-top:10px;font-size:12px;">选择一笔实盘持仓即可一键算「卖出持现保本门槛」；填写 6 位备选代码并点「拉价」则执行三路径换股对比（调用 <code>gl_swap_compare.py</code>）。</div>
       </div>
     </section>
 
@@ -341,6 +435,14 @@
         </div>
         <div class="track-grid" id="paper-tracks-grid"></div>
         <div class="muted" id="paper-fee-note" style="margin-top:10px;font-size:12px;">加载中…</div>
+      </div>
+
+      <div class="card mt-16" id="paper-execution-board-card">
+        <div class="card-head">
+          <h3>🧭 观澜模拟盘自主执行作战板（次日待办与退出纪律）</h3>
+          <span class="muted" id="paper-todos-meta">加载中…</span>
+        </div>
+        <div id="paper-todos-box"></div>
       </div>
 
       <div class="card mt-16">
@@ -633,10 +735,22 @@
       </div>
     </section>
 
-    <!-- ⑤.5 三年实证与策略红线 -->
+    <!-- ⑤.5 买卖策略与三年实证 -->
     <section class="tab-panel" id="panel-research">
-      <div class="info-banner">
-        <b>◬ 三年跨周期消融与 v3.0 策略红线看板（2024–2026）</b>
+      <div class="card" id="strategy-playbook-card">
+        <div class="card-head">
+          <h3>📖 观澜的买入与卖出执行策略手册（大白话总览 · 参数实时联动）</h3>
+          <span class="muted" id="playbook-meta">实盘由你拍板下单 · 模拟盘由我按此纪律自主执行</span>
+        </div>
+        <div class="info-banner" style="margin:0;">
+          <b>先看懂大白话分工：</b>下面两栏就是我平时<b>选股买入</b>和<b>盯盘卖出</b>遵守的完整家法，风控与脉冲参数直接读取你当前生效的配置文件（改完「唤醒与规则台」这里自动跟着变）；再往下则是支撑这些规矩的三年历史回测证据。
+        </div>
+        <div class="playbook-pills" id="playbook-live-pills"></div>
+        <div class="playbook-grid" id="playbook-body"></div>
+      </div>
+
+      <div class="info-banner mt-16">
+        <b>◬ 三年跨周期历史回测证据（2024–2026，为什么定下上面这些规矩？）</b>
         全部图表数据严格来自纯本地 SQLite 历史底座（<code>research_history_v1.sqlite</code>）与已验收消融报告（<code>docs/cross_cycle_ablation_report_20261219.md</code>）：<b>718</b> 交易日全市场行情、资金流与估值，<code>pre_close</code> 链式复权彻底免疫 <code>2026-11-23</code> 复权因子断崖，不含任何主观脑补数值。
       </div>
       <div class="kpi-grid mt-12" id="research-kpi-grid"></div>
@@ -657,7 +771,7 @@
         </div>
         <div class="card">
           <div class="card-head">
-            <h3>C5｜RSI6 防追高红线 3 折样本外悬崖</h3>
+            <h3>C5｜RSI6 防追高红线分年参数敏感性悬崖</h3>
             <span class="muted">60 vs 旧线 65 vs 放宽 70/75/无上限（%）</span>
           </div>
           <div class="chart-box" id="chart-ablation-c5"></div>
@@ -696,6 +810,21 @@
         </div>
         <div class="research-limits" id="research-limits">加载方法边界说明中…</div>
       </div>
+
+      <div class="card mt-16" id="research-exit-empirical-card">
+        <div class="card-head">
+          <h3>GL-EXIT｜三年 660 交易日卖出策略实证对照（P3 · 仅研究门禁）</h3>
+          <span class="muted" id="research-exit-meta">源自 docs/exit_empirical_summary_v1.json</span>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table" id="research-exit-table">
+            <thead>
+              <tr><th>维度 / 策略</th><th>关键指标</th><th>对比发现</th><th>当前线上状态</th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
     </section>
 
     <!-- ⑥ 系统健康与监控 -->
@@ -715,6 +844,366 @@
             <span class="muted">只读监控视图</span>
           </div>
           <div id="health-queues-box" class="kv-list"></div>
+        </div>
+      </div>
+
+      <div class="card mt-16">
+        <div class="card-head">
+          <h3>最近后台 Pulse 内部唤醒与落账回执</h3>
+          <span class="muted">区分「传输已回复」与「已正式落 exasm 评估台账」</span>
+        </div>
+        <div id="health-wakeups-box" class="archive-list"><div class="muted">暂无唤醒记录</div></div>
+      </div>
+    </section>
+
+    <!-- ⑦ 观澜四级成长档案库 -->
+    <section class="tab-panel" id="panel-archive">
+      <div class="demo-lock-banner" id="archive-demo-banner">当前处于 DEMO 演示模式，评价/打分与经验卡片编辑已锁定为只读。</div>
+      <div class="info-banner">
+        <b>📚 我的「错题本 + 实战家规库」（三步一看就懂）</b>
+        ① <b>留原卷</b>：底下 4 个柜子原原本本锁住我每次买前猜想、盘中复核、公告查证和平仓结果，不许事后改口；
+        ② <b>批卷子</b>：每张卡片并排对比「市场真实走势」「我每晚自评」和「你的纠偏」，平时不用管，觉得哪笔我打分太松或太严随时补一笔；
+        ③ <b>定家规</b>：教训先记为 🌱新想法，实战验证对了至少 3 次（跨两只以上股票或情境）升为 🛡️正式家规（每次选股/看盘前自动提醒我别再犯），证伪就放进 🗄️已淘汰。
+      </div>
+
+      <div class="growth-grid" id="archive-scorecard-grid"></div>
+
+      <div class="card mt-16" id="archive-pending-reviews-card" style="display:none;">
+        <div class="card-head">
+          <h3>📝 待观澜自评错题队列</h3>
+          <span class="muted" id="archive-pending-reviews-meta">0 条</span>
+        </div>
+        <div id="archive-pending-reviews-box" class="archive-list"></div>
+      </div>
+
+      <div class="card mt-16">
+        <div class="card-head">
+          <h3>单股全生命周期故事线</h3>
+          <div class="filter-inline">
+            <input type="text" id="archive-timeline-symbol" maxlength="6" placeholder="输入6位代码串联档案…" style="width:165px;" />
+            <button class="btn-sm" type="button" id="archive-timeline-btn">查询时间轴</button>
+          </div>
+        </div>
+        <div id="archive-timeline-box" class="muted" style="font-size:12px;">输入任意 6 位股票代码，将首次判断、成交、退出计划、历次续持复核、催化公告、平仓复盘与双方评价串成一页完整档案。</div>
+      </div>
+
+      <div class="subtab-bar" id="archive-subtabs">
+        <button class="subtab-btn active" data-subtab="lessons">🛡️ 经验与准则池</button>
+        <button class="subtab-btn" data-subtab="entry_judgments">① 买前首判柜</button>
+        <button class="subtab-btn" data-subtab="exit_decisions">② 持仓续持与卖后质量</button>
+        <button class="subtab-btn" data-subtab="catalyst_verifications">③ 催化公告求证</button>
+        <button class="subtab-btn" data-subtab="trade_reviews">④ 平仓四象限复盘</button>
+      </div>
+
+      <div class="card" id="archive-lesson-editor-card">
+        <div class="card-head">
+          <h3>新增 / 维护经验假设与实战准则</h3>
+          <span class="muted">支持 trial(假设) → active(常驻准则) → hardened(已固化) / retired(证伪退役，必附依据)</span>
+        </div>
+        <form id="lesson-form" class="studio-form">
+          <div class="studio-grid">
+            <label class="swap-field">标题 <input type="text" id="lesson-title" maxlength="80" placeholder="如：高波动财报季不盲目续持" required /></label>
+            <label class="swap-field">分类
+              <select id="lesson-category">
+                <option value="hold_and_exit">持仓与止盈止损</option>
+                <option value="entry_selection">选股与买点</option>
+                <option value="catalyst_and_audit">催化与财报排雷</option>
+                <option value="sizing_and_risk">仓位与组合风控</option>
+                <option value="data_and_discipline">数据源与执行纪律</option>
+              </select>
+            </label>
+            <label class="swap-field">阶段
+              <select id="lesson-stage">
+                <option value="trial">🌱 待验证假设 (trial)</option>
+                <option value="active">🛡️ 常驻准则 (active)</option>
+                <option value="hardened">⚙️ 已固化规则 (hardened)</option>
+                <option value="retired">🗄️ 已证伪退役 (retired)</option>
+              </select>
+            </label>
+            <label class="swap-field">适用市场
+              <select id="lesson-regime">
+                <option value="all">全部行情</option>
+                <option value="bull">多头趋势</option>
+                <option value="oscillating">震荡市</option>
+                <option value="bear">空头防守</option>
+              </select>
+            </label>
+          </div>
+          <div class="studio-grid mt-12">
+            <label class="swap-field">关联场景
+              <select id="lesson-scenario">
+                <option value="hold_vs_exit">持仓续持 vs 卖出</option>
+                <option value="entry">买前选股预检</option>
+                <option value="catalyst">催化公告核验</option>
+                <option value="risk_sizing">仓位与风控</option>
+                <option value="general">通用纪律</option>
+              </select>
+            </label>
+            <label class="swap-field">关联代码(逗号分隔) <input type="text" id="lesson-symbols" placeholder="如 600036,600900" /></label>
+            <label class="swap-field">验证/证伪依据 <input type="text" id="lesson-evidence" maxlength="300" placeholder="退役必填依据" /></label>
+            <label class="swap-check" style="align-self:end;"><input type="checkbox" id="lesson-pinned" /><span>📌 置顶纳入决策检查单</span></label>
+          </div>
+          <label class="swap-field mt-12">准则内容 <textarea id="lesson-summary" style="min-height:68px;" maxlength="600" placeholder="写清楚具体触发条件、该怎么做、不该怎么做…" required></textarea></label>
+          <div style="margin-top:10px;display:flex;gap:10px;align-items:center;">
+            <button class="btn-sm" type="submit" id="lesson-submit-btn">保存经验卡片</button>
+            <span class="muted" id="lesson-form-msg" style="font-size:12px;"></span>
+          </div>
+        </form>
+      </div>
+
+      <div class="card mt-16">
+        <div class="card-head">
+          <h3 id="archive-cabinet-title">经验与准则池</h3>
+          <span class="muted" id="archive-cabinet-meta">0 条</span>
+        </div>
+        <div id="archive-cabinet-box" class="archive-list"><div class="muted">正在加载成长档案…</div></div>
+      </div>
+    </section>
+
+    <!-- ⑧ 唤醒与规则工作台 -->
+    <section class="tab-panel" id="panel-studio">
+      <div class="demo-lock-banner" id="studio-demo-banner">当前处于 DEMO 演示模式，唤醒配置、模板、自定义哨兵与风控调整已锁定为只读。</div>
+      <div class="info-banner">
+        <b>🎛️ 唤醒与规则工作台（三端同权 · 零改 VCP 核心 · 严禁自动下实盘单）</b>
+        在这里统一配置后台脉冲盯盘节奏、目标唤醒 Agent、双唤醒提示词模板（带不可移除安全护栏）、自定义盯盘哨兵与风控宪法参数。所有变更实时写入插件隔离配置并尝试热更新宿主调度器。
+      </div>
+
+      <div class="card" id="studio-config-card">
+        <div class="card-head">
+          <h3>① 主角身份与盘中实时脉冲盯盘（Pulse）</h3>
+          <span class="muted" id="studio-cfg-meta">未加载</span>
+        </div>
+        <div class="studio-form">
+          <div class="studio-grid">
+            <label class="swap-field">唤醒目标 Agent
+              <select id="studio-agent-select"></select>
+            </label>
+            <label class="swap-field">或手动指定 Agent 名
+              <input type="text" id="studio-agent-custom" maxlength="32" placeholder="留空则使用左侧下拉项" />
+            </label>
+            <label class="swap-field">平静期慢呼吸(秒)
+              <input type="number" id="studio-calm-sec" min="15" max="600" value="60" />
+            </label>
+            <label class="swap-field">临战快心跳(秒)
+              <input type="number" id="studio-fast-sec" min="10" max="180" value="25" />
+            </label>
+          </div>
+          <div class="studio-grid mt-12">
+            <label class="swap-field">提前唤醒备战区(%)
+              <input type="number" id="studio-buffer-pct" step="0.1" min="0.3" max="15" value="2.2" />
+            </label>
+            <label class="swap-field">切快心跳阈值(%)
+              <input type="number" id="studio-fast-enter-pct" step="0.1" min="0.5" max="20" value="3.8" />
+            </label>
+            <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;grid-column:span 2;">
+              <label class="swap-check"><input type="checkbox" id="studio-pulse-enabled" /><span>启用 Pulse 盘中实时盯盘</span></label>
+              <label class="swap-check"><input type="checkbox" id="studio-hardstop-push" /><span>破硬止损代码直推告警</span></label>
+              <button class="btn-sm ghost" type="button" id="studio-jump-pulse-tpl-btn">编辑「盘中脉冲异动唤醒」提示词</button>
+            </div>
+          </div>
+          <div class="studio-grid mt-12">
+            <label class="swap-field" style="grid-column:span 2;">企微接收 userId（可选，录屏自动脱敏；留空保持原值，填 CLEAR 清空）
+              <input type="text" id="studio-wecom-userid" maxlength="64" autocomplete="off" placeholder="未配置（留空自动跳过企微推送）" />
+            </label>
+          </div>
+          <div style="margin-top:12px;display:flex;gap:10px;align-items:center;">
+            <button class="btn-sm" type="button" id="studio-save-cfg-btn">保存并热生效</button>
+            <span class="muted" id="studio-cfg-msg" style="font-size:12px;"></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="card mt-16" id="studio-routines-card">
+        <div class="card-head">
+          <h3>② 📅 全内置投研日程中心（内置保底锁定 + 自定义任务扩展）</h3>
+          <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;">
+            <label class="swap-check"><input type="checkbox" id="studio-routines-enabled" /><span>启用日程总开关</span></label>
+            <button class="btn-sm" type="button" id="studio-new-custom-btn">+ 新建自定义任务</button>
+          </div>
+        </div>
+        <div class="studio-form">
+          <div id="custom-routine-drawer" class="custom-routine-drawer" style="display:none;">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+              <b id="custom-routine-form-title">新建自定义定时任务</b>
+              <button class="btn-sm ghost" type="button" id="custom-routine-cancel-btn">收起</button>
+            </div>
+            <input type="hidden" id="cr-id" value="" />
+            <div class="studio-grid">
+              <label class="swap-field">任务名称（与提示词模板同名）
+                <input type="text" id="cr-name" maxlength="32" placeholder="如：盘前隔夜公告快扫" />
+              </label>
+              <label class="swap-field">运行周期
+                <select id="cr-schedule-mode">
+                  <option value="trading_day">仅交易日（节假日自动跳过）</option>
+                  <option value="daily">每天（含周末）</option>
+                  <option value="weekly">每周指定日</option>
+                  <option value="monthly">每月固定日（1-28号）</option>
+                </select>
+              </label>
+              <label class="swap-field">执行时间（北京时间）
+                <input type="time" id="cr-time" value="09:15" />
+              </label>
+              <label class="swap-field">执行方式
+                <select id="cr-exec-mode">
+                  <option value="temporary_contact">轻量快扫（几分钟内）</option>
+                  <option value="async_delegation">长程深度任务（后台异步委托）</option>
+                </select>
+              </label>
+            </div>
+            <div id="cr-weekly-wrap" class="mt-12" style="display:none;">
+              <span class="muted" style="font-size:12px;">勾选每周几执行：</span>
+              <div class="wk-chips mt-6">
+                <label><input type="checkbox" class="cr-wd" value="1" checked />周一</label>
+                <label><input type="checkbox" class="cr-wd" value="2" checked />周二</label>
+                <label><input type="checkbox" class="cr-wd" value="3" checked />周三</label>
+                <label><input type="checkbox" class="cr-wd" value="4" checked />周四</label>
+                <label><input type="checkbox" class="cr-wd" value="5" checked />周五</label>
+                <label><input type="checkbox" class="cr-wd" value="6" />周六</label>
+                <label><input type="checkbox" class="cr-wd" value="7" />周日</label>
+              </div>
+            </div>
+            <div id="cr-monthly-wrap" class="mt-12" style="display:none;">
+              <label class="swap-field" style="max-width:220px;">每月几号（1-28）
+                <input type="number" id="cr-day-of-month" min="1" max="28" value="1" />
+              </label>
+            </div>
+            <label class="swap-field mt-12">任务提示词模板（支持 {{agent_name}}、{{task_name}}、{{target_date}}、{{wecom_user_id}}，底部自动焊死安全护栏）
+              <textarea id="cr-prompt" style="min-height:110px;" placeholder="写清楚希望观澜在这个任务里查什么、输出什么…"></textarea>
+            </label>
+            <div style="margin-top:10px;display:flex;gap:10px;align-items:center;">
+              <button class="btn-sm" type="button" id="custom-routine-save-btn">保存自定义任务</button>
+              <span class="muted" id="custom-routine-msg" style="font-size:12px;"></span>
+            </div>
+          </div>
+
+          <div id="studio-routine-list"></div>
+
+          <div style="margin-top:12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+            <button class="btn-sm" type="button" id="studio-save-routines-btn">保存日程设置并热生效</button>
+            <span class="muted" id="studio-routines-msg" style="font-size:12px;"></span>
+          </div>
+
+          <div style="margin-top:16px;padding-top:12px;border-top:1px solid var(--border);">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+              <b style="font-size:13px;">最近任务执行实况与历史</b>
+              <span class="muted" id="studio-routine-live-hint" style="font-size:11.5px;">有任务执行中时每 5 秒自动刷新进度</span>
+            </div>
+            <div id="studio-routine-runs-box" class="archive-list"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card mt-16" id="studio-template-card">
+        <div class="card-head">
+          <h3>③ 提示词模板工坊（与任务名称一一对应 · 底层护栏锁定）</h3>
+          <div class="subtab-bar" id="studio-tpl-tabs" style="margin:0;flex-wrap:wrap;"></div>
+        </div>
+        <div class="studio-form">
+          <div class="chip-row" id="studio-preset-row"></div>
+          <div class="chip-row" id="studio-var-row"></div>
+          <textarea id="studio-tpl-textarea" placeholder="在此编辑唤醒提示词模板…"></textarea>
+          <div class="safety-lock-box" id="studio-safety-footer">加载底层不可移除安全护栏中…</div>
+          <div style="margin-top:10px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+            <button class="btn-sm" type="button" id="studio-save-tpl-btn">保存当前模板</button>
+            <button class="btn-sm ghost" type="button" id="studio-preview-btn">真持仓仿真预览</button>
+            <button class="btn-sm ghost" type="button" id="studio-reset-tpl-btn">恢复官方默认</button>
+            <span class="muted" id="studio-tpl-msg" style="font-size:12px;"></span>
+          </div>
+          <div class="preview-box" id="studio-preview-box" style="display:none;"></div>
+        </div>
+      </div>
+
+      <div class="card mt-16" id="studio-watch-card">
+        <div class="card-head">
+          <h3>④ 盯盘与唤醒条件总控台</h3>
+          <span class="muted">上半区：账本自动派生线（只读） · 下半区：自定义唤醒哨兵（真接入 Pulse）</span>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table" id="studio-derived-table">
+            <thead>
+              <tr><th>域</th><th>代码</th><th>名称</th><th>硬止损</th><th>目标位</th><th>结构位</th><th>口径/版本</th><th>备战区%</th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+
+        <form id="studio-rule-form" class="studio-form mt-16" style="padding-top:14px;border-top:1px solid var(--border);">
+          <div class="studio-grid">
+            <label class="swap-field">标的(6位或 sh000300) <input type="text" id="rule-symbol" placeholder="如 000963 或 sh000300" /></label>
+            <label class="swap-field">名称备注 <input type="text" id="rule-name" maxlength="32" placeholder="如 华东医药" /></label>
+            <label class="swap-field">触发条件
+              <select id="rule-type">
+                <option value="price_at_or_below">现价 ≤ 阈值</option>
+                <option value="price_at_or_above">现价 ≥ 阈值</option>
+                <option value="pct_chg_at_or_below">日内跌幅 ≤ 阈值%</option>
+                <option value="pct_chg_at_or_above">日内涨幅 ≥ 阈值%</option>
+                <option value="date_followup">指定日期回访</option>
+              </select>
+            </label>
+            <label class="swap-field">阈值 / 日期
+              <div style="display:flex;gap:6px;">
+                <input type="number" step="0.01" id="rule-threshold" placeholder="价格或%" style="width:110px;" />
+                <input type="date" id="rule-trigger-date" style="display:none;flex:1;" />
+              </div>
+            </label>
+          </div>
+          <div class="studio-grid mt-12">
+            <label class="swap-field">冷却模式
+              <select id="rule-cooldown">
+                <option value="once_archive">触发一次即归档</option>
+                <option value="daily_cooldown">每日冷却一次</option>
+              </select>
+            </label>
+            <label class="swap-field">触发动作
+              <select id="rule-action">
+                <option value="wake_agent">静默唤醒 Agent</option>
+                <option value="log_only">仅记后台日志</option>
+              </select>
+            </label>
+            <label class="swap-field">过期日(选填) <input type="date" id="rule-expires" /></label>
+            <label class="swap-field">给 Agent 的一句交代 <input type="text" id="rule-note" maxlength="300" placeholder="触发时原样塞进唤醒词" /></label>
+          </div>
+          <div style="margin-top:10px;display:flex;gap:10px;align-items:center;">
+            <button class="btn-sm" type="submit" id="rule-add-btn">+ 添加自定义哨兵</button>
+            <span class="muted" id="rule-form-msg" style="font-size:12px;"></span>
+          </div>
+        </form>
+
+        <div class="table-wrap mt-12">
+          <table class="data-table" id="studio-rules-table">
+            <thead>
+              <tr><th>状态</th><th>标的</th><th>条件</th><th>模式 / 动作</th><th>给 Agent 的交代</th><th>触发次数</th><th>操作</th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card mt-16" id="studio-risk-card">
+        <div class="card-head">
+          <h3>⑤ 风控宪法参数卡（<code>risk_config.json</code> · 强制留痕审计）</h3>
+          <span class="muted">修改必须填写 ≥6 字理由，记录至 logs/studio_config_audit.jsonl</span>
+        </div>
+        <div class="studio-form">
+          <div class="studio-grid">
+            <label class="swap-field">单笔风险上限(小数) <input type="number" step="0.005" id="risk-single-pct" /></label>
+            <label class="swap-field">单日熔断上限(小数) <input type="number" step="0.005" id="risk-daily-pct" /></label>
+            <label class="swap-field">连亏停手次数 <input type="number" step="1" id="risk-loss-halt" /></label>
+            <label class="swap-field">空头期策略
+              <select id="risk-bear-policy">
+                <option value="stop_new">stop_new (严停新仓·实证最优)</option>
+                <option value="proof_all_3">proof_all_3 (三证明放行)</option>
+              </select>
+            </label>
+          </div>
+          <label class="swap-field mt-12">修改理由（必填，至少 6 个字）
+            <input type="text" id="risk-reason" maxlength="300" placeholder="说明本次调整依据与回测/实盘证据…" />
+          </label>
+          <div style="margin-top:10px;display:flex;gap:10px;align-items:center;">
+            <button class="btn-sm" type="button" id="studio-save-risk-btn">审计保存风控参数</button>
+            <span class="muted" id="studio-risk-msg" style="font-size:12px;"></span>
+          </div>
+          <div class="muted mt-12" id="studio-risk-provenance" style="font-size:11.5px;line-height:1.55;"></div>
         </div>
       </div>
     </section>
@@ -792,6 +1281,11 @@
         <div class="plan-box" id="drawer-plan"></div>
       </div>
 
+      <div class="drawer-section" id="drawer-exit-memory-sec">
+        <div class="drawer-sec-title"><span>持仓续持记忆 & 拍板检查单（GL-EXIT / GL-GROWTH）</span></div>
+        <div class="plan-box" id="drawer-exit-memory"><span class="muted">等待加载续持记忆与检查单…</span></div>
+      </div>
+
       <div class="drawer-section">
         <div class="drawer-sec-title"><span>该股生命周期事件</span></div>
         <div class="timeline-list" id="drawer-lifecycle"></div>
@@ -800,6 +1294,6 @@
   </aside>
 
   <script src="./ui_refresh.js?v=20261214a2"></script>
-  <script src="./app.js?v=20261221b12"></script>
+  <script src="./app.js?v=20261226b28"></script>
 </body>
 </html>

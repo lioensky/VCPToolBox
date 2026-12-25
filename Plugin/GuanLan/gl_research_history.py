@@ -24,7 +24,7 @@ from pathlib import Path
 import kline_archive
 
 DB_FILENAME = "research_history_v1.sqlite"
-TUSHARE_URL = "http://api.tushare.pro"
+TUSHARE_URL = "https://api.tushare.pro"
 
 
 def _load_token(plugin_dir: Path) -> str:

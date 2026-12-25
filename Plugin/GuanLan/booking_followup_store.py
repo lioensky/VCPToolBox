@@ -472,13 +472,19 @@ def submit_review(root, lock, intent, *, now, basis_digest, decision):
             if verdict == "maintain" and basis["exit_plan"]["status"] != "ok":
                 return {"status": "rejected", "reason": "no_effective_plan_to_maintain"}
             if verdict == "propose_revision":
+                from sell_exit_plan import validate_proposal_against_prev
                 selected = basis["exit_plan"]
-                version = selected["plan"]["version"] if selected["status"] == "ok" else 0
+                prev_plan = selected["plan"] if selected["status"] == "ok" else None
+                version = prev_plan["version"] if prev_plan is not None else 0
                 if proposal["expected_version"] != version:
                     return {"status": "conflict", "reason": "exit_plan_revision_changed"}
-                if (proposal.get("target_action") == "reduce"
-                        and proposal["target_shares"] >= basis["position"]["shares"]):
-                    return {"status": "rejected", "reason": "reduction_must_be_partial"}
+                today_iso = datetime.fromtimestamp(now, _CHINA).date().isoformat()
+                proposal_issue = validate_proposal_against_prev(
+                    root, domain=key[0], position=basis["position"],
+                    prev_plan=prev_plan, row=proposal, today_iso=today_iso,
+                )
+                if proposal_issue is not None:
+                    return proposal_issue
 
             states[index] = dict(state,
                                  status="needs_review" if verdict == "needs_review" else "completed",

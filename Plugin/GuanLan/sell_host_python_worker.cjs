@@ -81,6 +81,18 @@ function createBookingFollowupWorker(options) {
     return createWorker({ ...options, timeoutMs: 15000 }, 'booking_followup_worker.py');
 }
 
+function createCatalystWakeupWorker(options) {
+    return createWorker({ ...options, timeoutMs: 45000 }, 'catalyst_wakeup_worker.py');
+}
+
+function createPulseWorker(options) {
+    return createWorker({ ...options, timeoutMs: 15000 }, 'pulse_worker.py');
+}
+
+function createRoutineWorker(options) {
+    return createWorker({ ...options, timeoutMs: 180000 }, 'routine_worker.py');
+}
+
 function createWorker({ root, python, environment = {}, timeoutMs = DEFAULT_TIMEOUT_MS }, entryName) {
     if (!path.isAbsolute(root) || !path.isAbsolute(python)
         || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1
@@ -193,4 +205,4 @@ function createWorker({ root, python, environment = {}, timeoutMs = DEFAULT_TIME
     };
 }
 
-module.exports = { createPythonWorker, createBookingFollowupWorker };
+module.exports = { createPythonWorker, createBookingFollowupWorker, createCatalystWakeupWorker, createPulseWorker, createRoutineWorker };

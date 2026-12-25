@@ -1,0 +1,4078 @@
+{
+  "schema": "guanlan.exit_empirical.v1",
+  "generated_date": "2026-12-25",
+  "window": {
+    "start": "20240401",
+    "end": "20261218",
+    "trading_days": 660
+  },
+  "random_seed": 20261225,
+  "p6_gate_status": "RESEARCH_ONLY_NO_PRODUCTION_CHANGE",
+  "sample_counts": {
+    "trend": 600,
+    "left_rebound": 361,
+    "left_quality": 499
+  },
+  "timings_sec": {
+    "precompute": 276.66,
+    "total": 278.61
+  },
+  "layer1_paired_single_position": {
+    "tier_20k_slot4k": {
+      "trend": {
+        "EXIT_EXP_01_target_vs_trend": {
+          "fixed_8": {
+            "n": 430,
+            "win_rate_pct": 47.7,
+            "mean_net_pct": 0.16,
+            "median_net_pct": -5.93,
+            "p5_net_pct": -12.93,
+            "profit_factor": 1.03,
+            "avg_hold_days": 6.4,
+            "avg_mfe_capture": -0.45,
+            "post_sell_5d_pct": 0.19,
+            "post_sell_10d_pct": -0.29,
+            "post_sell_20d_pct": -0.92,
+            "sell_too_early_20d_pct": 30.3,
+            "avoided_drop_20d_pct": 52.4,
+            "by_year": {
+              "y2024": {
+                "n": 132,
+                "mean_net_pct": 1.51,
+                "win_rate_pct": 52.3
+              },
+              "y2025": {
+                "n": 180,
+                "mean_net_pct": 0.26,
+                "win_rate_pct": 48.3
+              },
+              "y2026": {
+                "n": 118,
+                "mean_net_pct": -1.52,
+                "win_rate_pct": 41.5
+              }
+            }
+          },
+          "fixed_12": {
+            "n": 430,
+            "win_rate_pct": 39.1,
+            "mean_net_pct": 0.15,
+            "median_net_pct": -7.31,
+            "p5_net_pct": -13.08,
+            "profit_factor": 1.03,
+            "avg_hold_days": 7.9,
+            "avg_mfe_capture": -0.58,
+            "post_sell_5d_pct": -0.15,
+            "post_sell_10d_pct": -0.64,
+            "post_sell_20d_pct": -1.3,
+            "sell_too_early_20d_pct": 29.8,
+            "avoided_drop_20d_pct": 54.8,
+            "by_year": {
+              "y2024": {
+                "n": 132,
+                "mean_net_pct": 1.07,
+                "win_rate_pct": 40.2
+              },
+              "y2025": {
+                "n": 180,
+                "mean_net_pct": 0.84,
+                "win_rate_pct": 40.0
+              },
+              "y2026": {
+                "n": 118,
+                "mean_net_pct": -1.95,
+                "win_rate_pct": 36.4
+              }
+            }
+          },
+          "fixed_15": {
+            "n": 430,
+            "win_rate_pct": 35.6,
+            "mean_net_pct": 0.24,
+            "median_net_pct": -7.55,
+            "p5_net_pct": -13.27,
+            "profit_factor": 1.04,
+            "avg_hold_days": 8.8,
+            "avg_mfe_capture": -0.65,
+            "post_sell_5d_pct": -0.33,
+            "post_sell_10d_pct": -0.55,
+            "post_sell_20d_pct": -1.09,
+            "sell_too_early_20d_pct": 31.0,
+            "avoided_drop_20d_pct": 53.8,
+            "by_year": {
+              "y2024": {
+                "n": 132,
+                "mean_net_pct": 2.39,
+                "win_rate_pct": 37.1
+              },
+              "y2025": {
+                "n": 180,
+                "mean_net_pct": 0.46,
+                "win_rate_pct": 38.3
+              },
+              "y2026": {
+                "n": 118,
+                "mean_net_pct": -2.49,
+                "win_rate_pct": 29.7
+              }
+            }
+          },
+          "fixed_20": {
+            "n": 430,
+            "win_rate_pct": 31.6,
+            "mean_net_pct": -0.01,
+            "median_net_pct": -7.82,
+            "p5_net_pct": -13.67,
+            "profit_factor": 1.0,
+            "avg_hold_days": 9.6,
+            "avg_mfe_capture": -0.72,
+            "post_sell_5d_pct": -0.65,
+            "post_sell_10d_pct": -0.67,
+            "post_sell_20d_pct": -1.3,
+            "sell_too_early_20d_pct": 32.0,
+            "avoided_drop_20d_pct": 53.7,
+            "by_year": {
+              "y2024": {
+                "n": 132,
+                "mean_net_pct": 1.56,
+                "win_rate_pct": 31.1
+              },
+              "y2025": {
+                "n": 180,
+                "mean_net_pct": 1.1,
+                "win_rate_pct": 36.7
+              },
+              "y2026": {
+                "n": 118,
+                "mean_net_pct": -3.47,
+                "win_rate_pct": 24.6
+              }
+            }
+          },
+          "chandelier_2_5atr": {
+            "n": 430,
+            "win_rate_pct": 26.3,
+            "mean_net_pct": -1.43,
+            "median_net_pct": -6.97,
+            "p5_net_pct": -13.26,
+            "profit_factor": 0.76,
+            "avg_hold_days": 10.4,
+            "avg_mfe_capture": -0.89,
+            "post_sell_5d_pct": 0.33,
+            "post_sell_10d_pct": -0.68,
+            "post_sell_20d_pct": -0.65,
+            "sell_too_early_20d_pct": 32.4,
+            "avoided_drop_20d_pct": 51.7,
+            "by_year": {
+              "y2024": {
+                "n": 132,
+                "mean_net_pct": 0.24,
+                "win_rate_pct": 26.5
+              },
+              "y2025": {
+                "n": 180,
+                "mean_net_pct": -0.45,
+                "win_rate_pct": 31.1
+              },
+              "y2026": {
+                "n": 118,
+                "mean_net_pct": -4.81,
+                "win_rate_pct": 18.6
+              }
+            }
+          },
+          "chandelier_3_0atr": {
+            "n": 430,
+            "win_rate_pct": 24.4,
+            "mean_net_pct": -1.67,
+            "median_net_pct": -7.54,
+            "p5_net_pct": -13.27,
+            "profit_factor": 0.74,
+            "avg_hold_days": 12.4,
+            "avg_mfe_capture": -0.93,
+            "post_sell_5d_pct": 0.06,
+            "post_sell_10d_pct": -0.58,
+            "post_sell_20d_pct": -0.18,
+            "sell_too_early_20d_pct": 34.3,
+            "avoided_drop_20d_pct": 49.5,
+            "by_year": {
+              "y2024": {
+                "n": 132,
+                "mean_net_pct": 0.25,
+                "win_rate_pct": 25.8
+              },
+              "y2025": {
+                "n": 180,
+                "mean_net_pct": -0.12,
+                "win_rate_pct": 28.9
+              },
+              "y2026": {
+                "n": 118,
+                "mean_net_pct": -6.19,
+                "win_rate_pct": 16.1
+              }
+            }
+          }
+        },
+        "EXIT_EXP_02_partial_vs_full": {
+          "fixed_12": {
+            "n": 430,
+            "win_rate_pct": 39.1,
+            "mean_net_pct": 0.15,
+            "median_net_pct": -7.31,
+            "p5_net_pct": -13.08,
+            "profit_factor": 1.03,
+            "avg_hold_days": 7.9,
+            "avg_mfe_capture": -0.58,
+            "post_sell_5d_pct": -0.15,
+            "post_sell_10d_pct": -0.64,
+            "post_sell_20d_pct": -1.3,
+            "sell_too_early_20d_pct": 29.8,
+            "avoided_drop_20d_pct": 54.8,
+            "by_year": {
+              "y2024": {
+                "n": 132,
+                "mean_net_pct": 1.07,
+                "win_rate_pct": 40.2
+              },
+              "y2025": {
+                "n": 180,
+                "mean_net_pct": 0.84,
+                "win_rate_pct": 40.0
+              },
+              "y2026": {
+                "n": 118,
+                "mean_net_pct": -1.95,
+                "win_rate_pct": 36.4
+              }
+            }
+          },
+          "partial_12_trail": {
+            "n": 430,
+            "win_rate_pct": 38.1,
+            "mean_net_pct": -0.47,
+            "median_net_pct": -7.61,
+            "p5_net_pct": -13.26,
+            "profit_factor": 0.92,
+            "avg_hold_days": 10.5,
+            "avg_mfe_capture": -0.76,
+            "post_sell_5d_pct": 0.03,
+            "post_sell_10d_pct": -1.05,
+            "post_sell_20d_pct": -0.8,
+            "sell_too_early_20d_pct": 33.3,
+            "avoided_drop_20d_pct": 52.4,
+            "by_year": {
+              "y2024": {
+                "n": 132,
+                "mean_net_pct": 1.44,
+                "win_rate_pct": 40.2
+              },
+              "y2025": {
+                "n": 180,
+                "mean_net_pct": -0.01,
+                "win_rate_pct": 40.6
+              },
+              "y2026": {
+                "n": 118,
+                "mean_net_pct": -3.31,
+                "win_rate_pct": 32.2
+              }
+            }
+          }
+        },
+        "EXIT_EXP_03_protection_styles": {
+          "early_breakeven_3": {
+            "n": 430,
+            "win_rate_pct": 15.8,
+            "mean_net_pct": -1.35,
+            "median_net_pct": -3.69,
+            "p5_net_pct": -11.61,
+            "profit_factor": 0.7,
+            "avg_hold_days": 8.7,
+            "avg_mfe_capture": -0.62,
+            "post_sell_5d_pct": 0.3,
+            "post_sell_10d_pct": 0.07,
+            "post_sell_20d_pct": -0.53,
+            "sell_too_early_20d_pct": 31.7,
+            "avoided_drop_20d_pct": 52.2,
+            "by_year": {
+              "y2024": {
+                "n": 132,
+                "mean_net_pct": 0.99,
+                "win_rate_pct": 18.9
+              },
+              "y2025": {
+                "n": 180,
+                "mean_net_pct": -0.97,
+                "win_rate_pct": 17.2
+              },
+              "y2026": {
+                "n": 118,
+                "mean_net_pct": -4.56,
+                "win_rate_pct": 10.2
+              }
+            }
+          },
+          "mfe_giveback_7_45": {
+            "n": 430,
+            "win_rate_pct": 47.4,
+            "mean_net_pct": -0.2,
+            "median_net_pct": -0.73,
+            "p5_net_pct": -12.4,
+            "profit_factor": 0.95,
+            "avg_hold_days": 6.4,
+            "avg_mfe_capture": -0.62,
+            "post_sell_5d_pct": 0.29,
+            "post_sell_10d_pct": -1.04,
+            "post_sell_20d_pct": -1.0,
+            "sell_too_early_20d_pct": 32.4,
+            "avoided_drop_20d_pct": 53.4,
+            "by_year": {
+              "y2024": {
+                "n": 132,
+                "mean_net_pct": 2.17,
+                "win_rate_pct": 52.3
+              },
+              "y2025": {
+                "n": 180,
+                "mean_net_pct": -0.77,
+                "win_rate_pct": 46.1
+              },
+              "y2026": {
+                "n": 118,
+                "mean_net_pct": -1.99,
+                "win_rate_pct": 44.1
+              }
+            }
+          },
+          "mfe_giveback_10_40": {
+            "n": 430,
+            "win_rate_pct": 46.3,
+            "mean_net_pct": -0.18,
+            "median_net_pct": -6.06,
+            "p5_net_pct": -13.05,
+            "profit_factor": 0.96,
+            "avg_hold_days": 7.6,
+            "avg_mfe_capture": -0.7,
+            "post_sell_5d_pct": 0.44,
+            "post_sell_10d_pct": -1.21,
+            "post_sell_20d_pct": -1.12,
+            "sell_too_early_20d_pct": 32.9,
+            "avoided_drop_20d_pct": 52.9,
+            "by_year": {
+              "y2024": {
+                "n": 132,
+                "mean_net_pct": 2.55,
+                "win_rate_pct": 53.0
+              },
+              "y2025": {
+                "n": 180,
+                "mean_net_pct": -0.56,
+                "win_rate_pct": 45.6
+              },
+              "y2026": {
+                "n": 118,
+                "mean_net_pct": -2.67,
+                "win_rate_pct": 39.8
+              }
+            }
+          },
+          "chandelier_2_5atr": {
+            "n": 430,
+            "win_rate_pct": 26.3,
+            "mean_net_pct": -1.43,
+            "median_net_pct": -6.97,
+            "p5_net_pct": -13.26,
+            "profit_factor": 0.76,
+            "avg_hold_days": 10.4,
+            "avg_mfe_capture": -0.89,
+            "post_sell_5d_pct": 0.33,
+            "post_sell_10d_pct": -0.68,
+            "post_sell_20d_pct": -0.65,
+            "sell_too_early_20d_pct": 32.4,
+            "avoided_drop_20d_pct": 51.7,
+            "by_year": {
+              "y2024": {
+                "n": 132,
+                "mean_net_pct": 0.24,
+                "win_rate_pct": 26.5
+              },
+              "y2025": {
+                "n": 180,
+                "mean_net_pct": -0.45,
+                "win_rate_pct": 31.1
+              },
+              "y2026": {
+                "n": 118,
+                "mean_net_pct": -4.81,
+                "win_rate_pct": 18.6
+              }
+            }
+          },
+          "chandelier_3_0atr": {
+            "n": 430,
+            "win_rate_pct": 24.4,
+            "mean_net_pct": -1.67,
+            "median_net_pct": -7.54,
+            "p5_net_pct": -13.27,
+            "profit_factor": 0.74,
+            "avg_hold_days": 12.4,
+            "avg_mfe_capture": -0.93,
+            "post_sell_5d_pct": 0.06,
+            "post_sell_10d_pct": -0.58,
+            "post_sell_20d_pct": -0.18,
+            "sell_too_early_20d_pct": 34.3,
+            "avoided_drop_20d_pct": 49.5,
+            "by_year": {
+              "y2024": {
+                "n": 132,
+                "mean_net_pct": 0.25,
+                "win_rate_pct": 25.8
+              },
+              "y2025": {
+                "n": 180,
+                "mean_net_pct": -0.12,
+                "win_rate_pct": 28.9
+              },
+              "y2026": {
+                "n": 118,
+                "mean_net_pct": -6.19,
+                "win_rate_pct": 16.1
+              }
+            }
+          }
+        },
+        "EXIT_EXP_04_candle_exhaustion": {
+          "chandelier_3_0atr": {
+            "n": 430,
+            "win_rate_pct": 24.4,
+            "mean_net_pct": -1.67,
+            "median_net_pct": -7.54,
+            "p5_net_pct": -13.27,
+            "profit_factor": 0.74,
+            "avg_hold_days": 12.4,
+            "avg_mfe_capture": -0.93,
+            "post_sell_5d_pct": 0.06,
+            "post_sell_10d_pct": -0.58,
+            "post_sell_20d_pct": -0.18,
+            "sell_too_early_20d_pct": 34.3,
+            "avoided_drop_20d_pct": 49.5,
+            "by_year": {
+              "y2024": {
+                "n": 132,
+                "mean_net_pct": 0.25,
+                "win_rate_pct": 25.8
+              },
+              "y2025": {
+                "n": 180,
+                "mean_net_pct": -0.12,
+                "win_rate_pct": 28.9
+              },
+              "y2026": {
+                "n": 118,
+                "mean_net_pct": -6.19,
+                "win_rate_pct": 16.1
+              }
+            }
+          },
+          "candle_reversal_8": {
+            "n": 430,
+            "win_rate_pct": 36.3,
+            "mean_net_pct": -0.1,
+            "median_net_pct": -6.07,
+            "p5_net_pct": -12.89,
+            "profit_factor": 0.98,
+            "avg_hold_days": 8.3,
+            "avg_mfe_capture": -0.75,
+            "post_sell_5d_pct": 0.07,
+            "post_sell_10d_pct": -1.32,
+            "post_sell_20d_pct": -1.22,
+            "sell_too_early_20d_pct": 32.9,
+            "avoided_drop_20d_pct": 53.0,
+            "by_year": {
+              "y2024": {
+                "n": 132,
+                "mean_net_pct": 2.49,
+                "win_rate_pct": 40.2
+              },
+              "y2025": {
+                "n": 180,
+                "mean_net_pct": -0.4,
+                "win_rate_pct": 36.1
+              },
+              "y2026": {
+                "n": 118,
+                "mean_net_pct": -2.52,
+                "win_rate_pct": 32.2
+              }
+            }
+          }
+        },
+        "EXIT_EXP_05_time_validation": {
+          "time_10d": {
+            "n": 430,
+            "win_rate_pct": 34.0,
+            "mean_net_pct": -0.49,
+            "median_net_pct": -6.46,
+            "p5_net_pct": -13.08,
+            "profit_factor": 0.91,
+            "avg_hold_days": 7.9,
+            "avg_mfe_capture": -0.72,
+            "post_sell_5d_pct": 0.03,
+            "post_sell_10d_pct": -0.33,
+            "post_sell_20d_pct": -0.56,
+            "sell_too_early_20d_pct": 32.2,
+            "avoided_drop_20d_pct": 51.5,
+            "by_year": {
+              "y2024": {
+                "n": 132,
+                "mean_net_pct": 0.77,
+                "win_rate_pct": 34.1
+              },
+              "y2025": {
+                "n": 180,
+                "mean_net_pct": 0.67,
+                "win_rate_pct": 38.9
+              },
+              "y2026": {
+                "n": 118,
+                "mean_net_pct": -3.66,
+                "win_rate_pct": 26.3
+              }
+            }
+          },
+          "time_15d": {
+            "n": 430,
+            "win_rate_pct": 29.8,
+            "mean_net_pct": -1.13,
+            "median_net_pct": -7.68,
+            "p5_net_pct": -13.27,
+            "profit_factor": 0.82,
+            "avg_hold_days": 10.1,
+            "avg_mfe_capture": -0.83,
+            "post_sell_5d_pct": 0.19,
+            "post_sell_10d_pct": -0.52,
+            "post_sell_20d_pct": -0.34,
+            "sell_too_early_20d_pct": 33.6,
+            "avoided_drop_20d_pct": 51.3,
+            "by_year": {
+              "y2024": {
+                "n": 132,
+                "mean_net_pct": 0.63,
+                "win_rate_pct": 28.8
+              },
+              "y2025": {
+                "n": 180,
+                "mean_net_pct": -0.02,
+                "win_rate_pct": 34.4
+              },
+              "y2026": {
+                "n": 118,
+                "mean_net_pct": -4.81,
+                "win_rate_pct": 23.7
+              }
+            }
+          },
+          "time_20d": {
+            "n": 430,
+            "win_rate_pct": 27.0,
+            "mean_net_pct": -1.06,
+            "median_net_pct": -7.98,
+            "p5_net_pct": -13.85,
+            "profit_factor": 0.84,
+            "avg_hold_days": 12.0,
+            "avg_mfe_capture": -0.88,
+            "post_sell_5d_pct": 0.03,
+            "post_sell_10d_pct": -0.8,
+            "post_sell_20d_pct": -0.31,
+            "sell_too_early_20d_pct": 33.2,
+            "avoided_drop_20d_pct": 51.6,
+            "by_year": {
+              "y2024": {
+                "n": 132,
+                "mean_net_pct": 1.38,
+                "win_rate_pct": 25.8
+              },
+              "y2025": {
+                "n": 180,
+                "mean_net_pct": 0.47,
+                "win_rate_pct": 32.8
+              },
+              "y2026": {
+                "n": 118,
+                "mean_net_pct": -6.11,
+                "win_rate_pct": 19.5
+              }
+            }
+          },
+          "time_40d": {
+            "n": 430,
+            "win_rate_pct": 19.1,
+            "mean_net_pct": -2.11,
+            "median_net_pct": -8.51,
+            "p5_net_pct": -14.2,
+            "profit_factor": 0.72,
+            "avg_hold_days": 17.7,
+            "avg_mfe_capture": -0.99,
+            "post_sell_5d_pct": -0.52,
+            "post_sell_10d_pct": -0.89,
+            "post_sell_20d_pct": -0.07,
+            "sell_too_early_20d_pct": 34.4,
+            "avoided_drop_20d_pct": 48.0,
+            "by_year": {
+              "y2024": {
+                "n": 132,
+                "mean_net_pct": -0.44,
+                "win_rate_pct": 17.4
+              },
+              "y2025": {
+                "n": 180,
+                "mean_net_pct": 0.58,
+                "win_rate_pct": 26.7
+              },
+              "y2026": {
+                "n": 118,
+                "mean_net_pct": -8.07,
+                "win_rate_pct": 9.3
+              }
+            }
+          },
+          "stagnation_10d_2pct": {
+            "n": 430,
+            "win_rate_pct": 25.8,
+            "mean_net_pct": -1.76,
+            "median_net_pct": -6.49,
+            "p5_net_pct": -13.08,
+            "profit_factor": 0.69,
+            "avg_hold_days": 10.1,
+            "avg_mfe_capture": -0.87,
+            "post_sell_5d_pct": 0.16,
+            "post_sell_10d_pct": -0.08,
+            "post_sell_20d_pct": 0.21,
+            "sell_too_early_20d_pct": 35.0,
+            "avoided_drop_20d_pct": 51.2,
+            "by_year": {
+              "y2024": {
+                "n": 132,
+                "mean_net_pct": -0.56,
+                "win_rate_pct": 26.5
+              },
+              "y2025": {
+                "n": 180,
+                "mean_net_pct": -0.09,
+                "win_rate_pct": 31.7
+              },
+              "y2026": {
+                "n": 118,
+                "mean_net_pct": -5.66,
+                "win_rate_pct": 16.1
+              }
+            }
+          }
+        }
+      },
+      "left_rebound": {
+        "EXIT_EXP_01_target_vs_trend": {
+          "fixed_8": {
+            "n": 307,
+            "win_rate_pct": 47.6,
+            "mean_net_pct": 0.11,
+            "median_net_pct": -0.33,
+            "p5_net_pct": -11.0,
+            "profit_factor": 1.03,
+            "avg_hold_days": 14.2,
+            "avg_mfe_capture": -0.19,
+            "post_sell_5d_pct": 1.16,
+            "post_sell_10d_pct": 1.44,
+            "post_sell_20d_pct": 1.74,
+            "sell_too_early_20d_pct": 42.7,
+            "avoided_drop_20d_pct": 31.7,
+            "by_year": {
+              "y2024": {
+                "n": 84,
+                "mean_net_pct": 0.3,
+                "win_rate_pct": 44.0
+              },
+              "y2025": {
+                "n": 100,
+                "mean_net_pct": 0.84,
+                "win_rate_pct": 57.0
+              },
+              "y2026": {
+                "n": 123,
+                "mean_net_pct": -0.62,
+                "win_rate_pct": 42.3
+              }
+            }
+          },
+          "fixed_12": {
+            "n": 307,
+            "win_rate_pct": 45.6,
+            "mean_net_pct": 0.55,
+            "median_net_pct": -0.69,
+            "p5_net_pct": -11.0,
+            "profit_factor": 1.15,
+            "avg_hold_days": 15.4,
+            "avg_mfe_capture": -0.23,
+            "post_sell_5d_pct": 0.67,
+            "post_sell_10d_pct": 1.15,
+            "post_sell_20d_pct": 1.52,
+            "sell_too_early_20d_pct": 41.0,
+            "avoided_drop_20d_pct": 31.7,
+            "by_year": {
+              "y2024": {
+                "n": 84,
+                "mean_net_pct": 1.23,
+                "win_rate_pct": 42.9
+              },
+              "y2025": {
+                "n": 100,
+                "mean_net_pct": 1.44,
+                "win_rate_pct": 56.0
+              },
+              "y2026": {
+                "n": 123,
+                "mean_net_pct": -0.62,
+                "win_rate_pct": 39.0
+              }
+            }
+          },
+          "fixed_15": {
+            "n": 307,
+            "win_rate_pct": 44.6,
+            "mean_net_pct": 0.84,
+            "median_net_pct": -1.27,
+            "p5_net_pct": -11.0,
+            "profit_factor": 1.22,
+            "avg_hold_days": 16.1,
+            "avg_mfe_capture": -0.26,
+            "post_sell_5d_pct": 0.68,
+            "post_sell_10d_pct": 1.17,
+            "post_sell_20d_pct": 1.32,
+            "sell_too_early_20d_pct": 40.0,
+            "avoided_drop_20d_pct": 34.0,
+            "by_year": {
+              "y2024": {
+                "n": 84,
+                "mean_net_pct": 3.04,
+                "win_rate_pct": 42.9
+              },
+              "y2025": {
+                "n": 100,
+                "mean_net_pct": 1.39,
+                "win_rate_pct": 56.0
+              },
+              "y2026": {
+                "n": 123,
+                "mean_net_pct": -1.11,
+                "win_rate_pct": 36.6
+              }
+            }
+          },
+          "fixed_20": {
+            "n": 307,
+            "win_rate_pct": 43.3,
+            "mean_net_pct": 1.01,
+            "median_net_pct": -1.9,
+            "p5_net_pct": -11.17,
+            "profit_factor": 1.26,
+            "avg_hold_days": 16.7,
+            "avg_mfe_capture": -0.29,
+            "post_sell_5d_pct": 0.48,
+            "post_sell_10d_pct": 1.05,
+            "post_sell_20d_pct": 1.22,
+            "sell_too_early_20d_pct": 39.9,
+            "avoided_drop_20d_pct": 34.9,
+            "by_year": {
+              "y2024": {
+                "n": 84,
+                "mean_net_pct": 3.43,
+                "win_rate_pct": 41.7
+              },
+              "y2025": {
+                "n": 100,
+                "mean_net_pct": 1.37,
+                "win_rate_pct": 56.0
+              },
+              "y2026": {
+                "n": 123,
+                "mean_net_pct": -0.94,
+                "win_rate_pct": 34.1
+              }
+            }
+          },
+          "chandelier_2_5atr": {
+            "n": 307,
+            "win_rate_pct": 36.5,
+            "mean_net_pct": 0.51,
+            "median_net_pct": -2.05,
+            "p5_net_pct": -9.42,
+            "profit_factor": 1.16,
+            "avg_hold_days": 14.7,
+            "avg_mfe_capture": -0.35,
+            "post_sell_5d_pct": 0.29,
+            "post_sell_10d_pct": 1.11,
+            "post_sell_20d_pct": 1.58,
+            "sell_too_early_20d_pct": 39.0,
+            "avoided_drop_20d_pct": 34.1,
+            "by_year": {
+              "y2024": {
+                "n": 84,
+                "mean_net_pct": 0.98,
+                "win_rate_pct": 31.0
+              },
+              "y2025": {
+                "n": 100,
+                "mean_net_pct": 0.83,
+                "win_rate_pct": 46.0
+              },
+              "y2026": {
+                "n": 123,
+                "mean_net_pct": -0.08,
+                "win_rate_pct": 32.5
+              }
+            }
+          },
+          "chandelier_3_0atr": {
+            "n": 307,
+            "win_rate_pct": 38.4,
+            "mean_net_pct": 0.35,
+            "median_net_pct": -2.71,
+            "p5_net_pct": -10.28,
+            "profit_factor": 1.1,
+            "avg_hold_days": 18.3,
+            "avg_mfe_capture": -0.41,
+            "post_sell_5d_pct": 0.51,
+            "post_sell_10d_pct": 1.35,
+            "post_sell_20d_pct": 1.87,
+            "sell_too_early_20d_pct": 38.7,
+            "avoided_drop_20d_pct": 32.8,
+            "by_year": {
+              "y2024": {
+                "n": 84,
+                "mean_net_pct": 0.55,
+                "win_rate_pct": 32.1
+              },
+              "y2025": {
+                "n": 100,
+                "mean_net_pct": 1.27,
+                "win_rate_pct": 53.0
+              },
+              "y2026": {
+                "n": 123,
+                "mean_net_pct": -0.54,
+                "win_rate_pct": 30.9
+              }
+            }
+          }
+        },
+        "EXIT_EXP_02_partial_vs_full": {
+          "fixed_12": {
+            "n": 307,
+            "win_rate_pct": 45.6,
+            "mean_net_pct": 0.55,
+            "median_net_pct": -0.69,
+            "p5_net_pct": -11.0,
+            "profit_factor": 1.15,
+            "avg_hold_days": 15.4,
+            "avg_mfe_capture": -0.23,
+            "post_sell_5d_pct": 0.67,
+            "post_sell_10d_pct": 1.15,
+            "post_sell_20d_pct": 1.52,
+            "sell_too_early_20d_pct": 41.0,
+            "avoided_drop_20d_pct": 31.7,
+            "by_year": {
+              "y2024": {
+                "n": 84,
+                "mean_net_pct": 1.23,
+                "win_rate_pct": 42.9
+              },
+              "y2025": {
+                "n": 100,
+                "mean_net_pct": 1.44,
+                "win_rate_pct": 56.0
+              },
+              "y2026": {
+                "n": 123,
+                "mean_net_pct": -0.62,
+                "win_rate_pct": 39.0
+              }
+            }
+          },
+          "partial_12_trail": {
+            "n": 307,
+            "win_rate_pct": 45.9,
+            "mean_net_pct": 0.48,
+            "median_net_pct": -1.39,
+            "p5_net_pct": -11.26,
+            "profit_factor": 1.11,
+            "avg_hold_days": 21.3,
+            "avg_mfe_capture": -0.41,
+            "post_sell_5d_pct": 0.39,
+            "post_sell_10d_pct": 1.45,
+            "post_sell_20d_pct": 1.8,
+            "sell_too_early_20d_pct": 38.1,
+            "avoided_drop_20d_pct": 31.1,
+            "by_year": {
+              "y2024": {
+                "n": 84,
+                "mean_net_pct": 1.2,
+                "win_rate_pct": 36.9
+              },
+              "y2025": {
+                "n": 100,
+                "mean_net_pct": 1.4,
+                "win_rate_pct": 61.0
+              },
+              "y2026": {
+                "n": 123,
+                "mean_net_pct": -0.77,
+                "win_rate_pct": 39.8
+              }
+            }
+          }
+        },
+        "EXIT_EXP_03_protection_styles": {
+          "early_breakeven_3": {
+            "n": 307,
+            "win_rate_pct": 27.0,
+            "mean_net_pct": -0.2,
+            "median_net_pct": -1.52,
+            "p5_net_pct": -10.28,
+            "profit_factor": 0.94,
+            "avg_hold_days": 17.1,
+            "avg_mfe_capture": -0.31,
+            "post_sell_5d_pct": 0.91,
+            "post_sell_10d_pct": 1.72,
+            "post_sell_20d_pct": 2.42,
+            "sell_too_early_20d_pct": 38.9,
+            "avoided_drop_20d_pct": 36.0,
+            "by_year": {
+              "y2024": {
+                "n": 84,
+                "mean_net_pct": 1.39,
+                "win_rate_pct": 22.6
+              },
+              "y2025": {
+                "n": 100,
+                "mean_net_pct": 0.48,
+                "win_rate_pct": 42.0
+              },
+              "y2026": {
+                "n": 123,
+                "mean_net_pct": -1.84,
+                "win_rate_pct": 17.9
+              }
+            }
+          },
+          "mfe_giveback_7_45": {
+            "n": 307,
+            "win_rate_pct": 56.4,
+            "mean_net_pct": 0.67,
+            "median_net_pct": 1.41,
+            "p5_net_pct": -11.17,
+            "profit_factor": 1.19,
+            "avg_hold_days": 17.9,
+            "avg_mfe_capture": -0.34,
+            "post_sell_5d_pct": 0.38,
+            "post_sell_10d_pct": 0.89,
+            "post_sell_20d_pct": 2.0,
+            "sell_too_early_20d_pct": 40.1,
+            "avoided_drop_20d_pct": 30.8,
+            "by_year": {
+              "y2024": {
+                "n": 84,
+                "mean_net_pct": 1.63,
+                "win_rate_pct": 54.8
+              },
+              "y2025": {
+                "n": 100,
+                "mean_net_pct": 0.94,
+                "win_rate_pct": 65.0
+              },
+              "y2026": {
+                "n": 123,
+                "mean_net_pct": -0.2,
+                "win_rate_pct": 50.4
+              }
+            }
+          },
+          "mfe_giveback_10_40": {
+            "n": 307,
+            "win_rate_pct": 50.2,
+            "mean_net_pct": 0.69,
+            "median_net_pct": 0.0,
+            "p5_net_pct": -11.24,
+            "profit_factor": 1.17,
+            "avg_hold_days": 20.6,
+            "avg_mfe_capture": -0.4,
+            "post_sell_5d_pct": 0.54,
+            "post_sell_10d_pct": 1.23,
+            "post_sell_20d_pct": 2.49,
+            "sell_too_early_20d_pct": 42.2,
+            "avoided_drop_20d_pct": 27.4,
+            "by_year": {
+              "y2024": {
+                "n": 84,
+                "mean_net_pct": 1.36,
+                "win_rate_pct": 41.7
+              },
+              "y2025": {
+                "n": 100,
+                "mean_net_pct": 1.45,
+                "win_rate_pct": 62.0
+              },
+              "y2026": {
+                "n": 123,
+                "mean_net_pct": -0.39,
+                "win_rate_pct": 46.3
+              }
+            }
+          },
+          "chandelier_2_5atr": {
+            "n": 307,
+            "win_rate_pct": 36.5,
+            "mean_net_pct": 0.51,
+            "median_net_pct": -2.05,
+            "p5_net_pct": -9.42,
+            "profit_factor": 1.16,
+            "avg_hold_days": 14.7,
+            "avg_mfe_capture": -0.35,
+            "post_sell_5d_pct": 0.29,
+            "post_sell_10d_pct": 1.11,
+            "post_sell_20d_pct": 1.58,
+            "sell_too_early_20d_pct": 39.0,
+            "avoided_drop_20d_pct": 34.1,
+            "by_year": {
+              "y2024": {
+                "n": 84,
+                "mean_net_pct": 0.98,
+                "win_rate_pct": 31.0
+              },
+              "y2025": {
+                "n": 100,
+                "mean_net_pct": 0.83,
+                "win_rate_pct": 46.0
+              },
+              "y2026": {
+                "n": 123,
+                "mean_net_pct": -0.08,
+                "win_rate_pct": 32.5
+              }
+            }
+          },
+          "chandelier_3_0atr": {
+            "n": 307,
+            "win_rate_pct": 38.4,
+            "mean_net_pct": 0.35,
+            "median_net_pct": -2.71,
+            "p5_net_pct": -10.28,
+            "profit_factor": 1.1,
+            "avg_hold_days": 18.3,
+            "avg_mfe_capture": -0.41,
+            "post_sell_5d_pct": 0.51,
+            "post_sell_10d_pct": 1.35,
+            "post_sell_20d_pct": 1.87,
+            "sell_too_early_20d_pct": 38.7,
+            "avoided_drop_20d_pct": 32.8,
+            "by_year": {
+              "y2024": {
+                "n": 84,
+                "mean_net_pct": 0.55,
+                "win_rate_pct": 32.1
+              },
+              "y2025": {
+                "n": 100,
+                "mean_net_pct": 1.27,
+                "win_rate_pct": 53.0
+              },
+              "y2026": {
+                "n": 123,
+                "mean_net_pct": -0.54,
+                "win_rate_pct": 30.9
+              }
+            }
+          }
+        },
+        "EXIT_EXP_04_candle_exhaustion": {
+          "chandelier_3_0atr": {
+            "n": 307,
+            "win_rate_pct": 38.4,
+            "mean_net_pct": 0.35,
+            "median_net_pct": -2.71,
+            "p5_net_pct": -10.28,
+            "profit_factor": 1.1,
+            "avg_hold_days": 18.3,
+            "avg_mfe_capture": -0.41,
+            "post_sell_5d_pct": 0.51,
+            "post_sell_10d_pct": 1.35,
+            "post_sell_20d_pct": 1.87,
+            "sell_too_early_20d_pct": 38.7,
+            "avoided_drop_20d_pct": 32.8,
+            "by_year": {
+              "y2024": {
+                "n": 84,
+                "mean_net_pct": 0.55,
+                "win_rate_pct": 32.1
+              },
+              "y2025": {
+                "n": 100,
+                "mean_net_pct": 1.27,
+                "win_rate_pct": 53.0
+              },
+              "y2026": {
+                "n": 123,
+                "mean_net_pct": -0.54,
+                "win_rate_pct": 30.9
+              }
+            }
+          },
+          "candle_reversal_8": {
+            "n": 307,
+            "win_rate_pct": 40.7,
+            "mean_net_pct": 0.67,
+            "median_net_pct": -2.01,
+            "p5_net_pct": -9.83,
+            "profit_factor": 1.19,
+            "avg_hold_days": 17.8,
+            "avg_mfe_capture": -0.4,
+            "post_sell_5d_pct": 0.44,
+            "post_sell_10d_pct": 1.23,
+            "post_sell_20d_pct": 1.85,
+            "sell_too_early_20d_pct": 40.1,
+            "avoided_drop_20d_pct": 32.9,
+            "by_year": {
+              "y2024": {
+                "n": 84,
+                "mean_net_pct": 1.07,
+                "win_rate_pct": 34.5
+              },
+              "y2025": {
+                "n": 100,
+                "mean_net_pct": 1.0,
+                "win_rate_pct": 54.0
+              },
+              "y2026": {
+                "n": 123,
+                "mean_net_pct": 0.13,
+                "win_rate_pct": 34.1
+              }
+            }
+          }
+        },
+        "EXIT_EXP_05_time_validation": {
+          "time_10d": {
+            "n": 307,
+            "win_rate_pct": 47.2,
+            "mean_net_pct": 0.54,
+            "median_net_pct": -0.69,
+            "p5_net_pct": -10.23,
+            "profit_factor": 1.18,
+            "avg_hold_days": 10.1,
+            "avg_mfe_capture": -0.1,
+            "post_sell_5d_pct": 0.41,
+            "post_sell_10d_pct": 1.4,
+            "post_sell_20d_pct": 1.62,
+            "sell_too_early_20d_pct": 37.5,
+            "avoided_drop_20d_pct": 32.9,
+            "by_year": {
+              "y2024": {
+                "n": 84,
+                "mean_net_pct": 1.2,
+                "win_rate_pct": 47.6
+              },
+              "y2025": {
+                "n": 100,
+                "mean_net_pct": 0.73,
+                "win_rate_pct": 53.0
+              },
+              "y2026": {
+                "n": 123,
+                "mean_net_pct": -0.07,
+                "win_rate_pct": 42.3
+              }
+            }
+          },
+          "time_15d": {
+            "n": 307,
+            "win_rate_pct": 45.3,
+            "mean_net_pct": 0.33,
+            "median_net_pct": -0.88,
+            "p5_net_pct": -10.98,
+            "profit_factor": 1.1,
+            "avg_hold_days": 14.0,
+            "avg_mfe_capture": -0.23,
+            "post_sell_5d_pct": 0.83,
+            "post_sell_10d_pct": 1.22,
+            "post_sell_20d_pct": 1.86,
+            "sell_too_early_20d_pct": 41.0,
+            "avoided_drop_20d_pct": 33.3,
+            "by_year": {
+              "y2024": {
+                "n": 84,
+                "mean_net_pct": 0.97,
+                "win_rate_pct": 40.5
+              },
+              "y2025": {
+                "n": 100,
+                "mean_net_pct": 0.98,
+                "win_rate_pct": 53.0
+              },
+              "y2026": {
+                "n": 123,
+                "mean_net_pct": -0.64,
+                "win_rate_pct": 42.3
+              }
+            }
+          },
+          "time_20d": {
+            "n": 307,
+            "win_rate_pct": 43.3,
+            "mean_net_pct": 0.63,
+            "median_net_pct": -1.9,
+            "p5_net_pct": -11.17,
+            "profit_factor": 1.16,
+            "avg_hold_days": 17.6,
+            "avg_mfe_capture": -0.36,
+            "post_sell_5d_pct": 0.33,
+            "post_sell_10d_pct": 0.97,
+            "post_sell_20d_pct": 1.47,
+            "sell_too_early_20d_pct": 40.1,
+            "avoided_drop_20d_pct": 32.3,
+            "by_year": {
+              "y2024": {
+                "n": 84,
+                "mean_net_pct": 2.91,
+                "win_rate_pct": 41.7
+              },
+              "y2025": {
+                "n": 100,
+                "mean_net_pct": 1.28,
+                "win_rate_pct": 56.0
+              },
+              "y2026": {
+                "n": 123,
+                "mean_net_pct": -1.46,
+                "win_rate_pct": 34.1
+              }
+            }
+          },
+          "time_40d": {
+            "n": 307,
+            "win_rate_pct": 40.4,
+            "mean_net_pct": 0.77,
+            "median_net_pct": -5.34,
+            "p5_net_pct": -11.5,
+            "profit_factor": 1.16,
+            "avg_hold_days": 29.1,
+            "avg_mfe_capture": -0.55,
+            "post_sell_5d_pct": 1.01,
+            "post_sell_10d_pct": 1.51,
+            "post_sell_20d_pct": 2.34,
+            "sell_too_early_20d_pct": 37.5,
+            "avoided_drop_20d_pct": 31.6,
+            "by_year": {
+              "y2024": {
+                "n": 84,
+                "mean_net_pct": 2.86,
+                "win_rate_pct": 34.5
+              },
+              "y2025": {
+                "n": 100,
+                "mean_net_pct": 2.94,
+                "win_rate_pct": 59.0
+              },
+              "y2026": {
+                "n": 123,
+                "mean_net_pct": -2.42,
+                "win_rate_pct": 29.3
+              }
+            }
+          },
+          "stagnation_10d_2pct": {
+            "n": 307,
+            "win_rate_pct": 41.4,
+            "mean_net_pct": 0.28,
+            "median_net_pct": -1.28,
+            "p5_net_pct": -9.52,
+            "profit_factor": 1.09,
+            "avg_hold_days": 13.7,
+            "avg_mfe_capture": -0.3,
+            "post_sell_5d_pct": 0.31,
+            "post_sell_10d_pct": 1.27,
+            "post_sell_20d_pct": 1.79,
+            "sell_too_early_20d_pct": 38.4,
+            "avoided_drop_20d_pct": 31.8,
+            "by_year": {
+              "y2024": {
+                "n": 84,
+                "mean_net_pct": 0.84,
+                "win_rate_pct": 41.7
+              },
+              "y2025": {
+                "n": 100,
+                "mean_net_pct": 0.77,
+                "win_rate_pct": 47.0
+              },
+              "y2026": {
+                "n": 123,
+                "mean_net_pct": -0.49,
+                "win_rate_pct": 36.6
+              }
+            }
+          }
+        }
+      },
+      "left_quality": {
+        "EXIT_EXP_01_target_vs_trend": {
+          "fixed_8": {
+            "n": 408,
+            "win_rate_pct": 43.6,
+            "mean_net_pct": -0.54,
+            "median_net_pct": -1.17,
+            "p5_net_pct": -9.75,
+            "profit_factor": 0.84,
+            "avg_hold_days": 15.6,
+            "avg_mfe_capture": -0.21,
+            "post_sell_5d_pct": 0.49,
+            "post_sell_10d_pct": 0.63,
+            "post_sell_20d_pct": 1.02,
+            "sell_too_early_20d_pct": 35.2,
+            "avoided_drop_20d_pct": 31.9,
+            "by_year": {
+              "y2024": {
+                "n": 109,
+                "mean_net_pct": 0.0,
+                "win_rate_pct": 41.3
+              },
+              "y2025": {
+                "n": 152,
+                "mean_net_pct": 0.38,
+                "win_rate_pct": 53.3
+              },
+              "y2026": {
+                "n": 147,
+                "mean_net_pct": -1.89,
+                "win_rate_pct": 35.4
+              }
+            }
+          },
+          "fixed_12": {
+            "n": 408,
+            "win_rate_pct": 42.2,
+            "mean_net_pct": -0.31,
+            "median_net_pct": -1.42,
+            "p5_net_pct": -9.82,
+            "profit_factor": 0.91,
+            "avg_hold_days": 16.7,
+            "avg_mfe_capture": -0.25,
+            "post_sell_5d_pct": 0.43,
+            "post_sell_10d_pct": 0.63,
+            "post_sell_20d_pct": 0.82,
+            "sell_too_early_20d_pct": 34.0,
+            "avoided_drop_20d_pct": 32.2,
+            "by_year": {
+              "y2024": {
+                "n": 109,
+                "mean_net_pct": 0.53,
+                "win_rate_pct": 40.4
+              },
+              "y2025": {
+                "n": 152,
+                "mean_net_pct": 0.58,
+                "win_rate_pct": 51.3
+              },
+              "y2026": {
+                "n": 147,
+                "mean_net_pct": -1.84,
+                "win_rate_pct": 34.0
+              }
+            }
+          },
+          "fixed_15": {
+            "n": 408,
+            "win_rate_pct": 42.2,
+            "mean_net_pct": -0.21,
+            "median_net_pct": -1.42,
+            "p5_net_pct": -9.82,
+            "profit_factor": 0.94,
+            "avg_hold_days": 17.0,
+            "avg_mfe_capture": -0.27,
+            "post_sell_5d_pct": 0.34,
+            "post_sell_10d_pct": 0.54,
+            "post_sell_20d_pct": 0.87,
+            "sell_too_early_20d_pct": 33.8,
+            "avoided_drop_20d_pct": 31.5,
+            "by_year": {
+              "y2024": {
+                "n": 109,
+                "mean_net_pct": 1.0,
+                "win_rate_pct": 40.4
+              },
+              "y2025": {
+                "n": 152,
+                "mean_net_pct": 0.62,
+                "win_rate_pct": 51.3
+              },
+              "y2026": {
+                "n": 147,
+                "mean_net_pct": -1.96,
+                "win_rate_pct": 34.0
+              }
+            }
+          },
+          "fixed_20": {
+            "n": 408,
+            "win_rate_pct": 41.9,
+            "mean_net_pct": -0.02,
+            "median_net_pct": -1.44,
+            "p5_net_pct": -9.82,
+            "profit_factor": 0.99,
+            "avg_hold_days": 17.3,
+            "avg_mfe_capture": -0.28,
+            "post_sell_5d_pct": 0.35,
+            "post_sell_10d_pct": 0.54,
+            "post_sell_20d_pct": 0.77,
+            "sell_too_early_20d_pct": 33.8,
+            "avoided_drop_20d_pct": 31.8,
+            "by_year": {
+              "y2024": {
+                "n": 109,
+                "mean_net_pct": 1.03,
+                "win_rate_pct": 40.4
+              },
+              "y2025": {
+                "n": 152,
+                "mean_net_pct": 0.85,
+                "win_rate_pct": 51.3
+              },
+              "y2026": {
+                "n": 147,
+                "mean_net_pct": -1.71,
+                "win_rate_pct": 33.3
+              }
+            }
+          },
+          "chandelier_2_5atr": {
+            "n": 408,
+            "win_rate_pct": 30.9,
+            "mean_net_pct": -0.55,
+            "median_net_pct": -2.37,
+            "p5_net_pct": -8.37,
+            "profit_factor": 0.82,
+            "avg_hold_days": 14.5,
+            "avg_mfe_capture": -0.39,
+            "post_sell_5d_pct": 0.43,
+            "post_sell_10d_pct": 0.86,
+            "post_sell_20d_pct": 0.67,
+            "sell_too_early_20d_pct": 32.2,
+            "avoided_drop_20d_pct": 33.7,
+            "by_year": {
+              "y2024": {
+                "n": 109,
+                "mean_net_pct": -0.36,
+                "win_rate_pct": 27.5
+              },
+              "y2025": {
+                "n": 152,
+                "mean_net_pct": 0.37,
+                "win_rate_pct": 37.5
+              },
+              "y2026": {
+                "n": 147,
+                "mean_net_pct": -1.65,
+                "win_rate_pct": 26.5
+              }
+            }
+          },
+          "chandelier_3_0atr": {
+            "n": 408,
+            "win_rate_pct": 30.1,
+            "mean_net_pct": -0.68,
+            "median_net_pct": -2.78,
+            "p5_net_pct": -8.92,
+            "profit_factor": 0.8,
+            "avg_hold_days": 17.9,
+            "avg_mfe_capture": -0.46,
+            "post_sell_5d_pct": 0.46,
+            "post_sell_10d_pct": 0.79,
+            "post_sell_20d_pct": 0.58,
+            "sell_too_early_20d_pct": 35.4,
+            "avoided_drop_20d_pct": 34.9,
+            "by_year": {
+              "y2024": {
+                "n": 109,
+                "mean_net_pct": -0.65,
+                "win_rate_pct": 29.4
+              },
+              "y2025": {
+                "n": 152,
+                "mean_net_pct": 0.62,
+                "win_rate_pct": 39.5
+              },
+              "y2026": {
+                "n": 147,
+                "mean_net_pct": -2.05,
+                "win_rate_pct": 21.1
+              }
+            }
+          }
+        },
+        "EXIT_EXP_02_partial_vs_full": {
+          "fixed_12": {
+            "n": 408,
+            "win_rate_pct": 42.2,
+            "mean_net_pct": -0.31,
+            "median_net_pct": -1.42,
+            "p5_net_pct": -9.82,
+            "profit_factor": 0.91,
+            "avg_hold_days": 16.7,
+            "avg_mfe_capture": -0.25,
+            "post_sell_5d_pct": 0.43,
+            "post_sell_10d_pct": 0.63,
+            "post_sell_20d_pct": 0.82,
+            "sell_too_early_20d_pct": 34.0,
+            "avoided_drop_20d_pct": 32.2,
+            "by_year": {
+              "y2024": {
+                "n": 109,
+                "mean_net_pct": 0.53,
+                "win_rate_pct": 40.4
+              },
+              "y2025": {
+                "n": 152,
+                "mean_net_pct": 0.58,
+                "win_rate_pct": 51.3
+              },
+              "y2026": {
+                "n": 147,
+                "mean_net_pct": -1.84,
+                "win_rate_pct": 34.0
+              }
+            }
+          },
+          "partial_12_trail": {
+            "n": 408,
+            "win_rate_pct": 40.4,
+            "mean_net_pct": -0.24,
+            "median_net_pct": -2.12,
+            "p5_net_pct": -9.96,
+            "profit_factor": 0.94,
+            "avg_hold_days": 22.6,
+            "avg_mfe_capture": -0.39,
+            "post_sell_5d_pct": 0.32,
+            "post_sell_10d_pct": 0.66,
+            "post_sell_20d_pct": 0.24,
+            "sell_too_early_20d_pct": 32.1,
+            "avoided_drop_20d_pct": 35.3,
+            "by_year": {
+              "y2024": {
+                "n": 109,
+                "mean_net_pct": 0.13,
+                "win_rate_pct": 39.4
+              },
+              "y2025": {
+                "n": 152,
+                "mean_net_pct": 1.29,
+                "win_rate_pct": 53.3
+              },
+              "y2026": {
+                "n": 147,
+                "mean_net_pct": -2.11,
+                "win_rate_pct": 27.9
+              }
+            }
+          }
+        },
+        "EXIT_EXP_03_protection_styles": {
+          "early_breakeven_3": {
+            "n": 408,
+            "win_rate_pct": 25.7,
+            "mean_net_pct": -0.4,
+            "median_net_pct": -1.38,
+            "p5_net_pct": -9.49,
+            "profit_factor": 0.87,
+            "avg_hold_days": 18.4,
+            "avg_mfe_capture": -0.32,
+            "post_sell_5d_pct": 0.1,
+            "post_sell_10d_pct": 0.2,
+            "post_sell_20d_pct": 0.51,
+            "sell_too_early_20d_pct": 33.5,
+            "avoided_drop_20d_pct": 34.5,
+            "by_year": {
+              "y2024": {
+                "n": 109,
+                "mean_net_pct": 0.67,
+                "win_rate_pct": 23.9
+              },
+              "y2025": {
+                "n": 152,
+                "mean_net_pct": 0.19,
+                "win_rate_pct": 33.6
+              },
+              "y2026": {
+                "n": 147,
+                "mean_net_pct": -1.81,
+                "win_rate_pct": 19.0
+              }
+            }
+          },
+          "mfe_giveback_7_45": {
+            "n": 408,
+            "win_rate_pct": 48.3,
+            "mean_net_pct": -0.47,
+            "median_net_pct": -0.58,
+            "p5_net_pct": -9.82,
+            "profit_factor": 0.87,
+            "avg_hold_days": 21.3,
+            "avg_mfe_capture": -0.35,
+            "post_sell_5d_pct": 0.33,
+            "post_sell_10d_pct": 0.64,
+            "post_sell_20d_pct": 0.76,
+            "sell_too_early_20d_pct": 32.3,
+            "avoided_drop_20d_pct": 33.8,
+            "by_year": {
+              "y2024": {
+                "n": 109,
+                "mean_net_pct": 0.11,
+                "win_rate_pct": 45.9
+              },
+              "y2025": {
+                "n": 152,
+                "mean_net_pct": 0.57,
+                "win_rate_pct": 60.5
+              },
+              "y2026": {
+                "n": 147,
+                "mean_net_pct": -1.96,
+                "win_rate_pct": 37.4
+              }
+            }
+          },
+          "mfe_giveback_10_40": {
+            "n": 408,
+            "win_rate_pct": 45.1,
+            "mean_net_pct": -0.16,
+            "median_net_pct": -1.89,
+            "p5_net_pct": -10.03,
+            "profit_factor": 0.96,
+            "avg_hold_days": 23.6,
+            "avg_mfe_capture": -0.39,
+            "post_sell_5d_pct": 0.29,
+            "post_sell_10d_pct": 0.48,
+            "post_sell_20d_pct": 0.63,
+            "sell_too_early_20d_pct": 34.0,
+            "avoided_drop_20d_pct": 33.8,
+            "by_year": {
+              "y2024": {
+                "n": 109,
+                "mean_net_pct": 0.12,
+                "win_rate_pct": 39.4
+              },
+              "y2025": {
+                "n": 152,
+                "mean_net_pct": 1.28,
+                "win_rate_pct": 58.6
+              },
+              "y2026": {
+                "n": 147,
+                "mean_net_pct": -1.86,
+                "win_rate_pct": 35.4
+              }
+            }
+          },
+          "chandelier_2_5atr": {
+            "n": 408,
+            "win_rate_pct": 30.9,
+            "mean_net_pct": -0.55,
+            "median_net_pct": -2.37,
+            "p5_net_pct": -8.37,
+            "profit_factor": 0.82,
+            "avg_hold_days": 14.5,
+            "avg_mfe_capture": -0.39,
+            "post_sell_5d_pct": 0.43,
+            "post_sell_10d_pct": 0.86,
+            "post_sell_20d_pct": 0.67,
+            "sell_too_early_20d_pct": 32.2,
+            "avoided_drop_20d_pct": 33.7,
+            "by_year": {
+              "y2024": {
+                "n": 109,
+                "mean_net_pct": -0.36,
+                "win_rate_pct": 27.5
+              },
+              "y2025": {
+                "n": 152,
+                "mean_net_pct": 0.37,
+                "win_rate_pct": 37.5
+              },
+              "y2026": {
+                "n": 147,
+                "mean_net_pct": -1.65,
+                "win_rate_pct": 26.5
+              }
+            }
+          },
+          "chandelier_3_0atr": {
+            "n": 408,
+            "win_rate_pct": 30.1,
+            "mean_net_pct": -0.68,
+            "median_net_pct": -2.78,
+            "p5_net_pct": -8.92,
+            "profit_factor": 0.8,
+            "avg_hold_days": 17.9,
+            "avg_mfe_capture": -0.46,
+            "post_sell_5d_pct": 0.46,
+            "post_sell_10d_pct": 0.79,
+            "post_sell_20d_pct": 0.58,
+            "sell_too_early_20d_pct": 35.4,
+            "avoided_drop_20d_pct": 34.9,
+            "by_year": {
+              "y2024": {
+                "n": 109,
+                "mean_net_pct": -0.65,
+                "win_rate_pct": 29.4
+              },
+              "y2025": {
+                "n": 152,
+                "mean_net_pct": 0.62,
+                "win_rate_pct": 39.5
+              },
+              "y2026": {
+                "n": 147,
+                "mean_net_pct": -2.05,
+                "win_rate_pct": 21.1
+              }
+            }
+          }
+        },
+        "EXIT_EXP_04_candle_exhaustion": {
+          "chandelier_3_0atr": {
+            "n": 408,
+            "win_rate_pct": 30.1,
+            "mean_net_pct": -0.68,
+            "median_net_pct": -2.78,
+            "p5_net_pct": -8.92,
+            "profit_factor": 0.8,
+            "avg_hold_days": 17.9,
+            "avg_mfe_capture": -0.46,
+            "post_sell_5d_pct": 0.46,
+            "post_sell_10d_pct": 0.79,
+            "post_sell_20d_pct": 0.58,
+            "sell_too_early_20d_pct": 35.4,
+            "avoided_drop_20d_pct": 34.9,
+            "by_year": {
+              "y2024": {
+                "n": 109,
+                "mean_net_pct": -0.65,
+                "win_rate_pct": 29.4
+              },
+              "y2025": {
+                "n": 152,
+                "mean_net_pct": 0.62,
+                "win_rate_pct": 39.5
+              },
+              "y2026": {
+                "n": 147,
+                "mean_net_pct": -2.05,
+                "win_rate_pct": 21.1
+              }
+            }
+          },
+          "candle_reversal_8": {
+            "n": 408,
+            "win_rate_pct": 31.6,
+            "mean_net_pct": -0.47,
+            "median_net_pct": -2.7,
+            "p5_net_pct": -8.83,
+            "profit_factor": 0.86,
+            "avg_hold_days": 17.8,
+            "avg_mfe_capture": -0.45,
+            "post_sell_5d_pct": 0.4,
+            "post_sell_10d_pct": 0.87,
+            "post_sell_20d_pct": 0.68,
+            "sell_too_early_20d_pct": 36.2,
+            "avoided_drop_20d_pct": 33.2,
+            "by_year": {
+              "y2024": {
+                "n": 109,
+                "mean_net_pct": -0.32,
+                "win_rate_pct": 30.3
+              },
+              "y2025": {
+                "n": 152,
+                "mean_net_pct": 0.47,
+                "win_rate_pct": 38.2
+              },
+              "y2026": {
+                "n": 147,
+                "mean_net_pct": -1.56,
+                "win_rate_pct": 25.9
+              }
+            }
+          }
+        },
+        "EXIT_EXP_05_time_validation": {
+          "time_10d": {
+            "n": 408,
+            "win_rate_pct": 41.2,
+            "mean_net_pct": -0.33,
+            "median_net_pct": -1.27,
+            "p5_net_pct": -8.75,
+            "profit_factor": 0.88,
+            "avg_hold_days": 10.3,
+            "avg_mfe_capture": -0.14,
+            "post_sell_5d_pct": 0.38,
+            "post_sell_10d_pct": 0.39,
+            "post_sell_20d_pct": 0.91,
+            "sell_too_early_20d_pct": 32.9,
+            "avoided_drop_20d_pct": 33.9,
+            "by_year": {
+              "y2024": {
+                "n": 109,
+                "mean_net_pct": 0.32,
+                "win_rate_pct": 39.4
+              },
+              "y2025": {
+                "n": 152,
+                "mean_net_pct": -0.09,
+                "win_rate_pct": 47.4
+              },
+              "y2026": {
+                "n": 147,
+                "mean_net_pct": -1.06,
+                "win_rate_pct": 36.1
+              }
+            }
+          },
+          "time_15d": {
+            "n": 408,
+            "win_rate_pct": 43.4,
+            "mean_net_pct": -0.33,
+            "median_net_pct": -1.1,
+            "p5_net_pct": -9.62,
+            "profit_factor": 0.89,
+            "avg_hold_days": 14.3,
+            "avg_mfe_capture": -0.22,
+            "post_sell_5d_pct": 0.39,
+            "post_sell_10d_pct": 0.5,
+            "post_sell_20d_pct": 0.88,
+            "sell_too_early_20d_pct": 35.2,
+            "avoided_drop_20d_pct": 34.9,
+            "by_year": {
+              "y2024": {
+                "n": 109,
+                "mean_net_pct": 0.06,
+                "win_rate_pct": 36.7
+              },
+              "y2025": {
+                "n": 152,
+                "mean_net_pct": -0.08,
+                "win_rate_pct": 54.6
+              },
+              "y2026": {
+                "n": 147,
+                "mean_net_pct": -0.9,
+                "win_rate_pct": 36.7
+              }
+            }
+          },
+          "time_20d": {
+            "n": 408,
+            "win_rate_pct": 41.7,
+            "mean_net_pct": -0.33,
+            "median_net_pct": -1.46,
+            "p5_net_pct": -9.82,
+            "profit_factor": 0.91,
+            "avg_hold_days": 17.9,
+            "avg_mfe_capture": -0.32,
+            "post_sell_5d_pct": 0.53,
+            "post_sell_10d_pct": 0.83,
+            "post_sell_20d_pct": 0.78,
+            "sell_too_early_20d_pct": 33.5,
+            "avoided_drop_20d_pct": 32.8,
+            "by_year": {
+              "y2024": {
+                "n": 109,
+                "mean_net_pct": 0.2,
+                "win_rate_pct": 39.4
+              },
+              "y2025": {
+                "n": 152,
+                "mean_net_pct": 0.67,
+                "win_rate_pct": 51.3
+              },
+              "y2026": {
+                "n": 147,
+                "mean_net_pct": -1.76,
+                "win_rate_pct": 33.3
+              }
+            }
+          },
+          "time_40d": {
+            "n": 408,
+            "win_rate_pct": 39.2,
+            "mean_net_pct": -0.51,
+            "median_net_pct": -4.76,
+            "p5_net_pct": -10.64,
+            "profit_factor": 0.89,
+            "avg_hold_days": 29.7,
+            "avg_mfe_capture": -0.5,
+            "post_sell_5d_pct": 0.25,
+            "post_sell_10d_pct": -0.14,
+            "post_sell_20d_pct": 0.17,
+            "sell_too_early_20d_pct": 33.8,
+            "avoided_drop_20d_pct": 36.1,
+            "by_year": {
+              "y2024": {
+                "n": 109,
+                "mean_net_pct": -0.57,
+                "win_rate_pct": 30.3
+              },
+              "y2025": {
+                "n": 152,
+                "mean_net_pct": 1.56,
+                "win_rate_pct": 58.6
+              },
+              "y2026": {
+                "n": 147,
+                "mean_net_pct": -2.59,
+                "win_rate_pct": 25.9
+              }
+            }
+          },
+          "stagnation_10d_2pct": {
+            "n": 408,
+            "win_rate_pct": 37.5,
+            "mean_net_pct": -0.53,
+            "median_net_pct": -1.59,
+            "p5_net_pct": -8.58,
+            "profit_factor": 0.81,
+            "avg_hold_days": 13.6,
+            "avg_mfe_capture": -0.32,
+            "post_sell_5d_pct": 0.4,
+            "post_sell_10d_pct": 0.79,
+            "post_sell_20d_pct": 0.63,
+            "sell_too_early_20d_pct": 33.0,
+            "avoided_drop_20d_pct": 34.7,
+            "by_year": {
+              "y2024": {
+                "n": 109,
+                "mean_net_pct": 0.01,
+                "win_rate_pct": 35.8
+              },
+              "y2025": {
+                "n": 152,
+                "mean_net_pct": 0.13,
+                "win_rate_pct": 43.4
+              },
+              "y2026": {
+                "n": 147,
+                "mean_net_pct": -1.6,
+                "win_rate_pct": 32.7
+              }
+            }
+          }
+        }
+      }
+    },
+    "tier_100k_slot20k": {
+      "trend": {
+        "EXIT_EXP_01_target_vs_trend": {
+          "fixed_8": {
+            "n": 580,
+            "win_rate_pct": 45.2,
+            "mean_net_pct": -0.05,
+            "median_net_pct": -6.48,
+            "p5_net_pct": -12.79,
+            "profit_factor": 0.99,
+            "avg_hold_days": 6.0,
+            "avg_mfe_capture": -0.46,
+            "post_sell_5d_pct": 0.22,
+            "post_sell_10d_pct": 0.04,
+            "post_sell_20d_pct": -0.26,
+            "sell_too_early_20d_pct": 31.3,
+            "avoided_drop_20d_pct": 53.4,
+            "by_year": {
+              "y2024": {
+                "n": 149,
+                "mean_net_pct": 1.54,
+                "win_rate_pct": 50.3
+              },
+              "y2025": {
+                "n": 239,
+                "mean_net_pct": -0.08,
+                "win_rate_pct": 45.6
+              },
+              "y2026": {
+                "n": 192,
+                "mean_net_pct": -1.25,
+                "win_rate_pct": 40.6
+              }
+            }
+          },
+          "fixed_12": {
+            "n": 580,
+            "win_rate_pct": 37.6,
+            "mean_net_pct": -0.05,
+            "median_net_pct": -7.37,
+            "p5_net_pct": -13.0,
+            "profit_factor": 0.99,
+            "avg_hold_days": 7.5,
+            "avg_mfe_capture": -0.59,
+            "post_sell_5d_pct": -0.0,
+            "post_sell_10d_pct": -0.12,
+            "post_sell_20d_pct": -0.42,
+            "sell_too_early_20d_pct": 31.1,
+            "avoided_drop_20d_pct": 54.6,
+            "by_year": {
+              "y2024": {
+                "n": 149,
+                "mean_net_pct": 1.42,
+                "win_rate_pct": 40.9
+              },
+              "y2025": {
+                "n": 239,
+                "mean_net_pct": 0.21,
+                "win_rate_pct": 36.8
+              },
+              "y2026": {
+                "n": 192,
+                "mean_net_pct": -1.51,
+                "win_rate_pct": 35.9
+              }
+            }
+          },
+          "fixed_15": {
+            "n": 580,
+            "win_rate_pct": 34.7,
+            "mean_net_pct": 0.23,
+            "median_net_pct": -7.57,
+            "p5_net_pct": -13.28,
+            "profit_factor": 1.04,
+            "avg_hold_days": 8.3,
+            "avg_mfe_capture": -0.65,
+            "post_sell_5d_pct": -0.12,
+            "post_sell_10d_pct": -0.34,
+            "post_sell_20d_pct": -0.55,
+            "sell_too_early_20d_pct": 31.8,
+            "avoided_drop_20d_pct": 54.4,
+            "by_year": {
+              "y2024": {
+                "n": 149,
+                "mean_net_pct": 2.63,
+                "win_rate_pct": 38.3
+              },
+              "y2025": {
+                "n": 239,
+                "mean_net_pct": 0.18,
+                "win_rate_pct": 35.6
+              },
+              "y2026": {
+                "n": 192,
+                "mean_net_pct": -1.57,
+                "win_rate_pct": 30.7
+              }
+            }
+          },
+          "fixed_20": {
+            "n": 580,
+            "win_rate_pct": 31.2,
+            "mean_net_pct": 0.21,
+            "median_net_pct": -7.73,
+            "p5_net_pct": -13.46,
+            "profit_factor": 1.03,
+            "avg_hold_days": 9.0,
+            "avg_mfe_capture": -0.71,
+            "post_sell_5d_pct": -0.46,
+            "post_sell_10d_pct": -0.37,
+            "post_sell_20d_pct": -0.69,
+            "sell_too_early_20d_pct": 32.4,
+            "avoided_drop_20d_pct": 54.5,
+            "by_year": {
+              "y2024": {
+                "n": 149,
+                "mean_net_pct": 2.12,
+                "win_rate_pct": 32.9
+              },
+              "y2025": {
+                "n": 239,
+                "mean_net_pct": 0.84,
+                "win_rate_pct": 33.9
+              },
+              "y2026": {
+                "n": 192,
+                "mean_net_pct": -2.07,
+                "win_rate_pct": 26.6
+              }
+            }
+          },
+          "chandelier_2_5atr": {
+            "n": 580,
+            "win_rate_pct": 27.2,
+            "mean_net_pct": -0.88,
+            "median_net_pct": -6.89,
+            "p5_net_pct": -13.08,
+            "profit_factor": 0.85,
+            "avg_hold_days": 10.2,
+            "avg_mfe_capture": -0.87,
+            "post_sell_5d_pct": 0.29,
+            "post_sell_10d_pct": -0.64,
+            "post_sell_20d_pct": -0.2,
+            "sell_too_early_20d_pct": 33.7,
+            "avoided_drop_20d_pct": 52.3,
+            "by_year": {
+              "y2024": {
+                "n": 149,
+                "mean_net_pct": 0.77,
+                "win_rate_pct": 28.9
+              },
+              "y2025": {
+                "n": 239,
+                "mean_net_pct": -0.38,
+                "win_rate_pct": 30.1
+              },
+              "y2026": {
+                "n": 192,
+                "mean_net_pct": -2.78,
+                "win_rate_pct": 22.4
+              }
+            }
+          },
+          "chandelier_3_0atr": {
+            "n": 580,
+            "win_rate_pct": 26.0,
+            "mean_net_pct": -0.09,
+            "median_net_pct": -7.5,
+            "p5_net_pct": -13.28,
+            "profit_factor": 0.99,
+            "avg_hold_days": 12.2,
+            "avg_mfe_capture": -0.91,
+            "post_sell_5d_pct": -0.22,
+            "post_sell_10d_pct": -0.85,
+            "post_sell_20d_pct": -0.51,
+            "sell_too_early_20d_pct": 34.4,
+            "avoided_drop_20d_pct": 50.7,
+            "by_year": {
+              "y2024": {
+                "n": 149,
+                "mean_net_pct": 0.94,
+                "win_rate_pct": 27.5
+              },
+              "y2025": {
+                "n": 239,
+                "mean_net_pct": 0.91,
+                "win_rate_pct": 29.7
+              },
+              "y2026": {
+                "n": 192,
+                "mean_net_pct": -2.14,
+                "win_rate_pct": 20.3
+              }
+            }
+          }
+        },
+        "EXIT_EXP_02_partial_vs_full": {
+          "fixed_12": {
+            "n": 580,
+            "win_rate_pct": 37.6,
+            "mean_net_pct": -0.05,
+            "median_net_pct": -7.37,
+            "p5_net_pct": -13.0,
+            "profit_factor": 0.99,
+            "avg_hold_days": 7.5,
+            "avg_mfe_capture": -0.59,
+            "post_sell_5d_pct": -0.0,
+            "post_sell_10d_pct": -0.12,
+            "post_sell_20d_pct": -0.42,
+            "sell_too_early_20d_pct": 31.1,
+            "avoided_drop_20d_pct": 54.6,
+            "by_year": {
+              "y2024": {
+                "n": 149,
+                "mean_net_pct": 1.42,
+                "win_rate_pct": 40.9
+              },
+              "y2025": {
+                "n": 239,
+                "mean_net_pct": 0.21,
+                "win_rate_pct": 36.8
+              },
+              "y2026": {
+                "n": 192,
+                "mean_net_pct": -1.51,
+                "win_rate_pct": 35.9
+              }
+            }
+          },
+          "partial_12_trail": {
+            "n": 580,
+            "win_rate_pct": 36.4,
+            "mean_net_pct": -0.53,
+            "median_net_pct": -7.57,
+            "p5_net_pct": -13.07,
+            "profit_factor": 0.91,
+            "avg_hold_days": 11.3,
+            "avg_mfe_capture": -0.83,
+            "post_sell_5d_pct": 0.18,
+            "post_sell_10d_pct": -0.76,
+            "post_sell_20d_pct": 0.01,
+            "sell_too_early_20d_pct": 33.7,
+            "avoided_drop_20d_pct": 52.3,
+            "by_year": {
+              "y2024": {
+                "n": 149,
+                "mean_net_pct": 1.01,
+                "win_rate_pct": 39.6
+              },
+              "y2025": {
+                "n": 239,
+                "mean_net_pct": 0.2,
+                "win_rate_pct": 36.8
+              },
+              "y2026": {
+                "n": 192,
+                "mean_net_pct": -2.64,
+                "win_rate_pct": 33.3
+              }
+            }
+          }
+        },
+        "EXIT_EXP_03_protection_styles": {
+          "early_breakeven_3": {
+            "n": 580,
+            "win_rate_pct": 16.9,
+            "mean_net_pct": -0.7,
+            "median_net_pct": -3.47,
+            "p5_net_pct": -11.54,
+            "profit_factor": 0.84,
+            "avg_hold_days": 8.3,
+            "avg_mfe_capture": -0.59,
+            "post_sell_5d_pct": -0.13,
+            "post_sell_10d_pct": -0.39,
+            "post_sell_20d_pct": -0.73,
+            "sell_too_early_20d_pct": 31.1,
+            "avoided_drop_20d_pct": 53.7,
+            "by_year": {
+              "y2024": {
+                "n": 149,
+                "mean_net_pct": 1.36,
+                "win_rate_pct": 20.8
+              },
+              "y2025": {
+                "n": 239,
+                "mean_net_pct": -0.11,
+                "win_rate_pct": 18.0
+              },
+              "y2026": {
+                "n": 192,
+                "mean_net_pct": -3.02,
+                "win_rate_pct": 12.5
+              }
+            }
+          },
+          "mfe_giveback_7_45": {
+            "n": 580,
+            "win_rate_pct": 48.6,
+            "mean_net_pct": 0.05,
+            "median_net_pct": -0.52,
+            "p5_net_pct": -12.58,
+            "profit_factor": 1.01,
+            "avg_hold_days": 6.1,
+            "avg_mfe_capture": -0.59,
+            "post_sell_5d_pct": 0.03,
+            "post_sell_10d_pct": -1.11,
+            "post_sell_20d_pct": -0.86,
+            "sell_too_early_20d_pct": 32.8,
+            "avoided_drop_20d_pct": 54.4,
+            "by_year": {
+              "y2024": {
+                "n": 149,
+                "mean_net_pct": 2.27,
+                "win_rate_pct": 53.0
+              },
+              "y2025": {
+                "n": 239,
+                "mean_net_pct": -0.77,
+                "win_rate_pct": 47.7
+              },
+              "y2026": {
+                "n": 192,
+                "mean_net_pct": -0.66,
+                "win_rate_pct": 46.4
+              }
+            }
+          },
+          "mfe_giveback_10_40": {
+            "n": 580,
+            "win_rate_pct": 45.7,
+            "mean_net_pct": -0.1,
+            "median_net_pct": -6.24,
+            "p5_net_pct": -12.81,
+            "profit_factor": 0.98,
+            "avg_hold_days": 7.2,
+            "avg_mfe_capture": -0.68,
+            "post_sell_5d_pct": 0.03,
+            "post_sell_10d_pct": -1.1,
+            "post_sell_20d_pct": -0.95,
+            "sell_too_early_20d_pct": 33.3,
+            "avoided_drop_20d_pct": 54.1,
+            "by_year": {
+              "y2024": {
+                "n": 149,
+                "mean_net_pct": 2.54,
+                "win_rate_pct": 53.0
+              },
+              "y2025": {
+                "n": 239,
+                "mean_net_pct": -0.74,
+                "win_rate_pct": 43.9
+              },
+              "y2026": {
+                "n": 192,
+                "mean_net_pct": -1.36,
+                "win_rate_pct": 42.2
+              }
+            }
+          },
+          "chandelier_2_5atr": {
+            "n": 580,
+            "win_rate_pct": 27.2,
+            "mean_net_pct": -0.88,
+            "median_net_pct": -6.89,
+            "p5_net_pct": -13.08,
+            "profit_factor": 0.85,
+            "avg_hold_days": 10.2,
+            "avg_mfe_capture": -0.87,
+            "post_sell_5d_pct": 0.29,
+            "post_sell_10d_pct": -0.64,
+            "post_sell_20d_pct": -0.2,
+            "sell_too_early_20d_pct": 33.7,
+            "avoided_drop_20d_pct": 52.3,
+            "by_year": {
+              "y2024": {
+                "n": 149,
+                "mean_net_pct": 0.77,
+                "win_rate_pct": 28.9
+              },
+              "y2025": {
+                "n": 239,
+                "mean_net_pct": -0.38,
+                "win_rate_pct": 30.1
+              },
+              "y2026": {
+                "n": 192,
+                "mean_net_pct": -2.78,
+                "win_rate_pct": 22.4
+              }
+            }
+          },
+          "chandelier_3_0atr": {
+            "n": 580,
+            "win_rate_pct": 26.0,
+            "mean_net_pct": -0.09,
+            "median_net_pct": -7.5,
+            "p5_net_pct": -13.28,
+            "profit_factor": 0.99,
+            "avg_hold_days": 12.2,
+            "avg_mfe_capture": -0.91,
+            "post_sell_5d_pct": -0.22,
+            "post_sell_10d_pct": -0.85,
+            "post_sell_20d_pct": -0.51,
+            "sell_too_early_20d_pct": 34.4,
+            "avoided_drop_20d_pct": 50.7,
+            "by_year": {
+              "y2024": {
+                "n": 149,
+                "mean_net_pct": 0.94,
+                "win_rate_pct": 27.5
+              },
+              "y2025": {
+                "n": 239,
+                "mean_net_pct": 0.91,
+                "win_rate_pct": 29.7
+              },
+              "y2026": {
+                "n": 192,
+                "mean_net_pct": -2.14,
+                "win_rate_pct": 20.3
+              }
+            }
+          }
+        },
+        "EXIT_EXP_04_candle_exhaustion": {
+          "chandelier_3_0atr": {
+            "n": 580,
+            "win_rate_pct": 26.0,
+            "mean_net_pct": -0.09,
+            "median_net_pct": -7.5,
+            "p5_net_pct": -13.28,
+            "profit_factor": 0.99,
+            "avg_hold_days": 12.2,
+            "avg_mfe_capture": -0.91,
+            "post_sell_5d_pct": -0.22,
+            "post_sell_10d_pct": -0.85,
+            "post_sell_20d_pct": -0.51,
+            "sell_too_early_20d_pct": 34.4,
+            "avoided_drop_20d_pct": 50.7,
+            "by_year": {
+              "y2024": {
+                "n": 149,
+                "mean_net_pct": 0.94,
+                "win_rate_pct": 27.5
+              },
+              "y2025": {
+                "n": 239,
+                "mean_net_pct": 0.91,
+                "win_rate_pct": 29.7
+              },
+              "y2026": {
+                "n": 192,
+                "mean_net_pct": -2.14,
+                "win_rate_pct": 20.3
+              }
+            }
+          },
+          "candle_reversal_8": {
+            "n": 580,
+            "win_rate_pct": 37.9,
+            "mean_net_pct": -0.01,
+            "median_net_pct": -6.14,
+            "p5_net_pct": -12.69,
+            "profit_factor": 1.0,
+            "avg_hold_days": 7.7,
+            "avg_mfe_capture": -0.73,
+            "post_sell_5d_pct": -0.04,
+            "post_sell_10d_pct": -0.9,
+            "post_sell_20d_pct": -0.69,
+            "sell_too_early_20d_pct": 33.2,
+            "avoided_drop_20d_pct": 53.5,
+            "by_year": {
+              "y2024": {
+                "n": 149,
+                "mean_net_pct": 2.71,
+                "win_rate_pct": 42.3
+              },
+              "y2025": {
+                "n": 239,
+                "mean_net_pct": -0.31,
+                "win_rate_pct": 36.8
+              },
+              "y2026": {
+                "n": 192,
+                "mean_net_pct": -1.75,
+                "win_rate_pct": 35.9
+              }
+            }
+          }
+        },
+        "EXIT_EXP_05_time_validation": {
+          "time_10d": {
+            "n": 580,
+            "win_rate_pct": 32.9,
+            "mean_net_pct": -0.29,
+            "median_net_pct": -6.7,
+            "p5_net_pct": -13.07,
+            "profit_factor": 0.95,
+            "avg_hold_days": 7.7,
+            "avg_mfe_capture": -0.72,
+            "post_sell_5d_pct": 0.07,
+            "post_sell_10d_pct": -0.18,
+            "post_sell_20d_pct": -0.16,
+            "sell_too_early_20d_pct": 32.8,
+            "avoided_drop_20d_pct": 53.0,
+            "by_year": {
+              "y2024": {
+                "n": 149,
+                "mean_net_pct": 0.73,
+                "win_rate_pct": 34.2
+              },
+              "y2025": {
+                "n": 239,
+                "mean_net_pct": 0.45,
+                "win_rate_pct": 36.4
+              },
+              "y2026": {
+                "n": 192,
+                "mean_net_pct": -2.02,
+                "win_rate_pct": 27.6
+              }
+            }
+          },
+          "time_15d": {
+            "n": 580,
+            "win_rate_pct": 29.3,
+            "mean_net_pct": -0.45,
+            "median_net_pct": -7.59,
+            "p5_net_pct": -13.28,
+            "profit_factor": 0.93,
+            "avg_hold_days": 9.8,
+            "avg_mfe_capture": -0.81,
+            "post_sell_5d_pct": 0.04,
+            "post_sell_10d_pct": -0.48,
+            "post_sell_20d_pct": -0.21,
+            "sell_too_early_20d_pct": 34.2,
+            "avoided_drop_20d_pct": 52.8,
+            "by_year": {
+              "y2024": {
+                "n": 149,
+                "mean_net_pct": 1.23,
+                "win_rate_pct": 29.5
+              },
+              "y2025": {
+                "n": 239,
+                "mean_net_pct": -0.19,
+                "win_rate_pct": 31.8
+              },
+              "y2026": {
+                "n": 192,
+                "mean_net_pct": -2.09,
+                "win_rate_pct": 26.0
+              }
+            }
+          },
+          "time_20d": {
+            "n": 580,
+            "win_rate_pct": 27.2,
+            "mean_net_pct": -0.36,
+            "median_net_pct": -7.89,
+            "p5_net_pct": -13.63,
+            "profit_factor": 0.95,
+            "avg_hold_days": 11.6,
+            "avg_mfe_capture": -0.86,
+            "post_sell_5d_pct": -0.02,
+            "post_sell_10d_pct": -0.6,
+            "post_sell_20d_pct": -0.0,
+            "sell_too_early_20d_pct": 33.2,
+            "avoided_drop_20d_pct": 52.4,
+            "by_year": {
+              "y2024": {
+                "n": 149,
+                "mean_net_pct": 1.75,
+                "win_rate_pct": 28.9
+              },
+              "y2025": {
+                "n": 239,
+                "mean_net_pct": 0.43,
+                "win_rate_pct": 30.5
+              },
+              "y2026": {
+                "n": 192,
+                "mean_net_pct": -2.97,
+                "win_rate_pct": 21.9
+              }
+            }
+          },
+          "time_40d": {
+            "n": 580,
+            "win_rate_pct": 18.8,
+            "mean_net_pct": -1.15,
+            "median_net_pct": -8.38,
+            "p5_net_pct": -14.24,
+            "profit_factor": 0.85,
+            "avg_hold_days": 17.1,
+            "avg_mfe_capture": -0.97,
+            "post_sell_5d_pct": -0.38,
+            "post_sell_10d_pct": -0.81,
+            "post_sell_20d_pct": 0.14,
+            "sell_too_early_20d_pct": 35.2,
+            "avoided_drop_20d_pct": 48.9,
+            "by_year": {
+              "y2024": {
+                "n": 149,
+                "mean_net_pct": 0.33,
+                "win_rate_pct": 19.5
+              },
+              "y2025": {
+                "n": 239,
+                "mean_net_pct": 1.13,
+                "win_rate_pct": 25.1
+              },
+              "y2026": {
+                "n": 192,
+                "mean_net_pct": -5.14,
+                "win_rate_pct": 10.4
+              }
+            }
+          },
+          "stagnation_10d_2pct": {
+            "n": 580,
+            "win_rate_pct": 26.9,
+            "mean_net_pct": -1.06,
+            "median_net_pct": -6.58,
+            "p5_net_pct": -13.07,
+            "profit_factor": 0.82,
+            "avg_hold_days": 10.1,
+            "avg_mfe_capture": -0.86,
+            "post_sell_5d_pct": -0.07,
+            "post_sell_10d_pct": -0.2,
+            "post_sell_20d_pct": 0.09,
+            "sell_too_early_20d_pct": 35.3,
+            "avoided_drop_20d_pct": 52.2,
+            "by_year": {
+              "y2024": {
+                "n": 149,
+                "mean_net_pct": 0.04,
+                "win_rate_pct": 28.9
+              },
+              "y2025": {
+                "n": 239,
+                "mean_net_pct": 0.57,
+                "win_rate_pct": 30.5
+              },
+              "y2026": {
+                "n": 192,
+                "mean_net_pct": -3.93,
+                "win_rate_pct": 20.8
+              }
+            }
+          }
+        }
+      },
+      "left_rebound": {
+        "EXIT_EXP_01_target_vs_trend": {
+          "fixed_8": {
+            "n": 356,
+            "win_rate_pct": 48.3,
+            "mean_net_pct": 0.39,
+            "median_net_pct": -0.28,
+            "p5_net_pct": -10.77,
+            "profit_factor": 1.11,
+            "avg_hold_days": 13.8,
+            "avg_mfe_capture": -0.14,
+            "post_sell_5d_pct": 1.05,
+            "post_sell_10d_pct": 1.08,
+            "post_sell_20d_pct": 1.52,
+            "sell_too_early_20d_pct": 42.4,
+            "avoided_drop_20d_pct": 32.4,
+            "by_year": {
+              "y2024": {
+                "n": 97,
+                "mean_net_pct": 1.34,
+                "win_rate_pct": 47.4
+              },
+              "y2025": {
+                "n": 110,
+                "mean_net_pct": 1.17,
+                "win_rate_pct": 61.8
+              },
+              "y2026": {
+                "n": 149,
+                "mean_net_pct": -0.82,
+                "win_rate_pct": 38.9
+              }
+            }
+          },
+          "fixed_12": {
+            "n": 356,
+            "win_rate_pct": 46.6,
+            "mean_net_pct": 1.0,
+            "median_net_pct": -0.88,
+            "p5_net_pct": -10.77,
+            "profit_factor": 1.28,
+            "avg_hold_days": 14.9,
+            "avg_mfe_capture": -0.18,
+            "post_sell_5d_pct": 0.49,
+            "post_sell_10d_pct": 0.71,
+            "post_sell_20d_pct": 1.07,
+            "sell_too_early_20d_pct": 39.8,
+            "avoided_drop_20d_pct": 33.2,
+            "by_year": {
+              "y2024": {
+                "n": 97,
+                "mean_net_pct": 2.64,
+                "win_rate_pct": 46.4
+              },
+              "y2025": {
+                "n": 110,
+                "mean_net_pct": 1.86,
+                "win_rate_pct": 60.9
+              },
+              "y2026": {
+                "n": 149,
+                "mean_net_pct": -0.71,
+                "win_rate_pct": 36.2
+              }
+            }
+          },
+          "fixed_15": {
+            "n": 356,
+            "win_rate_pct": 45.8,
+            "mean_net_pct": 1.28,
+            "median_net_pct": -1.4,
+            "p5_net_pct": -10.77,
+            "profit_factor": 1.35,
+            "avg_hold_days": 15.7,
+            "avg_mfe_capture": -0.21,
+            "post_sell_5d_pct": 0.52,
+            "post_sell_10d_pct": 0.7,
+            "post_sell_20d_pct": 0.87,
+            "sell_too_early_20d_pct": 39.3,
+            "avoided_drop_20d_pct": 35.5,
+            "by_year": {
+              "y2024": {
+                "n": 97,
+                "mean_net_pct": 4.22,
+                "win_rate_pct": 46.4
+              },
+              "y2025": {
+                "n": 110,
+                "mean_net_pct": 1.89,
+                "win_rate_pct": 60.9
+              },
+              "y2026": {
+                "n": 149,
+                "mean_net_pct": -1.08,
+                "win_rate_pct": 34.2
+              }
+            }
+          },
+          "fixed_20": {
+            "n": 356,
+            "win_rate_pct": 44.1,
+            "mean_net_pct": 1.38,
+            "median_net_pct": -1.75,
+            "p5_net_pct": -11.01,
+            "profit_factor": 1.36,
+            "avg_hold_days": 16.3,
+            "avg_mfe_capture": -0.25,
+            "post_sell_5d_pct": 0.36,
+            "post_sell_10d_pct": 0.55,
+            "post_sell_20d_pct": 0.73,
+            "sell_too_early_20d_pct": 38.9,
+            "avoided_drop_20d_pct": 37.2,
+            "by_year": {
+              "y2024": {
+                "n": 97,
+                "mean_net_pct": 4.75,
+                "win_rate_pct": 45.4
+              },
+              "y2025": {
+                "n": 110,
+                "mean_net_pct": 2.01,
+                "win_rate_pct": 60.9
+              },
+              "y2026": {
+                "n": 149,
+                "mean_net_pct": -1.27,
+                "win_rate_pct": 30.9
+              }
+            }
+          },
+          "chandelier_2_5atr": {
+            "n": 356,
+            "win_rate_pct": 39.0,
+            "mean_net_pct": 0.99,
+            "median_net_pct": -1.86,
+            "p5_net_pct": -9.12,
+            "profit_factor": 1.32,
+            "avg_hold_days": 14.8,
+            "avg_mfe_capture": -0.31,
+            "post_sell_5d_pct": 0.02,
+            "post_sell_10d_pct": 0.86,
+            "post_sell_20d_pct": 1.11,
+            "sell_too_early_20d_pct": 38.2,
+            "avoided_drop_20d_pct": 35.7,
+            "by_year": {
+              "y2024": {
+                "n": 97,
+                "mean_net_pct": 2.82,
+                "win_rate_pct": 38.1
+              },
+              "y2025": {
+                "n": 110,
+                "mean_net_pct": 1.26,
+                "win_rate_pct": 50.0
+              },
+              "y2026": {
+                "n": 149,
+                "mean_net_pct": -0.4,
+                "win_rate_pct": 31.5
+              }
+            }
+          },
+          "chandelier_3_0atr": {
+            "n": 356,
+            "win_rate_pct": 39.9,
+            "mean_net_pct": 0.79,
+            "median_net_pct": -2.64,
+            "p5_net_pct": -10.07,
+            "profit_factor": 1.23,
+            "avg_hold_days": 18.2,
+            "avg_mfe_capture": -0.38,
+            "post_sell_5d_pct": 0.39,
+            "post_sell_10d_pct": 1.07,
+            "post_sell_20d_pct": 1.4,
+            "sell_too_early_20d_pct": 38.6,
+            "avoided_drop_20d_pct": 34.3,
+            "by_year": {
+              "y2024": {
+                "n": 97,
+                "mean_net_pct": 2.28,
+                "win_rate_pct": 36.1
+              },
+              "y2025": {
+                "n": 110,
+                "mean_net_pct": 1.74,
+                "win_rate_pct": 56.4
+              },
+              "y2026": {
+                "n": 149,
+                "mean_net_pct": -0.88,
+                "win_rate_pct": 30.2
+              }
+            }
+          }
+        },
+        "EXIT_EXP_02_partial_vs_full": {
+          "fixed_12": {
+            "n": 356,
+            "win_rate_pct": 46.6,
+            "mean_net_pct": 1.0,
+            "median_net_pct": -0.88,
+            "p5_net_pct": -10.77,
+            "profit_factor": 1.28,
+            "avg_hold_days": 14.9,
+            "avg_mfe_capture": -0.18,
+            "post_sell_5d_pct": 0.49,
+            "post_sell_10d_pct": 0.71,
+            "post_sell_20d_pct": 1.07,
+            "sell_too_early_20d_pct": 39.8,
+            "avoided_drop_20d_pct": 33.2,
+            "by_year": {
+              "y2024": {
+                "n": 97,
+                "mean_net_pct": 2.64,
+                "win_rate_pct": 46.4
+              },
+              "y2025": {
+                "n": 110,
+                "mean_net_pct": 1.86,
+                "win_rate_pct": 60.9
+              },
+              "y2026": {
+                "n": 149,
+                "mean_net_pct": -0.71,
+                "win_rate_pct": 36.2
+              }
+            }
+          },
+          "partial_12_trail": {
+            "n": 356,
+            "win_rate_pct": 46.1,
+            "mean_net_pct": 1.08,
+            "median_net_pct": -1.47,
+            "p5_net_pct": -11.01,
+            "profit_factor": 1.26,
+            "avg_hold_days": 21.4,
+            "avg_mfe_capture": -0.43,
+            "post_sell_5d_pct": 0.16,
+            "post_sell_10d_pct": 1.16,
+            "post_sell_20d_pct": 1.61,
+            "sell_too_early_20d_pct": 38.6,
+            "avoided_drop_20d_pct": 33.1,
+            "by_year": {
+              "y2024": {
+                "n": 97,
+                "mean_net_pct": 3.33,
+                "win_rate_pct": 42.3
+              },
+              "y2025": {
+                "n": 110,
+                "mean_net_pct": 2.28,
+                "win_rate_pct": 61.8
+              },
+              "y2026": {
+                "n": 149,
+                "mean_net_pct": -1.28,
+                "win_rate_pct": 36.9
+              }
+            }
+          }
+        },
+        "EXIT_EXP_03_protection_styles": {
+          "early_breakeven_3": {
+            "n": 356,
+            "win_rate_pct": 29.5,
+            "mean_net_pct": 0.21,
+            "median_net_pct": -1.29,
+            "p5_net_pct": -10.27,
+            "profit_factor": 1.07,
+            "avg_hold_days": 16.6,
+            "avg_mfe_capture": -0.26,
+            "post_sell_5d_pct": 0.91,
+            "post_sell_10d_pct": 1.51,
+            "post_sell_20d_pct": 2.08,
+            "sell_too_early_20d_pct": 38.6,
+            "avoided_drop_20d_pct": 37.2,
+            "by_year": {
+              "y2024": {
+                "n": 97,
+                "mean_net_pct": 2.99,
+                "win_rate_pct": 28.9
+              },
+              "y2025": {
+                "n": 110,
+                "mean_net_pct": 0.85,
+                "win_rate_pct": 45.5
+              },
+              "y2026": {
+                "n": 149,
+                "mean_net_pct": -2.07,
+                "win_rate_pct": 18.1
+              }
+            }
+          },
+          "mfe_giveback_7_45": {
+            "n": 356,
+            "win_rate_pct": 55.9,
+            "mean_net_pct": 0.79,
+            "median_net_pct": 1.54,
+            "p5_net_pct": -10.91,
+            "profit_factor": 1.22,
+            "avg_hold_days": 17.5,
+            "avg_mfe_capture": -0.33,
+            "post_sell_5d_pct": 0.45,
+            "post_sell_10d_pct": 0.86,
+            "post_sell_20d_pct": 1.91,
+            "sell_too_early_20d_pct": 40.6,
+            "avoided_drop_20d_pct": 31.4,
+            "by_year": {
+              "y2024": {
+                "n": 97,
+                "mean_net_pct": 2.3,
+                "win_rate_pct": 56.7
+              },
+              "y2025": {
+                "n": 110,
+                "mean_net_pct": 1.37,
+                "win_rate_pct": 66.4
+              },
+              "y2026": {
+                "n": 149,
+                "mean_net_pct": -0.63,
+                "win_rate_pct": 47.7
+              }
+            }
+          },
+          "mfe_giveback_10_40": {
+            "n": 356,
+            "win_rate_pct": 50.3,
+            "mean_net_pct": 1.02,
+            "median_net_pct": 0.12,
+            "p5_net_pct": -11.0,
+            "profit_factor": 1.26,
+            "avg_hold_days": 19.9,
+            "avg_mfe_capture": -0.39,
+            "post_sell_5d_pct": 0.35,
+            "post_sell_10d_pct": 0.92,
+            "post_sell_20d_pct": 2.05,
+            "sell_too_early_20d_pct": 41.9,
+            "avoided_drop_20d_pct": 29.4,
+            "by_year": {
+              "y2024": {
+                "n": 97,
+                "mean_net_pct": 2.75,
+                "win_rate_pct": 45.4
+              },
+              "y2025": {
+                "n": 110,
+                "mean_net_pct": 1.95,
+                "win_rate_pct": 63.6
+              },
+              "y2026": {
+                "n": 149,
+                "mean_net_pct": -0.79,
+                "win_rate_pct": 43.6
+              }
+            }
+          },
+          "chandelier_2_5atr": {
+            "n": 356,
+            "win_rate_pct": 39.0,
+            "mean_net_pct": 0.99,
+            "median_net_pct": -1.86,
+            "p5_net_pct": -9.12,
+            "profit_factor": 1.32,
+            "avg_hold_days": 14.8,
+            "avg_mfe_capture": -0.31,
+            "post_sell_5d_pct": 0.02,
+            "post_sell_10d_pct": 0.86,
+            "post_sell_20d_pct": 1.11,
+            "sell_too_early_20d_pct": 38.2,
+            "avoided_drop_20d_pct": 35.7,
+            "by_year": {
+              "y2024": {
+                "n": 97,
+                "mean_net_pct": 2.82,
+                "win_rate_pct": 38.1
+              },
+              "y2025": {
+                "n": 110,
+                "mean_net_pct": 1.26,
+                "win_rate_pct": 50.0
+              },
+              "y2026": {
+                "n": 149,
+                "mean_net_pct": -0.4,
+                "win_rate_pct": 31.5
+              }
+            }
+          },
+          "chandelier_3_0atr": {
+            "n": 356,
+            "win_rate_pct": 39.9,
+            "mean_net_pct": 0.79,
+            "median_net_pct": -2.64,
+            "p5_net_pct": -10.07,
+            "profit_factor": 1.23,
+            "avg_hold_days": 18.2,
+            "avg_mfe_capture": -0.38,
+            "post_sell_5d_pct": 0.39,
+            "post_sell_10d_pct": 1.07,
+            "post_sell_20d_pct": 1.4,
+            "sell_too_early_20d_pct": 38.6,
+            "avoided_drop_20d_pct": 34.3,
+            "by_year": {
+              "y2024": {
+                "n": 97,
+                "mean_net_pct": 2.28,
+                "win_rate_pct": 36.1
+              },
+              "y2025": {
+                "n": 110,
+                "mean_net_pct": 1.74,
+                "win_rate_pct": 56.4
+              },
+              "y2026": {
+                "n": 149,
+                "mean_net_pct": -0.88,
+                "win_rate_pct": 30.2
+              }
+            }
+          }
+        },
+        "EXIT_EXP_04_candle_exhaustion": {
+          "chandelier_3_0atr": {
+            "n": 356,
+            "win_rate_pct": 39.9,
+            "mean_net_pct": 0.79,
+            "median_net_pct": -2.64,
+            "p5_net_pct": -10.07,
+            "profit_factor": 1.23,
+            "avg_hold_days": 18.2,
+            "avg_mfe_capture": -0.38,
+            "post_sell_5d_pct": 0.39,
+            "post_sell_10d_pct": 1.07,
+            "post_sell_20d_pct": 1.4,
+            "sell_too_early_20d_pct": 38.6,
+            "avoided_drop_20d_pct": 34.3,
+            "by_year": {
+              "y2024": {
+                "n": 97,
+                "mean_net_pct": 2.28,
+                "win_rate_pct": 36.1
+              },
+              "y2025": {
+                "n": 110,
+                "mean_net_pct": 1.74,
+                "win_rate_pct": 56.4
+              },
+              "y2026": {
+                "n": 149,
+                "mean_net_pct": -0.88,
+                "win_rate_pct": 30.2
+              }
+            }
+          },
+          "candle_reversal_8": {
+            "n": 356,
+            "win_rate_pct": 41.9,
+            "mean_net_pct": 1.17,
+            "median_net_pct": -2.34,
+            "p5_net_pct": -9.93,
+            "profit_factor": 1.35,
+            "avg_hold_days": 17.4,
+            "avg_mfe_capture": -0.36,
+            "post_sell_5d_pct": 0.29,
+            "post_sell_10d_pct": 0.91,
+            "post_sell_20d_pct": 1.36,
+            "sell_too_early_20d_pct": 40.1,
+            "avoided_drop_20d_pct": 34.4,
+            "by_year": {
+              "y2024": {
+                "n": 97,
+                "mean_net_pct": 2.85,
+                "win_rate_pct": 38.1
+              },
+              "y2025": {
+                "n": 110,
+                "mean_net_pct": 1.42,
+                "win_rate_pct": 56.4
+              },
+              "y2026": {
+                "n": 149,
+                "mean_net_pct": -0.12,
+                "win_rate_pct": 33.6
+              }
+            }
+          }
+        },
+        "EXIT_EXP_05_time_validation": {
+          "time_10d": {
+            "n": 356,
+            "win_rate_pct": 48.3,
+            "mean_net_pct": 0.77,
+            "median_net_pct": -0.44,
+            "p5_net_pct": -10.07,
+            "profit_factor": 1.27,
+            "avg_hold_days": 10.0,
+            "avg_mfe_capture": -0.06,
+            "post_sell_5d_pct": 0.21,
+            "post_sell_10d_pct": 1.19,
+            "post_sell_20d_pct": 1.25,
+            "sell_too_early_20d_pct": 37.1,
+            "avoided_drop_20d_pct": 34.3,
+            "by_year": {
+              "y2024": {
+                "n": 97,
+                "mean_net_pct": 2.07,
+                "win_rate_pct": 50.5
+              },
+              "y2025": {
+                "n": 110,
+                "mean_net_pct": 1.15,
+                "win_rate_pct": 56.4
+              },
+              "y2026": {
+                "n": 149,
+                "mean_net_pct": -0.35,
+                "win_rate_pct": 40.9
+              }
+            }
+          },
+          "time_15d": {
+            "n": 356,
+            "win_rate_pct": 45.5,
+            "mean_net_pct": 0.56,
+            "median_net_pct": -0.8,
+            "p5_net_pct": -10.91,
+            "profit_factor": 1.17,
+            "avg_hold_days": 13.8,
+            "avg_mfe_capture": -0.2,
+            "post_sell_5d_pct": 0.98,
+            "post_sell_10d_pct": 1.03,
+            "post_sell_20d_pct": 1.66,
+            "sell_too_early_20d_pct": 40.4,
+            "avoided_drop_20d_pct": 35.2,
+            "by_year": {
+              "y2024": {
+                "n": 97,
+                "mean_net_pct": 1.93,
+                "win_rate_pct": 46.4
+              },
+              "y2025": {
+                "n": 110,
+                "mean_net_pct": 1.43,
+                "win_rate_pct": 53.6
+              },
+              "y2026": {
+                "n": 149,
+                "mean_net_pct": -0.97,
+                "win_rate_pct": 38.9
+              }
+            }
+          },
+          "time_20d": {
+            "n": 356,
+            "win_rate_pct": 44.1,
+            "mean_net_pct": 0.99,
+            "median_net_pct": -1.75,
+            "p5_net_pct": -11.01,
+            "profit_factor": 1.26,
+            "avg_hold_days": 17.3,
+            "avg_mfe_capture": -0.32,
+            "post_sell_5d_pct": 0.2,
+            "post_sell_10d_pct": 0.5,
+            "post_sell_20d_pct": 0.98,
+            "sell_too_early_20d_pct": 39.6,
+            "avoided_drop_20d_pct": 34.4,
+            "by_year": {
+              "y2024": {
+                "n": 97,
+                "mean_net_pct": 4.11,
+                "win_rate_pct": 45.4
+              },
+              "y2025": {
+                "n": 110,
+                "mean_net_pct": 1.9,
+                "win_rate_pct": 60.9
+              },
+              "y2026": {
+                "n": 149,
+                "mean_net_pct": -1.72,
+                "win_rate_pct": 30.9
+              }
+            }
+          },
+          "time_40d": {
+            "n": 356,
+            "win_rate_pct": 39.9,
+            "mean_net_pct": 1.1,
+            "median_net_pct": -6.44,
+            "p5_net_pct": -11.3,
+            "profit_factor": 1.23,
+            "avg_hold_days": 28.4,
+            "avg_mfe_capture": -0.54,
+            "post_sell_5d_pct": 0.9,
+            "post_sell_10d_pct": 1.15,
+            "post_sell_20d_pct": 1.93,
+            "sell_too_early_20d_pct": 38.1,
+            "avoided_drop_20d_pct": 33.0,
+            "by_year": {
+              "y2024": {
+                "n": 97,
+                "mean_net_pct": 4.83,
+                "win_rate_pct": 38.1
+              },
+              "y2025": {
+                "n": 110,
+                "mean_net_pct": 3.13,
+                "win_rate_pct": 60.9
+              },
+              "y2026": {
+                "n": 149,
+                "mean_net_pct": -2.83,
+                "win_rate_pct": 25.5
+              }
+            }
+          },
+          "stagnation_10d_2pct": {
+            "n": 356,
+            "win_rate_pct": 43.8,
+            "mean_net_pct": 0.52,
+            "median_net_pct": -1.05,
+            "p5_net_pct": -9.28,
+            "profit_factor": 1.18,
+            "avg_hold_days": 13.6,
+            "avg_mfe_capture": -0.26,
+            "post_sell_5d_pct": 0.19,
+            "post_sell_10d_pct": 1.13,
+            "post_sell_20d_pct": 1.44,
+            "sell_too_early_20d_pct": 38.1,
+            "avoided_drop_20d_pct": 32.8,
+            "by_year": {
+              "y2024": {
+                "n": 97,
+                "mean_net_pct": 1.87,
+                "win_rate_pct": 45.4
+              },
+              "y2025": {
+                "n": 110,
+                "mean_net_pct": 1.2,
+                "win_rate_pct": 51.8
+              },
+              "y2026": {
+                "n": 149,
+                "mean_net_pct": -0.86,
+                "win_rate_pct": 36.9
+              }
+            }
+          }
+        }
+      },
+      "left_quality": {
+        "EXIT_EXP_01_target_vs_trend": {
+          "fixed_8": {
+            "n": 495,
+            "win_rate_pct": 46.3,
+            "mean_net_pct": 0.1,
+            "median_net_pct": -0.74,
+            "p5_net_pct": -9.5,
+            "profit_factor": 1.03,
+            "avg_hold_days": 15.5,
+            "avg_mfe_capture": -0.13,
+            "post_sell_5d_pct": 0.34,
+            "post_sell_10d_pct": 0.42,
+            "post_sell_20d_pct": 0.86,
+            "sell_too_early_20d_pct": 35.1,
+            "avoided_drop_20d_pct": 32.9,
+            "by_year": {
+              "y2024": {
+                "n": 129,
+                "mean_net_pct": 1.2,
+                "win_rate_pct": 43.4
+              },
+              "y2025": {
+                "n": 194,
+                "mean_net_pct": 0.8,
+                "win_rate_pct": 55.7
+              },
+              "y2026": {
+                "n": 172,
+                "mean_net_pct": -1.5,
+                "win_rate_pct": 37.8
+              }
+            }
+          },
+          "fixed_12": {
+            "n": 495,
+            "win_rate_pct": 44.8,
+            "mean_net_pct": 0.29,
+            "median_net_pct": -0.91,
+            "p5_net_pct": -9.56,
+            "profit_factor": 1.08,
+            "avg_hold_days": 16.6,
+            "avg_mfe_capture": -0.18,
+            "post_sell_5d_pct": 0.32,
+            "post_sell_10d_pct": 0.46,
+            "post_sell_20d_pct": 0.62,
+            "sell_too_early_20d_pct": 34.2,
+            "avoided_drop_20d_pct": 33.0,
+            "by_year": {
+              "y2024": {
+                "n": 129,
+                "mean_net_pct": 1.68,
+                "win_rate_pct": 42.6
+              },
+              "y2025": {
+                "n": 194,
+                "mean_net_pct": 0.85,
+                "win_rate_pct": 54.1
+              },
+              "y2026": {
+                "n": 172,
+                "mean_net_pct": -1.39,
+                "win_rate_pct": 36.0
+              }
+            }
+          },
+          "fixed_15": {
+            "n": 495,
+            "win_rate_pct": 44.8,
+            "mean_net_pct": 0.48,
+            "median_net_pct": -0.91,
+            "p5_net_pct": -9.56,
+            "profit_factor": 1.14,
+            "avg_hold_days": 16.9,
+            "avg_mfe_capture": -0.19,
+            "post_sell_5d_pct": 0.15,
+            "post_sell_10d_pct": 0.29,
+            "post_sell_20d_pct": 0.63,
+            "sell_too_early_20d_pct": 34.0,
+            "avoided_drop_20d_pct": 32.6,
+            "by_year": {
+              "y2024": {
+                "n": 129,
+                "mean_net_pct": 2.47,
+                "win_rate_pct": 42.6
+              },
+              "y2025": {
+                "n": 194,
+                "mean_net_pct": 0.93,
+                "win_rate_pct": 54.1
+              },
+              "y2026": {
+                "n": 172,
+                "mean_net_pct": -1.51,
+                "win_rate_pct": 36.0
+              }
+            }
+          },
+          "fixed_20": {
+            "n": 495,
+            "win_rate_pct": 44.4,
+            "mean_net_pct": 0.75,
+            "median_net_pct": -0.98,
+            "p5_net_pct": -9.58,
+            "profit_factor": 1.22,
+            "avg_hold_days": 17.2,
+            "avg_mfe_capture": -0.21,
+            "post_sell_5d_pct": 0.2,
+            "post_sell_10d_pct": 0.33,
+            "post_sell_20d_pct": 0.6,
+            "sell_too_early_20d_pct": 34.0,
+            "avoided_drop_20d_pct": 32.6,
+            "by_year": {
+              "y2024": {
+                "n": 129,
+                "mean_net_pct": 2.88,
+                "win_rate_pct": 42.6
+              },
+              "y2025": {
+                "n": 194,
+                "mean_net_pct": 0.97,
+                "win_rate_pct": 53.6
+              },
+              "y2026": {
+                "n": 172,
+                "mean_net_pct": -1.1,
+                "win_rate_pct": 35.5
+              }
+            }
+          },
+          "chandelier_2_5atr": {
+            "n": 495,
+            "win_rate_pct": 34.1,
+            "mean_net_pct": 0.08,
+            "median_net_pct": -1.87,
+            "p5_net_pct": -8.19,
+            "profit_factor": 1.03,
+            "avg_hold_days": 14.7,
+            "avg_mfe_capture": -0.3,
+            "post_sell_5d_pct": 0.33,
+            "post_sell_10d_pct": 0.71,
+            "post_sell_20d_pct": 0.72,
+            "sell_too_early_20d_pct": 33.0,
+            "avoided_drop_20d_pct": 34.6,
+            "by_year": {
+              "y2024": {
+                "n": 129,
+                "mean_net_pct": 1.06,
+                "win_rate_pct": 31.0
+              },
+              "y2025": {
+                "n": 194,
+                "mean_net_pct": 0.6,
+                "win_rate_pct": 40.2
+              },
+              "y2026": {
+                "n": 172,
+                "mean_net_pct": -1.24,
+                "win_rate_pct": 29.7
+              }
+            }
+          },
+          "chandelier_3_0atr": {
+            "n": 495,
+            "win_rate_pct": 34.9,
+            "mean_net_pct": 0.05,
+            "median_net_pct": -2.2,
+            "p5_net_pct": -8.85,
+            "profit_factor": 1.02,
+            "avg_hold_days": 18.1,
+            "avg_mfe_capture": -0.36,
+            "post_sell_5d_pct": 0.21,
+            "post_sell_10d_pct": 0.57,
+            "post_sell_20d_pct": 0.55,
+            "sell_too_early_20d_pct": 35.3,
+            "avoided_drop_20d_pct": 36.1,
+            "by_year": {
+              "y2024": {
+                "n": 129,
+                "mean_net_pct": 0.98,
+                "win_rate_pct": 33.3
+              },
+              "y2025": {
+                "n": 194,
+                "mean_net_pct": 0.76,
+                "win_rate_pct": 42.8
+              },
+              "y2026": {
+                "n": 172,
+                "mean_net_pct": -1.43,
+                "win_rate_pct": 27.3
+              }
+            }
+          }
+        },
+        "EXIT_EXP_02_partial_vs_full": {
+          "fixed_12": {
+            "n": 495,
+            "win_rate_pct": 44.8,
+            "mean_net_pct": 0.29,
+            "median_net_pct": -0.91,
+            "p5_net_pct": -9.56,
+            "profit_factor": 1.08,
+            "avg_hold_days": 16.6,
+            "avg_mfe_capture": -0.18,
+            "post_sell_5d_pct": 0.32,
+            "post_sell_10d_pct": 0.46,
+            "post_sell_20d_pct": 0.62,
+            "sell_too_early_20d_pct": 34.2,
+            "avoided_drop_20d_pct": 33.0,
+            "by_year": {
+              "y2024": {
+                "n": 129,
+                "mean_net_pct": 1.68,
+                "win_rate_pct": 42.6
+              },
+              "y2025": {
+                "n": 194,
+                "mean_net_pct": 0.85,
+                "win_rate_pct": 54.1
+              },
+              "y2026": {
+                "n": 172,
+                "mean_net_pct": -1.39,
+                "win_rate_pct": 36.0
+              }
+            }
+          },
+          "partial_12_trail": {
+            "n": 495,
+            "win_rate_pct": 43.2,
+            "mean_net_pct": 0.24,
+            "median_net_pct": -1.77,
+            "p5_net_pct": -9.62,
+            "profit_factor": 1.06,
+            "avg_hold_days": 23.3,
+            "avg_mfe_capture": -0.36,
+            "post_sell_5d_pct": 0.37,
+            "post_sell_10d_pct": 0.56,
+            "post_sell_20d_pct": 0.56,
+            "sell_too_early_20d_pct": 32.6,
+            "avoided_drop_20d_pct": 35.5,
+            "by_year": {
+              "y2024": {
+                "n": 129,
+                "mean_net_pct": 0.94,
+                "win_rate_pct": 40.3
+              },
+              "y2025": {
+                "n": 194,
+                "mean_net_pct": 1.61,
+                "win_rate_pct": 56.2
+              },
+              "y2026": {
+                "n": 172,
+                "mean_net_pct": -1.84,
+                "win_rate_pct": 30.8
+              }
+            }
+          }
+        },
+        "EXIT_EXP_03_protection_styles": {
+          "early_breakeven_3": {
+            "n": 495,
+            "win_rate_pct": 29.3,
+            "mean_net_pct": 0.09,
+            "median_net_pct": -1.05,
+            "p5_net_pct": -9.3,
+            "profit_factor": 1.03,
+            "avg_hold_days": 18.6,
+            "avg_mfe_capture": -0.25,
+            "post_sell_5d_pct": 0.19,
+            "post_sell_10d_pct": 0.27,
+            "post_sell_20d_pct": 0.47,
+            "sell_too_early_20d_pct": 34.3,
+            "avoided_drop_20d_pct": 35.1,
+            "by_year": {
+              "y2024": {
+                "n": 129,
+                "mean_net_pct": 1.36,
+                "win_rate_pct": 28.7
+              },
+              "y2025": {
+                "n": 194,
+                "mean_net_pct": 0.5,
+                "win_rate_pct": 36.1
+              },
+              "y2026": {
+                "n": 172,
+                "mean_net_pct": -1.32,
+                "win_rate_pct": 22.1
+              }
+            }
+          },
+          "mfe_giveback_7_45": {
+            "n": 495,
+            "win_rate_pct": 51.1,
+            "mean_net_pct": 0.18,
+            "median_net_pct": 0.27,
+            "p5_net_pct": -9.56,
+            "profit_factor": 1.05,
+            "avg_hold_days": 21.0,
+            "avg_mfe_capture": -0.28,
+            "post_sell_5d_pct": 0.34,
+            "post_sell_10d_pct": 0.5,
+            "post_sell_20d_pct": 0.62,
+            "sell_too_early_20d_pct": 32.8,
+            "avoided_drop_20d_pct": 35.7,
+            "by_year": {
+              "y2024": {
+                "n": 129,
+                "mean_net_pct": 1.17,
+                "win_rate_pct": 48.8
+              },
+              "y2025": {
+                "n": 194,
+                "mean_net_pct": 1.0,
+                "win_rate_pct": 61.9
+              },
+              "y2026": {
+                "n": 172,
+                "mean_net_pct": -1.48,
+                "win_rate_pct": 40.7
+              }
+            }
+          },
+          "mfe_giveback_10_40": {
+            "n": 495,
+            "win_rate_pct": 46.9,
+            "mean_net_pct": 0.44,
+            "median_net_pct": -1.18,
+            "p5_net_pct": -10.15,
+            "profit_factor": 1.12,
+            "avg_hold_days": 23.2,
+            "avg_mfe_capture": -0.34,
+            "post_sell_5d_pct": 0.29,
+            "post_sell_10d_pct": 0.39,
+            "post_sell_20d_pct": 0.69,
+            "sell_too_early_20d_pct": 34.2,
+            "avoided_drop_20d_pct": 34.4,
+            "by_year": {
+              "y2024": {
+                "n": 129,
+                "mean_net_pct": 1.23,
+                "win_rate_pct": 41.9
+              },
+              "y2025": {
+                "n": 194,
+                "mean_net_pct": 1.5,
+                "win_rate_pct": 59.3
+              },
+              "y2026": {
+                "n": 172,
+                "mean_net_pct": -1.34,
+                "win_rate_pct": 36.6
+              }
+            }
+          },
+          "chandelier_2_5atr": {
+            "n": 495,
+            "win_rate_pct": 34.1,
+            "mean_net_pct": 0.08,
+            "median_net_pct": -1.87,
+            "p5_net_pct": -8.19,
+            "profit_factor": 1.03,
+            "avg_hold_days": 14.7,
+            "avg_mfe_capture": -0.3,
+            "post_sell_5d_pct": 0.33,
+            "post_sell_10d_pct": 0.71,
+            "post_sell_20d_pct": 0.72,
+            "sell_too_early_20d_pct": 33.0,
+            "avoided_drop_20d_pct": 34.6,
+            "by_year": {
+              "y2024": {
+                "n": 129,
+                "mean_net_pct": 1.06,
+                "win_rate_pct": 31.0
+              },
+              "y2025": {
+                "n": 194,
+                "mean_net_pct": 0.6,
+                "win_rate_pct": 40.2
+              },
+              "y2026": {
+                "n": 172,
+                "mean_net_pct": -1.24,
+                "win_rate_pct": 29.7
+              }
+            }
+          },
+          "chandelier_3_0atr": {
+            "n": 495,
+            "win_rate_pct": 34.9,
+            "mean_net_pct": 0.05,
+            "median_net_pct": -2.2,
+            "p5_net_pct": -8.85,
+            "profit_factor": 1.02,
+            "avg_hold_days": 18.1,
+            "avg_mfe_capture": -0.36,
+            "post_sell_5d_pct": 0.21,
+            "post_sell_10d_pct": 0.57,
+            "post_sell_20d_pct": 0.55,
+            "sell_too_early_20d_pct": 35.3,
+            "avoided_drop_20d_pct": 36.1,
+            "by_year": {
+              "y2024": {
+                "n": 129,
+                "mean_net_pct": 0.98,
+                "win_rate_pct": 33.3
+              },
+              "y2025": {
+                "n": 194,
+                "mean_net_pct": 0.76,
+                "win_rate_pct": 42.8
+              },
+              "y2026": {
+                "n": 172,
+                "mean_net_pct": -1.43,
+                "win_rate_pct": 27.3
+              }
+            }
+          }
+        },
+        "EXIT_EXP_04_candle_exhaustion": {
+          "chandelier_3_0atr": {
+            "n": 495,
+            "win_rate_pct": 34.9,
+            "mean_net_pct": 0.05,
+            "median_net_pct": -2.2,
+            "p5_net_pct": -8.85,
+            "profit_factor": 1.02,
+            "avg_hold_days": 18.1,
+            "avg_mfe_capture": -0.36,
+            "post_sell_5d_pct": 0.21,
+            "post_sell_10d_pct": 0.57,
+            "post_sell_20d_pct": 0.55,
+            "sell_too_early_20d_pct": 35.3,
+            "avoided_drop_20d_pct": 36.1,
+            "by_year": {
+              "y2024": {
+                "n": 129,
+                "mean_net_pct": 0.98,
+                "win_rate_pct": 33.3
+              },
+              "y2025": {
+                "n": 194,
+                "mean_net_pct": 0.76,
+                "win_rate_pct": 42.8
+              },
+              "y2026": {
+                "n": 172,
+                "mean_net_pct": -1.43,
+                "win_rate_pct": 27.3
+              }
+            }
+          },
+          "candle_reversal_8": {
+            "n": 495,
+            "win_rate_pct": 36.2,
+            "mean_net_pct": 0.22,
+            "median_net_pct": -2.15,
+            "p5_net_pct": -8.56,
+            "profit_factor": 1.07,
+            "avg_hold_days": 18.0,
+            "avg_mfe_capture": -0.36,
+            "post_sell_5d_pct": 0.05,
+            "post_sell_10d_pct": 0.56,
+            "post_sell_20d_pct": 0.59,
+            "sell_too_early_20d_pct": 35.9,
+            "avoided_drop_20d_pct": 34.2,
+            "by_year": {
+              "y2024": {
+                "n": 129,
+                "mean_net_pct": 1.32,
+                "win_rate_pct": 34.1
+              },
+              "y2025": {
+                "n": 194,
+                "mean_net_pct": 0.63,
+                "win_rate_pct": 41.8
+              },
+              "y2026": {
+                "n": 172,
+                "mean_net_pct": -1.07,
+                "win_rate_pct": 31.4
+              }
+            }
+          }
+        },
+        "EXIT_EXP_05_time_validation": {
+          "time_10d": {
+            "n": 495,
+            "win_rate_pct": 45.7,
+            "mean_net_pct": 0.26,
+            "median_net_pct": -0.64,
+            "p5_net_pct": -8.63,
+            "profit_factor": 1.1,
+            "avg_hold_days": 10.3,
+            "avg_mfe_capture": -0.05,
+            "post_sell_5d_pct": 0.23,
+            "post_sell_10d_pct": 0.22,
+            "post_sell_20d_pct": 0.78,
+            "sell_too_early_20d_pct": 33.0,
+            "avoided_drop_20d_pct": 34.2,
+            "by_year": {
+              "y2024": {
+                "n": 129,
+                "mean_net_pct": 1.4,
+                "win_rate_pct": 44.2
+              },
+              "y2025": {
+                "n": 194,
+                "mean_net_pct": 0.01,
+                "win_rate_pct": 51.0
+              },
+              "y2026": {
+                "n": 172,
+                "mean_net_pct": -0.31,
+                "win_rate_pct": 40.7
+              }
+            }
+          },
+          "time_15d": {
+            "n": 495,
+            "win_rate_pct": 46.5,
+            "mean_net_pct": 0.17,
+            "median_net_pct": -0.71,
+            "p5_net_pct": -9.41,
+            "profit_factor": 1.06,
+            "avg_hold_days": 14.3,
+            "avg_mfe_capture": -0.16,
+            "post_sell_5d_pct": 0.28,
+            "post_sell_10d_pct": 0.55,
+            "post_sell_20d_pct": 0.85,
+            "sell_too_early_20d_pct": 35.6,
+            "avoided_drop_20d_pct": 35.4,
+            "by_year": {
+              "y2024": {
+                "n": 129,
+                "mean_net_pct": 0.97,
+                "win_rate_pct": 41.1
+              },
+              "y2025": {
+                "n": 194,
+                "mean_net_pct": 0.32,
+                "win_rate_pct": 54.6
+              },
+              "y2026": {
+                "n": 172,
+                "mean_net_pct": -0.62,
+                "win_rate_pct": 41.3
+              }
+            }
+          },
+          "time_20d": {
+            "n": 495,
+            "win_rate_pct": 44.0,
+            "mean_net_pct": 0.07,
+            "median_net_pct": -1.07,
+            "p5_net_pct": -9.58,
+            "profit_factor": 1.02,
+            "avg_hold_days": 18.0,
+            "avg_mfe_capture": -0.26,
+            "post_sell_5d_pct": 0.63,
+            "post_sell_10d_pct": 0.85,
+            "post_sell_20d_pct": 0.91,
+            "sell_too_early_20d_pct": 34.6,
+            "avoided_drop_20d_pct": 32.6,
+            "by_year": {
+              "y2024": {
+                "n": 129,
+                "mean_net_pct": 0.89,
+                "win_rate_pct": 41.1
+              },
+              "y2025": {
+                "n": 194,
+                "mean_net_pct": 0.73,
+                "win_rate_pct": 53.6
+              },
+              "y2026": {
+                "n": 172,
+                "mean_net_pct": -1.29,
+                "win_rate_pct": 35.5
+              }
+            }
+          },
+          "time_40d": {
+            "n": 495,
+            "win_rate_pct": 40.8,
+            "mean_net_pct": 0.13,
+            "median_net_pct": -4.12,
+            "p5_net_pct": -10.44,
+            "profit_factor": 1.03,
+            "avg_hold_days": 29.9,
+            "avg_mfe_capture": -0.44,
+            "post_sell_5d_pct": 0.17,
+            "post_sell_10d_pct": -0.07,
+            "post_sell_20d_pct": 0.17,
+            "sell_too_early_20d_pct": 34.5,
+            "avoided_drop_20d_pct": 37.2,
+            "by_year": {
+              "y2024": {
+                "n": 129,
+                "mean_net_pct": 1.09,
+                "win_rate_pct": 34.1
+              },
+              "y2025": {
+                "n": 194,
+                "mean_net_pct": 1.58,
+                "win_rate_pct": 57.2
+              },
+              "y2026": {
+                "n": 172,
+                "mean_net_pct": -2.21,
+                "win_rate_pct": 27.3
+              }
+            }
+          },
+          "stagnation_10d_2pct": {
+            "n": 495,
+            "win_rate_pct": 43.4,
+            "mean_net_pct": -0.02,
+            "median_net_pct": -0.96,
+            "p5_net_pct": -8.42,
+            "profit_factor": 0.99,
+            "avg_hold_days": 13.4,
+            "avg_mfe_capture": -0.23,
+            "post_sell_5d_pct": 0.35,
+            "post_sell_10d_pct": 0.72,
+            "post_sell_20d_pct": 0.71,
+            "sell_too_early_20d_pct": 33.7,
+            "avoided_drop_20d_pct": 35.3,
+            "by_year": {
+              "y2024": {
+                "n": 129,
+                "mean_net_pct": 1.03,
+                "win_rate_pct": 41.9
+              },
+              "y2025": {
+                "n": 194,
+                "mean_net_pct": 0.16,
+                "win_rate_pct": 48.5
+              },
+              "y2026": {
+                "n": 172,
+                "mean_net_pct": -1.0,
+                "win_rate_pct": 39.0
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "layer2_portfolio_replay": {
+    "real_scale_27k": {
+      "EXIT_EXP_06_uniform_fixed15": {
+        "trading_days": 660,
+        "final_equity": 37010.28,
+        "total_return_pct": 37.08,
+        "ann_return_pct": 12.8,
+        "max_dd_pct": 23.19,
+        "hs300_ret_pct": 10.99,
+        "excess_vs_hs300_pp": 26.09,
+        "closed_trades": 207,
+        "win_rate_pct": 41.06,
+        "profit_factor": 1.15,
+        "avg_hold_days": 11.17,
+        "fees": 2707.14,
+        "fee_drag_pct": 10.03,
+        "signals_total": 20099,
+        "bear_signals": 3021,
+        "bear_passed": 0,
+        "filled_buys": 209,
+        "skipped_cash": 29,
+        "skipped_limit_up": 1,
+        "skipped_bear": 3021,
+        "deferred_limit_down": 1,
+        "deferred_suspended": 0,
+        "ex_right_adj": 10
+      },
+      "EXIT_EXP_06_strategy_paired": {
+        "trading_days": 660,
+        "final_equity": 30030.91,
+        "total_return_pct": 11.23,
+        "ann_return_pct": 4.15,
+        "max_dd_pct": 33.37,
+        "hs300_ret_pct": 10.99,
+        "excess_vs_hs300_pp": 0.24,
+        "closed_trades": 189,
+        "win_rate_pct": 35.4,
+        "fees": 2457.74,
+        "fee_drag_pct": 9.1,
+        "swaps_done": 0
+      },
+      "EXIT_EXP_07_swap_weakest": {
+        "trading_days": 660,
+        "final_equity": 28486.49,
+        "total_return_pct": 5.51,
+        "ann_return_pct": 2.07,
+        "max_dd_pct": 34.45,
+        "hs300_ret_pct": 10.99,
+        "excess_vs_hs300_pp": -5.48,
+        "closed_trades": 223,
+        "win_rate_pct": 34.5,
+        "fees": 2838.44,
+        "fee_drag_pct": 10.51,
+        "swaps_done": 54
+      },
+      "EXIT_EXP_07_swap_random_seed20261225": {
+        "trading_days": 660,
+        "final_equity": 31918.43,
+        "total_return_pct": 18.22,
+        "ann_return_pct": 6.6,
+        "max_dd_pct": 33.22,
+        "hs300_ret_pct": 10.99,
+        "excess_vs_hs300_pp": 7.23,
+        "closed_trades": 200,
+        "win_rate_pct": 38.0,
+        "fees": 2595.04,
+        "fee_drag_pct": 9.61,
+        "swaps_done": 30
+      }
+    },
+    "paper_scale_500k": {
+      "EXIT_EXP_06_uniform_fixed15": {
+        "trading_days": 660,
+        "final_equity": 687078.37,
+        "total_return_pct": 37.42,
+        "ann_return_pct": 12.9,
+        "max_dd_pct": 30.21,
+        "hs300_ret_pct": 10.99,
+        "excess_vs_hs300_pp": 26.43,
+        "closed_trades": 230,
+        "win_rate_pct": 39.57,
+        "profit_factor": 1.12,
+        "avg_hold_days": 10.13,
+        "fees": 28688.74,
+        "fee_drag_pct": 5.74,
+        "signals_total": 20098,
+        "bear_signals": 3020,
+        "bear_passed": 0,
+        "filled_buys": 232,
+        "skipped_cash": 0,
+        "skipped_limit_up": 1,
+        "skipped_bear": 3020,
+        "deferred_limit_down": 1,
+        "deferred_suspended": 0,
+        "ex_right_adj": 11
+      },
+      "EXIT_EXP_06_strategy_paired": {
+        "trading_days": 660,
+        "final_equity": 299175.7,
+        "total_return_pct": -40.16,
+        "ann_return_pct": -17.81,
+        "max_dd_pct": 54.1,
+        "hs300_ret_pct": 10.99,
+        "excess_vs_hs300_pp": -51.15,
+        "closed_trades": 204,
+        "win_rate_pct": 33.8,
+        "fees": 17168.81,
+        "fee_drag_pct": 3.43,
+        "swaps_done": 0
+      },
+      "EXIT_EXP_07_swap_weakest": {
+        "trading_days": 660,
+        "final_equity": 463391.61,
+        "total_return_pct": -7.32,
+        "ann_return_pct": -2.86,
+        "max_dd_pct": 36.26,
+        "hs300_ret_pct": 10.99,
+        "excess_vs_hs300_pp": -18.31,
+        "closed_trades": 235,
+        "win_rate_pct": 33.2,
+        "fees": 23435.06,
+        "fee_drag_pct": 4.69,
+        "swaps_done": 59
+      },
+      "EXIT_EXP_07_swap_random_seed20261225": {
+        "trading_days": 660,
+        "final_equity": 321588.98,
+        "total_return_pct": -35.68,
+        "ann_return_pct": -15.51,
+        "max_dd_pct": 49.37,
+        "hs300_ret_pct": 10.99,
+        "excess_vs_hs300_pp": -46.67,
+        "closed_trades": 211,
+        "win_rate_pct": 37.0,
+        "fees": 18309.75,
+        "fee_drag_pct": 3.66,
+        "swaps_done": 20
+      }
+    }
+  }
+}

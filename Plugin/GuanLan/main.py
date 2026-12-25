@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """
-观澜 Plugin A - A股数据引擎 (v5.0.0)
+观澜 Plugin A - A股数据引擎 (v5.3.0)
+v5.3.0: 三端同权 9 页签工作台 + Pulse 脉冲盯盘 + 全内置日程 + 六路径退出实证 + 四级成长档案库 (2026-12-26)
 v5.0.0: #41 GuanLan Terminal 独立只读可视化投研终端(127.0.0.1:6088/guanlan/) + 五层选股池全景 + 72ms本地行业轮动 (2026-12-13)
 v4.8.1: #42 judgment_list官方读入口 + #43 双轨买卖(oversold_screen/target_crowding_review) + #40 index_realtime + 日报瘦身 (2026-12-10/11)
 v4.8.0: 五刀模块化拆分 + 成交后联动(booking_followup) + 逐通道告警回执(alert_reserve/ack) + 卖出参考(sell_check) (2026-12-06)
@@ -1894,6 +1895,14 @@ def portfolio_summary():
     plan_source = read_plan_source(PLUGIN_DIR, "real") if plan_monitoring else None
     observed_basis_at = alert_now() if plan_monitoring else None
     today_str = alert_now().date().isoformat()
+    _cat_folded = None
+    _summarize_cat = None
+    try:
+        from gl_catalyst_review import fold_catalyst_reviews as _fold_cat, summarize_position_catalysts as _summarize_cat
+        _cat_folded = _fold_cat(PLUGIN_DIR)
+    except ImportError:
+        _cat_folded = None
+        _summarize_cat = None
     symbols = [p["symbol"] for p in active]
     quotes = _sina_batch_quotes(symbols) if symbols else []
     quote_map = {q.get("代码"): q for q in quotes}
@@ -1927,7 +1936,18 @@ def portfolio_summary():
             plan_confirmation = None
             structure_price = None
             catalyst_review_date = None
-        catalyst_due = bool(catalyst_review_date and str(catalyst_review_date) <= today_str)
+        if _summarize_cat is not None and p.get("position_id"):
+            _cat_sum = _summarize_cat(
+                PLUGIN_DIR, domain="real", position_id=p.get("position_id"),
+                plan_catalyst_date=catalyst_review_date, as_of_date=today_str,
+                folded=_cat_folded,
+            )
+            catalyst_review_date = _cat_sum["catalyst_review_date"]
+            catalyst_due = _cat_sum["catalyst_due"]
+            catalyst_open_count = _cat_sum["catalyst_open_count"]
+        else:
+            catalyst_due = bool(catalyst_review_date and str(catalyst_review_date) <= today_str)
+            catalyst_open_count = 1 if catalyst_review_date else 0
         stop = raw_stop
         target = raw_target
         stop_known = (not isinstance(stop, bool)
@@ -1998,6 +2018,7 @@ def portfolio_summary():
             "structure_price": structure_price,
             "catalyst_review_date": catalyst_review_date,
             "catalyst_due": catalyst_due,
+            "catalyst_open_count": catalyst_open_count,
             "monitoring_basis_status": basis_status,
             "cost_value": float(round(total_basis, 2)),
             "basis_source": p.get("basis_source", "legacy_unit_estimate_v1"),
@@ -2368,30 +2389,48 @@ def self_check():
     }
 
 def main():
+    def _normalize_error_payload(payload):
+        normalized = dict(payload)
+        err_text = normalized.get("error")
+        msg = normalized.get("message")
+        code = normalized.get("error_code")
+        reason = normalized.get("reason")
+        hint = normalized.get("hint")
+        if not isinstance(err_text, str) or not err_text.strip():
+            parts = []
+            if isinstance(msg, str) and msg.strip():
+                parts.append(msg.strip())
+            elif isinstance(reason, str) and reason.strip():
+                parts.append(reason.strip())
+            elif isinstance(code, str) and code.strip():
+                parts.append(code.strip())
+            if isinstance(hint, str) and hint.strip() and hint.strip() not in " ".join(parts):
+                parts.append(hint.strip())
+            normalized["error"] = " | ".join(parts) if parts else "operation_failed"
+        if (not isinstance(msg, str) or not msg.strip()) and isinstance(normalized.get("error"), str):
+            normalized["message"] = normalized["error"]
+        if "code" not in normalized or normalized.get("code") is None:
+            if isinstance(code, str) and code.strip():
+                normalized["code"] = code.strip()
+            elif isinstance(reason, str) and reason.strip():
+                normalized["code"] = reason.strip()
+        if "result" not in normalized or normalized.get("result") is None:
+            details = {
+                k: v for k, v in normalized.items()
+                if k not in ("status", "error", "result") and v is not None
+            }
+            if details:
+                normalized["result"] = details
+        return normalized
+
     def _emit_stdio_output(out):
-        if isinstance(out, dict) and out.get("status") == "error":
-            normalized = dict(out)
-            err_text = normalized.get("error")
-            if not isinstance(err_text, str) or not err_text.strip():
-                parts = []
-                msg = normalized.get("message")
-                code = normalized.get("error_code")
-                hint = normalized.get("hint")
-                if isinstance(msg, str) and msg.strip():
-                    parts.append(msg.strip())
-                elif isinstance(code, str) and code.strip():
-                    parts.append(code.strip())
-                if isinstance(hint, str) and hint.strip() and hint.strip() not in " ".join(parts):
-                    parts.append(hint.strip())
-                normalized["error"] = " | ".join(parts) if parts else "operation_failed"
-            if "result" not in normalized or normalized.get("result") is None:
-                details = {
-                    k: v for k, v in normalized.items()
-                    if k not in ("status", "error", "result") and v is not None
-                }
-                if details:
-                    normalized["result"] = details
-            out = normalized
+        if isinstance(out, dict):
+            if out.get("status") == "error":
+                out = _normalize_error_payload(out)
+            elif (out.get("status") == "success"
+                  and isinstance(out.get("result"), dict)
+                  and out["result"].get("status") == "error"):
+                out = dict(out, result=_normalize_error_payload(out["result"]))
         print(json.dumps(out, ensure_ascii=False, default=str, allow_nan=False))
 
     try:
@@ -2550,7 +2589,16 @@ def main():
                 kline["latest"]["换手率"] = round(basic.get('turnover_rate', 0) or 0, 2)
                 kline["latest"]["量比"] = round(basic.get('volume_ratio', 0) or 0, 2)
 
-            out = {"status": "success", "result": {"行情": quote, "技术面": kline, "基本面": info, "资金面": flow}}
+            _fa_res = {"行情": quote, "技术面": kline, "基本面": info, "资金面": flow}
+            try:
+                from gl_growth_archive import recall_active_lessons
+                _fa_ind = info.get("行业") if isinstance(info, dict) else None
+                _fa_lessons = recall_active_lessons(PLUGIN_DIR, symbol=symbol, industry=_fa_ind, scenario="entry", limit=3)
+                if _fa_lessons:
+                    _fa_res["active_lessons"] = _fa_lessons
+            except Exception:
+                pass
+            out = {"status": "success", "result": _fa_res}
 
         # ===== 新增命令 =====
 
@@ -2721,7 +2769,17 @@ def main():
             out = {"status": "success", "result": read_account()}
 
         elif action == "stock_screen":
-            out = {"status": "success", "result": stock_screen(symbol)}
+            _ss_res = stock_screen(symbol)
+            if isinstance(_ss_res, dict):
+                try:
+                    from gl_growth_archive import recall_active_lessons
+                    _ss_ind = _ss_res.get("industry") or _ss_res.get("行业")
+                    _ss_lessons = recall_active_lessons(PLUGIN_DIR, symbol=symbol, industry=_ss_ind, scenario="entry", limit=3)
+                    if _ss_lessons:
+                        _ss_res["active_lessons"] = _ss_lessons
+                except Exception:
+                    pass
+            out = {"status": "success", "result": _ss_res}
 
         elif action == "market_check":
             out = {"status": "success", "result": market_check()}
@@ -2844,6 +2902,15 @@ def main():
             _os_syms = params.get("symbols", cmd.get("symbols", symbol))
             _os_mode = params.get("mode", "short_rebound")
             _os_res = _gl_os.oversold_screen(_os_syms, mode=_os_mode)
+            if isinstance(_os_res, dict) and _os_res.get("status") != "error":
+                try:
+                    from gl_growth_archive import recall_active_lessons
+                    _os_sym_list = _os_syms if isinstance(_os_syms, list) else ([_os_syms] if isinstance(_os_syms, str) else None)
+                    _os_lessons = recall_active_lessons(PLUGIN_DIR, symbols=_os_sym_list, scenario="entry", limit=3)
+                    if _os_lessons:
+                        _os_res["active_lessons"] = _os_lessons
+                except Exception:
+                    pass
             out = ({"status": "error", "message": _os_res.get("message", "oversold_screen失败"), "result": _os_res}
                    if _os_res.get("status") == "error"
                    else {"status": "success", "result": _os_res})
@@ -2854,14 +2921,25 @@ def main():
 
         elif action == "swap_compare":
             import gl_swap_compare as _sc
-            out = _sc.compare_swap(
-                params.get("current_holding"),
-                params.get("candidate"),
-                horizon_days=int(params.get("horizon_days", 20)),
-                cash_yield_ann=float(params.get("cash_yield_ann", 0.015)),
-                slippage_bps=float(params.get("slippage_bps", 10.0)),
-                no_trade_buffer_pct=float(params.get("no_trade_buffer_pct", 1.5)),
-            )
+            if params.get("mode") == "equal_cash_release":
+                out = _sc.compare_equal_cash_release(
+                    params.get("holdings"),
+                    params.get("target_cash_cny"),
+                    horizon_days=params.get("horizon_days", 20),
+                    cash_yield_ann=params.get("cash_yield_ann", 0.015),
+                    slippage_bps=params.get("slippage_bps", 10.0),
+                )
+            else:
+                out = _sc.compare_swap(
+                    params.get("current_holding"),
+                    params.get("candidate"),
+                    horizon_days=params.get("horizon_days", 20),
+                    cash_yield_ann=params.get("cash_yield_ann", 0.015),
+                    slippage_bps=params.get("slippage_bps", 10.0),
+                    no_trade_buffer_pct=params.get("no_trade_buffer_pct", 1.5),
+                    trim_shares=params.get("trim_shares"),
+                    trim_ratio=params.get("trim_ratio"),
+                )
 
         elif action == "batch_screen":
             # #27 批量三问 (2026-09-13): symbols支持数组(JSON)与逗号串(k=v)双形态
@@ -3265,6 +3343,12 @@ def main():
             except Exception as _e:
                 out = {"status": "error", "message": f"funnel_daily failed: {str(_e)[:120]}"}
 
+        elif action == "paper_todo":
+            from gl_paper_todo import paper_todo_command
+            report = paper_todo_command(
+                PLUGIN_DIR, DATA_LOCK, symbol=symbol or None, params=params)
+            out = {"status": "success", "result": report}
+
         elif action.startswith("paper_"):
             # GL-JCL批1: paper_前缀命令转paper_trading.handle (转发壳, 45注册分支零接触, 29a diff可验)
             # b329: 统一传输层包装——handle业务状态(added/closed/rejected/deferred/error)进result, 与position_add包装同款;
@@ -3353,6 +3437,21 @@ def main():
                           "recorded": False}
             else:
                 report = judgment_preflight(symbol, params)
+                if isinstance(report, dict):
+                    try:
+                        from gl_growth_archive import build_calibration_self_check, recall_active_lessons
+                        _al = recall_active_lessons(PLUGIN_DIR, symbol=symbol, scenario="entry", limit=3)
+                        if _al:
+                            report["active_lessons"] = _al
+                        _csc = build_calibration_self_check(
+                            PLUGIN_DIR,
+                            direction=params.get("direction") if isinstance(params, dict) else None,
+                            probability=params.get("probability") if isinstance(params, dict) else None,
+                        )
+                        if _csc:
+                            report["calibration_self_check"] = _csc
+                    except Exception:
+                        pass
             out = {"status": "success", "result": report}
 
         elif action in ("judgment_record", "review_submit"):
@@ -3370,6 +3469,16 @@ def main():
                         framework_hash=_generate_fv_hash())
                 else:
                     report = review_submit(PLUGIN_DIR, DATA_LOCK, params)
+                    if isinstance(report, dict) and report.get("status") == "recorded" and not report.get("replayed"):
+                        try:
+                            from gl_growth_archive import ingest_trade_review_hypothesis
+                            _gl_res = ingest_trade_review_hypothesis(
+                                PLUGIN_DIR, DATA_LOCK, review_report=report, params=params,
+                            )
+                            if _gl_res and isinstance(_gl_res.get("record"), dict):
+                                report["growth_trial_lesson_id"] = _gl_res["record"].get("lesson_id")
+                        except Exception:
+                            pass
             except CommittedOutcomeError:
                 report = {"status": "committed_needs_reconciliation",
                           "committed": True, "retry_safe": False,
@@ -3601,6 +3710,39 @@ def main():
                 from sell_evidence_record import record_sell_evidence
                 report = record_sell_evidence(
                     PLUGIN_DIR, DATA_LOCK, symbol=symbol, params=params)
+            out = {"status": "success", "result": report}
+
+        elif action == "catalyst_review":
+            from gl_catalyst_review import catalyst_review_command
+            report = catalyst_review_command(
+                PLUGIN_DIR, DATA_LOCK, symbol=symbol or None, params=params)
+            out = {"status": "success", "result": report}
+
+        elif action == "pulse_status":
+            from gl_pulse_watch import read_pulse_status_file
+            out = {"status": "success", "result": read_pulse_status_file(PLUGIN_DIR)}
+
+        elif action == "exit_lifecycle":
+            from gl_exit_lifecycle import exit_lifecycle_command
+            report = exit_lifecycle_command(
+                PLUGIN_DIR, DATA_LOCK, symbol=symbol or None, params=params)
+            out = {"status": "success", "result": report}
+
+        elif action == "exit_evaluate":
+            from gl_exit_policy import exit_evaluate_command
+            report = exit_evaluate_command(
+                PLUGIN_DIR, DATA_LOCK, symbol=symbol or None, params=params)
+            out = {"status": "success", "result": report}
+
+        elif action == "exit_quality":
+            from gl_exit_quality import exit_quality_command
+            report = exit_quality_command(PLUGIN_DIR, DATA_LOCK, params=params)
+            out = {"status": "success", "result": report}
+
+        elif action == "growth_archive":
+            from gl_growth_archive import growth_archive_command
+            report = growth_archive_command(
+                PLUGIN_DIR, DATA_LOCK, symbol=symbol or None, params=params)
             out = {"status": "success", "result": report}
 
         elif action == "self_check":

@@ -164,6 +164,28 @@ def next_seq(existing_lines, agent, day_str, new_rows):
 
 def _main_locked():
     dry = "--dry-run" in sys.argv
+    if DIARY_DIR is None:
+        nonblank = 0
+        if J_FILE.exists():
+            nonblank = sum(1 for ln in J_FILE.read_text(encoding="utf-8").splitlines() if ln.strip())
+        print(json.dumps({
+            "status": "retired_noop",
+            "retired": True,
+            "files_scanned": 0,
+            "files_new": 0,
+            "blocks_found": 0,
+            "rows_appended": 0,
+            "rows_committed": 0,
+            "dup_skipped": 0,
+            "malformed_skipped": 0,
+            "malformed_count": 0,
+            "malformed_samples": [],
+            "ledger_lines_before": nonblank,
+            "ledger_lines_after": nonblank,
+            "mode": "retired_noop",
+            "note": "日记判断收割已退役，GuanLan 与外部 DailyNote 目录已彻底解耦；判断统一经结构化 judgment_record 入账。",
+        }, ensure_ascii=False, indent=2))
+        return
     if BLOCK_PATTERN is None:
         print(json.dumps({"status": "blocked", "reason": "BLOCK_PATTERN pending 观澜 diary spec v1.0",
                           "ledger": str(J_FILE), "diary_dir": str(DIARY_DIR)}, ensure_ascii=False))

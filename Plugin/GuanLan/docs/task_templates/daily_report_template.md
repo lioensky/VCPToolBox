@@ -72,7 +72,7 @@ E. 成交评价与复盘
 模拟盘由观澜自主决策，禁止把正常持有、减仓或退出选择交给用户。人工核账与投资决策分开。污染样本的日期、价格、数量必须引用原始成交流水或回执，日记只作检索线索，不得据旧日记改写成交事实。
 2. exp及ctrl_a按需sell_check(domain=paper)，自主决定持有、保护、调整目标或次交易日退出。paper_update传稳定request_id、reason、reason_code=trail_stop/target_adjust/logic_tighten及相应价格。止损仅上移。正常ctrl_b不人为调整实验参数。
 3. 单列参数污染、出生即触目标、报价失真及超预算样本，不将异常触发当作正常策略成功，不改历史数据。已有明确纠错待办按原始依据承接。
-4. 单列「次日模拟盘待办」，逐项包含适用交易日T、名称、代码、组别、position_id、动作、intent、股数或全平、触发及失效条件、顺延状态和稳定请求编号规则。首触已减不重复减仓。顺延不写成已成交。
+4. 单列「次日模拟盘待办」，逐项包含适用交易日T、名称、代码、组别、position_id、动作、intent、股数或全平、触发及失效条件、顺延状态和稳定请求编号规则。首触已减不重复减仓。顺延不写成已成交。同时串行调用GuanLan paper_todo（params={"action":"sync_day","valid_on":T,"request_id":"paper_todo_sync_"+D,"items":[...]}）将适用于T的模拟盘卖出/顺延止损待办及exp候选买点区间落盘为结构化清单（无待办传items=[]），仅作次日唤醒与交接凭据，绝不自动下单。
 5. 模拟已平仓按第三节review_submit契约使用domain=paper复盘，区分制度损耗exec_delayed和纪律损耗delayed_execution。
 6. 周一核实周度采样，优先用paper_sample_weekly仅传{"read_existing":true}查询原提案，核对sample_day、seed、proposal_id及实际成交。not_found不代表没有历史成交。周一休市不补。盘后只查询或预览，不建仓。
 7. 周五用calibration_report和可靠统计附分组周度盈亏、胜率、水位、异常样本与执行损耗。matched<30必须注明样本不足，不下校准优劣结论。
@@ -87,15 +87,15 @@ E. 成交评价与复盘
 6. 条件候选写明尚缺的可验证条件、确认时点及失效条件。研究票只列补证要求。更新近失观察名单，说明尚缺条件、资金变化和加入、保留、移出原因。无合适标的明确无正式买入推荐，部分覆盖只报告已核范围。
 7. 确认T后先用judgment_list普通历史视图按代码和full=true完整分页核查已有版本，不能用recommendation_date提前读取未来交易日。仅同代码、同适用日T、同有效版本且结论及条件均一致才不重复登记。旧适用日记录与无recommendation的旧格式均不能承接T的监控资格。若仍拟列为T的正式或条件推荐，必须以D最新资格及完整证据重新判定并为T登记；不得以维持原登记替代。当前REJECT、not_eligible、research_only或Q5未核实不得升级为可执行买点。跨日的新记录不冒充同日修订。
 8. 每笔新推荐调用judgment_record，symbol顶层；params包含稳定request_id、domain=real、record_kind、thesis、invalidation、evidence_dims及recommendation。证据维度仅technical、capital_flow、sector、market、macro_catalyst，每项仅含真实as_of日期和summary。
-先执行第三节规定的judgment_preflight，预检通过后再提交正式判断。正式推荐、条件推荐、研究及撤销分别核验适用日和最新版本。登记失败、未知或读回不一致不标记为次日监控已接通。
+先执行第三节规定的judgment_preflight，核对其返回的 `active_lessons` 决策检查单与 `calibration_self_check` 历史胜率底牌（若触发 `overconfidence_warning` 须重新审视反证并控制把握度），预检通过后再提交正式判断。正式推荐、条件推荐、研究及撤销分别核验适用日和最新版本。登记失败、未知或读回不一致不标记为次日监控已接通。
 正式推荐用directional_forecast，传direction=up、有依据的probability及晚于登记日的time_window_end。条件、研究和撤销用action_rationale，不附方向预测字段。
 recommendation包含tier（formal/conditional/research_only/withdrawn）、valid_on=T、真实screening_scope、非空conditions及按实际轨道填写的可选entry_mode（trend/mean_reversion/quality_mispriced/event_catalyst）。formal与conditional必须具备真实screened_candidate，附entry_low、entry_high，外层stop_loss、target，满足止损<下沿≤上沿<目标。planned_entry如传须在区间内。research_only及withdrawn不传有效入场区间。同代码同适用日修订引用最新previous_id和change_reason，撤销必须引用父版本。禁止混用corrects。不得自造上游资格。
 9. 仅recorded并取得judgment_id才确认登记，按编号精确读回验证后报告。未登记、登记未知、读回失败及核验一致分别表述。不得为零推荐写虚构标的。
 报告前对T的正式与条件推荐逐代码做集合核对：推荐正文名单、登记成功名单、按judgment_id精确读回且字段一致名单必须对齐。核对代码、适用日、tier、筛选资格、条件、区间、止损及目标。未登记或未验证的单列为监控未接通，不将其列入已接通名单。T当日entry_watch及开市、新鲜报价、持仓状态另由盘中任务确认。正式零推荐、条件零推荐、研究票和筛选未完成分别统计。
 10. exp活跃仓位少于4时，独立评估1至2条有依据的「exp候选 待交易时段复核」提案，也允许没有。写明T、轨道trend/mean_reversion/quality_mispriced、代码、intent、expectation、区间、止损、目标、条件、建议股数及含费风险预算。趋势风险≤模拟资本×2%×有效市场系数，左侧≤1%。不得强造概率。domain=paper不附实盘recommendation，不与paper_buy(conviction)重复计分。
 
-【六、收割与结算】
-依次串行调用harvest_judgments和settle_results，核对新增、重复、malformed_count、到期、新结算、挂起及exit_code。坏块必须披露。到期未结且未合理挂起标异常。缺失止损路径不判未触线，方向评分与路径独立，真实和模拟不混账。随后串行调用blind_eval（params.action=settle）结算到期盲评样本；若当日有合格候选且未满每日4只上限，可按需调用blind_eval（params.action=seal_from_pool）一键封存脱敏盲包（独立台账blind_eval_ledger.jsonl，不碰实盘/模拟账本，须先锁定不可覆盖首判I后才允许揭晓H）。
+【六、到期结算与盲评】
+调用settle_results，核对到期、新结算、挂起及exit_code。到期未结且未合理挂起标异常。缺失止损路径不判未触线，方向评分与路径独立，真实和模拟不混账。随后串行调用blind_eval（params.action=settle）结算到期盲评样本；若当日有合格候选且未满每日4只上限，可按需调用blind_eval（params.action=seal_from_pool）一键封存脱敏盲包（独立台账blind_eval_ledger.jsonl，不碰实盘/模拟账本，须先锁定不可覆盖首判I后才允许揭晓H）。
 
 【七、一次成稿】
 中文纯文本四栏，各栏结论先行，不贴原始JSON或错误堆栈，不画竖线表格。核对日期、代码、股数、费用、判断编号与算术。行情完整才核对现金＋市值＝总资产。
@@ -110,7 +110,7 @@ recommendation包含tier（formal/conditional/research_only/withdrawn）、valid
 【八、授权投递与最终归档】
 1. 本定时任务（北京时间工作日21:05盘后日报）已获用户常设外发授权（覆盖邮件SmtpMailer与企微WeComBridge）。只要daily_brief(view=prepare)返回status=prepared且经ToolCallRecordQuery按D、观澜及日报主题逐渠道核查无已成功或在途记录，即直接执行双渠道投递；严禁因send_permitted=false或不存在名为one_shot_reservation的命令而中断外发。已成功不重发，在途、查重失败或未知不盲重发。
 2. 邮件SmtpMailer，command=SendEmail，主题【观澜日报】YYYY-MM-DD 自选股盘点，日期用D。正文body，senderName=观澜，priority=low，严禁填写to，末尾加「观澜分析仅供用户个人参考，请勿转发。」
-3. 企微WeComBridge，command=PushMessage，agent=观澜，userId=<你的企微userId>，发送同一结论的一屏摘要。突出实盘风险及价位变化、待确认事项、模拟盘待办和双轨推荐结论。分渠道等待真实回执；失败或未知可用AgentMessage报告，不重发成功渠道。
-4. 投递核对后仅调用一次DailyNote，maid=观澜，folder=观澜，Date=实际归档日期。记录D、P、T、四栏结论、实盘变化与正式计划状态、推荐及判断编号、全池统计、观察池变化、系统缺项及发送结果。单列「次日模拟盘待办」及「exp候选 待交易时段复核」完整明细。Tag含盘后日报、D、T，按需增加观察池、名单更新、次日模拟盘待办、GL-JCL、exp候选、待交易时段复核、结构化推荐。已登记判断不得重复写可收割的〔JUDGE〕块。
+3. 企微WeComBridge，command=PushMessage，agent=观澜，userId=<你的企微userId>，message=一屏摘要正文（注意参数名严格为 message，严禁误传 body），发送同一结论的一屏摘要。突出实盘风险及价位变化、待确认事项、模拟盘待办和双轨推荐结论。分渠道等待真实回执；失败或未知可用AgentMessage报告，不重发成功渠道。
+4. 投递核对后仅调用一次DailyNote，maid=观澜，folder=观澜，Date=实际归档日期。记录D、P、T、四栏结论、实盘变化与正式计划状态、推荐及判断编号、全池统计、观察池变化、系统缺项及发送结果。单列「次日模拟盘待办」及「exp候选 待交易时段复核」完整明细。Tag含盘后日报、D、T，按需增加观察池、名单更新、次日模拟盘待办、GL-JCL、exp候选、待交易时段复核、结构化推荐。所有判断均经 judgment_record 结构化入账。
 5. 归档失败不重跑业务、不重发。最后分列实际完成度、未完成项、发送和归档状态。
 ```

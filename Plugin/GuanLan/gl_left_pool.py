@@ -67,18 +67,23 @@ def _load_daily_basic(md: Path, trade_date: str) -> dict[str, dict]:
             return {}
         idx = {k: i for i, k in enumerate(fields)}
         out: dict[str, dict] = {}
-        pe_key = "pe_ttm" if "pe_ttm" in idx else ("pe" if "pe" in idx else None)
         for row in items:
             if not isinstance(row, (list, tuple)) or len(row) != len(fields):
                 continue
             ts = str(row[idx["ts_code"]] or "").strip()
             if not ts:
                 continue
+            pe_val = row[idx["pe"]] if "pe" in idx else None
+            pe_ttm_val = row[idx["pe_ttm"]] if "pe_ttm" in idx else None
+            pb_val = row[idx["pb"]] if "pb" in idx else None
             out[ts] = {
                 "total_mv": row[idx["total_mv"]] if "total_mv" in idx else None,
                 "circ_mv": row[idx["circ_mv"]] if "circ_mv" in idx else None,
-                "pe_ttm": row[idx[pe_key]] if pe_key is not None else None,
-                "pb": row[idx["pb"]] if "pb" in idx else None,
+                "pe": pe_val,
+                "pe_ttm": pe_ttm_val,
+                "pb": pb_val,
+                "pe_ttm_source": "daily_basic" if _is_num(pe_ttm_val) else None,
+                "pb_source": "daily_basic" if _is_num(pb_val) else None,
                 "close": row[idx["close"]] if "close" in idx else None,
             }
         return out
@@ -265,20 +270,28 @@ def build_left_pool(
 
     # Enrich missing pe_ttm/pb from local SQLite daily_basic snapshot (exact trade_date PK lookup)
     sq_path = Path(sqlite_path) if sqlite_path is not None else (md / "research_history_v1.sqlite")
+    sqlite_latest_date: str | None = None
     if sq_path.is_file():
         con = None
         try:
             con = sqlite3.connect(f"{sq_path.resolve().as_uri()}?mode=ro", uri=True, timeout=5.0)
+            row_max = con.execute(
+                "SELECT MAX(trade_date) FROM daily_basic WHERE trade_date <= ?", (d,)
+            ).fetchone()
+            if row_max and row_max[0]:
+                sqlite_latest_date = str(row_max[0])
             for ts, pe_ttm, pb in con.execute(
                 "SELECT ts_code, pe_ttm, pb FROM daily_basic WHERE trade_date = ?", (d,)
             ):
                 row = basic.get(ts)
                 if row is None:
                     continue
-                if row.get("pe_ttm") is None and pe_ttm is not None:
+                if row.get("pe_ttm") is None and _is_num(pe_ttm):
                     row["pe_ttm"] = pe_ttm
-                if row.get("pb") is None and pb is not None:
+                    row["pe_ttm_source"] = "sqlite_same_day"
+                if row.get("pb") is None and _is_num(pb):
                     row["pb"] = pb
+                    row["pb_source"] = "sqlite_same_day"
         except sqlite3.Error:
             pass
         finally:
@@ -343,6 +356,7 @@ def build_left_pool(
         mv_yi = round(float(total_mv) / 10000.0, 1)
         if mv_yi < 100.0:
             continue
+        pe_static = float(b["pe"]) if _is_num(b.get("pe")) else None
         pe_ttm = float(b["pe_ttm"]) if _is_num(b.get("pe_ttm")) else None
         pb = float(b["pb"]) if _is_num(b.get("pb")) else None
 
@@ -373,8 +387,11 @@ def build_left_pool(
             "close": round(cl_raw, 2),
             "open": round(op_raw, 2),
             "mv_yi": mv_yi,
+            "pe_static": round(pe_static, 2) if pe_static is not None else None,
             "pe_ttm": round(pe_ttm, 2) if pe_ttm is not None else None,
+            "pe_ttm_source": b.get("pe_ttm_source"),
             "pb": round(pb, 2) if pb is not None else None,
+            "pb_source": b.get("pb_source"),
             "bias20": bias20,
             "rsi6": rsi6,
             "vol_dry60": vol_dry60,
@@ -419,7 +436,32 @@ def build_left_pool(
 
     # Valuation check for quality_mispriced track
     pct_map = _compute_sqlite_percentiles(sq_path, d, qm_pullback_codes, basic) if sq_path.is_file() else {}
-    valuation_basis = "sqlite_3y_pct" if pct_map else "daily_basic_fallback"
+    qm_pe_ttm_count = sum(
+        1 for ts in qm_pullback_codes if _is_num((metrics_by_code.get(ts) or {}).get("metrics", {}).get("pe_ttm"))
+    )
+    qm_pb_count = sum(
+        1 for ts in qm_pullback_codes if _is_num((metrics_by_code.get(ts) or {}).get("metrics", {}).get("pb"))
+    )
+    qm_pe_pct_count = sum(1 for ts in qm_pullback_codes if ts in pct_map and pct_map[ts][0] is not None)
+    qm_pb_pct_count = sum(1 for ts in qm_pullback_codes if ts in pct_map and pct_map[ts][1] is not None)
+    if qm_pe_pct_count > 0 and qm_pb_pct_count > 0:
+        valuation_basis = "sqlite_3y_pct"
+    elif qm_pe_pct_count > 0 or qm_pb_pct_count > 0:
+        valuation_basis = "sqlite_3y_pct_partial"
+    else:
+        valuation_basis = "daily_basic_fallback"
+
+    valuation_coverage = {
+        "candidates_total": len(candidates),
+        "pe_ttm_count": sum(1 for ts in candidates if _is_num((basic.get(ts) or {}).get("pe_ttm"))),
+        "pe_static_count": sum(1 for ts in candidates if _is_num((basic.get(ts) or {}).get("pe"))),
+        "pb_count": sum(1 for ts in candidates if _is_num((basic.get(ts) or {}).get("pb"))),
+        "qm_pullback_total": len(qm_pullback_codes),
+        "qm_pe_ttm_count": qm_pe_ttm_count,
+        "qm_pb_count": qm_pb_count,
+        "qm_pe_pct_count": qm_pe_pct_count,
+        "qm_pb_pct_count": qm_pb_pct_count,
+    }
 
     quality_mispriced: list[dict] = []
     for ts in sorted(qm_pullback_codes):
@@ -444,6 +486,20 @@ def build_left_pool(
         )["passed"]
 
         if qualifies:
+            if pe_pct is not None or pb_pct is not None:
+                hit_pe = pe_pct is not None and pe_pct <= 30.0
+                hit_pb = pb_pct is not None and pb_pct <= 30.0
+                m["valuation_hit_by"] = (
+                    "pe_and_pb_pct_3y" if (hit_pe and hit_pb)
+                    else ("pe_pct_3y" if hit_pe else "pb_pct_3y")
+                )
+            else:
+                hit_pe_abs = pe_ttm is not None and 0.0 < pe_ttm <= 20.0
+                hit_pb_abs = pb is not None and 0.0 < pb <= 2.5
+                m["valuation_hit_by"] = (
+                    "absolute_fallback_both" if (hit_pe_abs and hit_pb_abs)
+                    else ("absolute_fallback_pe" if hit_pe_abs else "absolute_fallback_pb")
+                )
             quality_mispriced.append({
                 "code": ts[:6],
                 "ts_code": ts,
@@ -478,6 +534,8 @@ def build_left_pool(
             "candidate_source": cand_source,
             "fina_source": fina_source,
             "valuation_basis": valuation_basis,
+            "sqlite_latest_date": sqlite_latest_date,
+            "valuation_coverage": valuation_coverage,
             "kline_days_used": len(window_days),
             "short_rebound_count": len(short_rebound),
             "quality_mispriced_count": len(quality_mispriced),

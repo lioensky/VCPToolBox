@@ -1410,7 +1410,7 @@ def get_kline_with_indicators(symbol, days=120, include_bars=False, *,
                 / (0.015 * mean_deviation.replace(0, np.nan))
             ).round(2)
         else:
-            # 纯 Python 兜底（零 numba / pandas-ta 依赖，兼容 NumPy 2.5+）
+            # 纯 Python 兜底（零 numba / pandas-ta 依赖，兼容 NumPy 2.3+）
             from gl_indicators import (
                 calc_atr_series_wilder,
                 calc_cci_series,
@@ -1449,7 +1449,7 @@ def get_kline_with_indicators(symbol, days=120, include_bars=False, *,
 
         rsi_judge = "数据不足" if rsi_val is None else ("超买区" if rsi_val > 70 else ("超卖区" if rsi_val < 30 else "中性区"))
 
-        # 新增指标判断 (仅 pandas-ta 模式有效)
+        # 新增指标判断 (pandas-ta 与纯 Python 兜底均有效)
         kdj_k = _sf(latest.get('KDJ_K'))
         kdj_d = _sf(latest.get('KDJ_D'))
         kdj_j = _sf(latest.get('KDJ_J'))
