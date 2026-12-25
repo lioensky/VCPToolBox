@@ -2153,13 +2153,16 @@ def _danmaku_timestamp(position):
     return f'{hours:02d}:{minutes:02d}:{seconds:02d}' if hours else f'{minutes:02d}:{seconds:02d}'
 
 
-def fetch_danmaku(cid: str, num: int, headers: dict, *, bvid: str | None = None) -> list:
+def fetch_danmaku(cid: str, num: int, headers: dict, *, duration: int | None = None, bvid: str | None = None) -> list:
     """Fetch all available segments, merge nearby duplicates, then uniformly sample groups."""
     if not cid or num <= 0:
         return []
     entries, warnings, failed = [], [], []
     total = completed = 0
     deadline = time.monotonic() + 40
+
+    def valid_duration(value):
+        return type(value) is int and 0 < value <= 10**7
 
     def get_bytes(url, params):
         remaining = deadline - time.monotonic()
@@ -2176,8 +2179,8 @@ def fetch_danmaku(cid: str, num: int, headers: dict, *, bvid: str | None = None)
             raise ValueError('missing danmaku segment configuration')
         segment_config = {n: v for n, w, v in _protobuf_fields(config) if w == 0}
         total = segment_config.get(2, 0)
-        # 部分视频的 total 固定为 100。只在这种情况下再查询所选 CID 的分 P 时长。
-        if total == 100 and bvid:
+        # 部分视频固定返回 100 段，优先使用已取得的分 P 时长校正。
+        if total == 100 and not valid_duration(duration) and bvid:
             try:
                 payload = json.loads(get_bytes(PAGELIST_API_URL, {'bvid': bvid}))
                 pages = payload.get('data') if payload.get('code') == 0 else None
@@ -2185,11 +2188,12 @@ def fetch_danmaku(cid: str, num: int, headers: dict, *, bvid: str | None = None)
                     raise ValueError('invalid pagelist response')
                 duration = next((item.get('duration') for item in pages if isinstance(item, dict)
                                  and str(item.get('cid')) == cid), None)
-                segment_ms = segment_config.get(1, 360000)
-                if segment_ms > 0 and isinstance(duration, int) and 0 < duration <= 10**7:
-                    total = math.ceil(duration * 1000 / segment_ms)
             except (requests.RequestException, TimeoutError, ValueError, AttributeError) as error:
                 logging.warning('Could not refine danmaku segment count for CID %s: %s', cid, error)
+        if total == 100 and valid_duration(duration):
+            segment_ms = segment_config.get(1, 360000)
+            if segment_ms > 0:
+                total = math.ceil(duration * 1000 / segment_ms)
         if not 1 <= total <= 1000:
             raise ValueError('invalid danmaku segment count')
 
@@ -3287,7 +3291,7 @@ def process_bilibili_enhanced(video_input: str, lang_code: str | None = None, da
     with ThreadPoolExecutor(max_workers=4) as executor:
         future_subs = executor.submit(process_bilibili_url, resolved_url, lang_code, sub_range,
                                       **subtitle_target) if need_subs else None
-        future_danmaku = executor.submit(fetch_danmaku, cid, danmaku_num, headers, bvid=bvid) if cid and danmaku_num > 0 else None
+        future_danmaku = executor.submit(fetch_danmaku, cid, danmaku_num, headers, duration=duration, bvid=bvid) if cid and danmaku_num > 0 else None
         future_comments = executor.submit(fetch_comments, aid, comment_num, headers) if aid and comment_num > 0 else None
         future_shot = executor.submit(fetch_videoshot, bvid, aid, cid, headers) if aid and cid else None
         future_pbp = executor.submit(fetch_pbp, cid, aid, bvid) if cid and need_pbp else None
