@@ -86,7 +86,7 @@ query:「始」需要处理的自然语言参数「末」
 - 同类插件可以共享指令风格，降低 Agent 认知负担。
 - 工具结果会被转成 AI 易读的 Markdown / 多模态数组，而不是裸 JSON 嵌套。
 
-相关实现可从 [`modules/vcpLoop/toolCallParser.js`](../modules/vcpLoop/toolCallParser.js)、[`modules/vcpLoop/toolExecutor.js`](../modules/vcpLoop/toolExecutor.js) 与 [`Plugin.js`](../Plugin.js) 入手。
+相关实现可从 [`modules/vcpLoop/toolCallParser.js`](../modules/vcpLoop/toolCallParser.js)、[`modules/vcpLoop/toolExecutor.js`](../modules/vcpLoop/toolExecutor.js)、[`modules/manifestContractCompiler.js`](../modules/manifestContractCompiler.js) 与 [`Plugin.js`](../Plugin.js) 入手。关于如何以 `plugin-manifest.json` 为唯一真值源编译出紧凑 TypeScript 函数签名（`{{Inf<Plugin>}}`）、全域速查目录（`{{InfCatalog}}`）与 `ToolQuery(mode:"inf"|"list")` 渐进暴露体系，详见 [`docs/INF_MANIFEST_CONTRACT_SSOT.md`](./INF_MANIFEST_CONTRACT_SSOT.md)。
 
 ---
 

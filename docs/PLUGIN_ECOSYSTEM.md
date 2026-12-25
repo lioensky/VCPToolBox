@@ -18,6 +18,8 @@
 8. [Python/Rust 集成](#8-pythonrust-集成)
 9. [插件分类索引](#9-插件分类索引)
 10. [开发者指南](#10-开发者指南)
+11. [DynamicToolBridge 动态工具清单](#11-dynamictoolbridge-动态工具清单)
+12. [Inf 同源四态工具契约与正向风尚](#12-inf-同源四态工具契约与正向风尚)
 
 ---
 
@@ -419,7 +421,10 @@ module.exports = {
 | `name` | string | **必需** | 插件内部标识名（唯一） |
 | `displayName` | string | 推荐 | 显示名称 |
 | `version` | string | 推荐 | 插件版本 |
-| `description` | string | 推荐 | 插件描述 |
+| `description` | string | 推荐 | 插件描述（纯功能说明，不含 `<<<[TOOL_REQUEST]>>>` 块） |
+| `shortDescription` | string | 推荐 | 插件一句话高信噪定位，用于生成 `{{InfCatalog}}` 全域速查目录 |
+| `infDescription` | string | 可选（复杂插件推荐） | 跨命令协作流转、内嵌 DSL 子协议与核心不变量（采用正向零禁令风尚，编译附于 `{{Inf<Plugin>}}` 签名下方） |
+| `invocation` | object | 可选 | 插件级默认路由契约（可被命令级 `invocation` 覆盖） |
 | `author` | string | 可选 | 作者信息 |
 | `pluginType` | string | **必需** | 插件类型：`static`/`synchronous`/`asynchronous`/`service`/`messagePreprocessor`/`hybridservice` |
 | `entryPoint` | object | **必需** | 执行入口定义 |
@@ -560,7 +565,13 @@ module.exports = {
 
 `VCPToolBridge` 随命令清单透传这些字段。`shortDescription` 用于结构化工具调用，简述用途、关键限制与结果；参数细节由 `parameters` 提供。文本调用继续使用 `description` 和 `example`，参数校验由插件处理。省略 `parameters` 表示未提供结构化声明。插件配置项见 `configSchema`，JEV 路由参数见 `jev.commands`。
 
-`parameters` 也接受带 `properties` 的对象 JSON Schema，可描述枚举、数值范围和嵌套类型。空数组或 `{"type":"object","properties":{}}` 用于已确认无参的方法。`invocation` 仅供桥接客户端组装参数：`{"command":"memory_ab"}` 指定发送给插件的命令值，`{"injectCommand":false}` 省略 `command`。两者互斥。未提供映射时，桥接客户端可依次使用 `command`、`commandIdentifier`。例如 LightMemo 的 `MemoryAB` 方法发出 `command: "memory_ab"`，`SearchRAG` 直接发送查询参数。模型只填业务参数。
+`parameters` 推荐统一采用带 `properties` 与 `required` 的标准对象 JSON Schema（编译器同时向下兼容历史 `parameters` 参数对象数组与 `args` 声明），可精确描述枚举、默认值、数组泛型和嵌套对象属性；空对象 `{"type":"object","properties":{}}` 用于已确认无参的方法。`invocation` 声明运行时真实路由契约：
+- `{"routeKey":"command","command":"memory_ab","injectCommand":true}`：按标准 `command` 字段分发子命令；
+- `{"routeKey":"action","command":"history","injectCommand":true}`：按自定义路由键（如 `action` / `mode` / `op`）分发，编译签名自动标出 `[action='history'] history(...)`；
+- `{"injectCommand":false}`：无子命令直调（对 `ServerPowerShellExecutor` 等以 `command` 作为待执行脚本业务参数的插件自动保留 `command` 字段）；
+- 可选附加 `"numberedBatch": "command1..N"` 声明递增编号批处理能力，或对纯说明卡片设 `"tutorialOnly": true`。
+
+上述 `invocation + parameters + shortDescription + infDescription` 会由 `modules/manifestContractCompiler.js` 在加载与热重载阶段自动编译为对偶的 `{{Inf<PluginName>}}`、`{{InfAllTools}}`、`{{InfCatalog}}` 占位符与 `ToolQuery(mode:"inf"|"list")` 视图，详见 **[INF_MANIFEST_CONTRACT_SSOT.md](./INF_MANIFEST_CONTRACT_SSOT.md)**。
 
 ### 3.6 dependencies 字段
 
@@ -1466,6 +1477,20 @@ Agent 可在上下文中显式请求展开分类或工具：
 [[VCPDynamicTools:category=search:all]]
 [[VCPDynamicTools:tool=VSearch]]
 ```
+
+---
+
+## 12. Inf 同源四态工具契约与正向风尚
+
+为在百余个本地与分布式插件并存时实现常驻工具上下文的数量级压缩并终结多端 Schema 重复维护，VCPToolBox 以 `plugin-manifest.json` 为唯一真值源（SSOT），通过纯函数编译器 `modules/manifestContractCompiler.js` 自动生成与传统 `{{VCP*}}` 物理隔离的对偶 `Inf` 契约体系：
+
+1. **M0 全域速查路标（`{{InfCatalog}}` / `ToolQuery(mode:"list")`）**：单插件一行展示名称、定位与子命令集，体积较 `{{VCPAllTools}}` 压缩约 **25× ~ 30×**。
+2. **M1 紧凑 TypeScript 签名（`{{Inf<PluginName>}}` / `{{InfAllTools}}` / `ToolQuery(mode:"inf")`）**：自动将 `invocation + parameters` 编译为「必填参数在前、可选参数在后」的 TS 函数签名，并附带 `infDescription` 核心协议摘要；`AgentAssistant` 的 `inject_tools` 亦支持直接传入 `Inf<PluginName>` 向子代理注入紧凑契约。
+3. **M2 按需批量自举（`ToolQuery`）**：支持 `ToolQuery(mode:"inf", targetTools:["PluginA", "PluginB"], ink:"mark_history")` 单轮批量拉取多个低频工具的精确签名，保持角色 System Prompt 静态前缀稳定以最大化 KV Cache 命中率。
+4. **M3 多端结构化同源**：`VCPToolBridge`、`SnowBridge`、前端 `VCPHumanToolBox` 表单与 `WorkflowEditor` 动态 `routeKey` 拼参直接消费同一份 JSON Schema。
+5. **正向零禁令风尚**：确定性参数与枚举归 JSON Schema，`shortDescription` 与 `infDescription` 采用直接指明有效路径与前置不变量的正向陈述，并将 `<<<[TOOL_REQUEST]>>>` 示例统一归入 `example` 字段。
+
+完整 Schema 字段定义、四类路由契约、正向风尚对照表与三阶插件模板请阅读专项文档：**[INF_MANIFEST_CONTRACT_SSOT.md](./INF_MANIFEST_CONTRACT_SSOT.md)**。
 
 ---
 

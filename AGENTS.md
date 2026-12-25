@@ -55,6 +55,7 @@ VCPToolBox/
 | `ChatCompletionHandler` | 类 | `modules/chatCompletionHandler.js` | 对话主流程 23 步编排 |
 | `AgentManager` | 类 | `modules/agentManager.js` | 别名映射、缓存与热更新监听 |
 | `DynamicToolRegistry` | 类 | `modules/dynamicToolRegistry.js` | 动态工具注册、分类与按需注入 |
+| `manifestContractCompiler` | 模块 | `modules/manifestContractCompiler.js` | `plugin-manifest.json` → `{{Inf*}}` / `{{InfCatalog}}` 同源四态契约纯函数编译器 |
 
 ## 约定
 
@@ -133,8 +134,9 @@ Plugin/ 目录中部分插件因规模或复杂度较高（多文件、多层子
 
 **开发新功能：**
 1. [docs/VCP同步异步插件开发手册.md](./docs/VCP同步异步插件开发手册.md) — 插件开发全流程教程
-2. [docs/FEATURE_MATRIX.md](./docs/FEATURE_MATRIX.md) — 查找类似功能实现
-3. [docs/CONTEXT_BRIDGE.md](./docs/CONTEXT_BRIDGE.md) — 插件间向量能力共享
+2. [docs/INF_MANIFEST_CONTRACT_SSOT.md](./docs/INF_MANIFEST_CONTRACT_SSOT.md) — Inf 同源四态工具契约与正向提示词风尚指南
+3. [docs/FEATURE_MATRIX.md](./docs/FEATURE_MATRIX.md) — 查找类似功能实现
+4. [docs/CONTEXT_BRIDGE.md](./docs/CONTEXT_BRIDGE.md) — 插件间向量能力共享
 
 **排查问题：**
 1. [docs/OPERATIONS.md](./docs/OPERATIONS.md) — 运维部署与故障排查
