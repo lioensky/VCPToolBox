@@ -50,8 +50,8 @@ function getFileMtimeMax(filePath) {
   return maxMs;
 }
 
-async function syncLegacyV8DataIfNewer(pluginDir, targetDbPath) {
-  const legacyDir = path.resolve(pluginDir, '..', 'AgentSoulV8', 'data');
+async function syncLegacyV8DataIfNewer(pluginDir, targetDbPath, legacyPluginDir = null) {
+  const legacyDir = path.join(legacyPluginDir || path.resolve(pluginDir, '..', 'AgentSoulV8'), 'data');
   const legacyDbPath = path.join(legacyDir, 'agentsoul.sqlite');
   if (!fs.existsSync(legacyDbPath)) return false;
 
@@ -89,6 +89,39 @@ async function syncLegacyV8DataIfNewer(pluginDir, targetDbPath) {
     copyMissingOrNewer(legacyWorks, targetWorks);
   }
   return shouldSyncDb;
+}
+
+function migrateLegacyV8Environment(legacyDir, targetConfigEnvPath) {
+  const result = { inheritedConfig: false, archivedOrphanManifest: false };
+  if (!legacyDir || !fs.existsSync(legacyDir)) return result;
+
+  const legacyConfigPath = path.join(legacyDir, 'config.env');
+  if (targetConfigEnvPath && !fs.existsSync(targetConfigEnvPath) && fs.existsSync(legacyConfigPath)) {
+    const raw = fs.readFileSync(legacyConfigPath, 'utf8');
+    const converted = raw
+      .split(/\r?\n/)
+      .map((line) => {
+        const m = /^(\s*)AGENTSOUL_([A-Z0-9_]+)(\s*=.*)$/.exec(line);
+        return m ? `${m[1]}TIMEGRAIN_${m[2]}${m[3]}` : line;
+      })
+      .join('\n');
+    fs.mkdirSync(path.dirname(targetConfigEnvPath), { recursive: true });
+    fs.writeFileSync(targetConfigEnvPath, converted, 'utf8');
+    result.inheritedConfig = true;
+    console.log(`[TimeGrain] Inherited legacy config.env from ${legacyConfigPath} -> ${targetConfigEnvPath}`);
+  }
+
+  const legacyEntryPath = path.join(legacyDir, 'index.js');
+  const legacyManifestPath = path.join(legacyDir, 'plugin-manifest.json');
+  if (!fs.existsSync(legacyEntryPath) && fs.existsSync(legacyManifestPath)) {
+    const archivedPath = path.join(legacyDir, 'plugin-manifest.json.migrated');
+    fs.rmSync(archivedPath, { force: true });
+    fs.renameSync(legacyManifestPath, archivedPath);
+    result.archivedOrphanManifest = true;
+    console.log(`[TimeGrain] Archived orphan legacy manifest ${legacyManifestPath} -> ${archivedPath}`);
+  }
+
+  return result;
 }
 
 function toBool(value, fallback = false) {
@@ -298,14 +331,25 @@ function createTimeGrainPlugin(options = {}) {
       }
       return out;
     };
-    const fileConfig = loadEnvFile(path.join(__dirname, 'config.env'));
+    const configEnvPath = options.configEnvPath || path.join(__dirname, 'config.env');
+    const legacyPluginDir = options.legacyPluginDir !== undefined
+      ? options.legacyPluginDir
+      : (!options.dbPath && !options.configEnvPath ? path.resolve(__dirname, '..', 'AgentSoulV8') : null);
+    if (legacyPluginDir) {
+      try {
+        migrateLegacyV8Environment(legacyPluginDir, configEnvPath);
+      } catch (migErr) {
+        console.warn('[TimeGrain] Legacy environment migration skipped:', migErr.message);
+      }
+    }
+    const fileConfig = loadEnvFile(configEnvPath);
     const cfg = { ...normalizeEnvLayer(fileConfig), ...normalizeEnvLayer(initialConfig) };
     const debug = toBool(pickCfg(cfg, 'DEBUG'), false);
     const explicitDbPath = options.dbPath || pickCfg(cfg, 'DB_PATH');
     const dbPath = explicitDbPath || path.join(__dirname, 'data', 'timegrain.sqlite');
-    if (!explicitDbPath && dbPath !== ':memory:') {
+    if (legacyPluginDir && dbPath !== ':memory:') {
       try {
-        await syncLegacyV8DataIfNewer(__dirname, dbPath);
+        await syncLegacyV8DataIfNewer(__dirname, dbPath, legacyPluginDir);
       } catch (syncErr) {
         console.warn('[TimeGrain] Legacy SQLite delta-sync skipped:', syncErr.message);
       }

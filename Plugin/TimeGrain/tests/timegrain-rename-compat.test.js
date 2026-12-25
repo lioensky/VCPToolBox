@@ -125,3 +125,75 @@ test('TimeGrain 1.0.0 supports both new TimeGrain and legacy AgentSoul placehold
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('TimeGrain 1.0.0 git-pull migration inherits legacy config.env, syncs legacy SQLite/works, and archives orphan AgentSoulV8 manifest', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-gitpull-mig-'));
+  const legacyDir = path.join(tmpDir, 'Plugin', 'AgentSoulV8');
+  const tgDir = path.join(tmpDir, 'Plugin', 'TimeGrain');
+  const intactLegacyDir = path.join(tmpDir, 'Plugin', 'AgentSoulV8Intact');
+  const tgIntactDir = path.join(tmpDir, 'Plugin', 'TimeGrainIntact');
+
+  fs.mkdirSync(path.join(legacyDir, 'data', 'works', '小满'), { recursive: true });
+  fs.mkdirSync(tgDir, { recursive: true });
+  fs.mkdirSync(intactLegacyDir, { recursive: true });
+  fs.mkdirSync(tgIntactDir, { recursive: true });
+
+  fs.writeFileSync(path.join(legacyDir, 'plugin-manifest.json'), JSON.stringify({ name: 'AgentSoul' }), 'utf8');
+  fs.writeFileSync(
+    path.join(legacyDir, 'config.env'),
+    '# legacy comment\nAGENTSOUL_ENABLED_AGENTS=小满,小雪\nAGENTSOUL_CONTEXT_BUDGET=920\n',
+    'utf8'
+  );
+  fs.writeFileSync(path.join(legacyDir, 'data', 'works', '小满', 'note.md'), '初秋随笔', 'utf8');
+
+  const legacyDb = openSoulDb(path.join(legacyDir, 'data', 'agentsoul.sqlite'));
+  legacyDb.setFact({ agentId: '小满', category: 'preference', key: '季节偏好', value: '初秋', now: Date.now() });
+  legacyDb.close();
+
+  fs.writeFileSync(path.join(intactLegacyDir, 'index.js'), "'use strict';\n", 'utf8');
+  fs.writeFileSync(path.join(intactLegacyDir, 'plugin-manifest.json'), JSON.stringify({ name: 'AgentSoul' }), 'utf8');
+
+  const plugin = createTimeGrainPlugin({
+    dbPath: path.join(tgDir, 'data', 'timegrain.sqlite'),
+    configEnvPath: path.join(tgDir, 'config.env'),
+    legacyPluginDir: legacyDir,
+    projectRoot: tmpDir
+  });
+  const intactPlugin = createTimeGrainPlugin({
+    dbPath: path.join(tgIntactDir, 'data', 'timegrain.sqlite'),
+    configEnvPath: path.join(tgIntactDir, 'config.env'),
+    legacyPluginDir: intactLegacyDir,
+    projectRoot: tmpDir
+  });
+
+  try {
+    await plugin.initialize({});
+
+    const inheritedEnv = fs.readFileSync(path.join(tgDir, 'config.env'), 'utf8');
+    assert.match(inheritedEnv, /# legacy comment/);
+    assert.match(inheritedEnv, /TIMEGRAIN_ENABLED_AGENTS=小满,小雪/);
+    assert.match(inheritedEnv, /TIMEGRAIN_CONTEXT_BUDGET=920/);
+
+    assert.equal(plugin.inspect().config.budget, 920);
+    assert.deepEqual(plugin.inspect().config.enabledAgents, ['小满', '小雪']);
+
+    assert.equal(fs.existsSync(path.join(legacyDir, 'plugin-manifest.json')), false);
+    assert.equal(fs.existsSync(path.join(legacyDir, 'plugin-manifest.json.migrated')), true);
+    assert.equal(fs.readFileSync(path.join(tgDir, 'data', 'works', '小满', 'note.md'), 'utf8'), '初秋随笔');
+
+    const out = await plugin.processMessages([
+      { role: 'system', content: '{{AgentSoul::小满}}' },
+      { role: 'user', content: '喜欢什么季节' }
+    ], {});
+    assert.match(out[0].content, /初秋/);
+
+    // Non-orphan safety: intact legacy directory with index.js must NOT archive its manifest
+    await intactPlugin.initialize({});
+    assert.equal(fs.existsSync(path.join(intactLegacyDir, 'plugin-manifest.json')), true);
+    assert.equal(fs.existsSync(path.join(intactLegacyDir, 'plugin-manifest.json.migrated')), false);
+  } finally {
+    await plugin.shutdown();
+    await intactPlugin.shutdown();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

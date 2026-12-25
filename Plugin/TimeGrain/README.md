@@ -1145,7 +1145,7 @@ Plugin/TimeGrain/config.env
 
 | 配置项 | 默认值 | 说明 |
 |---|---|---|
-| `TIMEGRAIN_ENABLED_AGENTS` | 留空 | 成员启用名单；留空不限制成员名单 |
+| `TIMEGRAIN_ENABLED_AGENTS` | 留空 | 成员启用名单；留空或 `*` 按槽位启用，逗号分隔指定名单，`none` 全部停用 |
 | `TIMEGRAIN_CONTEXT_BUDGET` | 1100 | 动态状态字符预算 |
 | `TIMEGRAIN_DRIFT_CHECK_TURNS` | 20 | 人格自省提示间隔 |
 | `TIMEGRAIN_REFLECT_NUDGE_TURNS` | 8 | 未更新状态时的轻量提醒间隔 |
@@ -1248,6 +1248,7 @@ flowchart TD
 TimeGrain/
 ├── core/
 │   ├── affect.js          # 心境投影与时间衰减
+│   ├── agent-scope.js     # 成员启用范围三态解析（全部 / 名单 / 停用）
 │   ├── cognition-view.js  # 检索输入净化、自然语言视图与紧凑多值表达
 │   ├── context.js         # 上下文筛选与预算装配
 │   ├── experience-policy.js # 习惯价值准入与只读整理规则
@@ -1409,9 +1410,10 @@ node --test Plugin/TimeGrain/tests/*.test.js
 
 TimeGrain 1.0.0 完整保留了向下兼容能力：
 
-- 自动识别旧版 `agentsoul.sqlite`（`AS80` 应用标识）与新版 `timegrain.sqlite`（`TG10`），启动时若检测到旧版 `Plugin/AgentSoulV8/data/agentsoul.sqlite` 更新，会自动增量同步。
+- 自动识别旧版 `agentsoul.sqlite`（`AS80` 应用标识）与新版 `timegrain.sqlite`（`TG10`）；启动时若检测到旧版 `Plugin/AgentSoulV8/` 残留数据或 `config.env`，会自动增量同步数据库与作品目录、继承旧版配置（自动映射为 `TIMEGRAIN_*`），并将 `git pull` 后缺失入口文件的残留旧清单静默归档为 `plugin-manifest.json.migrated`。
 - 同时兼容 `{{TimeGrain::成员名}}` 与旧版 `{{AgentSoul::成员名}}` 占位符、`TIMEGRAIN_*` 与 `AGENTSOUL_*` 环境变量。
 - 状态与管理接口双轨挂载 `/v1/timegrain/status`（兼容 `/v1/agentsoul/status`）与 `/admin_api/time-grain/*`（兼容 `/admin_api/agent-soul-v8/*`）。
+- 若此前已在官方仓库启用过旧版插件，`git pull` 更新后只需在插件管理页面启用一次 `TimeGrain`（及 VCPChat 中的 `TimeGrainSideCard`），原有数据库、作品、配置与人设占位符即可无缝接续。
 
 </details>
 
