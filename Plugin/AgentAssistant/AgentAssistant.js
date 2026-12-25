@@ -1005,6 +1005,13 @@ function buildFinalReport(report, previousReport, fallback) {
 }
 
 /**
+ * 委托没等 Agent 自己收尾就结束时的报告（超时、轮数用完、请求出错、上下文超限、被取消）：附上中断前最近一轮的输出。
+ */
+function buildInterruptedReport(reason, previousReport) {
+    return previousReport ? `${reason}\n\n任务没有完成，中断前最近一轮的输出：\n${previousReport}` : reason;
+}
+
+/**
  * Executes a delegated task asynchronously by running a bounded conversation loop
  */
 async function executeDelegation(delegationId, agentConfig, taskPromptContent, taskPromptText, senderName, temporaryToolsSystemPrompt = '') {
@@ -1013,6 +1020,7 @@ async function executeDelegation(delegationId, agentConfig, taskPromptContent, t
 
     let lockAcquired = false;
     let finalReport = null;
+    let previousReport = ''; // 最近一轮有正文的回复：只写了结束标记，或中途结束时，用来补充报告
     let completionStatus = 'Failed';
     let taskPromptForSystem = String(taskPromptText ?? (
         typeof taskPromptContent === 'string'
@@ -1061,7 +1069,6 @@ async function executeDelegation(delegationId, agentConfig, taskPromptContent, t
         const contextTokenLimit = delegationLimit();
 
         let state = activeDelegations.get(delegationId);
-        let previousReport = ''; // 最近一轮有正文的回复，供只写了结束标记的一轮补充报告
         const delegationModelState = {
             activeModel: agentConfig.id,
             remainingFallbacks: Array.isArray(agentConfig.fallbackModels) ? [...agentConfig.fallbackModels] : []
@@ -1071,7 +1078,7 @@ async function executeDelegation(delegationId, agentConfig, taskPromptContent, t
             state = assertDelegationNotCancelled(delegationId);
             if (Date.now() - state.startTime > DELEGATION_TIMEOUT) {
                 completionStatus = 'Failed';
-                finalReport = '委托任务执行超时。';
+                finalReport = buildInterruptedReport('委托任务执行超时。', previousReport);
                 break;
             }
 
@@ -1083,7 +1090,10 @@ async function executeDelegation(delegationId, agentConfig, taskPromptContent, t
 
             const budget = fitDelegationWindow(messagesForVCP, contextTokenLimit);
             if (budget.over) {
-                finalReport = delegationBudgetReport({ ...budget, stage: 'delegation_window' }, '原始任务和最近一轮无法完整保留，未发送请求。');
+                finalReport = buildInterruptedReport(
+                    delegationBudgetReport({ ...budget, stage: 'delegation_window' }, '原始任务和最近一轮无法完整保留，未发送请求。'),
+                    previousReport
+                );
                 break;
             }
 
@@ -1118,7 +1128,7 @@ async function executeDelegation(delegationId, agentConfig, taskPromptContent, t
             }
             const budgetReport = delegationBudgetReport(responseFromVCP.data?.vcp_context_budget);
             if (budgetReport) {
-                finalReport = budgetReport;
+                finalReport = buildInterruptedReport(budgetReport, previousReport);
                 break;
             }
 
@@ -1233,7 +1243,7 @@ async function executeDelegation(delegationId, agentConfig, taskPromptContent, t
         }
 
         if (!finalReport && completionStatus === 'Failed') {
-            finalReport = `达到最大轮数限制 (${DELEGATION_MAX_ROUNDS} 轮)，任务尚未自动上报完成。`;
+            finalReport = buildInterruptedReport(`达到最大轮数限制 (${DELEGATION_MAX_ROUNDS} 轮)，任务尚未自动上报完成。`, previousReport);
         }
 
     } catch (err) {
@@ -1257,6 +1267,7 @@ async function executeDelegation(delegationId, agentConfig, taskPromptContent, t
                 console.error(`[AgentAssistant Service] Background delegation task ${delegationId} failed:`, errSummary);
             }
         }
+        finalReport = buildInterruptedReport(finalReport, previousReport);
     } finally {
         if (lockAcquired) {
             activeSessionLocks.delete(lockKey);
