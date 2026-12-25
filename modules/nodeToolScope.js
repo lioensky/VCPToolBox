@@ -31,6 +31,8 @@ function createNodeToolScope(manager, wss, header) {
     const scope = Object.assign(Object.create(manager), {
         sourceServerId, plugins, resolveToolDestination,
         individualPluginDescriptions: new Map(),
+        individualInfDescriptions: new Map(),
+        infCatalogText: '',
         getPlugin,
         processToolCall(name, args, ip, source, options) {
             const params = { ...args };

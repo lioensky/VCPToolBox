@@ -64,9 +64,9 @@ module.exports = function(options) {
         for (const plugin of pluginManager.plugins.values()) {
             const hasTools = plugin.capabilities && plugin.capabilities.invocationCommands && plugin.capabilities.invocationCommands.length > 0;
             if (!hasTools) continue;
-            const placeholderKey = `VCP${plugin.name}`;
             const desc = (plugin.description != null && plugin.description !== '') ? String(plugin.description).trim() : '';
-            map.set(placeholderKey, desc);
+            map.set(`VCP${plugin.name}`, desc);
+            map.set(`Inf${plugin.name}`, desc);
         }
         return map;
     }
@@ -167,6 +167,18 @@ module.exports = function(options) {
                 list.push({ type: 'vcp_all_tools', name: '{{VCPAllTools}}', preview: truncatePreview(allVcpToolsString), charCount: charCount(allVcpToolsString) });
             }
 
+            const individualInfDescriptions = pluginManager.getIndividualInfDescriptions && pluginManager.getIndividualInfDescriptions();
+            if (individualInfDescriptions && individualInfDescriptions.size > 0) {
+                for (const [infKey, infText] of individualInfDescriptions) {
+                    const toolDesc = pluginDescByTool.get(infKey) || '';
+                    list.push({ type: 'tool_inf_description', name: `{{${infKey}}}`, preview: truncatePreview(infText), charCount: charCount(infText), description: toolDesc });
+                }
+                const allInfString = [...individualInfDescriptions.values()].join('\n\n');
+                list.push({ type: 'inf_all_tools', name: '{{InfAllTools}}', preview: truncatePreview(allInfString), charCount: charCount(allInfString) });
+                const infCatalogString = pluginManager.getInfCatalogText ? pluginManager.getInfCatalogText() : '';
+                list.push({ type: 'inf_catalog', name: '{{InfCatalog}}', preview: truncatePreview(infCatalogString), charCount: charCount(infCatalogString) });
+            }
+
             // 7. Image_Key
             const effectiveImageKey = pluginManager.getResolvedPluginConfigValue && pluginManager.getResolvedPluginConfigValue('ImageServer', 'Image_Key');
             if (effectiveImageKey) {
@@ -255,6 +267,22 @@ module.exports = function(options) {
                     const individualPluginDescriptions = pluginManager.getIndividualPluginDescriptions && pluginManager.getIndividualPluginDescriptions();
                     const vcpDescriptionsList = individualPluginDescriptions ? [...individualPluginDescriptions.values()] : [];
                     value = vcpDescriptionsList.length > 0 ? vcpDescriptionsList.join('\n\n---\n\n') : '没有可用的VCP工具描述信息';
+                    break;
+                }
+                case 'tool_inf_description': {
+                    const individualInfDescriptions = pluginManager.getIndividualInfDescriptions && pluginManager.getIndividualInfDescriptions();
+                    if (!individualInfDescriptions || !individualInfDescriptions.has(rawName)) return res.status(404).json({ success: false, error: 'Not found' });
+                    value = individualInfDescriptions.get(rawName) || '';
+                    break;
+                }
+                case 'inf_all_tools': {
+                    const individualInfDescriptions = pluginManager.getIndividualInfDescriptions && pluginManager.getIndividualInfDescriptions();
+                    const infList = individualInfDescriptions ? [...individualInfDescriptions.values()] : [];
+                    value = infList.length > 0 ? infList.join('\n\n') : '没有可用的 Inf 工具契约信息';
+                    break;
+                }
+                case 'inf_catalog': {
+                    value = pluginManager.getInfCatalogText ? pluginManager.getInfCatalogText() : '当前无可用工具目录。';
                     break;
                 }
                 case 'image_key':
