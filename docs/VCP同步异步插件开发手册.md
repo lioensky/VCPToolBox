@@ -96,6 +96,40 @@ VCP (Virtual Cherry-Var Protocol) 同步插件是一种外部可执行程序或�
     *   **示例**: [`FileOperator/plugin-manifest.json`](Plugin/FileOperator/plugin-manifest.json:43)
         它为 `ReadFile`, `WriteFile`, `ListDirectory` 等每个功能都定义了一个独立的命令对象。每个对象都有自己的 `command` 字段和 `description`。当AI调用时，它会指定要执行的 `command`，你的插件脚本需要根据这个 `command` 值来执行相应的操作。
 
+#### 2.1.1 结构化契约（`Inf` 四态投影）与正向风尚推荐写法
+
+为了让你的插件同时自动生成高信噪的 TypeScript 紧凑契约（`{{InfEchoPlugin}}`）、全域目录路标（`{{InfCatalog}}`）、`ToolQuery(mode:"inf")` 按需查询视图以及前端可视化参数表单，推荐在 `invocationCommands` 中补充结构化 `invocation`、`parameters`（标准 JSON Schema）与一句话 `shortDescription`，并将 `<<<[TOOL_REQUEST]>>>` 示例块统一独立放置在 `example` 字段中（不在 `description` 正文内重复粘贴调用块）：
+
+```json
+{
+  "capabilities": {
+    "invocationCommands": [
+      {
+        "commandIdentifier": "EchoText",
+        "invocation": { "injectCommand": false },
+        "shortDescription": "将输入文本附加配置前缀后原样返回",
+        "description": "读取输入文本并结合 config.env 中的 ECHO_PREFIX 返回拼接结果。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」EchoPlugin「末」,\ntext:「始」这是一个测试。「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "parameters": {
+          "type": "object",
+          "required": ["text"],
+          "properties": {
+            "text": {
+              "type": "string",
+              "description": "需要回声返回的文本内容"
+            }
+          }
+        }
+      }
+    ]
+  },
+  "infDescription": "核心契约: 直接传入 `text` 字段即可同步获取带前缀的回声文本。"
+}
+```
+
+*   **确定性归代码**：参数名（须与插件源码读取的键名大小写严格一致）、类型、必填项、枚举值与默认值全部在 `parameters` 中声明，[`manifestContractCompiler.js`](../modules/manifestContractCompiler.js) 会自动按「必填在前、可选在后」将其编译为 `- EchoPlugin(text:string) — 将输入文本附加配置前缀后原样返回`（在全域目录 `{{InfCatalog}}` 中则自动标为 `[直调]`）。
+*   **高维心法归正向风尚**：跨命令流转顺序与核心不变量写在顶层可选的 `infDescription` 中，采用直接指明有效路径的正向陈述（零禁令式风尚），模型阅读更省 Token 且注意力更聚焦。完整规范详见 [`docs/INF_MANIFEST_CONTRACT_SSOT.md`](./INF_MANIFEST_CONTRACT_SSOT.md)。
+
 ### 2.2 `config.env` 配置文件
 
 这是一个简单的文本文件，用于存放敏感信息（如API密钥）或可配置的参数，避免硬编码在代码中。
