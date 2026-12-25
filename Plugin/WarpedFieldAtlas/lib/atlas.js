@@ -190,14 +190,20 @@ function createAtlas({
             if (g.rep < 0 || index.radius[i] < index.radius[g.rep]) g.rep = i;
         }
         if (kind === 'chunk') {
-            // 片段的话题团用团里最多的日记本命名。
+            // 近邻社区会跨目录；保留各来源，混合社区的名称列出前两个来源。
             const tally = field.groups.map(() => new Map());
+            field.diaries = index.ids.map(id => field.rows.get(id)?.diary || '未知目录');
             index.ids.forEach((id, i) => {
-                const diary = field.rows.get(id)?.diary || '';
+                const diary = field.diaries[i];
                 const t = tally[layout.group[i]];
                 t.set(diary, (t.get(diary) || 0) + 1);
             });
-            field.groups.forEach((g, order) => { g.label = [...tally[order]].sort((a, b) => b[1] - a[1])[0]?.[0] || ''; });
+            field.groups.forEach((g, order) => {
+                g.sources = [...tally[order]].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+                    .map(([diary, count]) => ({ diary, count }));
+                g.label = g.sources.slice(0, 2).map(source => source.diary).join(' / ')
+                    + (g.sources.length > 2 ? '等' : '');
+            });
         } else {
             field.groups.forEach(g => { g.label = g.rep >= 0 ? field.labels[g.rep] : ''; });
         }
@@ -401,7 +407,9 @@ function createAtlas({
             quantile: kind === 'tag' ? rounded(f.snapshot.inboundQuantile, 3) : null,
             residual: kind === 'tag' ? f.residual.map(v => (v == null ? null : round(v, 3))) : null,
             flags: Array.from(f.flags),
-            groups: f.groups.map(g => ({ start: round(g.start, 5), end: round(g.end, 5), count: g.count, label: g.label, rep: g.rep })),
+            groups: f.groups.map(g => ({ start: round(g.start, 5), end: round(g.end, 5), count: g.count, label: g.label, rep: g.rep,
+                ...(kind === 'chunk' ? { sources: g.sources } : {}) })),
+            ...(kind === 'chunk' ? { diaries: f.diaries } : {}),
             outside: kind === 'tag' ? f.outside : [],
             radiusRange: [0.35, index.config.radiusMax],
             geometry: f.geometry.supported ? { base: f.geometry.base, alpha: f.geometry.alpha, phi0: f.geometry.phi0, kappa: f.geometry.kappa } : null,
