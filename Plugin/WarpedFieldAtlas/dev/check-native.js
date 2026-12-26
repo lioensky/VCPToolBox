@@ -228,7 +228,7 @@ async function main() {
     // 后端和原生模块的日志可能含私有内容。丢弃子进程日志，只通过 IPC 取数值报告。
     const report = await new Promise((resolve, reject) => {
         const output = process.argv.includes('--verbose') ? 'inherit' : 'ignore';
-        const child = fork(__filename, process.argv.slice(2), { stdio: ['ignore', output, output, 'ipc'] });
+        const child = fork(__filename, process.argv.slice(2), { stdio: ['ignore', output, output, 'ipc'], windowsHide: true });
         child.once('message', resolve);
         child.once('error', reject);
         child.once('exit', () => reject(new Error('原生核对未返回结果。')));

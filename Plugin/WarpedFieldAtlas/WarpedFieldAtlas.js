@@ -11,6 +11,7 @@ const { parseExactMegabytes } = require('./lib/compact');
 const { ReplayError, parseReplayInput, runLiveReplay } = require('./lib/replayService');
 
 const IDLE_MS = 10 * 60 * 1000;
+const KILL_GRACE_MS = 1000;
 const ROUTES = ['/status', '/messages', '/diaries', '/field/:kind', '/field/:kind/node/:id', '/field/:kind/query'];
 // 检索回放：真实跑一次检索并带回过程记录。一次只跑一条，超时就放弃。
 const REPLAY_TIMEOUT_MS = 75_000;
@@ -44,13 +45,39 @@ function stopWorker(reason) {
     waiting.clear();
     if (!current || current.exitCode !== null || current.signalCode !== null) return Promise.resolve();
     return new Promise(resolve => {
-        current.once('close', resolve);
-        current.kill('SIGKILL');
+        let finished = false;
+        const done = () => {
+            if (finished) return;
+            finished = true;
+            clearTimeout(killTimer);
+            resolve();
+        };
+        current.once('exit', done);
+        current.once('close', done);
+        const killTimer = setTimeout(() => {
+            try { current.kill('SIGKILL'); } catch {}
+        }, KILL_GRACE_MS);
+        if (killTimer.unref) killTimer.unref();
+        if (current.connected) {
+            try {
+                current.disconnect();
+                return;
+            } catch {}
+        }
+        try { current.kill('SIGKILL'); } catch { done(); }
     });
 }
 
+function armIdleTimer() {
+    if (idleTimer) clearTimeout(idleTimer);
+    if (!worker) return;
+    idleTimer = setTimeout(() => { void stopWorker('双曲场图空闲，已释放。'); }, IDLE_MS);
+    if (idleTimer.unref) idleTimer.unref();
+}
+
 function ensureWorker() {
-    if (worker) return worker;
+    if (worker && worker.connected && worker.exitCode === null && worker.signalCode === null) return worker;
+    if (worker) void stopWorker('双曲场图的子进程连接已断开。');
     const workerData = {
             directory: storeDirectory(),
             cacheDirectory: path.join(__dirname, 'state'),
@@ -63,10 +90,13 @@ function ensureWorker() {
         execArgv: [],
         // 检索回放要在两个进程之间传查询向量（Float32Array）和 Map，JSON 序列化传不了。
         serialization: 'advanced',
-        stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
+        stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
+        windowsHide: true,
     });
+    started.stderr?.on('data', chunk => process.stderr.write(chunk));
     started.on('message', message => {
         if (worker !== started) return;
+        armIdleTimer();
         const entry = waiting.get(message.id);
         if (!entry) return;
         waiting.delete(message.id);
@@ -74,8 +104,10 @@ function ensureWorker() {
         else entry.reject(Object.assign(new Error(message.message), { status: message.status }));
     });
     started.on('error', error => { if (worker === started) void stopWorker(`双曲场图的子进程出错：${error.message}`); });
+    started.on('exit', () => { if (worker === started) void stopWorker('双曲场图的子进程已退出。'); });
     started.on('close', () => { if (worker === started) void stopWorker('双曲场图的子进程已退出。'); });
     worker = started;
+    armIdleTimer();
     return started;
 }
 
@@ -106,9 +138,7 @@ function ask(message, signal) {
             onSend(error);
             return;
         }
-        if (idleTimer) clearTimeout(idleTimer);
-        idleTimer = setTimeout(() => stopWorker('双曲场图空闲，已释放。'), IDLE_MS);
-        if (idleTimer.unref) idleTimer.unref();
+        armIdleTimer();
     });
 }
 

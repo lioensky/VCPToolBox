@@ -171,3 +171,59 @@ test('已注册的 POST 回放拒绝坏输入和副本配置，且禁止缓存',
         assert.equal(headers.get('Cache-Control'), 'no-store');
     }
 });
+
+test('场图只读子进程无头启动、并发复用并在 shutdown 后立即释放 SQLite 文件锁', async t => {
+    const fs = require('node:fs');
+    const os = require('node:os');
+    const path = require('node:path');
+    const { DatabaseSync } = require('node:sqlite');
+    const { registerApiRoutes, shutdown } = require('./WarpedFieldAtlas');
+
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-worker-converge-'));
+    t.after(async () => {
+        await shutdown();
+        fs.rmSync(dir, { recursive: true, force: true });
+    });
+
+    const db = new DatabaseSync(path.join(dir, 'knowledge_base.sqlite'));
+    db.exec(`CREATE TABLE files(id INTEGER, diary_name TEXT, path TEXT);
+        INSERT INTO files VALUES(1, '甲日记', 'a.txt'), (2, '乙日记', 'b.txt');`);
+    db.close();
+
+    let handleGet;
+    registerApiRoutes({
+        get(_routes, fn) { handleGet = fn; },
+        post() {},
+    }, {
+        WARPED_ATLAS_LIBRARY: dir,
+        WARPED_ATLAS_MESSAGES: path.join(dir, 'no_messages.db'),
+    }, __dirname);
+
+    const callGet = async (reqPath, query = {}) => {
+        let payload = null;
+        let statusCode = 200;
+        const res = {
+            setHeader() {},
+            type() { return this; },
+            status(code) { statusCode = code; return this; },
+            send(body) { payload = JSON.parse(body); return this; },
+            json(data) { payload = data; return this; },
+        };
+        await handleGet({ path: reqPath, query }, res);
+        return { statusCode, payload };
+    };
+
+    const [diariesRes, statusRes] = await Promise.all([
+        callGet('/diaries'),
+        callGet('/status'),
+    ]);
+    assert.equal(diariesRes.statusCode, 200);
+    assert.deepEqual(diariesRes.payload, { diaries: ['乙日记', '甲日记'].sort() });
+    assert.equal(statusRes.statusCode, 200);
+    assert.equal(typeof statusRes.payload, 'object');
+
+    await shutdown();
+    // Windows 下若子进程未退出或 SQLite 句柄未关闭，非 force 删除会抛 EBUSY。
+    fs.rmSync(dir, { recursive: true });
+    assert.equal(fs.existsSync(dir), false);
+});

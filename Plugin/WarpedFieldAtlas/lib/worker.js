@@ -6,9 +6,16 @@ const { replayContext } = require('./replayContext');
 const options = JSON.parse(process.argv[2]);
 let atlas = null;
 
-process.on('disconnect', () => {
+let stopped = false;
+function shutdownWorker() {
+    if (stopped) return;
+    stopped = true;
     try { atlas?.close(); } finally { process.exit(0); }
-});
+}
+
+process.on('disconnect', shutdownWorker);
+process.on('SIGTERM', shutdownWorker);
+process.on('SIGINT', shutdownWorker);
 
 process.on('message', ({ id, pathname, search, replay }) => {
     let reply;
