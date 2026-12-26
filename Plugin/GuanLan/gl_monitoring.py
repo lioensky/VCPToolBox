@@ -588,9 +588,15 @@ def scan_anomalies_enhanced(symbols_override=None):
             active_positions = [p for p in read_positions() if p.get("status") == "active"]
             observed_basis_at = alert_now()
             plan_source = read_plan_source(PLUGIN_DIR, "real")
+            try:
+                from gl_catalyst_review import fold_catalyst_reviews as _fold_cat, summarize_position_catalysts as _summarize_cat
+                _cat_folded = _fold_cat(PLUGIN_DIR)
+            except ImportError:
+                _cat_folded, _summarize_cat = None, None
     else:
         active_positions = [p for p in read_positions() if p.get("status") == "active"]
         observed_basis_at, plan_source = None, None
+        _cat_folded, _summarize_cat = None, None
     position_monitoring = []
     for pos in active_positions:
         sym = pos["symbol"]
@@ -598,11 +604,25 @@ def scan_anomalies_enhanced(symbols_override=None):
                  if plan_monitoring else None)
         if basis is not None:
             cat_date = basis.get("catalyst_review_date") if basis.get("status") == "effective_plan" else None
+            _cat_extra = {}
+            if basis.get("status") == "effective_plan":
+                if _summarize_cat is not None and pos.get("position_id"):
+                    _cat_sum = _summarize_cat(
+                        PLUGIN_DIR, domain="real", position_id=pos.get("position_id"),
+                        plan_catalyst_date=cat_date, as_of_date=scan_day,
+                        folded=_cat_folded,
+                    )
+                    _cat_extra = {
+                        "catalyst_review_date": _cat_sum["catalyst_review_date"],
+                        "catalyst_due": _cat_sum["catalyst_due"],
+                        "catalyst_open_count": _cat_sum["catalyst_open_count"],
+                    }
+                else:
+                    _cat_extra = {"catalyst_due": bool(cat_date and str(cat_date) <= scan_day)}
             position_monitoring.append({
                 "symbol": sym, "position_id": pos.get("position_id"),
                 **basis,
-                **({"catalyst_due": bool(cat_date and str(cat_date) <= scan_day)}
-                   if basis.get("status") == "effective_plan" else {}),
+                **_cat_extra,
             })
         levels = pos if basis is None else basis
         import math

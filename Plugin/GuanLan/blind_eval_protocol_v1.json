@@ -1,0 +1,17 @@
+{
+  "protocol_id": "gl_blind_eval_v1",
+  "version": "1.0",
+  "main_question": "veto_increment_on_rule_candidates",
+  "primary_horizon": 20,
+  "diagnostic_horizon": 5,
+  "daily_cap": 4,
+  "cash_return": 0.0,
+  "min_samples_for_verdict": 30,
+  "min_disagreements_for_verdict": 5,
+  "min_dates_for_verdict": 5,
+  "source_buckets": [
+    "rule_candidate",
+    "rule_rejected",
+    "independent_discovery"
+  ]
+}

@@ -12,7 +12,7 @@ Contracts:
 - KDJ matches `pandas_ta.stoch(k=9, d=3, smooth_k=3)` smoothing with A-share
   safe handling (`raw_k = 50.0` when `high_n == low_n` to prevent NaN poison on
   limit-locked boards).
-- OBV matches Granville / `pandas_ta.obv` cumulative signed volume.
+- OBV matches `pandas_ta.obv` cumulative signed volume (bar 0 seeds at 0.0).
 - WR matches Williams %R in `[-100, 0]`.
 - CCI matches the corrected `mean(|TP - mean(TP)|)` formula (no missing parens).
 """
@@ -153,7 +153,7 @@ def calc_obv_series(closes, volumes):
         if c is None or v is None:
             continue
         if obv is None:
-            obv = v
+            obv = 0.0
         else:
             if c > prev_c:
                 obv += v

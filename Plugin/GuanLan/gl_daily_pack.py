@@ -646,6 +646,8 @@ def _read_exit_plans_latest(root: Path, filename: str) -> dict[str, dict]:
                     "confirmation": row.get("confirmation"),
                     "target": row.get("target"),
                     "target_action": row.get("target_action"),
+                    "structure_price": row.get("structure_price"),
+                    "catalyst_review_date": row.get("catalyst_review_date"),
                     "state": row.get("state"),
                     "effective_at": row.get("effective_at"),
                 }
@@ -757,6 +759,8 @@ def _build_holding_card(
     flags_map: dict,
     exit_plans: dict[str, dict],
     latest_reviews: dict[str, dict],
+    catalyst_summary: dict | None = None,
+    lifecycle_digest: dict | None = None,
 ) -> dict:
     sym = _norm_sym(row.get("symbol")) or str(row.get("symbol") or "")
     pid = row.get("position_id")
@@ -788,6 +792,13 @@ def _build_holding_card(
         triggers.append("event_risk_flagged")
     if isinstance(rev, dict) and rev.get("status") in ("evidence_ready", "needs_review"):
         triggers.append(f"followup_{rev.get('status')}")
+    if isinstance(catalyst_summary, dict) and catalyst_summary.get("catalyst_due"):
+        triggers.append("catalyst_review_due")
+    if isinstance(lifecycle_digest, dict):
+        if lifecycle_digest.get("open_events_count", 0) > 0:
+            triggers.append("exit_review_open")
+        if lifecycle_digest.get("assessment_review_due"):
+            triggers.append("exit_assessment_due")
 
     card = {
         "symbol": sym,
@@ -815,6 +826,19 @@ def _build_holding_card(
         card["exit_plan"] = plan
     if rev is not None:
         card["latest_review"] = rev
+    if isinstance(catalyst_summary, dict) and (
+        catalyst_summary.get("catalyst_open_count")
+        or catalyst_summary.get("catalyst_due")
+        or catalyst_summary.get("verified_count")
+    ):
+        card["catalyst_review"] = {
+            "catalyst_review_date": catalyst_summary.get("catalyst_review_date"),
+            "catalyst_due": bool(catalyst_summary.get("catalyst_due")),
+            "open_count": int(catalyst_summary.get("catalyst_open_count") or 0),
+            "due_count": int(catalyst_summary.get("due_count") or 0),
+        }
+    if isinstance(lifecycle_digest, dict):
+        card["lifecycle_digest"] = lifecycle_digest
     return card
 
 
@@ -858,6 +882,21 @@ def _compact_holdings_section(
     real_plans = _read_exit_plans_latest(root, "real_exit_plans.jsonl")
     paper_plans = _read_exit_plans_latest(root, "paper_exit_plans.jsonl")
     latest_reviews = _read_latest_reviews(root)
+    _as_of_iso = f"{target_date8[:4]}-{target_date8[4:6]}-{target_date8[6:8]}" if len(target_date8) == 8 else datetime.now(_CHINA).date().isoformat()
+    try:
+        from gl_catalyst_review import fold_catalyst_reviews as _fold_cat, summarize_position_catalysts as _sum_cat
+        _cat_folded = _fold_cat(root)
+    except ImportError:
+        _cat_folded, _sum_cat = None, None
+    def _cat_for(dom, row, plans_map):
+        pid = row.get("position_id")
+        plan = plans_map.get(pid) if pid else None
+        plan_date = plan.get("catalyst_review_date") if isinstance(plan, dict) else None
+        if _sum_cat is not None and pid:
+            return _sum_cat(root, domain=dom, position_id=pid, plan_catalyst_date=plan_date, as_of_date=_as_of_iso, folded=_cat_folded)
+        if plan_date:
+            return {"catalyst_review_date": plan_date, "catalyst_due": plan_date <= _as_of_iso, "catalyst_open_count": 1, "due_count": 1 if plan_date <= _as_of_iso else 0, "verified_count": 0}
+        return None
 
     # Event flags for holdings (pool section also annotates combined list later)
     h_flags: dict = {}
@@ -871,10 +910,36 @@ def _compact_holdings_section(
         except Exception:
             h_flags = {}
 
+    try:
+        from gl_exit_lifecycle import LEDGER_FILENAME as _EX_FILE, _derive_due_event as _ex_due, _reconstruct_ledger_state as _ex_state, _read_jsonl_safe as _ex_read
+        _ex_rows, _ = _ex_read(root / _EX_FILE)
+    except Exception:
+        _ex_rows, _ex_state, _ex_due = [], None, None
+    def _lc_for(dom, row):
+        pid = row.get("position_id")
+        sym = _norm_sym(row.get("symbol")) or ""
+        if not pid or _ex_state is None:
+            return None
+        try:
+            open_e, asms, _ = _ex_state(_ex_rows, dom, str(pid))
+            latest_a = asms[-1] if asms else None
+            due_ev = _ex_due(dom, sym, str(pid), latest_a, _as_of_iso) if _ex_due else None
+            return {
+                "position_id": str(pid),
+                "open_events_count": len(open_e) + (1 if due_ev else 0),
+                "latest_assessment_action": latest_a.get("action") if latest_a else None,
+                "next_review_due": latest_a.get("next_review_due") if latest_a else None,
+                "assessment_review_due": due_ev is not None,
+                "repeated_rationale_warning": bool(latest_a and latest_a.get("repeated_rationale_warning")),
+            }
+        except Exception:
+            return None
     real_cards = [
         _build_holding_card(
             r, domain="real", quotes=quotes, flags_map=h_flags,
             exit_plans=real_plans, latest_reviews=latest_reviews,
+            catalyst_summary=_cat_for("real", r, real_plans),
+            lifecycle_digest=_lc_for("real", r),
         )
         for r in real_rows
     ]
@@ -882,10 +947,27 @@ def _compact_holdings_section(
         _build_holding_card(
             r, domain="paper", quotes=quotes, flags_map=h_flags,
             exit_plans=paper_plans, latest_reviews={},
+            catalyst_summary=_cat_for("paper", r, paper_plans),
+            lifecycle_digest=_lc_for("paper", r),
         )
         for r in paper_rows
     ]
     deep_syms = [c["symbol"] for c in real_cards if c["needs_deep_review"]]
+    exit_review_due_items = [
+        {
+            "domain": "real",
+            "symbol": c["symbol"],
+            "position_id": (c.get("lifecycle_digest") or {}).get("position_id"),
+            "open_events_count": (c.get("lifecycle_digest") or {}).get("open_events_count", 0),
+            "next_review_due": (c.get("lifecycle_digest") or {}).get("next_review_due"),
+            "assessment_review_due": bool((c.get("lifecycle_digest") or {}).get("assessment_review_due")),
+        }
+        for c in real_cards
+        if isinstance(c.get("lifecycle_digest"), dict) and (
+            c["lifecycle_digest"].get("open_events_count", 0) > 0
+            or c["lifecycle_digest"].get("assessment_review_due")
+        )
+    ]
     if "unreadable" in (real_state, paper_state):
         status = "degraded"
     elif "ok" in (real_state, paper_state):
@@ -900,6 +982,8 @@ def _compact_holdings_section(
             "count": len(real_cards),
             "needs_deep_review_count": len(deep_syms),
             "needs_deep_review_symbols": deep_syms,
+            "exit_review_due_count": len(exit_review_due_items),
+            "exit_review_due_items": exit_review_due_items,
             "items": real_cards,
         },
         "paper": {
@@ -978,13 +1062,41 @@ def _compact_pending_section(
             import gl_blind_eval as be
             events = be._read_events(root)
             by_op = be._index_events(events)
+            now_dt = be._parse_iso_dt(be._now_iso())
             today_sealed = sum(
                 1 for s in by_op.values()
                 if isinstance(s.get("seal"), dict) and s["seal"].get("as_of_date") == target_date10
             )
             pending_judge = sum(1 for s in by_op.values() if s.get("I") is None)
+            pending_judge_active = sum(
+                1 for s in by_op.values()
+                if isinstance(s.get("seal"), dict)
+                and s["seal"].get("blind_status") == "BLIND_READY"
+                and s.get("I") is None
+                and now_dt <= be._parse_iso_dt(be._effective_deadline(s["seal"]))
+            )
+            expired_unjudged = sum(
+                1 for s in by_op.values()
+                if isinstance(s.get("seal"), dict)
+                and s["seal"].get("blind_status") == "BLIND_READY"
+                and s.get("I") is None
+                and now_dt > be._parse_iso_dt(be._effective_deadline(s["seal"]))
+            )
             pending_reveal = sum(
                 1 for s in by_op.values() if s.get("I") is not None and s.get("H") is None
+            )
+            pending_reveal_active = sum(
+                1 for s in by_op.values()
+                if isinstance(s.get("seal"), dict)
+                and s["seal"].get("blind_status") == "BLIND_READY"
+                and s.get("I") is not None
+                and s.get("H") is None
+                and now_dt <= be._parse_iso_dt(be._effective_deadline(s["seal"]))
+            )
+            q_revealed = sum(1 for s in by_op.values() if s.get("q_reveal") is not None)
+            contaminated = sum(
+                1 for s in by_op.values()
+                if isinstance(s.get("seal"), dict) and s["seal"].get("blind_status") != "BLIND_READY"
             )
             blind_eval = {
                 "status": "ok",
@@ -992,7 +1104,12 @@ def _compact_pending_section(
                 "today_sealed": today_sealed,
                 "daily_cap": 4,
                 "pending_judge": pending_judge,
+                "pending_judge_active": pending_judge_active,
+                "expired_unjudged": expired_unjudged,
                 "pending_reveal": pending_reveal,
+                "pending_reveal_active": pending_reveal_active,
+                "q_revealed": q_revealed,
+                "contaminated": contaminated,
             }
         except Exception as exc:
             blind_eval = {"status": "unavailable", "reason": type(exc).__name__}
@@ -1116,6 +1233,47 @@ def build_daily_pack(plugin_dir: str | Path, params: dict | None = None, *, host
     )
 
     elapsed_ms = round((time.monotonic() - t0) * 1000.0, 1)
+    active_lessons = []
+    calibration_self_check = None
+    try:
+        from gl_growth_archive import build_calibration_self_check, build_pending_self_reviews, recall_active_lessons
+        _trend = ((market.get("market_check") or {}).get("trend")
+                  if isinstance(market, dict) else None)
+        for _l in recall_active_lessons(root, symbols=active_syms, market_trend=_trend, limit=3):
+            active_lessons.append({
+                "id": _l.get("id"),
+                "stage": _l.get("stage"),
+                "title": str(_l.get("title") or "")[:40],
+                "rule_summary": str(_l.get("rule_summary") or "")[:100],
+            })
+        _csc = build_calibration_self_check(root)
+        if isinstance(_csc, dict) and _csc.get("matched_count", 0) > 0:
+            calibration_self_check = {
+                "matched_count": _csc.get("matched_count"),
+                "observed_hit_rate_pct": _csc.get("observed_hit_rate_pct"),
+                "avg_brier": _csc.get("avg_brier"),
+                "sample_gate": _csc.get("sample_gate"),
+                "overconfidence_warning": bool(_csc.get("overconfidence_warning")),
+                "caution_note": str(_csc.get("caution_note") or "")[:120],
+            }
+        _psr = build_pending_self_reviews(root, limit=5)
+        if isinstance(pending, dict) and isinstance(_psr, dict):
+            pending["growth_self_reviews"] = {
+                "total_pending": _psr.get("total_pending", 0),
+                "high_priority_miss_count": _psr.get("high_priority_miss_count", 0),
+                "items": [
+                    {
+                        "target_kind": it.get("target_kind"),
+                        "target_id": it.get("target_id"),
+                        "symbol": it.get("symbol"),
+                        "priority_label": it.get("priority_label"),
+                    }
+                    for it in (_psr.get("items") or [])[:5]
+                ],
+            }
+    except Exception:
+        active_lessons = active_lessons or []
+        calibration_self_check = None
     result = {
         "status": "ok",
         "schema": _SCHEMA,
@@ -1127,6 +1285,8 @@ def build_daily_pack(plugin_dir: str | Path, params: dict | None = None, *, host
         "pools": pools,
         "holdings": holdings,
         "pending": pending,
+        "active_lessons": active_lessons,
+        "calibration_self_check": calibration_self_check,
         "meta": {
             "elapsed_ms": elapsed_ms,
             "sections_status": {

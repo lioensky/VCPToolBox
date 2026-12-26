@@ -52,6 +52,16 @@ decision_receipts.json
 decision_snapshots/
 blind_eval_ledger.jsonl
 blind_eval_protocol_v1.json
+catalyst_reviews.jsonl
+catalyst_wakeup_state.json
+paper_next_day_todos.json
+pulse_step_locks.json
+exit_lifecycle.jsonl
+exit_quality_ledger.jsonl
+studio_config.json
+pulse_custom_rules.json
+growth_archive.jsonl
+routine_schedule_state.json
 
 # Publish synthetic examples under distinct *.example names.
 .ctrl_b_proposal_v1.json

@@ -83,6 +83,57 @@ def _validated(params):
     return row
 
 
+def validate_proposal_against_prev(root, *, domain, position, prev_plan, row, today_iso):
+    """Shared validation for submit_review and confirm_exit_plan (no autonomous ratchet check)."""
+    if (row.get("target_action") == "reduce"
+            and isinstance(position, dict)
+            and type(position.get("shares")) is int
+            and row["target_shares"] >= position["shares"]):
+        return {
+            "status": "rejected",
+            "reason": "reduction_must_be_partial",
+            "message": "目标减仓股数必须小于当前持仓股数",
+        }
+    prev_cat = prev_plan.get("catalyst_review_date") if isinstance(prev_plan, dict) else None
+    new_cat = row.get("catalyst_review_date")
+    pid = position.get("position_id") if isinstance(position, dict) else row.get("position_id")
+    try:
+        from gl_catalyst_review import check_plan_catalyst_transition
+    except ImportError:
+        # Fallback for stripped test fixtures that do not copy gl_catalyst_review.py.
+        if prev_cat is None:
+            if new_cat and new_cat < today_iso:
+                return {
+                    "status": "rejected",
+                    "reason": "catalyst_review_date_in_past",
+                    "message": "新设催化复核日期不得早于今日",
+                }
+            return None
+        if new_cat == prev_cat:
+            return None
+        if new_cat is None:
+            return {
+                "status": "rejected",
+                "reason": "catalyst_silent_clear_forbidden",
+                "message": "历史催化事项尚未核销，禁止在退出计划中静默清空日期",
+            }
+        if new_cat < today_iso:
+            return {
+                "status": "rejected",
+                "reason": "catalyst_review_date_in_past",
+                "message": "禁止将催化复核日期改为其他过去日期",
+            }
+        return {
+            "status": "rejected",
+            "reason": "unresolved_catalyst_date_overwrite_forbidden",
+            "message": "原催化事项尚未核销或独立建档，不得直接改期替代复核",
+        }
+    return check_plan_catalyst_transition(
+        root, domain=domain, position_id=pid,
+        prev_cat=prev_cat, new_cat=new_cat, today_iso=today_iso,
+    )
+
+
 def _replace_history(path, rows):
     text = "".join(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n"
                    for row in rows)
@@ -112,24 +163,29 @@ def confirm_exit_plan(root, lock, *, domain, symbol, params,
     """Called only by a separately authorized confirmation command."""
     row = _validated(params)
     if domain not in ("real", "paper") or row is None or not isinstance(autonomous, bool):
-        return {"status": "error", "reason": "invalid_exit_plan_parameters"}
+        return {"status": "rejected", "reason": "invalid_exit_plan_parameters",
+                "message": "退出计划参数不合法，请核对必填字段与取值范围"}
     if autonomous:
         if not isinstance(reason_code, str) or reason_code not in _AUTONOMOUS_REASONS:
             return {"status": "rejected", "reason": "autonomous_reason_code_required",
+                    "message": "自主棘轮模式必须提供合法 reason_code",
                     "allowed_reason_codes": list(_AUTONOMOUS_REASONS)}
     elif reason_code is not None and (
             not isinstance(reason_code, str) or not reason_code.strip()
             or len(reason_code.strip()) > 64):
-        return {"status": "error", "reason": "invalid_exit_plan_parameters"}
+        return {"status": "rejected", "reason": "invalid_exit_plan_parameters",
+                "message": "reason_code 参数不合法"}
     if basis_summary is not None and (
             not isinstance(basis_summary, str) or not basis_summary.strip()
             or len(basis_summary.strip()) > 500):
-        return {"status": "error", "reason": "invalid_exit_plan_parameters"}
+        return {"status": "rejected", "reason": "invalid_exit_plan_parameters",
+                "message": "basis_summary 参数不合法"}
     if approval_ref is not None:
         import re
         if (not isinstance(approval_ref, str)
                 or re.fullmatch(r"followup\.[0-9a-f]{64}", approval_ref) is None):
-            return {"status": "error", "reason": "invalid_plan_approval_reference"}
+            return {"status": "rejected", "reason": "invalid_plan_approval_reference",
+                    "message": "计划审批引用编号格式不合法"}
     expected = row.pop("expected_version")
     root = Path(root)
     try:
@@ -141,7 +197,8 @@ def confirm_exit_plan(root, lock, *, domain, symbol, params,
             if not snapshot["identity_known"] or position.get("position_id") != row["position_id"]:
                 return {"status": "blocked", "reason": "position_identity_changed_or_unknown"}
             if row.get("target_action") == "reduce" and row["target_shares"] >= position["shares"]:
-                return {"status": "error", "reason": "reduction_must_be_partial"}
+                return {"status": "rejected", "reason": "reduction_must_be_partial",
+                        "message": "目标减仓股数必须小于当前持仓股数"}
 
             path = root / _PLAN_FILES[domain]
             source = _read_evidence_rows(path, jsonl=True)
@@ -160,9 +217,7 @@ def confirm_exit_plan(root, lock, *, domain, symbol, params,
                     return {"status": "confirmed", "plan": previous[0], "replayed": True,
                             "scope": "original_plan_receipt_not_current_monitoring_state"}
             stamp = now()
-            review_day = row.get("catalyst_review_date")
-            if review_day and date.fromisoformat(review_day) < stamp.astimezone(_CHINA).date():
-                return {"status": "error", "reason": "catalyst_review_date_in_past"}
+            today_iso = stamp.astimezone(_CHINA).date().isoformat()
             selected = select_exit_plan(history, position, as_of=stamp)
             if selected["status"] == "unavailable":
                 return {"status": "blocked", "reason": selected["reason"]}
@@ -179,6 +234,12 @@ def confirm_exit_plan(root, lock, *, domain, symbol, params,
                 return {"status": "conflict", "reason": "exit_plan_revision_changed",
                         "current_version": current}
             prev_plan = max(revisions, key=lambda item: item["version"]) if revisions else None
+            proposal_issue = validate_proposal_against_prev(
+                root, domain=domain, position=position, prev_plan=prev_plan,
+                row=row, today_iso=today_iso,
+            )
+            if proposal_issue is not None:
+                return proposal_issue
             changes = {}
             if prev_plan is not None:
                 for field in _DIFF_FIELDS:
@@ -236,13 +297,17 @@ def confirm_exit_plan(root, lock, *, domain, symbol, params,
             if approval_ref is not None:
                 recorded["approval_ref"] = approval_ref
             _replace_history(path, history + [recorded])
-            return {
+            result_payload = {
                 "status": "confirmed",
                 "plan": recorded,
                 "previous_version": prev_plan["version"] if prev_plan is not None else 0,
                 "changes": changes,
                 "scope": "exit_plan_only_no_position_or_ledger_changes",
             }
+            review_day = row.get("catalyst_review_date")
+            if review_day and review_day < today_iso:
+                result_payload["inherited_overdue_catalyst_date"] = review_day
+            return result_payload
     except Timeout:
         return {"status": "blocked", "reason": "ledger_busy"}
     except (OSError, ValueError, OverflowError):

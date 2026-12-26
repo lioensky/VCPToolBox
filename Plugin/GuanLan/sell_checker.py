@@ -345,6 +345,10 @@ def read_sell_snapshot(root, lock, *, domain, symbol, as_of):
                             _read_evidence_rows(root / _TARGET_FILL_FILE, jsonl=True)
                             if domain == "real" and selected.get("plan", {}).get("target_action") == "reduce"
                             else None),
+                        catalyst_reviews=(
+                            _read_position_catalysts(root, domain, position.get("position_id"))
+                            if snapshot["identity_known"] else None
+                        ),
                         position_plan_history=[
                             row for row in plan_source["rows"] or []
                             if row.get("domain") == domain
@@ -355,6 +359,20 @@ def read_sell_snapshot(root, lock, *, domain, symbol, as_of):
         return {"status": "blocked", "reason": "ledger_busy"}
     except OSError:
         return {"status": "unavailable", "reason": "snapshot_unreadable"}
+
+
+def _read_position_catalysts(root, domain, position_id):
+    try:
+        from gl_catalyst_review import fold_catalyst_reviews
+        folded = fold_catalyst_reviews(root)
+    except ImportError:
+        return None
+    if folded.get("status") != "ok":
+        return {"status": folded.get("status", "missing"), "items": []}
+    return {
+        "status": "ok",
+        "items": list((folded.get("by_position") or {}).get((domain, position_id), ())),
+    }
 
 
 def normalize_live_quote(symbol, raw, *, confirmed_trade_day):
@@ -494,7 +512,7 @@ def summarize_target_progress(plan, executions, source, *, as_of):
 
 
 def review_exit_conditions(plan, live, close_quote, *, as_of, max_quote_age_seconds,
-                           executions, target_fill_evidence=None):
+                           executions, target_fill_evidence=None, catalyst_items=None):
     """Review additional plan conditions without claiming a fill or placing an order."""
     if not plan:
         return {"status": "plan_unconfirmed"}
@@ -557,7 +575,28 @@ def review_exit_conditions(plan, live, close_quote, *, as_of, max_quote_age_seco
 
     review_day = plan.get("catalyst_review_date")
     expiry = {"status": "not_configured"}
-    if isinstance(review_day, str):
+    if isinstance(catalyst_items, dict) and catalyst_items.get("status") == "ok":
+        try:
+            from gl_catalyst_review import summarize_position_catalysts
+            as_of_iso = as_of.astimezone(_CHINA).date().isoformat()
+            cat_sum = summarize_position_catalysts(
+                ".", domain=plan.get("domain") or "real",
+                position_id=plan.get("position_id"),
+                plan_catalyst_date=review_day,
+                as_of_date=as_of_iso,
+                folded={"status": "ok", "by_position": {(plan.get("domain") or "real", plan.get("position_id")): catalyst_items.get("items") or []}},
+            )
+            if cat_sum["catalyst_due"]:
+                expiry = {"status": "review_due", "review_date": cat_sum["catalyst_review_date"],
+                          "open_count": cat_sum["catalyst_open_count"], "due_count": cat_sum["due_count"]}
+            elif cat_sum["catalyst_open_count"] > 0:
+                expiry = {"status": "not_due", "review_date": cat_sum["catalyst_review_date"],
+                          "open_count": cat_sum["catalyst_open_count"], "due_count": 0}
+            elif cat_sum["verified_count"] > 0:
+                expiry = {"status": "verified", "open_count": 0, "verified_count": cat_sum["verified_count"]}
+        except ImportError:
+            pass
+    elif isinstance(review_day, str):
         try:
             day = datetime.strptime(review_day, "%Y-%m-%d").date()
         except ValueError:
@@ -732,6 +771,7 @@ def evaluate_market_snapshot(snapshot, raw_quote, calendar, *, as_of, close=None
                 as_of=now, max_quote_age_seconds=max_quote_age_seconds,
                 executions=snapshot.get("executions"),
                 target_fill_evidence=snapshot.get("target_fill_evidence"),
+                catalyst_items=snapshot.get("catalyst_reviews"),
             ),
             "execution": execution, "recorded_sales": snapshot.get("executions"),
             "coverage": {"calendar": calendar.get("status", "unknown"),

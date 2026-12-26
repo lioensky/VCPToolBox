@@ -28,7 +28,7 @@ DATA_DIR = BASE / "market_data"
 STATE_FILE = DATA_DIR / "market_state.json"
 DELISTED_FILE = DATA_DIR / "delisted_stocks.json"
 
-FIELDS_DAILY = 'ts_code,close,total_mv,circ_mv,pe'   # v2 2026-09-06: circ_mv added (观澜裁定一 - 流通市值为主口径); close=元, total_mv/circ_mv=万元, pe=倍
+FIELDS_DAILY = 'ts_code,close,total_mv,circ_mv,pe,pe_ttm,pb'   # v2+val 2026-12-24: circ_mv + explicit pe_ttm/pb so static pe never aliases pe_ttm; close=元, total_mv/circ_mv=万元, pe/pe_ttm/pb=倍
 
 def _get_api():
     import importlib.util
@@ -89,7 +89,7 @@ def snapshot(trade_date, api):
         return {"status": "fail", "reason": "empty items (non-trading day or auth issue)", "trade_date": trade_date}
     payload = {"_meta": {"fetched_at": datetime.now().isoformat(timespec='seconds'),
                           "trade_date": trade_date, "rows": len(items),
-                          "units": {"close": "元", "total_mv": "万元", "circ_mv": "万元", "pe": "倍"},  # r7: circ_mv added; note: 16 historical snapshots (pre-20260906) lack this key - fields array is authoritative
+                          "units": {"close": "元", "total_mv": "万元", "circ_mv": "万元", "pe": "倍", "pe_ttm": "倍", "pb": "倍"},  # r7+val: circ_mv/pe_ttm/pb added; older snapshots may omit pe_ttm/pb - fields array is authoritative
                           "source": "tushare daily_basic"},
                "fields": r.get('fields', []),
                "items": items}

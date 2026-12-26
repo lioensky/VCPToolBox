@@ -229,7 +229,54 @@ def check_sell(root, lock, *, domain, symbol, market, fee_fn=None,
     if (isinstance(suspension, dict)
             and suspension.get("trade_date") == result["as_of"][:10]):
         restrictions["suspension_evidence"] = suspension
-    result["target_crowding_review"] = _build_target_crowding_review(result, review_result)
+    result["target_crowding_review"] = _build_target_crowding_review(
+        result, review_result, quote=evidence.get("quote"))
+    # GL-EXIT P4: soft read-only lifecycle digest & 6-path evaluation (never breaks minimal fixtures)
+    if not fast:
+        try:
+            from gl_exit_lifecycle import build_position_lifecycle, compact_lifecycle_digest
+            from gl_exit_policy import evaluate_exit_paths
+            _lc_snap = build_position_lifecycle(
+                root, lock, domain=domain, symbol=symbol, quote=evidence.get("quote"), now=now(),
+            )
+            if _lc_snap.get("status") == "ok":
+                result["lifecycle_digest"] = compact_lifecycle_digest(_lc_snap)
+                _ev = evaluate_exit_paths(_lc_snap, quote=evidence.get("quote"))
+                if _ev.get("status") == "ok":
+                    result["exit_evaluation"] = {
+                        "primary_action": _ev.get("primary_action"),
+                        "hard_discipline_override": _ev.get("hard_discipline_override"),
+                        "executable_today": _ev.get("executable_today"),
+                        "lot_constrained": _ev.get("lot_constrained"),
+                        "recommended_sell_shares": _ev.get("recommended_sell_shares"),
+                        "triggered_paths": _ev.get("triggered_paths"),
+                        "conflicts": _ev.get("conflicts"),
+                    }
+        except Exception:
+            pass
+    try:
+        from gl_growth_archive import recall_active_lessons
+        _ind = None
+        for _cand in (
+            (snapshot.get("position") or {}).get("industry") if isinstance(snapshot.get("position"), dict) else None,
+            (evidence.get("quote") or {}).get("industry") if isinstance(evidence.get("quote"), dict) else None,
+            ((review_result.get("groups") or {}).get("industry") or {}).get("name") if isinstance((review_result.get("groups") or {}).get("industry"), dict) else None,
+            (result.get("lifecycle_digest") or {}).get("industry") if isinstance(result.get("lifecycle_digest"), dict) else None,
+        ):
+            if isinstance(_cand, str) and _cand.strip():
+                _ind = _cand.strip()
+                break
+        _mtrend = None
+        _mc = (review_result.get("groups") or {}).get("market_context") if isinstance(review_result, dict) else None
+        if isinstance(_mc, dict) and isinstance(_mc.get("trend"), str):
+            _mtrend = _mc.get("trend")
+        _al = recall_active_lessons(
+            root, symbol=symbol, industry=_ind, market_trend=_mtrend, scenario="hold_vs_exit", limit=3,
+        )
+        if _al:
+            result["active_lessons"] = _al
+    except Exception:
+        pass
     result["mode"] = "fast" if fast else "full"
     return result
 
@@ -241,47 +288,76 @@ _TARGET_CROWDING_PROVENANCE = (
 )
 
 
-def _build_target_crowding_review(result, review_result):
-    """#43 到价拥挤度复核（纯只读派生，不改变既有字段契约）。"""
+def _norm_iso_date(val):
+    if not isinstance(val, str):
+        return None
+    s = val.strip()
+    if len(s) >= 10 and s[4] == "-" and s[7] == "-" and s[:4].isdigit() and s[5:7].isdigit() and s[8:10].isdigit():
+        try:
+            return datetime.strptime(s[:10], "%Y-%m-%d").strftime("%Y-%m-%d")
+        except ValueError:
+            return None
+    digits = "".join(ch for ch in s[:10] if ch.isdigit())
+    if len(digits) == 8 and digits == s[:8]:
+        try:
+            return datetime.strptime(digits, "%Y%m%d").strftime("%Y-%m-%d")
+        except ValueError:
+            return None
+    return None
+
+
+def _num_pos(val):
+    from math import isfinite
+    return isinstance(val, (int, float)) and not isinstance(val, bool) and isfinite(val) and val > 0
+
+
+def _build_target_crowding_review(result, review_result, quote=None):
+    """#43 到价拥挤度复核（纯只读派生，修复跨日口径错位 EXIT-G01）。"""
     out = {
         "status": "insufficient_data",
         "recommendation": None,
         "metrics": {},
         "provenance": _TARGET_CROWDING_PROVENANCE,
     }
-    ref_px = (result.get("execution") or {}).get("reference_price")
+    exec_info = result.get("execution") or {}
+    ref_px = exec_info.get("reference_price")
     price_source = "intraday_bid"
-    if not (isinstance(ref_px, (int, float)) and ref_px > 0):
+    if not _num_pos(ref_px):
         ce = result.get("closing_evidence") or {}
-        if isinstance(ce, dict) and isinstance(ce.get("close"), (int, float)) and ce["close"] > 0:
+        if isinstance(ce, dict) and _num_pos(ce.get("close")):
             ref_px = ce["close"]
             price_source = "official_close"
     groups_pre = (review_result.get("groups") or {}) if isinstance(review_result, dict) else {}
-    if not (isinstance(ref_px, (int, float)) and ref_px > 0):
+    if not _num_pos(ref_px):
         pv_pre = groups_pre.get("recent_price_volume") if isinstance(groups_pre, dict) else None
         if isinstance(pv_pre, dict):
             for k in ("bars", "items", "rows", "recent"):
                 rows_pre = pv_pre.get(k)
                 if isinstance(rows_pre, list) and rows_pre and isinstance(rows_pre[-1], dict):
                     c_last = rows_pre[-1].get("close")
-                    if isinstance(c_last, (int, float)) and c_last > 0:
+                    if _num_pos(c_last):
                         ref_px = c_last
                         price_source = "latest_daily_close"
                         break
     pos = result.get("position") or {}
     plan = (result.get("exit_plan") or {}).get("plan") or {}
     target_px = plan.get("target") or pos.get("target")
-    if not (isinstance(ref_px, (int, float)) and ref_px > 0
-            and isinstance(target_px, (int, float)) and target_px > 0):
+    if not (_num_pos(ref_px) and _num_pos(target_px)):
         return out
+
+    q = quote if isinstance(quote, dict) else {}
+    price_as_of_date = _norm_iso_date(q.get("时间戳")) or _norm_iso_date(exec_info.get("reference_observed_at"))
+    if not price_as_of_date and price_source == "official_close":
+        price_as_of_date = _norm_iso_date((result.get("closing_evidence") or {}).get("trade_date"))
 
     dist_pct = round((ref_px / target_px - 1.0) * 100.0, 2)
     out["metrics"]["reference_price"] = round(float(ref_px), 3)
     out["metrics"]["price_source"] = price_source
     out["metrics"]["target_price"] = round(float(target_px), 3)
     out["metrics"]["distance_to_target_pct"] = dist_pct
+    if price_as_of_date:
+        out["metrics"]["price_as_of_date"] = price_as_of_date
 
-    # 未接近目标区（距目标超过 3%）
     if dist_pct < -3.0:
         out["status"] = "below_target"
         out["recommendation"] = "尚未进入目标复核区(距目标>3%)，继续按有效止损/吊灯持有观察"
@@ -298,6 +374,27 @@ def _build_target_crowding_review(result, review_result):
     fr = groups.get("fundamental_review") if isinstance(groups, dict) else None
     fr_details = fr.get("details") if isinstance(fr, dict) else None
     fr_rsi6 = fr_details.get("RSI6") if isinstance(fr_details, dict) else None
+
+    q_high = q.get("最高") if _num_pos(q.get("最高")) else None
+    q_low = q.get("最低") if _num_pos(q.get("最低")) else None
+    q_prev_close = q.get("昨收") if _num_pos(q.get("昨收")) else (
+        bars[-1].get("close") if (bars and _num_pos(bars[-1].get("close"))) else None
+    )
+    intraday_amp_pct = None
+    intraday_range_pos_pct = None
+    intraday_pullback_pct = None
+    if q_high is not None and q_low is not None and q_high >= q_low:
+        if _num_pos(q_prev_close):
+            intraday_amp_pct = round((q_high - q_low) / q_prev_close * 100.0, 2)
+        if q_high > q_low:
+            intraday_range_pos_pct = round((float(ref_px) - q_low) / (q_high - q_low) * 100.0, 1)
+        else:
+            intraday_range_pos_pct = 50.0
+        intraday_pullback_pct = round((q_high - float(ref_px)) / q_high * 100.0, 2)
+        out["metrics"]["intraday_amplitude_pct"] = intraday_amp_pct
+        out["metrics"]["intraday_range_pos_pct"] = intraday_range_pos_pct
+        out["metrics"]["intraday_pullback_from_high_pct"] = intraday_pullback_pct
+
     if not bars:
         out["status"] = "near_target_unverified"
         out["recommendation"] = "已进入目标复核区，但缺近期量价明细；请人工核对RSI与量价拥挤度后再定减半或移线"
@@ -306,6 +403,17 @@ def _build_target_crowding_review(result, review_result):
     closes = [b.get("close") for b in bars if isinstance(b, dict) and isinstance(b.get("close"), (int, float))]
     vols = [b.get("vol") for b in bars if isinstance(b, dict) and isinstance(b.get("vol"), (int, float))]
     latest = bars[-1]
+    daily_bar_as_of_date = _norm_iso_date(latest.get("trade_date") or latest.get("date"))
+    if daily_bar_as_of_date:
+        out["metrics"]["daily_bar_as_of_date"] = daily_bar_as_of_date
+
+    cross_date_lag = bool(
+        price_as_of_date and daily_bar_as_of_date and daily_bar_as_of_date < price_as_of_date
+    )
+    time_aligned = not cross_date_lag
+    out["metrics"]["time_aligned"] = time_aligned
+    out["metrics"]["cross_date_lag"] = cross_date_lag
+
     pre_close = closes[-2] if len(closes) >= 2 else None
     amp_pct = None
     if pre_close and pre_close > 0 and isinstance(latest.get("high"), (int, float)) and isinstance(latest.get("low"), (int, float)):
@@ -320,6 +428,35 @@ def _build_target_crowding_review(result, review_result):
         from gl_rsi import calc_rsi_wilder
         _calc = calc_rsi_wilder(closes, period=6)
         rsi6 = round(_calc, 1) if _calc is not None else None
+
+    if cross_date_lag:
+        out["metrics"].update({
+            "rsi6": rsi6,
+            "prev_daily_amplitude_pct": amp_pct,
+            "prev_daily_vol_ratio": vol_ratio,
+            "amplitude_pct": intraday_amp_pct,
+            "vol_ratio": None,
+            "vol_ratio_basis": "lagged_daily_bar_not_comparable",
+        })
+        intraday_wide_or_pullback = (
+            (intraday_amp_pct is not None and intraday_amp_pct > 5.0)
+            or (intraday_pullback_pct is not None and intraday_pullback_pct >= 2.0)
+        )
+        if intraday_wide_or_pullback:
+            out["status"] = "near_target_mixed"
+            out["reason"] = "intraday_wide_swing_with_lagged_daily_bars"
+            out["recommendation"] = (
+                f"已入目标区且盘中出现宽幅震荡/冲高回落(盘中振幅{intraday_amp_pct}%/自高回落{intraday_pullback_pct}%)；"
+                f"日K停留在{daily_bar_as_of_date}滞后于报价日{price_as_of_date}，禁止沿用昨日温和口径，请按盘中结构复核减仓或上移保护"
+            )
+        else:
+            out["status"] = "near_target_unverified"
+            out["reason"] = "daily_bars_lag_intraday_quote"
+            out["recommendation"] = (
+                f"已入目标复核区，但日K停留在{daily_bar_as_of_date}滞后于报价日{price_as_of_date}；"
+                "未同日对齐前不判定为温和推升，请结合当日盘中量价与资金流核对后再定减半或移线"
+            )
+        return out
 
     out["metrics"].update({"rsi6": rsi6, "amplitude_pct": amp_pct, "vol_ratio": vol_ratio})
     if rsi6 is None or (amp_pct is None and vol_ratio is None):

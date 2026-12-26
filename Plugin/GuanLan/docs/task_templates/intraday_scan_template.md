@@ -41,7 +41,7 @@
 1. 邮件和企微分别处理。准备好正文后调用alert_reserve，params传channel=email或wecom、events为本轮原样delivery_events子集，每批1至32项。
 2. 仅业务reserved允许立即发送获准event_ids对应事件。每个占位只发送一次。未获占位、冷却、过期、失效、阻塞、未知均不发送。禁止伪造事件或使用旧alert_ack。
 3. 在用户已有明确告警授权范围内，邮件SmtpMailer，command=SendEmail，主题【观澜异动提醒】名称(代码) 异动类型，持仓事件附【持仓监控】，正文body，senderName=观澜，含critical时priority=high否则normal，不填写to。末尾加「观澜分析仅供用户个人参考，请勿转发。」
-4. 企微WeComBridge，command=PushMessage，agent=观澜，userId=<你的企微userId>。
+4. 企微WeComBridge，command=PushMessage，agent=观澜，userId=<你的企微userId>，message=推送正文（注意参数名严格为 message，严禁误传 body）。
 5. 邮件正文 body 与企微 PushMessage 首行必须原样置顶 alert_reserve 返回的 recommended_first_line（如「🟡 信号性质：自选技术异动观察（非买入建议）」「🛡️ 信号性质：实盘持仓监控与计划复核（预警/待确认，非立即买卖指令）」「🟠 信号性质：实盘持仓目标位触发复核（非自动清仓指令）」「🔴 信号性质：实盘持仓硬止损风控告警（请核价执行纪律，非自动下单）」），自选技术异动须明示非买入建议。正文仅包含获准事件、行情来源和时点、有效价格、涨跌、严重程度、计划线位与确认口径、大盘背景及风险要点。严格区分提醒、建议和成交。标题与正文按实际事件类型表述：「接近目标」「接近止损」只能称接近或预警，不得称已触线；「触及计划目标线（待复核）」不能写成自动卖出；正式收盘确认不得提前写成盘中确认。
 5.1 准备正文及占位前核实价格类事件的证券源时间。报价过期、未来或不可核时，不把旧价格称为当前价格；超过120秒需重新取得可信行情复核当前状态，必要时重新扫描取得原生delivery_events，不手工修改原事件的价格、时间、身份或范围。若旧触发已有可信证据，保留首次观察事实并与最新报价分列，不能因为反弹否认原触发。数据缺失类告警不要求存在有效报价，必须明确监控缺失。无论如何不得凭同一已发送事件重复投递。占位成功后立即发送，不在占位之后才开展研究。
 6. 发送后使用原channel、attempt_id和真实outcome调用alert_delivery_ack。明确成功delivered，明确失败failed，超时未知unknown。登记结果不明只核对或重交同一确认，不重新发送。pending_attempts须核实原渠道原尝试，不猜测送达。
@@ -64,7 +64,7 @@
 【五、GL-JCL模拟盘巡检与自主执行】
 1. 调用paper_portfolio，核实全部持仓、现金、分组、valuation_complete、缺价、stop_hit、target_hit、持仓周期及pending_action。估值未知不写空仓或零盈亏。
 核实本轮ledger_reconciliation.status、quantity_issues、cash_replay_complete及具体异常。账本FAIL、对账缺失、现金回放不完整或存在未解释数量冲突时，暂停全部模拟新建仓及加风险动作，实盘监控独立继续。能独立验证持仓周期、剩余数量和报价的已有模拟仓，仍核查必要的止损及明确纠错待办；异常证券禁止自动补仓、销仓或修账。估值完整不代表账本一致，绩效未验证不得作为策略依据。
-2. LightMemo检索上一实际交易日日报的「次日模拟盘待办」「exp候选 待交易时段复核」及今日执行记录。周一追溯上一开市日，不限自然日昨天。核实适用日、持仓身份和有效条件。缺少可信记录不补造旧提案。
+2. 优先调用GuanLan paper_todo（params={"action":"list","valid_on":"实际北京时间今日YYYY-MM-DD","state":"pending"}）读取结构化次日待办，再以LightMemo检索上一实际交易日日报的「次日模拟盘待办」「exp候选 待交易时段复核」及今日执行记录补充；模拟盘待办执行成交或确认放弃后调用paper_todo（action="mark"，附todo_id、state与真实execution_ref）销账。周一追溯上一开市日，不限自然日昨天。核实适用日、持仓身份和有效条件。缺少可信记录不补造旧提案。
 3. 模拟买卖仅09:30≤时间<11:30、13:00≤时间<14:57。14:57后只报告。交易日、T+1、停牌、涨跌停、行情时间由插件裁决，不绕过。
 4. 确认止损调用paper_sell，intent=stop_loss_hit，稳定request_id。全平省略shares。明确跨日顺延使用执行当日新的稳定编号，不复用触发日deferred编号；执行日未知尝试先核原结果。顺延不保证开盘价成交。
 5. 满足上一实际交易日待办条件且确认未执行时，按原intent及数量调用paper_sell。允许target_hit、logic_invalidated、time_expiry、discipline、partial_profit。首触目标减半必须核实同持仓周期历史，确认未执行且无未知尝试才按一半向下取整至100股。已有首触减仓不重复。不足一手跳过。

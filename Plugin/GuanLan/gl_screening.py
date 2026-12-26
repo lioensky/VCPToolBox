@@ -7,6 +7,37 @@ import sys
 from datetime import datetime, timedelta
 
 PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
+_ABLATION_CACHE: dict | None = None
+
+
+def _load_ablation_summary() -> dict:
+    """Read docs/ablation_summary_v1.json once (returns {} if absent or unreadable)."""
+    global _ABLATION_CACHE
+    if _ABLATION_CACHE is not None:
+        return _ABLATION_CACHE
+    p = os.path.join(PLUGIN_DIR, "docs", "ablation_summary_v1.json")
+    try:
+        with open(p, "r", encoding="utf-8") as fh:
+            doc = json.load(fh)
+        _ABLATION_CACHE = doc if isinstance(doc, dict) else {}
+    except (OSError, ValueError, TypeError):
+        _ABLATION_CACHE = {}
+    return _ABLATION_CACHE
+
+
+def _bear_gate_empirical_note() -> str:
+    doc = _load_ablation_summary()
+    cal_id = doc.get("calibration_id") or "2026-12-23-causality-t1-slots"
+    c1 = ((doc.get("ablation") or {}).get("c1_bear_gate")) or {}
+    pctile = c1.get("proof_all_3_pctile", 53)
+    rows = {r.get("key"): r.get("return_pct") for r in (c1.get("rows") or []) if isinstance(r, dict)}
+    proof3 = rows.get("proof_all_3", -53.49)
+    stop_new = rows.get("stop_new", -19.62)
+    return (
+        f"2024-2026三年跨周期实证({cal_id}): proof_all_3({proof3:.2f}%)仅处随机P{pctile}，"
+        f"显著劣于空头严停新stop_new({stop_new:.2f}%)；空头期趋势突破轨默认优先严停新，"
+        "机会研究转向左侧双轨(oversold_screen mode=both)"
+    )
 
 
 def _host():
@@ -138,11 +169,11 @@ FRAMEWORK_V4_PARAMS = {
         'rsi6_max': 60,
         'vol_confirm_ratio': 2.5,
         'monthly_risk_cap_pct': 6.0,
-        'source': '翔批准: RSI周期阈值配套+量比确认级+2/6法则月度闸 | 溯源链: RSI6配6日短周期原70→65(V4.1校准9/8)→60(2026-12-19观澜裁定，依据2024-2026三年样本外检验b5226: rsi_60 -13.21%优于rsi_65 -36.18%且远优于70+); 量比确认级2.0→2.5; 月度6%=单笔2%上限的月度扩展',
+        'source': '翔批准: RSI周期阈值配套+量比确认级+2/6法则月度闸 | 溯源链: RSI6配6日短周期原70→65(V4.1校准9/8)→60(2026-12-19观澜裁定，依据docs/ablation_summary_v1.json 2026-12-23-causality-t1-slots三年样本外检验: rsi_60 -43.17%优于rsi_65 -53.49%且远优于70+); 量比确认级2.0→2.5; 月度6%=单笔2%上限的月度扩展',
     },
     'calibration_20261211_r43': {
         'rsi6_max_keep': 60,
-        'rsi6_keep_source': 'Wilder 1978 + 本机A股R4(2026-05~12, n=19388) + 三年跨周期3折OOS(2024-04~2026-12, docs/cross_cycle_ablation_report_20261219.md, b5226): rsi_60(-13.21%, 2024 +13.26%/2025 +4.92%/2026 -18.05%)显著优于rsi_65(-36.18%)及rsi_70+(-88%~-93%), 2026-12-19观澜拍板收紧至60',
+        'rsi6_keep_source': 'Wilder 1978 + 本机A股R4(2026-05~12, n=19388) + 三年跨周期3折OOS(2024-04~2026-12, docs/ablation_summary_v1.json 2026-12-23-causality-t1-slots): rsi_60(-43.17%, 2024 +17.14%/2025 -26.44%/2026 -23.18%)全窗优于rsi_65(-53.49%)及rsi_70+(-85.21%~-90.02%), 2026-12-19观澜拍板收紧至60',
         'band_walk_calm': {'amp_max_pct': 3.5, 'vol_ratio20_max': 1.5, 'rsi6_max': 60},
         'band_walk_calm_source': 'Bollinger Band Rules #6-7(上轨非单独卖点) + 开源证券魏建榕《A股市场中如何构造动量因子》(低振幅呈动量/高振幅呈反转) + 本机A股R1回测(n=5625): 拥挤破轨20d -9.72%(胜率21.6%), 低振幅温和沿轨(n=1111)20d -2.47%跑赢基准+2.14%',
         'crowded_spike_reject': {'pct_min': 3.0, 'vol_ratio20_min': 2.0, 'amp_min_pct': 6.0},
@@ -517,7 +548,7 @@ def _exemption_check(symbol):
     exempt = sector_ok and indep_ok and flow_ok
     return {"exempt": exempt, "proofs": proofs,
             "authority": "V4.2.2豁免通道: 板块庇护(M17:RS前1/3+非downtrend)+个股独立+资金续流 (翔批2026-09-10/09-22)",
-            "empirical_note": "2024-2026三年跨周期实证(b5226): proof_all_3(-36.18%)跑赢随机P80，但仍显著劣于空头严停新stop_new(-15.72%)；空头期趋势突破轨默认优先严停新，机会研究转向左侧双轨(oversold_screen mode=both)"}
+            "empirical_note": _bear_gate_empirical_note()}
 
 
 def batch_screen(symbols, with_flow=True, with_exemption=False, *,
@@ -884,12 +915,12 @@ def stock_screen(symbol, *, holding_review=False, _brief_basis=None):
     if total_mv and total_mv / 10000 < 100:
         result["pass"] = False
         result["rejected_by"].append(f"市值{round(total_mv/10000,1)}亿<100亿")
-    # 三年跨周期3折样本外实证(2024-2026, b5226): RSI6<=60(-13.21%)显著优于<=65(-36.18%)与70+(-88%~-93%)
+    # 三年跨周期3折样本外实证(2024-2026, 2026-12-23-causality-t1-slots): RSI6<=60(-43.17%)全窗优于<=65(-53.49%)与70+(-85.21%~-90.02%)
     if rsi6 is None:
         result["warnings"].append("RSI6数据不足（短样本或全平盘），超买拦截未触发且禁止温和沿轨放行")
     elif rsi6 > 60:
         result["pass"] = False
-        result["rejected_by"].append(f"RSI6={rsi6}>60超买(v3.0/b5226)")
+        result["rejected_by"].append(f"RSI6={rsi6}>60超买(v3.0)")
     # R1实证(n=5625): 拥挤破轨20d -9.72%继续拦截; 低振幅温和沿轨(振幅<=3.5%且量比20<=1.5且RSI6<=60)放行并预警
     # 出处: Bollinger Band Rules #6-7 + 开源证券魏建榕振幅切割 + 本机R1回测 + 三年OOS(b5226)
     if close and boll_up and close > boll_up:
@@ -1335,9 +1366,14 @@ def _eval_oversold_quality_mispriced(sym, basic, kline):
     except Exception:
         fina = None
     roe = None
+    roe_mode = "unknown"
     ocf_to_or = None
     if isinstance(fina, dict):
-        roe = fina.get("roe_used") if fina.get("roe_used") is not None else fina.get("roe")
+        import math as _m_roe
+        raw_roe_used = fina.get("roe_used")
+        if not isinstance(raw_roe_used, bool) and isinstance(raw_roe_used, (int, float)) and _m_roe.isfinite(raw_roe_used):
+            roe = float(raw_roe_used)
+        roe_mode = str(fina.get("roe_mode") or "unknown")
         ocf_to_or = fina.get("ocf_to_or")
 
     industry_name = ""
@@ -1359,6 +1395,7 @@ def _eval_oversold_quality_mispriced(sym, basic, kline):
         "pe_pct_5y": pe_pct_5y,
         "pb_pct_5y": pb_pct_5y,
         "roe": roe,
+        "roe_mode": roe_mode,
         "ocf_to_or": ocf_to_or,
         "industry": industry_name or None,
         "missing_evidence": missing_ev,

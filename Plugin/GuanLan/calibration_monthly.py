@@ -235,6 +235,14 @@ def build_report(judgment_path, result_path, ym=None):
             report["note"] = f"matched={matched} < 30: reliability curve suppressed (first-month rule)"
     else:
         report["note"] = "no matched judgment-result pairs yet"
+    report["directional"] = {
+        "month": ym or "all",
+        "matched": matched,
+        "usable_judgments": len(usable),
+        "brier_score": report.get("brier"),
+        "hit_rate": report.get("observed_hit_rate"),
+        "sample_status": report.get("sample_status") or "insufficient",
+    }
     report["excluded_invalid_pairs"] = invalid_pairs
     report["by_model_group_direction"] = [
         {"model_version": key[0], "group": key[1], "direction": key[2],
@@ -447,10 +455,14 @@ def calibration_report(root, lock, month=None):
         blind_n = ((blind_appendix.get("paired_summary") or {}).get("matured_paired_count")
                    if isinstance(blind_appendix, dict) and blind_appendix.get("status") == "ok"
                    else 0)
+        exec_by_group = (
+            (report.get("reviews") or {}).get("execution_by_group")
+            if isinstance(report.get("reviews"), dict) else None
+        ) or report.get("execution_by_group")
         six_dim_index = {
             "strategy_return": {
                 "source": "execution_by_group + cross_cycle_ablation_report_20261219.md",
-                "status": "ready" if isinstance(report.get("execution_by_group"), dict) else "unavailable",
+                "status": "ready" if isinstance(exec_by_group, dict) else "unavailable",
             },
             "indicator_ablation": {
                 "source": "gl_ablation_research.py (C1/C5)",
@@ -462,7 +474,7 @@ def calibration_report(root, lock, month=None):
             },
             "timing_execution": {
                 "source": "stop_settlements + sell_delay_by_class",
-                "status": "ready" if isinstance(report.get("execution_by_group"), dict) else "unavailable",
+                "status": "ready" if isinstance(exec_by_group, dict) else "unavailable",
             },
             "independent_judgment": {
                 "source": "blind_eval_ledger.jsonl",

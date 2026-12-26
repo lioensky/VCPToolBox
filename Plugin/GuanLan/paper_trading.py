@@ -951,6 +951,49 @@ def _paper_update(params, symbol, cmd, host):
     return {"status": "updated", "position_id": position_id, "event": event}
 
 
+def evaluate_paper_admission(reconciliation, positions, *, missing_quotes=None, exp_cap=4):
+    """Single source of truth for paper new-risk admission vs existing-position management."""
+    rec = reconciliation if isinstance(reconciliation, dict) else {}
+    missing = list(missing_quotes or [])
+    actives = [p for p in (positions or []) if isinstance(p, dict) and p.get("status") == "active"]
+    exp_cnt = sum(1 for p in actives if p.get("group") == "exp")
+    ctrl_a_cnt = sum(1 for p in actives if p.get("group") == "ctrl_a")
+    ctrl_b_cnt = sum(1 for p in actives if p.get("group") == "ctrl_b")
+
+    rec_status = rec.get("status")
+    legacy = list(rec.get("legacy_basis_symbols") or [])
+    perf_ok = rec.get("performance_verified") is True and not missing
+
+    block_reasons = []
+    if rec_status != "PASS":
+        block_reasons.append(f"reconciliation_status:{rec_status}")
+    if not perf_ok:
+        block_reasons.append("paper_performance_unverified")
+    if legacy:
+        block_reasons.append(f"legacy_basis_positions:{len(legacy)}")
+    if missing:
+        block_reasons.append(f"missing_quotes:{len(missing)}")
+
+    exp_block_reasons = list(block_reasons)
+    if exp_cnt >= exp_cap:
+        exp_block_reasons.append(f"exp_slots_full:{exp_cnt}/{exp_cap}")
+
+    return {
+        "allow_new_risk": len(block_reasons) == 0,
+        "allow_new_exp_risk": len(exp_block_reasons) == 0,
+        "allow_existing_position_management": True,
+        "block_reasons": block_reasons,
+        "exp_block_reasons": exp_block_reasons,
+        "reconciliation_status": rec_status,
+        "performance_verified": perf_ok,
+        "group_slots": {
+            "exp": {"active": exp_cnt, "cap": exp_cap, "available": max(0, exp_cap - exp_cnt)},
+            "ctrl_a": {"active": ctrl_a_cnt},
+            "ctrl_b": {"active": ctrl_b_cnt},
+        },
+    }
+
+
 def _paper_portfolio(params, symbol, cmd, host):
     from booking_core import position_basis
     from paper_reconcile import reconcile_paper
@@ -1014,6 +1057,8 @@ def _paper_portfolio(params, symbol, cmd, host):
             "inventory_verified": inventory_verified,
             "performance_verified": (
                 reconciliation.get("performance_verified") is True and not missing_quotes),
+            "admission_policy": evaluate_paper_admission(
+                reconciliation, positions, missing_quotes=missing_quotes),
             "valuation_scope": "recorded_active_positions_only",
             "ledger_warning": (None if reconciliation.get("status") == "PASS"
                                else "模拟账本一致性或精度待核，当前估值只覆盖在册活跃仓，不用于完整策略评价"),

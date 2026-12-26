@@ -2,7 +2,7 @@
   "name": "GuanLan",
   "displayName": "观澜 · A股智能投研平台",
   "icon": "candlestick_chart",
-  "version": "5.0.0",
+  "version": "5.3.0",
   "description": "GuanLan 本机 A 股投研与账本辅助：行情、选股、风控、模拟盘、成交事实登记、判断校准、卖出参考和成交后复核。盘中告警按渠道占位并登记真实送达，不向券商下单。计划确认和实盘监控接管分别受部署开关约束。清单登记项不是完整命令表。",
   "author": "观澜 & 冬竹子（翔）",
   "pluginType": "hybridservice",
@@ -39,10 +39,6 @@
       "type": "string",
       "description": "判断模型版本，默认glm-5.3"
     },
-    "GUANLAN_DIARY_DIR": {
-      "type": "string",
-      "description": "可选日记目录绝对路径，空值按Agent名称派生"
-    },
     "GUANLAN_SELL_CHECK_ENABLED": {
       "type": "string",
       "description": "卖出检查入口开关，仅值为1时启用；未设置即关闭。隔离验收前不在生产启用。"
@@ -62,6 +58,46 @@
     "GUANLAN_EXIT_PLAN_MONITOR_ENABLED": {
       "type": "string",
       "description": "实盘扫描及发送前校验读取同一生效退出计划；仅值为1时接管，默认关闭。不确认触发、不下单。"
+    },
+    "GUANLAN_CATALYST_WAKEUP_ENABLED": {
+      "type": "string",
+      "description": "催化到期内部静默唤醒调度开关：1=强制开启，0=强制关闭；未设置时仅在退出计划与监控接管同时启用时开启（开源默认关闭）。"
+    },
+    "GUANLAN_CATALYST_CHECK_TIME": {
+      "type": "string",
+      "description": "催化到期自然日检查时刻（北京时间 HH:MM），默认 19:30（覆盖周末与节假日，启动可补跑）。"
+    },
+    "GUANLAN_PULSE_ENABLED": {
+      "type": "string",
+      "description": "GuanLan Pulse 后台动态变频盯盘总开关；仅值为1时启用，开源默认关闭。"
+    },
+    "GUANLAN_PULSE_CALM_SECONDS": {
+      "type": "string",
+      "description": "盘中平静期慢呼吸轮询秒数，默认 60。"
+    },
+    "GUANLAN_PULSE_FAST_SECONDS": {
+      "type": "string",
+      "description": "标的距离关键位≤fast_enter_pct时的快心跳轮询秒数，默认 25。"
+    },
+    "GUANLAN_PULSE_BUFFER_PCT": {
+      "type": "string",
+      "description": "~2%备战区提前内部唤醒幅度百分比，默认 2.2。"
+    },
+    "GUANLAN_PULSE_FAST_ENTER_PCT": {
+      "type": "string",
+      "description": "触发快心跳的距关键线阈值百分比，默认 3.8。"
+    },
+    "GUANLAN_PULSE_HARD_STOP_PUSH_ENABLED": {
+      "type": "string",
+      "description": "实盘盘中真跌破硬止损时确定性代码直推邮件/企微开关；设为0可关闭，默认1。"
+    },
+    "GUANLAN_ROUTINES_ENABLED": {
+      "type": "string",
+      "description": "GuanLan 全内置投研日程中心总开关（替代外部 VCP 定时任务）；仅值为1时启用，开源默认关闭。"
+    },
+    "GUANLAN_WECOM_USER_ID": {
+      "type": "string",
+      "description": "可选企业微信接收 userId，仅在本机私有配置填写，接口与预览默认脱敏。"
     },
     "GUANLAN_PYTHON_EXECUTABLE": {
       "type": "string",
@@ -292,6 +328,78 @@
         },
         "shortDescription": "按人工确认或自主单向棘轮模式登记并更新持仓正式退出计划",
         "command": "sell_plan_confirm"
+      },
+      {
+        "commandIdentifier": "paper_todo",
+        "description": "[GuanLan 模拟盘次日结构化待办] 独立 paper_next_day_todos.json（不进恢复域、不自动代下单）。params.action 支持 list|upsert|sync_day|mark。sync_day 供每晚 21:05 一次性同步次交易日 pending 待办（partial_profit/deferred_stop/planned_exit/exp_entry_watch，含建议 request_id）；list 只读供盘中与坐镇核对；观澜亲自完成 paper_buy/paper_sell 后调用 mark 标记 done 并附真实 execution_ref。",
+        "example": "tool_name: GuanLan, command: paper_todo, params: {\"action\":\"list\",\"state\":\"pending\"}",
+        "shortDescription": "管理 GL-JCL 模拟盘结构化待办队列（list/upsert/mark/cancel）",
+        "invocation": {
+          "routeKey": "command",
+          "command": "paper_todo",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "params"
+          ],
+          "properties": {
+            "symbol": {
+              "type": "string",
+              "description": "可选顶层六位证券代码"
+            },
+            "params": {
+              "type": "object",
+              "description": "模拟待办参数对象，含 action(list|upsert|mark|cancel)、todo_id、kind、trigger_price、entry_low、entry_high、stop_loss、target、status 等字段"
+            }
+          }
+        },
+        "command": "paper_todo"
+      },
+      {
+        "commandIdentifier": "pulse_status",
+        "description": "[GuanLan Pulse 后台心跳状态] 只读秒回后台动态变频盯盘状态（enabled/mode/interval_seconds/min_key_distance_pct/watched_counts/dispatcher/recent_wakeups/recent_hard_stops）。",
+        "example": "tool_name: GuanLan, command: pulse_status",
+        "shortDescription": "只读查询后台 Pulse 变频盯盘引擎状态、备战区距离、近期唤醒与步骤锁快照",
+        "invocation": {
+          "routeKey": "command",
+          "command": "pulse_status",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {}
+        },
+        "command": "pulse_status"
+      },
+      {
+        "commandIdentifier": "catalyst_review",
+        "description": "[GuanLan 催化事件复核台账] 独立追加式台账 catalyst_reviews.jsonl（仅3态：open/verified/cancelled，不污染退出计划与实盘恢复域）。params.action 支持 list|upsert|defer|resolve。list 只读联合查看旧计划单日期与独立事项（可选 domain=real|paper|all、symbol、position_id、state、due_only、active_positions_only、as_of_date）；upsert/defer/resolve 均须顶层六位 symbol 与 params.position_id，支持 request_id 幂等与 expected_revision 并发校验。resolved 为 verified 时必须附正式披露 verdict(exceeded|in_line|below|invalidated)、disclosure_title、disclosure_date、disclosure_source、summary（严禁仅搜索摘要核销）；无原文时用 defer 保持 open 并记录 pending_reason 与 next_check_date（保留原 due_date）。",
+        "example": "tool_name: GuanLan, command: catalyst_review, params: {\"action\":\"list\",\"domain\":\"real\",\"due_only\":true}",
+        "shortDescription": "管理实盘持仓多催化事项独立追踪台账（list/upsert/resolve/defer/audit）",
+        "invocation": {
+          "routeKey": "command",
+          "command": "catalyst_review",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "params"
+          ],
+          "properties": {
+            "symbol": {
+              "type": "string",
+              "description": "可选顶层六位证券代码"
+            },
+            "params": {
+              "type": "object",
+              "description": "催化台账参数对象，含 action(list|upsert|resolve|defer|audit)、domain、position_id、catalyst_id、due_date、outcome/verdict、summary 与披露来源字段"
+            }
+          }
+        },
+        "command": "catalyst_review"
       },
       {
         "commandIdentifier": "sell_evidence_record",
@@ -633,22 +741,6 @@
         "command": "daily_reconcile"
       },
       {
-        "commandIdentifier": "harvest_judgments",
-        "description": "[GuanLan 判断账本] 收割日记中的JUDGE判断块入judgments.jsonl账本。幂等: mtime水位线+内容指纹去重, 重复调用零副作用。返回五格收割报告。非零退出或非法报告返回外层status=error；有效报告仍须核对result.exit_code及业务字段。失败或超时不代表账本必然未写入，先核对状态再重试。无参数。",
-        "example": "tool_name: GuanLan, command: harvest_judgments (无参数)",
-        "invocation": {
-          "routeKey": "command",
-          "command": "harvest_judgments",
-          "injectCommand": true
-        },
-        "parameters": {
-          "type": "object",
-          "properties": {}
-        },
-        "shortDescription": "幂等扫描投研日记中的 JUDGE 判断块并归集写入本地判断账本",
-        "command": "harvest_judgments"
-      },
-      {
         "commandIdentifier": "judgment_list",
         "description": "[GuanLan 判断账本] 只读、不联网。默认返回历史登记快照，支持date/start_date/end_date/symbol/domain/record_kind/judgment_id/limit/offset/full。实盘当日首买复核使用params={domain:real,recommendation_date:北京时间今日YYYY-MM-DD,limit:100,offset:0}，不可混用历史日期、判断编号、记录类型或full=true。核对status=ok、view=entry_watch、valid_on、coverage及next_offset，按页读完。仅watch_eligible=true且状态为review_entry或review_conditions才进入复核；已持仓、当日已成交、仅研究或已撤销不发首次买点提醒。no_structured_records表示没有结构化登记，不证明全池已筛完或零推荐。blocked/unavailable表示待核。calendar_verified=false，须另核交易日、实时行情及全部触发条件；不下单、不发送通知。",
         "example": "tool_name: GuanLan, command: judgment_list, params: {\"domain\":\"real\",\"limit\":20,\"offset\":0}",
@@ -952,7 +1044,7 @@
       },
       {
         "commandIdentifier": "blind_eval",
-        "description": "[GuanLan E线·独立判断盲评对照] 独立追加式台账(blind_eval_ledger.jsonl)，不触碰实盘/模拟账本。params.action支持status|seal|judge|reveal|settle|report。seal白名单封存事实包与隐藏Q基线并执行泄漏检查；judge锁定不可覆盖首判I(未完成I禁止揭晓)；reveal分支H揭晓Q并记录综合判断，分支I2做等预算二次盲看；settle基于本地kline_archive按T+1/涨跌停/真实费率结算5/20日结果；report输出含零差全分母及等量随机删票基线的配对统计(不足30条标INSUFFICIENT_SAMPLE_DESCRIPTIVE_ONLY)。",
+        "description": "[GuanLan E线·独立判断盲评对照] 独立追加式台账(blind_eval_ledger.jsonl)，不触碰实盘/模拟账本。params.action支持status|seal|seal_from_pool|list_pending|judge|reveal_q|reveal|settle|report。seal/seal_from_pool按轨道分层确定性种子随机抽样并设定T+1开盘前截止时间(09:25+08:00)，执行白名单与泄漏检查；list_pending仅返回活跃干净盲包及阶段(needs_I/needs_reveal_q/needs_H)，在reveal_q前严禁暴露q_baseline；judge锁定不可覆盖首判I(拒收污染/超期/已有结果样本)；reveal_q在完成I后、提交H前显式揭晓Q基线；reveal分支H需先reveal_q再记录综合判断，分支I2在揭晓前做等预算二次盲看；settle基于本地kline_archive按T+1/涨跌停/真实费率结算5/20日结果；report剔除污染与超期样本，输出含零差全分母、日期聚类置信区间及等量随机删票基线的配对统计(不足30对标INSUFFICIENT_SAMPLE_DESCRIPTIVE_ONLY，达30对需mean_delta_all_pct>0且skill_over_random_pct>0才判POSITIVE_INCREMENT)。",
         "example": "tool_name: GuanLan, command: blind_eval, params: {\"action\":\"status\"}",
         "invocation": {
           "routeKey": "command",
@@ -976,7 +1068,7 @@
       },
       {
         "commandIdentifier": "swap_compare",
-        "description": "[GuanLan 换股净优势比较] 只读确定性计算。params传current_holding(symbol/price/shares/expected_return_pct/可选stop_loss/hard_stop_triggered)与candidate(symbol/price/expected_return_pct/可选stop_loss)，可选horizon_days(默认20)/cash_yield_ann/slippage_bps/no_trade_buffer_pct。同期限比较续持、换股(整手、摩擦只扣一次)与卖出持现；硬止损已触发强制返回EXIT_CURRENT_FIRST，不因换股拖延止损。",
+        "description": "[GuanLan 换股/持现/等额释现比较] 只读确定性计算。支持三种模式：①换股比较(current_holding+candidate)②无候选持现比较(省略candidate，输出breakeven_hold_return_pct，未传expected_return_pct严禁暗填0%)③等额释现比较(mode=equal_cash_release, holdings+target_cash_cny)。硬止损已触发强制返回EXIT_CURRENT_FIRST。",
         "example": "tool_name: GuanLan, command: swap_compare, params: {\"current_holding\":{\"symbol\":\"600000\",\"price\":10,\"shares\":500,\"expected_return_pct\":2},\"candidate\":{\"symbol\":\"600036\",\"price\":35,\"expected_return_pct\":8}}",
         "invocation": {
           "routeKey": "command",
@@ -997,8 +1089,116 @@
         },
         "shortDescription": "只读测算同期限下续持现仓、整手换股与卖出持现的含摩擦净收益优势对比",
         "command": "swap_compare"
+      },
+      {
+        "commandIdentifier": "exit_lifecycle",
+        "description": "[GuanLan GL-EXIT 持仓生命周期档案] 独立追加式台账(exit_lifecycle.jsonl)，不触碰实盘/模拟账本。params.action支持snapshot|list_events|record_event|assess|audit。按(domain, position_id)隔离同代码复买周期；零聊天重建除权修正水位线、建仓首日保守边界、加减仓双口径MFE/总利润回吐、整手与T+1可卖性及待闭环复核事件；缺策略标签标entry_mode=unknown。assess提交action=hold强校验forward_thesis/strongest_counter_evidence/protection_stop/next_review_due(<=15自然日)及连续续持what_changed_since_prev(防复制粘贴)；needs_evidence保持事件打开不假关单；校验basis_digest防过期并发。",
+        "example": "tool_name: GuanLan, command: exit_lifecycle, params: {\"action\":\"audit\",\"domain\":\"real\"}",
+        "shortDescription": "管理 GL-EXIT 持仓生命周期隔离档案与到价续持五要素闭环评估",
+        "invocation": {
+          "routeKey": "command",
+          "command": "exit_lifecycle",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "params"
+          ],
+          "properties": {
+            "symbol": {
+              "type": "string",
+              "description": "可选顶层六位证券代码"
+            },
+            "params": {
+              "type": "object",
+              "description": "生命周期参数对象，含 action(snapshot|list_events|record_event|assess|audit)、domain(real|paper)、position_id、event_id、basis_digest 及续持五要素字段"
+            }
+          }
+        },
+        "command": "exit_lifecycle"
+      },
+      {
+        "commandIdentifier": "exit_evaluate",
+        "description": "[GuanLan GL-EXIT 六路径主动退出评估] 只读确定性诊断，不改仓位或正式计划。支持单票symbol或省略symbol批量评估活跃持仓。逐项输出①硬止损覆盖与T+1/跌停/停牌顺延②主动止盈与时点对齐K线振幅结构③MFE利润回吐保护④按策略配对交易日验证与沪深300超额⑤结构/资金/催化证伪⑥持现盈亏平衡门槛(或候选换股比较)。多路径减仓比例取max不相加并映射合法整手；冲突信号显式写入conflicts。",
+        "example": "tool_name: GuanLan, command: exit_evaluate, params: {\"domain\":\"real\"}",
+        "shortDescription": "只读执行 GL-EXIT 六路径主动退出诊断（硬止损、止盈、利润回吐、相对超额、证伪与持现对比）",
+        "invocation": {
+          "routeKey": "command",
+          "command": "exit_evaluate",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "symbol": {
+              "type": "string",
+              "description": "可选顶层六位证券代码，省略时批量评估全部活跃持仓"
+            },
+            "params": {
+              "type": "object",
+              "description": "评估参数对象，含 domain(real|paper)、可选 candidate 等换股比较信息"
+            }
+          }
+        },
+        "command": "exit_evaluate"
+      },
+      {
+        "commandIdentifier": "exit_quality",
+        "description": "[GuanLan GL-EXIT 卖出质量影子校准] 独立追加式台账(exit_quality_ledger.jsonl)，追踪hold/trim/exit_all/tighten_stop/skip_swap/execute_swap。params.action支持record|seal_blind|settle|report。settle基于本地日K按+5/+10/+20交易日结算hold_increment_net_pct，遇同日高低同触止损目标标ambiguous_same_day_stop_target并按保守止损先行值主算；盲评I阶段若q_revealed_before_i=true强标contaminated剔除；有效已结算<30笔强制返回INSUFFICIENT_SAMPLE_DESCRIPTIVE_ONLY。",
+        "example": "tool_name: GuanLan, command: exit_quality, params: {\"action\":\"report\",\"horizon_days\":20}",
+        "shortDescription": "管理 GL-EXIT 卖出质量独立影子校准台账（record/seal_blind/settle/report）",
+        "invocation": {
+          "routeKey": "command",
+          "command": "exit_quality",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "params"
+          ],
+          "properties": {
+            "symbol": {
+              "type": "string",
+              "description": "可选顶层六位证券代码"
+            },
+            "params": {
+              "type": "object",
+              "description": "卖出质量参数对象，含 action(record|seal_blind|settle|report)、horizon_days、decision、domain 与防污染校验字段"
+            }
+          }
+        },
+        "command": "exit_quality"
+      },
+      {
+        "commandIdentifier": "growth_archive",
+        "description": "[GuanLan GL-GROWTH 四级成长档案库与三方对表] 独立追加式侧车台账(growth_archive.jsonl)，不触碰冻结判断或资金账本。params.action支持overview|timeline|evaluate|upsert_lesson|transition_lesson|record_evidence|pending_reviews|recall。overview含authoritative 23c校准分与pending_self_reviews待自评错题队列；evaluate支持观澜自评(actor=agent)与搭档纠偏(actor=partner)双轨打分(1-5)/四象限归因/置顶警钟；record_evidence按(lesson_id,evidence_id)去重记正/反例实战印证；transition_lesson升格trial->active须>=2次正向印证且正>反或实证依据(防单次迷信，退役必附evidence_ref)；recall按代码/多代码/行业/市场趋势/场景召回active/hardened准则与置顶纠偏(严禁召回retired)。",
+        "example": "tool_name: GuanLan, command: growth_archive, params: {\"action\":\"overview\"}",
+        "shortDescription": "管理 GL-GROWTH 四级成长档案库、自评与搭档双轨打分、实战印证与检查单召回",
+        "invocation": {
+          "routeKey": "command",
+          "command": "growth_archive",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "params"
+          ],
+          "properties": {
+            "symbol": {
+              "type": "string",
+              "description": "可选顶层六位证券代码"
+            },
+            "params": {
+              "type": "object",
+              "description": "成长档案参数对象，含 action(overview|timeline|evaluate|upsert_lesson|transition_lesson|record_evidence|pending_reviews|recall)、actor(agent|partner)、target_kind、target_id、lesson_id、process_score 等"
+            }
+          }
+        },
+        "command": "growth_archive"
       }
     ]
-  },
-  "infDescription": "投研与账本契约: 单标的指令以顶层六位字符串传 symbol，业务明细字段统一封装在顶层 params JSON 对象内；daily_brief 仅读取在册持仓且仅接受 params；所有实盘与模拟盘记账、调参及资金事件均使用稳定唯一的 request_id 保障幂等，遇超时或状态待核时先行对账或按原 request_id 核验。"
+  }
 }

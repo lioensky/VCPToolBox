@@ -79,5 +79,6 @@ def read_diary_config(plugin_dir, env=None):
         # An agent name is one directory component, not a path.
         if agent in (".", "..") or any(c in agent for c in ("/", "\\", ":")):
             raise ConfigError("Invalid directory component: GUANLAN_AGENT_NAME")
-        diary_dir = Path(plugin_dir).resolve().parent.parent / "dailynote" / agent
+        # GL-DIARY-DECOUPLE: no implicit access to external DailyNote directory.
+        diary_dir = None
     return {"agent": agent, "model_version": model, "diary_dir": diary_dir}
