@@ -2,18 +2,19 @@
 
 const http = require('node:http');
 const https = require('node:https');
-
 const { createHash, timingSafeEqual } = require('node:crypto');
 const express = require('express');
 const { normalizeHumanToolRequest } = require('./humanToolRequest');
 const { isHumanToolToken } = require('./humanToolToken');
 const { referencesVault } = require('./protectedToolArgs');
-
+const { normalizeToolResultEnvelope } = require('./toolResultNormalizer');
+const { buildToolRouteIndex, buildHumanToolCatalog } = require('./humanCatalogBuilder');
+const { WorkflowEngine, WorkflowValidationError } = require('./workflowEngine');
 
 const hash = value => createHash('sha256').update(value).digest();
 const safeName = /^[A-Za-z][A-Za-z0-9_-]{0,99}$/;
 
-function compileAllowlist(allow) {
+function compileAllowlist(allow, getRouteMeta = null) {
     if (allow == null || typeof allow !== 'object' || Array.isArray(allow)) throw new TypeError('Invalid HumanTool allowlist');
     const rules = new Map();
     for (const [name, actions] of Object.entries(allow)) {
@@ -24,56 +25,386 @@ function compileAllowlist(allow) {
     }
     return (name, args) => {
         const actions = rules.get(name);
-        if (!actions || referencesVault(args)) return false;
-        // Exact command only. Multi-command and other command-like fields need tool-specific adapters.
+        if (!actions || !args || typeof args !== 'object' || referencesVault(args)) return false;
+        if (Object.keys(args).some(key => /^(?:command|action)\d+$/i.test(key))) return false;
+
+        const routeMeta = typeof getRouteMeta === 'function' ? getRouteMeta(name) : null;
+        if (routeMeta) {
+            const { directCallable, routeKeys } = routeMeta;
+            if (directCallable && (!routeKeys || routeKeys.size === 0)) {
+                return actions.has(null);
+            }
+            if (routeKeys && routeKeys.size > 0) {
+                const presentRouteKeys = [...routeKeys].filter(rk => Object.hasOwn(args, rk));
+                if (presentRouteKeys.length > 1) return false;
+                if (presentRouteKeys.length === 1) {
+                    const rk = presentRouteKeys[0];
+                    if (rk === 'command' && Object.keys(args).some(key => /^command/i.test(key) && key !== 'command')) {
+                        return false;
+                    }
+                    const val = args[rk];
+                    return typeof val === 'string' && actions.has(val);
+                }
+                return Boolean(directCallable && actions.has(null));
+            }
+        }
+
+        // Exact command fallback for unregistered/legacy tools
         if (Object.keys(args).some(key => /^command/i.test(key) && key !== 'command')) return false;
         const action = Object.hasOwn(args, 'command') ? args.command : null;
         return (action === null ? !Object.hasOwn(args, 'command') : typeof action === 'string') && actions.has(action);
     };
 }
 
-function createLocalHumanTool({ tokenHash, tls, allow = {}, http: httpPolicy, https: httpsPolicy, dispatch } = {}) {
+function createLocalHumanTool({
+    tokenHash,
+    tls,
+    allow = {},
+    http: httpPolicy,
+    https: httpsPolicy,
+    dispatch,
+    pluginManager = null,
+    recordStore = null,
+    workflowEngine = null,
+    bodyLimit = '2mb'
+} = {}) {
     const splitPolicy = httpPolicy !== undefined || httpsPolicy !== undefined;
     const policy = splitPolicy ? (tls ? httpsPolicy : httpPolicy) : allow;
     if (policy == null || (typeof policy === 'object' && !Array.isArray(policy) && !Object.keys(policy).length)) return null;
     if (typeof tokenHash !== 'string' || !/^[a-f\d]{64}$/.test(tokenHash)) throw new TypeError('Missing or invalid HumanTool credential');
     if (typeof dispatch !== 'function') throw new TypeError('Missing HumanTool dispatcher');
 
-    const authorized = splitPolicy && policy === 'all' ? null : compileAllowlist(policy);
+    const getRouteMeta = pluginManager
+        ? (toolName) => buildToolRouteIndex(pluginManager).get(toolName) || null
+        : null;
+
+    const authorized = splitPolicy && policy === 'all' ? null : compileAllowlist(policy, getRouteMeta);
     const expected = Buffer.from(tokenHash, 'hex');
+
+    // Guarded tool dispatcher used by both direct /v1/human/tool and workflow steps
+    const guardedDispatch = async (name, args, remoteAddress, stepSource = null) => {
+        if (referencesVault(args)) {
+            const err = new Error('Tool or action not allowed');
+            err.statusCode = 403;
+            throw err;
+        }
+        if (authorized && !authorized(name, args)) {
+            const err = new Error('Tool or action not allowed');
+            err.statusCode = 403;
+            throw err;
+        }
+        return await dispatch(name, args, remoteAddress, stepSource);
+    };
+
+    const activeWorkflowEngine = workflowEngine || (pluginManager ? new WorkflowEngine({
+        pluginManager,
+        recordStore,
+        toolDispatcher: (toolName, toolArgs, execMeta) =>
+            guardedDispatch(toolName, toolArgs, execMeta.requestIp, `workflow:${execMeta.runId}:${execMeta.stepId}`)
+    }) : null);
+
+    // If an external workflowEngine was injected, create a policy-enforcing runner wrapper for HTTP calls
+    const runWorkflowThroughPolicy = async (idOrDef, inputs, options = {}) => {
+        if (!activeWorkflowEngine) {
+            throw new Error('Workflow engine is not available');
+        }
+        if (!authorized) {
+            return await activeWorkflowEngine.runWorkflow(idOrDef, inputs, options);
+        }
+        // Temporarily enforce allowlist on every tool dispatch inside a scoped child engine view
+        const scopedEngine = Object.create(activeWorkflowEngine);
+        scopedEngine.toolDispatcher = (toolName, toolArgs, execMeta) =>
+            guardedDispatch(toolName, toolArgs, execMeta.requestIp, `workflow:${execMeta.runId}:${execMeta.stepId}`);
+        return await scopedEngine.runWorkflow(idOrDef, inputs, options);
+    };
+
     const app = express();
     app.disable('x-powered-by');
-    const toolPath = '/v1/human/tool';
-    app.options(toolPath, (_req, res) => {
+
+    // Unified CORS & Bearer Token authentication boundary for all /v1/human/* endpoints
+    app.use('/v1/human', (req, res, next) => {
         res.set('Access-Control-Allow-Origin', '*');
-        res.set('Access-Control-Allow-Methods', 'POST, OPTIONS');
-        res.set('Access-Control-Allow-Headers', 'Authorization, Content-Type');
-        return res.sendStatus(204);
-    });
-    app.post(toolPath, (req, res, next) => {
-        res.set('Access-Control-Allow-Origin', '*');
+        if (req.method === 'OPTIONS') {
+            res.set('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+            res.set('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-VCP-Envelope, If-None-Match');
+            return res.sendStatus(204);
+        }
         const token = /^Bearer (.+)$/i.exec(req.get('authorization') || '')?.[1];
-        if (!isHumanToolToken(token) || !timingSafeEqual(hash(token), expected)) return res.status(401).json({ error: 'Unauthorized' });
+        if (!isHumanToolToken(token) || !timingSafeEqual(hash(token), expected)) {
+            return res.status(401).json({ error: 'Unauthorized' });
+        }
         return next();
-    }, express.json({ limit: '256kb' }), express.text({ type: 'text/plain', limit: '256kb' }), async (req, res) => {
+    });
+
+    const jsonParser = express.json({ limit: bodyLimit });
+    const textParser = express.text({ type: 'text/plain', limit: bodyLimit });
+
+    // 1. Direct single-tool invocation (100% backward-compatible + optional normalized envelope)
+    app.post('/v1/human/tool', jsonParser, textParser, async (req, res) => {
         const { name, args, error } = normalizeHumanToolRequest(req.body, req.is('application/json'));
         if (error) return res.status(400).json({ error });
         if (authorized && !authorized(name, args)) return res.status(403).json({ error: 'Tool or action not allowed' });
+
+        const wantsNormalized = req.get('x-vcp-envelope') === 'normalized' || req.query?.envelope === 'normalized';
         try {
             const result = await dispatch(name, args, req.socket.remoteAddress);
+            if (wantsNormalized) {
+                return res.status(200).json({
+                    raw: result,
+                    normalized: normalizeToolResultEnvelope(result)
+                });
+            }
             return res.status(200).json(result);
-        } catch {
+        } catch (err) {
+            if (wantsNormalized) {
+                const safeMsg = referencesVault(err?.message || '') ? 'Tool execution failed' : (err?.message || 'Tool execution failed');
+                const errPayload = { plugin_execution_error: safeMsg };
+                return res.status(200).json({
+                    raw: errPayload,
+                    normalized: normalizeToolResultEnvelope(errPayload)
+                });
+            }
             return res.status(500).json({ error: 'Tool execution failed' });
         }
     });
+
+    // 2. Authoritative SSOT GUI Catalog (with ETag 304 cache negotiation)
+    app.get('/v1/human/catalog', (req, res) => {
+        try {
+            const catalog = buildHumanToolCatalog({
+                pluginManager,
+                workflowEngine: activeWorkflowEngine,
+                isActionAllowed: authorized
+            });
+            res.set('ETag', catalog.etag);
+            if (req.get('if-none-match') === catalog.etag) {
+                return res.status(304).end();
+            }
+            return res.status(200).json(catalog);
+        } catch {
+            return res.status(500).json({ error: 'Failed to build catalog' });
+        }
+    });
+
+    // 3. ToolCallRecord history & detail lookup (replaces AppData/settings.json history pollution)
+    app.get('/v1/human/records', (req, res) => {
+        if (!recordStore || typeof recordStore.queryRecords !== 'function') {
+            return res.status(200).json({ total: 0, records: [] });
+        }
+        try {
+            const limit = Math.min(Math.max(1, Number.parseInt(req.query.limit, 10) || 25), 100);
+            const offset = Math.max(0, Number.parseInt(req.query.offset, 10) || 0);
+            const queryResult = recordStore.queryRecords({
+                toolName: req.query.toolName || undefined,
+                caller: req.query.caller || undefined,
+                status: req.query.status || undefined,
+                sourceNode: req.query.source || undefined,
+                limit,
+                offset,
+                detail: req.query.detail === 'true'
+            });
+            return res.status(200).json(queryResult);
+        } catch {
+            return res.status(500).json({ error: 'Failed to query tool records' });
+        }
+    });
+
+    app.get('/v1/human/records/:recordId', (req, res) => {
+        if (!recordStore || typeof recordStore.getRecordById !== 'function') {
+            return res.status(404).json({ error: 'Record store unavailable' });
+        }
+        try {
+            const record = recordStore.getRecordById(req.params.recordId);
+            if (!record) return res.status(404).json({ error: 'Record not found' });
+            return res.status(200).json({
+                record,
+                normalized: normalizeToolResultEnvelope(record.result ?? record.error)
+            });
+        } catch {
+            return res.status(500).json({ error: 'Failed to read tool record' });
+        }
+    });
+
+    // 4. Workflow CRUD & SSE View Projection Run Endpoints
+    app.get('/v1/human/workflows', (_req, res) => {
+        if (!activeWorkflowEngine) return res.status(200).json({ workflows: [], recentRuns: [] });
+        return res.status(200).json({
+            workflows: activeWorkflowEngine.listWorkflowSummaries(),
+            recentRuns: activeWorkflowEngine.listRecentRuns({ limit: 20 })
+        });
+    });
+
+    app.get('/v1/human/workflows/runs', (req, res) => {
+        if (!activeWorkflowEngine) return res.status(200).json({ runs: [] });
+        const limit = Math.min(Math.max(1, Number.parseInt(req.query.limit, 10) || 20), 100);
+        const workflowId = req.query.workflowId ? String(req.query.workflowId) : null;
+        return res.status(200).json({
+            runs: activeWorkflowEngine.listRecentRuns({ workflowId, limit })
+        });
+    });
+
+    app.get('/v1/human/workflows/runs/:runId', (req, res) => {
+        if (!activeWorkflowEngine) return res.status(404).json({ error: 'Workflow engine unavailable' });
+        const run = activeWorkflowEngine.getRun(req.params.runId);
+        if (!run) return res.status(404).json({ error: 'Workflow run not found' });
+        return res.status(200).json(run);
+    });
+
+    app.post('/v1/human/workflows/runs/:runId/cancel', jsonParser, (req, res) => {
+        if (!activeWorkflowEngine) return res.status(404).json({ error: 'Workflow engine unavailable' });
+        const cancelled = activeWorkflowEngine.cancelRun(req.params.runId, req.body?.reason || 'Cancelled via HumanToolBox');
+        return res.status(200).json({ success: cancelled, runId: req.params.runId });
+    });
+
+    app.get('/v1/human/workflows/:workflowId', async (req, res) => {
+        if (!activeWorkflowEngine) return res.status(404).json({ error: 'Workflow engine unavailable' });
+        try {
+            const loaded = await activeWorkflowEngine.getWorkflow(req.params.workflowId);
+            return res.status(200).json({
+                ...loaded,
+                recentRuns: activeWorkflowEngine.listRecentRuns({ workflowId: req.params.workflowId, limit: 10 })
+            });
+        } catch (err) {
+            if (err instanceof WorkflowValidationError) {
+                return res.status(400).json({ error: err.message, errors: err.errors });
+            }
+            if (err?.code === 'ENOENT') return res.status(404).json({ error: 'Workflow not found' });
+            return res.status(500).json({ error: 'Failed to load workflow' });
+        }
+    });
+
+    app.post('/v1/human/workflows', jsonParser, async (req, res) => {
+        if (!activeWorkflowEngine) return res.status(503).json({ error: 'Workflow engine unavailable' });
+        const def = req.body?.definition && typeof req.body.definition === 'object' ? req.body.definition : req.body;
+        if (!def || typeof def !== 'object' || referencesVault(def)) {
+            return res.status(400).json({ error: 'Invalid or forbidden workflow definition' });
+        }
+        try {
+            const saved = await activeWorkflowEngine.saveWorkflow(def, { verifyPlugins: Boolean(pluginManager) });
+            return res.status(200).json({ success: true, ...saved });
+        } catch (err) {
+            if (err instanceof WorkflowValidationError) {
+                return res.status(400).json({ error: err.message, errors: err.errors });
+            }
+            return res.status(500).json({ error: 'Failed to save workflow' });
+        }
+    });
+
+    app.delete('/v1/human/workflows/:workflowId', async (req, res) => {
+        if (!activeWorkflowEngine) return res.status(503).json({ error: 'Workflow engine unavailable' });
+        try {
+            const deleted = await activeWorkflowEngine.deleteWorkflow(req.params.workflowId);
+            if (!deleted) return res.status(404).json({ error: 'Workflow not found' });
+            return res.status(200).json({ success: true, id: req.params.workflowId });
+        } catch (err) {
+            if (err instanceof WorkflowValidationError) {
+                return res.status(400).json({ error: err.message, errors: err.errors });
+            }
+            return res.status(500).json({ error: 'Failed to delete workflow' });
+        }
+    });
+
+    app.post('/v1/human/workflows/:workflowId/run', jsonParser, async (req, res) => {
+        if (!activeWorkflowEngine) return res.status(503).json({ error: 'Workflow engine unavailable' });
+        const body = req.body && typeof req.body === 'object' ? req.body : {};
+        if (referencesVault(body)) {
+            return res.status(403).json({ error: 'Forbidden workflow inputs' });
+        }
+        const inputs = body.inputs && typeof body.inputs === 'object' ? body.inputs : {};
+        const pinnedSteps = body.pinnedSteps && typeof body.pinnedSteps === 'object' ? body.pinnedSteps : {};
+        const callerMaid = typeof body.maid === 'string' && body.maid.trim() ? body.maid.trim() : undefined;
+        const inlineDef = req.params.workflowId === '_inline' && body.definition ? body.definition : req.params.workflowId;
+
+        const wantsSse = Boolean(
+            body.stream === true ||
+            (req.get('accept') || '').toLowerCase().includes('text/event-stream')
+        );
+
+        if (!wantsSse) {
+            try {
+                const snapshot = await runWorkflowThroughPolicy(inlineDef, inputs, {
+                    callerMaid,
+                    pinnedSteps,
+                    requestIp: req.socket.remoteAddress
+                });
+                return res.status(200).json(snapshot);
+            } catch (err) {
+                if (err instanceof WorkflowValidationError) {
+                    return res.status(400).json({ error: err.message, errors: err.errors });
+                }
+                if (err?.statusCode === 403) {
+                    return res.status(403).json({ error: 'Tool or action not allowed' });
+                }
+                if (err?.code === 'ENOENT') {
+                    return res.status(404).json({ error: 'Workflow not found' });
+                }
+                return res.status(200).json({
+                    status: 'failed',
+                    error: referencesVault(err?.message || '') ? 'Workflow execution failed' : (err?.message || 'Workflow execution failed')
+                });
+            }
+        }
+
+        // SSE View Projection Stream (closing SSE client disconnects view listener only; durable run continues!)
+        res.status(200);
+        res.set({
+            'Content-Type': 'text/event-stream; charset=utf-8',
+            'Cache-Control': 'no-cache, no-transform',
+            'Connection': 'keep-alive',
+            'X-Accel-Buffering': 'no'
+        });
+        if (typeof res.flushHeaders === 'function') res.flushHeaders();
+        // Disable socket timeout for long-running streaming workflow runs
+        req.socket?.setTimeout?.(0);
+
+        let clientClosed = false;
+        res.on('close', () => {
+            clientClosed = true;
+        });
+
+        const sendSseEvent = (packet) => {
+            if (clientClosed || res.writableEnded || res.destroyed) return;
+            try {
+                res.write(`event: ${packet.event}\ndata: ${JSON.stringify(packet)}\n\n`);
+            } catch {
+                clientClosed = true;
+            }
+        };
+
+        try {
+            await runWorkflowThroughPolicy(inlineDef, inputs, {
+                callerMaid,
+                pinnedSteps,
+                requestIp: req.socket.remoteAddress,
+                onEvent: sendSseEvent
+            });
+        } catch (err) {
+            if (err instanceof WorkflowValidationError) {
+                sendSseEvent({
+                    event: 'run.error',
+                    error: err.message,
+                    errors: err.errors
+                });
+            }
+        } finally {
+            if (!res.writableEnded && !res.destroyed) {
+                res.end();
+            }
+        }
+    });
+
     app.use((error, req, res, next) => {
         if (res.headersSent) return next(error);
         return res.status(error.status === 413 ? 413 : 400).json({ error: 'Invalid request body' });
     });
+
     const server = tls ? https.createServer({ ...tls, minVersion: 'TLSv1.2' }, app) : http.createServer(app);
     server.requestTimeout = 120_000;
     server.headersTimeout = 15_000;
-    return { server };
+    return { server, workflowEngine: activeWorkflowEngine };
 }
 
-module.exports = { createLocalHumanTool };
+module.exports = {
+    compileAllowlist,
+    createLocalHumanTool
+};

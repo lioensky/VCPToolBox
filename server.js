@@ -2,6 +2,7 @@
 const trust = require('./modules/trustRuntime');
 const { acceptsCallbackToken } = require('./modules/pluginCallbackCredential');
 const { createLocalHumanTool } = require('./modules/localHumanTool');
+const { getSharedWorkflowEngine } = require('./modules/workflowEngine');
 const { once } = require('node:events');
 trust.bootstrapTrust(__dirname);
 const express = require('express');
@@ -1527,10 +1528,21 @@ async function startHumanListener() {
         if (!keyPath || !certPath || !path.isAbsolute(keyPath) || !path.isAbsolute(certPath)) throw new Error('HumanTool TLS requires absolute paths');
         tls = { key: await fs.readFile(keyPath), cert: await fs.readFile(certPath) };
     }
-    const listener = createLocalHumanTool({ ...settings, tls, dispatch(name, args) {
-        if (isServerDraining()) throw new Error('HumanTool action unavailable');
-        return pluginManager.processToolCall(name, args, null, 'human/tool');
-    } });
+    const sharedWorkflowEngine = getSharedWorkflowEngine({
+        pluginManager,
+        recordStore: toolCallRecordStore
+    });
+    const listener = createLocalHumanTool({
+        ...settings,
+        tls,
+        pluginManager,
+        recordStore: toolCallRecordStore,
+        workflowEngine: sharedWorkflowEngine,
+        dispatch(name, args, remoteAddress = null, source = 'human/tool') {
+            if (isServerDraining()) throw new Error('HumanTool action unavailable');
+            return pluginManager.processToolCall(name, args, remoteAddress, source || 'human/tool');
+        }
+    });
     const protocol = tls ? 'HTTPS' : 'HTTP';
     if (!listener) {
         console.log(`[Server] HumanTool not listening: ${protocol} tool allowlist is empty.`);
@@ -1692,6 +1704,9 @@ async function gracefulShutdown(exitCode = 0, reason = 'signal') {
     shutdownPromise = (async () => {
         try {
             await bootPromise.catch(() => {});
+            if (typeof getSharedWorkflowEngine === 'function') {
+                getSharedWorkflowEngine().shutdown().catch(() => {});
+            }
             humanServer?.close();
             humanServer?.closeAllConnections();
             if (bootResources.has('ws') && typeof webSocketServer.beginDrain === 'function') {
