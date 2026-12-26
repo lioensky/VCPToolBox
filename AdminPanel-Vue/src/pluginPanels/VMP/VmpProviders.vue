@@ -80,6 +80,7 @@ interface Provider {
   version: string | null
   phase: string
   enabled: boolean
+  omitSampling?: boolean
   showReasoningSummary?: boolean
   error: string | null
   operation: Operation | null
@@ -119,6 +120,7 @@ const dismissalVersion = ref(0)
 let timer: ReturnType<typeof setTimeout> | undefined
 let copyTimer: ReturnType<typeof setTimeout> | undefined
 let revision = 0
+let autoWarmPolls = 0
 let disposed = false
 
 function welcomeKey(row: Provider) {
@@ -193,7 +195,7 @@ const messages: Record<string, string> = {
   PLAN_STORAGE_UNREADABLE: '无法读取已有授权资料，原有数据未被覆盖。',
   PLAN_STORAGE_BUSY: '账号存储正在使用，请稍后重试。',
   PLAN_DISCONNECT_BEFORE_SWITCH: '请先断开当前账号，再选择其他账号。',
-  PLAN_USAGE_LIMIT: '已达到套餐或应用用量限制，请查看官方用量设置。',
+  PLAN_USAGE_LIMIT: '当前已触发套餐用量限制，额度恢复后下次发消息会自动继续使用（无需手动点恢复），也可前往官方用量设置查看。',
   PLAN_USAGE_UNAVAILABLE: '暂时无法确认用量，请稍后重试。',
   PLAN_REAUTH_REQUIRED: '授权已失效，请重新登录。',
   PROVIDER_QUOTA_EXCEEDED: '已达到套餐或应用用量限制。',
@@ -204,6 +206,7 @@ const messages: Record<string, string> = {
   PROVIDER_CONTEXT_BUDGET_EXCEEDED: '本轮输入体积超出限制，请缩短上下文或减少图片数量后重试。',
   VMP_PROVIDER_CONFLICT: '存在重复供应商标识，请检查插件安装情况。',
   VMP_PROVIDER_BUSY: '供应商正在执行其他操作。',
+  VMP_STATE_WRITE_FAILED: '配置保存失败，请检查文件权限或磁盘空间后重试。',
   VMP_OPERATION_FAILED: '操作未完成，请检查供应商状态。'
 }
 
@@ -480,13 +483,26 @@ async function refresh() {
           reasoningSummaryPref[row.providerId] = row.connection.showReasoningSummary
         }
       } else {
-        if (compatibility[row.providerId] === undefined) compatibility[row.providerId] = true
+        compatibility[row.providerId] = row.omitSampling !== false
         if (reasoningSummaryPref[row.providerId] === undefined) {
           reasoningSummaryPref[row.providerId] = row.showReasoningSummary !== false
         }
       }
     }
-    schedule(data.providers.some(row => row.operation?.pending) ? 1200 : 30000)
+    if (data.providers.some(row => row.operation?.pending)) {
+      autoWarmPolls = 0
+      schedule(1200)
+    } else if (data.providers.some(row => row.connection?.ready && !row.models)) {
+      if (autoWarmPolls < 3) {
+        autoWarmPolls++
+        schedule(2200)
+      } else {
+        schedule(30000)
+      }
+    } else {
+      autoWarmPolls = 0
+      schedule(30000)
+    }
   } catch {
     if (disposed || own !== revision) return
     offline.value = true
@@ -656,7 +672,7 @@ onBeforeUnmount(() => {
             <span>已就绪 {{ readyCount }} / {{ snapshot.providers.length }}</span>
           </span>
         </div>
-        <button type="button" class="vmp-btn vmp-btn--outline" :disabled="loading" @click="refresh">
+        <button type="button" class="vmp-btn vmp-btn--outline" :disabled="loading" @click="autoWarmPolls = 0; refresh()">
           <span class="material-symbols-outlined" :class="{ 'is-spinning': loading }" aria-hidden="true">
             refresh
           </span>
@@ -716,7 +732,7 @@ onBeforeUnmount(() => {
           <span class="material-symbols-outlined" aria-hidden="true">error</span>
           <span>{{ describeError(row.error) }}</span>
         </div>
-        <div v-if="row.connection?.lastError" class="vmp-alert is-danger" role="alert">
+        <div v-if="row.connection?.lastError && row.connection.lastError !== 'PLAN_USAGE_LIMIT'" class="vmp-alert is-danger" role="alert">
           <span class="material-symbols-outlined" aria-hidden="true">error</span>
           <span>{{ describeError(row.connection.lastError) }}</span>
         </div>
@@ -843,11 +859,11 @@ onBeforeUnmount(() => {
                   <span class="material-symbols-outlined" aria-hidden="true">close</span>
                   <span>取消登录</span>
                 </button>
-                <button v-if="available(row, 'resumeAfterUsageReview') && row.connection.phase === 'usage-paused'"
+                <button v-if="available(row, 'resumeAfterUsageReview') && (row.connection.phase === 'usage-paused' || row.connection.lastError === 'PLAN_USAGE_LIMIT')"
                         type="button" class="vmp-btn vmp-btn--secondary" :disabled="busy(row)"
                         @click="perform(row, 'resumeAfterUsageReview')">
                   <span class="material-symbols-outlined" aria-hidden="true">play_arrow</span>
-                  <span>已查看用量，恢复使用</span>
+                  <span>{{ row.connection.phase === 'usage-paused' ? '已查看用量，恢复使用' : '清除限额提示' }}</span>
                 </button>
                 <button v-if="row.connection.signedIn && available(row, 'disconnect')"
                         type="button" class="vmp-btn vmp-btn--outline vmp-btn--danger-hover" :disabled="busy(row)"
@@ -889,9 +905,9 @@ onBeforeUnmount(() => {
               </div>
             </div>
 
-            <div v-if="row.connection.phase === 'usage-paused'" class="vmp-alert is-warning" role="status">
+            <div v-if="row.connection.phase === 'usage-paused' || row.connection.lastError === 'PLAN_USAGE_LIMIT'" class="vmp-alert is-warning" role="status">
               <span class="material-symbols-outlined" aria-hidden="true">warning</span>
-              <span>套餐或当前应用的用量可能已达到限制。请先查看官方用量设置，确认可用后再恢复。</span>
+              <span>当前已触发套餐用量限制。额度恢复后下次发消息会自动继续使用，无需手动点恢复或重新拉模型；也可先前往官方用量设置查看。</span>
             </div>
             <p v-if="row.connection.omittedParameters?.length" class="vmp-omitted-note">
               <span class="material-symbols-outlined" aria-hidden="true">info</span>
@@ -991,7 +1007,7 @@ onBeforeUnmount(() => {
 
               <div v-if="!row.models" class="vmp-directory-empty">
                 <span class="material-symbols-outlined" aria-hidden="true">cloud_download</span>
-                <p>尚未取得有效目录。刷新模型不会发起推理，也不消耗套餐额度。</p>
+                <p>{{ row.connection.ready ? '正在自动同步模型目录（不消耗套餐额度），也可点击右上角「刷新模型」立即拉取。' : '尚未取得有效目录。刷新模型不会发起推理，也不消耗套餐额度。' }}</p>
               </div>
 
               <template v-else>

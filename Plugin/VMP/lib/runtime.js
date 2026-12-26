@@ -10,9 +10,12 @@ const { createCatalogSelection } =
     require('../../../modules/modelProvider/catalogSelection');
 const { bindHostProviderRequest } =
     require('../../../modules/modelProvider/hostRequestBinding');
+const { projectProviderError } =
+    require('../../../modules/modelProvider/providerErrors');
 
 const LOCAL_CONTEXT = Object.freeze({ mode: 'local-personal' });
 const LOCAL_SCOPE = Object.freeze({ scope: 'local-personal' });
+const REASONING_SUFFIX_PATTERN = /^(.+)-(none|minimal|low|medium|high|xhigh)$/;
 
 // Default local-personal application policy: allows explicitly selected
 // vmp/<provider>/<model> requests on this machine without modifying VCPChat.
@@ -36,7 +39,10 @@ function createVmpRuntime({
     let closed = false;
     let selection = createCatalogSelection();
     let refreshes = new WeakMap();
+    let degradedProviders = new Set();
+    let lastMissingModelRetryAt = 0;
     let revision = 0;
+    let catalogRevision = 0;
     const shutdown = new AbortController();
 
     const activeApplication = application === false ? null : application;
@@ -80,10 +86,16 @@ function createVmpRuntime({
         }
     }
 
-    function invalidate() {
-        revision++;
+    function invalidateCatalog() {
+        catalogRevision++;
         selection = createCatalogSelection();
         refreshes = new WeakMap();
+        degradedProviders = new Set();
+    }
+
+    function invalidate() {
+        revision++;
+        invalidateCatalog();
     }
 
     const manager = createProviderManager({
@@ -96,7 +108,10 @@ function createVmpRuntime({
             const accepted = await activeApplication.authorize(input);
             return accepted === true && !closed && !input.signal?.aborted;
         },
-        onCatalogInvalidated: invalidate
+        onCatalogInvalidated: (_id, _gen, meta) => {
+            if (meta?.catalogOnly) invalidateCatalog();
+            else invalidate();
+        }
     });
 
     const coordinator = createCatalogCoordinator({
@@ -104,7 +119,7 @@ function createVmpRuntime({
         authorizeCatalog: context => checked('authorizeCatalog', context),
         canPublishProvider: (context, id) =>
             checked('canPublishProvider', context, id),
-        timeoutMs: 15000
+        timeoutMs: 25000
     });
 
     function filterHiddenExtensionModels(base, extended, extensionIds) {
@@ -134,32 +149,79 @@ function createVmpRuntime({
         };
     }
 
+    function mergeExtensionItems(base, extensionItems) {
+        if (!Array.isArray(base?.data) || !Array.isArray(extensionItems) || extensionItems.length === 0) {
+            return base;
+        }
+        const existing = new Set(base.data.map(item => item?.id).filter(id => typeof id === 'string'));
+        const toAdd = extensionItems.filter(item => typeof item?.id === 'string' && !existing.has(item.id));
+        if (toAdd.length === 0) return base;
+        return { ...base, data: [...base.data, ...toAdd] };
+    }
+
+    function awaitDiscovery(promise, signal) {
+        if (!signal) return promise;
+        if (signal.aborted) return Promise.reject(signal.reason);
+        return new Promise((resolve, reject) => {
+            const onAbort = () => reject(signal.reason);
+            signal.addEventListener('abort', onAbort, { once: true });
+            promise.then(
+                value => { signal.removeEventListener('abort', onAbort); resolve(value); },
+                error => { signal.removeEventListener('abort', onAbort); reject(error); }
+            );
+        });
+    }
+
     async function refreshScopeCatalog(base, context, scope, activeSignal) {
         const owner = selection;
         const epoch = revision;
-        const attempt = Object.freeze({});
-        refreshes.set(scope, attempt);
-        try {
-            const result = await coordinator.extend(base, {
-                hostContext: context, signal: activeSignal
-            });
-            activeSignal.throwIfAborted();
-            if (closed || selection !== owner || epoch !== revision ||
-                refreshes.get(scope) !== attempt ||
-                !checked('authorizeCatalog', context)) return base;
+        let entry = refreshes.get(scope);
+        if (!entry || entry.owner !== owner || entry.epoch !== epoch) {
+            const discoverySignal = AbortSignal.any([shutdown.signal, AbortSignal.timeout(25000)]);
+            const promise = (async () => {
+                const emptyBase = { object: 'list', data: [] };
+                const result = await coordinator.extend(emptyBase, {
+                    hostContext: context, signal: discoverySignal
+                });
+                discoverySignal.throwIfAborted();
+                if (closed || selection !== owner || epoch !== revision ||
+                    !checked('authorizeCatalog', context)) {
+                    return null;
+                }
 
-            const filtered = filterHiddenExtensionModels(
-                base, result.catalog, result.extensionIds
-            );
-            const ticket = owner.beginRefresh(scope);
-            if (!owner.commit(ticket, {
-                extensionIds: filtered.extensionIds,
-                conflicts: result.conflicts
-            })) return base;
-            return filtered.catalog;
-        } finally {
-            if (refreshes.get(scope) === attempt) refreshes.delete(scope);
+                const filtered = filterHiddenExtensionModels(
+                    emptyBase, result.catalog, result.extensionIds
+                );
+                const failedIds = new Set(
+                    (result.diagnostics || [])
+                        .map(diag => diag?.providerId)
+                        .filter(id => typeof id === 'string')
+                );
+                if (filtered.extensionIds.length === 0 && failedIds.size > 0) {
+                    degradedProviders = failedIds;
+                    return null;
+                }
+                const ticket = owner.beginRefresh(scope);
+                if (!owner.commit(ticket, {
+                    extensionIds: filtered.extensionIds,
+                    conflicts: result.conflicts
+                })) return null;
+                degradedProviders = failedIds;
+                const extensionItems = Array.isArray(filtered.catalog?.data)
+                    ? filtered.catalog.data : [];
+                return { extensionItems, extensionIds: filtered.extensionIds, conflicts: result.conflicts };
+            })().finally(() => {
+                if (refreshes.get(scope) === entry) refreshes.delete(scope);
+            });
+            entry = { owner, epoch, promise };
+            refreshes.set(scope, entry);
         }
+
+        const discovered = await awaitDiscovery(entry.promise, activeSignal);
+        activeSignal.throwIfAborted();
+        if (!discovered || closed || selection !== owner || epoch !== revision ||
+            !checked('authorizeCatalog', context)) return base;
+        return mergeExtensionItems(base, discovered.extensionItems);
     }
 
     async function extendCatalog(base, req, signal) {
@@ -181,31 +243,106 @@ function createVmpRuntime({
         }
     }
 
-    async function bindExtension({
+    function friendlyBindingError(error, selected, fullModel) {
+        if (!(error instanceof ProviderError)) return error;
+        const providerId = selected.providerId;
+        const modelId = selected.modelId;
+        let providerStatus = null;
+        let catalogView = null;
+        try {
+            const api = manager.management(providerId);
+            providerStatus = api.status?.() ?? null;
+            catalogView = api.models?.() ?? null;
+        } catch {
+            // Provider may be disabled or not expose management details.
+        }
+
+        let message = null;
+        switch (error.code) {
+        case 'PROVIDER_NOT_REGISTERED':
+            message = `供应商「${providerId}」未启用或未注册，请在 VMP 模型供应商管理中开启。`;
+            break;
+        case 'PROVIDER_NOT_READY':
+        case 'PROVIDER_AUTH_REQUIRED':
+            if (providerStatus?.phase === 'reauth-required') {
+                message = `供应商「${providerId}」授权已失效，请在 VMP 模型供应商管理中重新登录。`;
+            } else if (providerStatus?.phase === 'plan-disabled') {
+                message = `供应商「${providerId}」尚未授权套餐使用，请在 VMP 模型供应商管理中重新授权。`;
+            } else if (providerStatus?.phase === 'disconnected') {
+                message = `供应商「${providerId}」尚未登录账号，请在 VMP 模型供应商管理中先完成登录。`;
+            } else {
+                message = `供应商「${providerId}」暂未就绪，请稍后重试或检查 VMP 状态。`;
+            }
+            break;
+        case 'PROVIDER_MODEL_UNAVAILABLE': {
+            if (manager.isModelHidden(providerId, modelId)) {
+                message = `模型「${fullModel}」已在 VMP 中隐藏，请先在 VMP 模型供应商管理中打开显示开关。`;
+                break;
+            }
+            const suffixMatch = REASONING_SUFFIX_PATTERN.exec(modelId);
+            if (suffixMatch) {
+                const baseId = suffixMatch[1];
+                const hasBase = Array.isArray(catalogView?.models) &&
+                    catalogView.models.some(item => item?.id === baseId);
+                if (hasBase && !manager.isReasoningExpanded(providerId, baseId)) {
+                    message = `模型「${fullModel}」的推理档位后缀尚未展开，请在 VMP 模型供应商管理中为「${baseId}」开启「展开后缀」。`;
+                    break;
+                }
+            }
+            if (catalogView && catalogView.available === false) {
+                message = `供应商「${providerId}」的模型目录尚未同步完成，请稍后几秒重试或在 VMP 中点击「刷新模型」。`;
+            } else {
+                message = `模型「${fullModel}」不在当前可用目录中，请确认模型 ID 是否正确，或在 VMP 中点击「刷新模型」。`;
+            }
+            break;
+        }
+        case 'PROVIDER_BIND_TIMEOUT':
+        case 'PROVIDER_RESPONSE_TIMEOUT':
+            message = `连接供应商「${providerId}」准备超时，可能是网络或代理响应较慢，请稍后重试。`;
+            break;
+        case 'PROVIDER_CATALOG_UNAVAILABLE':
+        case 'PROVIDER_CATALOG_EXPIRED':
+            message = `供应商「${providerId}」的模型目录暂时不可用，请稍后重试或在 VMP 中点击「刷新模型」。`;
+            break;
+        default: {
+            const projected = projectProviderError(error.code);
+            message = projected.code === 'PROVIDER_UPSTREAM_FAILURE' && error.message
+                ? error.message : projected.message;
+            break;
+        }
+        }
+        return new ProviderError(error.code, message);
+    }
+
+    async function bindExtensionInner({
         req, model, signal, semanticModelRouter, modelRedirectHandler,
         agentDelegation = false, occurrence = false
-    } = {}) {
+    } = {}, retried = false) {
         const selected = parseModelId(model);
         if (!selected) return null;
         if (closed || !activeApplication || !(signal instanceof AbortSignal)) {
             throw new ProviderError('PROVIDER_ACCESS_DENIED',
-                'Extension provider is unavailable.');
+                `扩展供应商「${selected.providerId}」当前不可用。`);
         }
 
         const active = AbortSignal.any([signal, shutdown.signal]);
-        const epoch = revision;
-        const snapshot = selection;
-        const stable = () => !closed && epoch === revision &&
-            selection === snapshot && !active.aborted;
         const mode = manager.toolMode(selected.providerId);
         if (!mode) {
-            throw new ProviderError('PROVIDER_NOT_REGISTERED',
-                'The extension provider is disabled.');
+            throw friendlyBindingError(
+                new ProviderError('PROVIDER_NOT_REGISTERED', 'The extension provider is disabled.'),
+                selected, model
+            );
         }
         if (manager.isModelHidden(selected.providerId, selected.modelId)) {
-            throw new ProviderError('PROVIDER_MODEL_UNAVAILABLE',
-                'The selected extension model is hidden in VMP.');
+            throw friendlyBindingError(
+                new ProviderError('PROVIDER_MODEL_UNAVAILABLE', 'The selected extension model is hidden in VMP.'),
+                selected, model
+            );
         }
+
+        const epoch = revision;
+        const snapshot = selection;
+        const stable = () => !closed && epoch === revision && !active.aborted;
 
         const config = Object.freeze({
             providerRegistry: manager.registry,
@@ -228,23 +365,56 @@ function createVmpRuntime({
                 stable() && checked('allowSelection', context, id)
         });
 
-        const binding = await bindHostProviderRequest({
-            config, req,
-            requestedModel: model,
-            extensionSelection: selected,
-            agentDelegation, occurrence,
-            semanticModelRouter, modelRedirectHandler,
-            signal: active,
-            throwIfRequestAborted: () => active.throwIfAborted(),
-            ordinaryFetch: async () => {
-                throw new ProviderError('PROVIDER_BINDING_FAILED',
-                    'Billing fallback is not permitted.');
+        let binding;
+        try {
+            binding = await bindHostProviderRequest({
+                config, req,
+                requestedModel: model,
+                extensionSelection: selected,
+                agentDelegation, occurrence,
+                semanticModelRouter, modelRedirectHandler,
+                signal: active,
+                throwIfRequestAborted: () => active.throwIfAborted(),
+                ordinaryFetch: async () => {
+                    throw new ProviderError('PROVIDER_BINDING_FAILED',
+                        '不允许回退至普通计费渠道。');
+                }
+            });
+        } catch (error) {
+            const healable = error?.code === 'PROVIDER_MODEL_UNAVAILABLE' ||
+                error?.code === 'PROVIDER_CATALOG_UNAVAILABLE' ||
+                degradedProviders.has(selected.providerId);
+            if (!retried && !active.aborted && healable &&
+                !manager.isModelHidden(selected.providerId, selected.modelId) &&
+                Date.now() - lastMissingModelRetryAt >= 15000) {
+                lastMissingModelRetryAt = Date.now();
+                try {
+                    const api = manager.management(selected.providerId);
+                    if (typeof api?.refreshModels === 'function') {
+                        await api.refreshModels();
+                    }
+                } catch {
+                    // Best effort self-heal; fall through to retry/friendly error.
+                }
+                if (!closed && !active.aborted) {
+                    invalidateCatalog();
+                    return bindExtensionInner({
+                        req, model, signal, semanticModelRouter, modelRedirectHandler,
+                        agentDelegation, occurrence
+                    }, true);
+                }
             }
-        });
+            if (error instanceof ProviderError) {
+                throw friendlyBindingError(error, selected, model);
+            }
+            throw error;
+        }
         if (!stable()) {
             binding.release();
-            throw new ProviderError('PROVIDER_CHANGED',
-                'Provider state changed during binding.');
+            throw friendlyBindingError(
+                new ProviderError('PROVIDER_CHANGED', 'Provider state changed during binding.'),
+                selected, model
+            );
         }
 
         return Object.freeze({
@@ -252,8 +422,10 @@ function createVmpRuntime({
             release: binding.release,
             async transport(_url, options) {
                 if (!stable()) {
-                    throw new ProviderError('PROVIDER_CHANGED',
-                        'The original provider is no longer available.');
+                    throw friendlyBindingError(
+                        new ProviderError('PROVIDER_CHANGED', 'The original provider is no longer available.'),
+                        selected, model
+                    );
                 }
                 const startedAt = Date.now();
                 try {
@@ -261,10 +433,27 @@ function createVmpRuntime({
                         body: options?.body,
                         signal: options?.signal
                     });
-                    manager.recordUsage(selected.providerId, {
-                        ok: true,
-                        latencyMs: Date.now() - startedAt
-                    });
+                    const isStream = response?.headers?.get?.('content-type')?.includes('text/event-stream') &&
+                        typeof response?.body?.once === 'function';
+                    if (isStream) {
+                        let settled = false;
+                        const settle = ok => {
+                            if (settled) return;
+                            settled = true;
+                            manager.recordUsage(selected.providerId, {
+                                ok,
+                                latencyMs: Date.now() - startedAt
+                            });
+                        };
+                        response.body.once('end', () => settle(true));
+                        response.body.once('error', () => settle(false));
+                        response.body.once('close', () => settle(false));
+                    } else {
+                        manager.recordUsage(selected.providerId, {
+                            ok: true,
+                            latencyMs: Date.now() - startedAt
+                        });
+                    }
                     return response;
                 } catch (error) {
                     manager.recordUsage(selected.providerId, {
@@ -275,6 +464,10 @@ function createVmpRuntime({
                 }
             }
         });
+    }
+
+    function bindExtension(options = {}) {
+        return bindExtensionInner(options, false);
     }
 
     async function close() {
@@ -301,14 +494,17 @@ function createVmpRuntime({
             getDefaultReasoningEffort: manager.getDefaultReasoningEffort,
             setModelReasoningEffort: manager.setModelReasoningEffort,
             setModelReasoningExpanded: manager.setModelReasoningExpanded,
+            setModelReasoning: manager.setModelReasoning,
             getShowReasoningSummary: manager.getShowReasoningSummary,
             setShowReasoningSummary: manager.setShowReasoningSummary,
             recordUsage: manager.recordUsage,
             getStats: manager.getStats,
             invalidate,
+            invalidateCatalog,
             status: () => Object.freeze({
                 closed,
                 revision,
+                catalogRevision,
                 applicationConfigured: activeApplication !== null && !closed
             })
         }),

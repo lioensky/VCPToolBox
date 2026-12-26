@@ -196,12 +196,20 @@ function createTextCollector() {
                 }
             }
             const streamedText = pieces.join('');
-            const finalText = completedParts.join('') || streamedText;
-            if (!finalText.length) {
+            const completedText = completedParts.join('');
+            if (!completedText.length && !streamedText.length) {
                 reject('PLAN_TEXT_MISMATCH');
             }
-            if (!streamedText.length && finalText.length) {
-                pieces.push(finalText);
+            if (completedText.length > 0) {
+                if (!streamedText.length) {
+                    pieces.push(completedText);
+                } else if (completedText === streamedText) {
+                    // Exact match.
+                } else if (completedText.startsWith(streamedText)) {
+                    pieces.push(completedText.slice(streamedText.length));
+                } else {
+                    reject('PLAN_TEXT_MISMATCH');
+                }
             }
             state = 'completed';
             return;

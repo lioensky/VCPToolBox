@@ -11,6 +11,9 @@ const DISCOVERY = ISSUER + '/.well-known/openid-configuration';
 const TOKEN_URL = ISSUER + '/api/accounts/oauth/token';
 const PLAN_SCOPE = 'chatgpt.tokens.use.direct';
 const MAX_BYTES = 512 * 1024;
+const OIDC_CACHE_TTL_MS = 30 * 60 * 1000;
+const oidcCache = new Map();
+const jwksCache = new Map();
 
 const TERMINAL_REFRESH = new Set([
     'invalid_grant',
@@ -170,18 +173,48 @@ async function request(url, signal, fields = null, { fetchImpl = vmpFetch, issue
 }
 
 async function discovery(signal, { fetchImpl = vmpFetch, issuer = ISSUER } = {}) {
+    const canCache = fetchImpl === vmpFetch;
+    if (canCache) {
+        const cached = oidcCache.get(issuer);
+        if (cached && Date.now() - cached.at < OIDC_CACHE_TTL_MS) {
+            return cached.value;
+        }
+    }
     const discoveryUrl = issuer + '/.well-known/openid-configuration';
     const { status, data } = await request(discoveryUrl, signal, null, { fetchImpl, issuer });
     if (status !== 200 || data?.issuer !== issuer) {
         fail('PLAN_OIDC_DISCOVERY_FAILED', status);
     }
-    return Object.freeze({
+    const value = Object.freeze({
         authorization: checkedEndpoint(data.authorization_endpoint, issuer),
         token: checkedEndpoint(data.token_endpoint, issuer),
         jwks: checkedEndpoint(data.jwks_uri, issuer),
         revocation: data.revocation_endpoint
             ? checkedEndpoint(data.revocation_endpoint, issuer) : null
     });
+    if (canCache) {
+        oidcCache.set(issuer, { value, at: Date.now() });
+    }
+    return value;
+}
+
+async function fetchJwks(jwksUrl, signal, { fetchImpl = vmpFetch, issuer = ISSUER, bypassCache = false } = {}) {
+    const canCache = fetchImpl === vmpFetch;
+    if (canCache && !bypassCache) {
+        const cached = jwksCache.get(jwksUrl);
+        if (cached && Date.now() - cached.at < OIDC_CACHE_TTL_MS) {
+            return { keys: cached.keys, fromCache: true };
+        }
+    }
+    const keys = await request(jwksUrl, signal, null, { fetchImpl, issuer });
+    if (keys.status !== 200 || !Array.isArray(keys.data?.keys) ||
+        !keys.data.keys.length || keys.data.keys.length > 64) {
+        fail('PLAN_OIDC_KEYS_UNAVAILABLE');
+    }
+    if (canCache) {
+        jwksCache.set(jwksUrl, { keys: keys.data.keys, at: Date.now() });
+    }
+    return { keys: keys.data.keys, fromCache: false };
 }
 
 async function validateIdentity({
@@ -193,18 +226,31 @@ async function validateIdentity({
     }
     try {
         const metadata = await discovery(signal, { fetchImpl, issuer });
-        const keys = await request(metadata.jwks, signal, null, { fetchImpl, issuer });
-        if (keys.status !== 200 || !Array.isArray(keys.data?.keys) ||
-            !keys.data.keys.length || keys.data.keys.length > 64) {
-            fail('PLAN_OIDC_KEYS_UNAVAILABLE');
-        }
+        let { keys, fromCache } = await fetchJwks(metadata.jwks, signal, { fetchImpl, issuer });
         signal.throwIfAborted();
 
-        const identity = verifyJwtWithJwks(idToken, keys.data.keys, {
-            issuer,
-            audience: clientId,
-            clockTolerance: 5
-        });
+        let identity;
+        try {
+            identity = verifyJwtWithJwks(idToken, keys, {
+                issuer,
+                audience: clientId,
+                clockTolerance: 5
+            });
+        } catch (verifyError) {
+            if (verifyError?.code === 'PLAN_IDENTITY_UNCONFIRMED' && fromCache) {
+                ({ keys } = await fetchJwks(metadata.jwks, signal, {
+                    fetchImpl, issuer, bypassCache: true
+                }));
+                signal.throwIfAborted();
+                identity = verifyJwtWithJwks(idToken, keys, {
+                    issuer,
+                    audience: clientId,
+                    clockTolerance: 5
+                });
+            } else {
+                throw verifyError;
+            }
+        }
 
         if (typeof identity.sub !== 'string' || !identity.sub ||
             identity.sub.length > 512 ||
@@ -239,8 +285,12 @@ function readGrant(data, previous = null) {
         fail('PLAN_OAUTH_INVALID_RESPONSE');
     }
 
-    const refreshToken = data.refresh_token;
-    if (previous && (!validToken(refreshToken) || refreshToken === previous.refreshToken)) {
+    // RFC 6749 §6: authorization server may omit or reuse refresh_token on refresh;
+    // still adopt a newly rotated refresh_token when one is returned.
+    const refreshToken = previous && (data.refresh_token === undefined || data.refresh_token === null)
+        ? previous.refreshToken
+        : data.refresh_token;
+    if (previous && !validToken(refreshToken)) {
         fail('PLAN_REFRESH_REPLACEMENT_INVALID');
     }
     const idToken = data.id_token === undefined
@@ -258,6 +308,27 @@ function readGrant(data, previous = null) {
         scopes.some(value => typeof value !== 'string' || value.length > 160)) {
         fail('PLAN_OAUTH_INVALID_SCOPE');
     }
+function parseEarliestRefreshAt(raw) {
+    if (raw === undefined || raw === null || raw === '') return null;
+    if (Number.isSafeInteger(raw) && raw >= 0) {
+        return raw < 100000000000 ? raw * 1000 : raw;
+    }
+    if (typeof raw === 'string' && raw.length <= 64) {
+        const trimmed = raw.trim();
+        if (!trimmed) return null;
+        if (/^\d+$/.test(trimmed)) {
+            const num = Number(trimmed);
+            if (Number.isSafeInteger(num) && num >= 0) {
+                return num < 100000000000 ? num * 1000 : num;
+            }
+        }
+        const parsed = Date.parse(trimmed);
+        if (Number.isFinite(parsed) && parsed >= 0) return parsed;
+        return trimmed;
+    }
+    return null;
+}
+
     const savedAt = Date.now();
     return Object.freeze({
         accessToken: data.access_token,
@@ -266,9 +337,7 @@ function readGrant(data, previous = null) {
         scopes: Object.freeze([...new Set(scopes)]),
         savedAt,
         expiresAt: savedAt + data.expires_in * 1000,
-        earliestRefreshAt: typeof data.earliest_refresh_at === 'string' &&
-            data.earliest_refresh_at.length <= 64 ? data.earliest_refresh_at :
-            Number.isSafeInteger(data.earliest_refresh_at) ? data.earliest_refresh_at : null
+        earliestRefreshAt: parseEarliestRefreshAt(data.earliest_refresh_at)
     });
 }
 
@@ -383,7 +452,12 @@ async function refreshSession(session, signal, {
             subject: session.subject, email,
             ...grant
         });
-    } catch {
+    } catch (error) {
+        if (signal.aborted) signal.throwIfAborted();
+        if (['PLAN_OAUTH_NETWORK', 'PLAN_OAUTH_TIMEOUT',
+            'PLAN_OIDC_DISCOVERY_FAILED', 'PLAN_OIDC_KEYS_UNAVAILABLE'].includes(error?.code)) {
+            throw error;
+        }
         fail('PLAN_REFRESH_REPLACEMENT_INVALID');
     }
 }

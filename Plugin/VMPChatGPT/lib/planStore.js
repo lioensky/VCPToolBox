@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { performance } = require('node:perf_hooks');
 const { validClientId } = require('./planLogin');
 
 const MAX_BYTES = 4 * 1024 * 1024;
@@ -94,11 +95,19 @@ function createLocalAesCodec(directory) {
             return cachedKey;
         }
         const key = crypto.randomBytes(32);
-        const tmp = keyFile + '.' + crypto.randomUUID() + '.tmp';
-        fs.writeFileSync(tmp, key, { mode: 0o600 });
-        fs.renameSync(tmp, keyFile);
-        cachedKey = key;
-        return cachedKey;
+        try {
+            fs.writeFileSync(keyFile, key, { mode: 0o600, flag: 'wx' });
+            cachedKey = key;
+            return cachedKey;
+        } catch (error) {
+            if (error?.code === 'EEXIST') {
+                const raw = fs.readFileSync(keyFile);
+                if (raw.length !== 32) throw failure('PLAN_STORAGE_UNREADABLE');
+                cachedKey = raw;
+                return cachedKey;
+            }
+            throw error;
+        }
     }
 
     return Object.freeze({
@@ -141,6 +150,7 @@ function createPlanStore({ directory, codec } = {}) {
     }
 
     const filename = path.join(root, 'accounts.vmp.enc');
+    const lockFile = path.join(root, 'accounts.vmp.lock');
     let closed = false;
     let queue = Promise.resolve();
     let closePromise = null;
@@ -242,6 +252,46 @@ function createPlanStore({ directory, codec } = {}) {
         }
     }
 
+    async function acquireFileLock(signal) {
+        const started = performance.now();
+        let delayMs = 5;
+        while (true) {
+            signal?.throwIfAborted();
+            ensureDirectory();
+            try {
+                const fd = fs.openSync(lockFile, 'wx', 0o600);
+                fs.writeSync(fd, JSON.stringify({ pid: process.pid, at: Date.now() }));
+                fs.closeSync(fd);
+                return () => {
+                    try { fs.unlinkSync(lockFile); } catch { /* ignore */ }
+                };
+            } catch (error) {
+                if (error?.code !== 'EEXIST') throw failure('PLAN_STORAGE_BUSY');
+                try {
+                    const raw = fs.readFileSync(lockFile, 'utf8');
+                    const parsed = JSON.parse(raw);
+                    if (Number.isFinite(parsed?.at) && Date.now() - parsed.at > 30000) {
+                        fs.unlinkSync(lockFile);
+                        continue;
+                    }
+                } catch {
+                    try {
+                        const info = fs.lstatSync(lockFile, { throwIfNoEntry: false });
+                        if (info && Date.now() - info.mtimeMs > 30000 && Math.abs(Date.now() - info.mtimeMs) < 3600000) {
+                            fs.unlinkSync(lockFile);
+                            continue;
+                        }
+                    } catch { /* ignore */ }
+                }
+                if (performance.now() - started >= 5000) {
+                    throw failure('PLAN_STORAGE_BUSY');
+                }
+                await new Promise(resolve => setTimeout(resolve, delayMs));
+                delayMs = Math.min(40, delayMs * 2);
+            }
+        }
+    }
+
     function transaction(work, signal) {
         if (closed || typeof work !== 'function' ||
             (signal !== undefined && !(signal instanceof AbortSignal))) {
@@ -252,17 +302,25 @@ function createPlanStore({ directory, codec } = {}) {
             if (closed) throw failure('PLAN_STORAGE_CLOSED');
             signal?.throwIfAborted();
 
-            const existing = readExisting();
-            const state = existing ?? newState();
-            const before = existing ? JSON.stringify(state) : null;
-            signal?.throwIfAborted();
+            const releaseLock = await acquireFileLock(signal);
+            try {
+                if (closed) throw failure('PLAN_STORAGE_CLOSED');
+                signal?.throwIfAborted();
 
-            const result = await work(state);
-            validate(state);
-            if (before === null || JSON.stringify(state) !== before) {
-                persist(state);
+                const existing = readExisting();
+                const state = existing ?? newState();
+                const before = existing ? JSON.stringify(state) : null;
+                signal?.throwIfAborted();
+
+                const result = await work(state);
+                validate(state);
+                if (before === null || JSON.stringify(state) !== before) {
+                    persist(state);
+                }
+                return result;
+            } finally {
+                releaseLock();
             }
-            return result;
         });
         queue = execution.then(() => undefined, () => undefined);
         return execution;
