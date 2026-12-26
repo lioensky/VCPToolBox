@@ -1,6 +1,7 @@
 'use strict';
 
-const fs = require('fs').promises;
+const fsSync = require('fs');
+const fs = fsSync.promises;
 const path = require('path');
 const chokidar = require('chokidar');
 const crypto = require('crypto');
@@ -487,8 +488,62 @@ async function _reloadRagTagsConfig(host, configPath) {
     }
 }
 
+const JEV_NAMED_PRESET_NAME_RE = /^[A-Za-z_][\w-]{0,47}$/;
+const MAX_JEV_NAMED_PRESET_BYTES = 64 * 1024;
+
+function resolveJevPresetsDir(host) {
+    const customDir = typeof host?.rerankConfig?.jevPresetsDir === 'string' && host.rerankConfig.jevPresetsDir.trim()
+        ? host.rerankConfig.jevPresetsDir.trim()
+        : '';
+    return customDir ? path.resolve(customDir) : path.join(__dirname, 'JevRerankPresets');
+}
+
+function loadNamedJevPreset(host, presetName) {
+    const cleanName = typeof presetName === 'string' ? presetName.trim() : '';
+    if (!cleanName || !JEV_NAMED_PRESET_NAME_RE.test(cleanName)) {
+        return null;
+    }
+
+    const presetsDir = resolveJevPresetsDir(host);
+    const presetPath = path.resolve(presetsDir, `${cleanName}.txt`);
+    if (path.dirname(presetPath) !== presetsDir) {
+        return null;
+    }
+
+    if (host && !(host._jevNamedPresetCache instanceof Map)) {
+        host._jevNamedPresetCache = new Map();
+    }
+    const cache = host?._jevNamedPresetCache || null;
+
+    try {
+        const realDir = fsSync.realpathSync(presetsDir);
+        const realPath = fsSync.realpathSync(presetPath);
+        if (realPath !== realDir && !realPath.startsWith(realDir + path.sep)) {
+            cache?.delete(presetPath);
+            return null;
+        }
+        const stat = fsSync.statSync(realPath);
+        if (!stat.isFile() || stat.size > MAX_JEV_NAMED_PRESET_BYTES) {
+            cache?.delete(presetPath);
+            return null;
+        }
+        const cached = cache?.get(presetPath);
+        if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+            return cached.content;
+        }
+        const content = fsSync.readFileSync(realPath, 'utf-8').replace(/^\uFEFF/, '').trim();
+        const normalized = content || null;
+        cache?.set(presetPath, { mtimeMs: stat.mtimeMs, size: stat.size, content: normalized });
+        return normalized;
+    } catch {
+        cache?.delete(presetPath);
+        return null;
+    }
+}
+
 module.exports = {
     loadEnvironment,
+    loadNamedJevPreset,
     loadTagVectors,
     stopWatchers,
     loadRagParams,
