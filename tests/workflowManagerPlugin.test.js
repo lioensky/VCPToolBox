@@ -68,16 +68,17 @@ test('WorkflowManager manifest passes Inf contract compilation & SSOT human cata
 
     const compiled = compileInfPlugin(workflowManagerManifest);
     assert.ok(compiled);
-    assert.equal(compiled.commands.length, 7);
+    assert.equal(compiled.commands.length, 8);
     assert.doesNotMatch(compiled.infText, /命令:\s*N\/A/);
     assert.doesNotMatch(compiled.infText, /\{\{/);
     assert.match(compiled.infText, /ListWorkflows\(/);
-    assert.match(compiled.infText, /DistillFromRecords\(workflowId:string, name:string, recordIds:string\[\]/);
+    assert.match(compiled.infText, /ListRecentRecords\(/);
+    assert.match(compiled.infText, /DistillFromRecords\(workflowId:string, name:string, recordIds\?:string\[\]/);
 
     const catalog = buildHumanToolCatalog({ pluginManager: createMockPluginRegistry() });
     const wfTool = catalog.tools.find(t => t.name === 'WorkflowManager');
     assert.ok(wfTool, 'WorkflowManager appears in HumanToolBox V2 SSOT catalog');
-    assert.equal(wfTool.commands.length, 7);
+    assert.equal(wfTool.commands.length, 8);
 });
 
 test('WorkflowManager rejects cyclic, unknown-plugin, and missing-required-arg workflows at SaveWorkflow gate', async (t) => {
@@ -300,4 +301,155 @@ test('WorkflowManager DistillFromRecords stitches real SQLite tcr-* lineage and 
     });
     assert.equal(flatRun.status, 'success');
     assert.equal(flatRun.outputs.text, 'Topic=AdaLoom');
+    assert.equal(Object.hasOwn(flatRun, 'outputsNormalized'), false, 'RunWorkflow must not emit undefined outputsNormalized');
+});
+
+test('Phase 4: WorkflowManager ListRecentRecords & recentFilter auto-distillation exclude running meta-calls and restore native array types', async (t) => {
+    const os = require('node:os');
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wf-p4-distill-'));
+    t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+    const mockPlugins = new Map([
+        ['ToolQuery', {
+            name: 'ToolQuery',
+            pluginType: 'hybridservice',
+            communication: { protocol: 'direct' },
+            capabilities: {
+                invocationCommands: [{
+                    commandIdentifier: 'ToolQuery',
+                    invocation: { injectCommand: false },
+                    parameters: {
+                        type: 'object',
+                        required: ['targetTools'],
+                        properties: {
+                            targetTools: { type: 'array', items: { type: 'string' }, description: '工具名数组' },
+                            mode: { type: 'string', description: '查询模式' }
+                        }
+                    }
+                }]
+            }
+        }],
+        ['DailyNote', {
+            name: 'DailyNote',
+            pluginType: 'synchronous',
+            communication: { protocol: 'stdio' },
+            capabilities: {
+                invocationCommands: [{
+                    commandIdentifier: 'create',
+                    command: 'create',
+                    invocation: { routeKey: 'command', command: 'create', injectCommand: true },
+                    parameters: {
+                        type: 'object',
+                        required: ['maid', 'Content'],
+                        properties: {
+                            maid: { type: 'string' },
+                            Content: { type: 'string' }
+                        }
+                    }
+                }]
+            }
+        }]
+    ]);
+
+    const ledgerRows = [
+        // Simulate currently-running WorkflowManager meta-call inserted by Plugin.js#beginRecord right before execute!
+        {
+            id: 'tcr-meta-running-999',
+            toolName: 'WorkflowManager',
+            callerSignature: 'Xinglan',
+            status: 'running',
+            success: false,
+            startedAt: '2026-12-27T01:10:05.000Z',
+            callContent: { command: 'DistillFromRecords', maid: 'Xinglan' }
+        },
+        // Previous WorkflowManager ListWorkflows meta-call (must also be skipped by default!)
+        {
+            id: 'tcr-meta-list-998',
+            toolName: 'WorkflowManager',
+            callerSignature: 'Xinglan',
+            status: 'success',
+            success: true,
+            startedAt: '2026-12-27T01:10:04.000Z',
+            callContent: { command: 'ListWorkflows', maid: 'Xinglan' },
+            returnContent: { status: 'success', count: 0 }
+        },
+        // Step 2 (newer): DailyNote referencing Step 1 output
+        {
+            id: 'tcr-biz-002',
+            toolName: 'DailyNote',
+            callerSignature: 'Xinglan',
+            status: 'success',
+            success: true,
+            startedAt: '2026-12-27T01:10:02.000Z',
+            callContent: {
+                command: 'create',
+                maid: '程宸Cod',
+                Content: '笔记归档：SCHEMA_CONTRACT_DIGEST_PAYLOAD_001'
+            },
+            returnContent: { original_plugin_output: 'saved' }
+        },
+        // Step 1 (older): ToolQuery with stringified JSON array from text protocol
+        {
+            id: 'tcr-biz-001',
+            toolName: 'ToolQuery',
+            callerSignature: 'Xinglan',
+            status: 'success',
+            success: true,
+            startedAt: '2026-12-27T01:10:01.000Z',
+            callContent: {
+                maid: 'Xinglan',
+                targetTools: '["LightMemo","DailyNote"]',
+                mode: 'inf'
+            },
+            returnContent: { content: [{ type: 'text', text: 'SCHEMA_CONTRACT_DIGEST_PAYLOAD_001' }] }
+        }
+    ];
+
+    const mockStore = {
+        queryRecords: () => ({ total: ledgerRows.length, records: ledgerRows }),
+        getRecordsByIds: (ids) => ledgerRows.filter(r => ids.includes(r.id))
+    };
+
+    const engine = new WorkflowEngine({
+        workflowsDir: path.join(tmpDir, 'Workflows'),
+        runsDir: path.join(tmpDir, 'Runs'),
+        pluginManager: { plugins: mockPlugins },
+        recordStore: mockStore
+    });
+    const service = createWorkflowManagerService({
+        workflowEngine: engine,
+        pluginManager: { plugins: mockPlugins },
+        recordStore: mockStore
+    });
+
+    const recent = await service.processToolCall({
+        command: 'ListRecentRecords',
+        maid: 'Xinglan',
+        limit: 5
+    });
+    assert.equal(recent.status, 'success');
+    assert.deepEqual(recent.records.map(r => r.id), ['tcr-biz-002', 'tcr-biz-001']);
+
+    const distilled = await service.processToolCall({
+        command: 'DistillFromRecords',
+        maid: 'Xinglan',
+        workflowId: 'auto_recent_distill',
+        name: '对话无tcrId一键自查淬炼',
+        recentFilter: { limit: 2 },
+        save: true
+    });
+    assert.equal(distilled.status, 'success');
+    assert.equal(distilled.saved, true);
+    assert.ok(distilled.filePath && fs.existsSync(distilled.filePath));
+    assert.deepEqual(distilled.distilledRecordIds, ['tcr-biz-001', 'tcr-biz-002']);
+
+    // Native array type restored from stringified text-protocol argument!
+    const targetProp = distilled.definition.inputsSchema.properties.targetTools;
+    assert.equal(targetProp.type, 'array');
+    assert.deepEqual(targetProp.default, ['LightMemo', 'DailyNote']);
+
+    // Step uses canonical `label` and stitches $steps reference cleanly
+    assert.equal(distilled.definition.steps.step1_tool_query.label, 'ToolQuery');
+    assert.equal(distilled.definition.steps.step2_daily_note.label, 'DailyNote (create)');
+    assert.match(distilled.definition.steps.step2_daily_note.args.Content, /\{\{\$steps\.step1_tool_query\.text\}\}/);
 });

@@ -2,7 +2,7 @@
 
 const defaultRecordStore = require('../../modules/toolCallRecordStore');
 const { referencesVault } = require('../../modules/protectedToolArgs');
-const { resolveRouteContract } = require('../../modules/manifestContractCompiler');
+const { resolveRouteContract, normalizeCommandParameters } = require('../../modules/manifestContractCompiler');
 const { normalizeToolResultEnvelope } = require('../../modules/toolResultNormalizer');
 const {
     WorkflowValidationError,
@@ -63,9 +63,19 @@ function normalizeWorkflowDefinition(rawDef) {
     return { ...def, steps: stepsMap };
 }
 
-function parseStringArrayArg(raw, fieldName) {
+const DEFAULT_EXCLUDED_META_TOOLS = new Set(['workflowmanager', 'toolcallrecordquery']);
+
+function parseStringArrayArg(raw, fieldName, { allowEmpty = false } = {}) {
+    if (raw === undefined || raw === null || raw === '') {
+        if (allowEmpty) return [];
+        throw new Error(`Parameter "${fieldName}" must be a non-empty array of strings.`);
+    }
     if (Array.isArray(raw)) {
-        return raw.map(v => String(v ?? '').trim()).filter(Boolean);
+        const list = raw.map(v => String(v ?? '').trim()).filter(Boolean);
+        if (list.length === 0 && !allowEmpty) {
+            throw new Error(`Parameter "${fieldName}" must be a non-empty array of strings.`);
+        }
+        return list;
     }
     if (typeof raw === 'string' && raw.trim()) {
         const trimmed = raw.trim();
@@ -73,7 +83,11 @@ function parseStringArrayArg(raw, fieldName) {
             try {
                 const parsed = JSON.parse(trimmed);
                 if (Array.isArray(parsed)) {
-                    return parsed.map(v => String(v ?? '').trim()).filter(Boolean);
+                    const list = parsed.map(v => String(v ?? '').trim()).filter(Boolean);
+                    if (list.length === 0 && !allowEmpty) {
+                        throw new Error(`Parameter "${fieldName}" must be a non-empty array of strings.`);
+                    }
+                    return list;
                 }
             } catch {
                 // fall through to delimiter split
@@ -81,7 +95,8 @@ function parseStringArrayArg(raw, fieldName) {
         }
         return trimmed.split(/[,，\s]+/).map(v => v.trim()).filter(Boolean);
     }
-    throw new Error(`Parameter "${fieldName}" must be a non-empty array of record IDs.`);
+    if (allowEmpty) return [];
+    throw new Error(`Parameter "${fieldName}" must be a non-empty array of strings.`);
 }
 
 function toSnakeIdentifier(raw, fallback = 'step') {
@@ -99,9 +114,39 @@ function inferJsonSchemaType(val) {
     if (typeof val === 'number') {
         return { type: Number.isInteger(val) ? 'integer' : 'number', default: val };
     }
-    if (Array.isArray(val)) return { type: 'array', default: val };
+    if (Array.isArray(val)) {
+        const firstType = val.length > 0 && typeof val[0] === 'number'
+            ? (Number.isInteger(val[0]) ? 'integer' : 'number')
+            : (val.length > 0 && typeof val[0] === 'boolean' ? 'boolean' : 'string');
+        return { type: 'array', items: { type: firstType }, default: val };
+    }
     if (isPlainObject(val)) return { type: 'object', default: val };
     return { type: 'string', default: String(val ?? '') };
+}
+
+function coerceRecordedArgBySchema(rawVal, propSpec) {
+    if (typeof rawVal !== 'string' || !isPlainObject(propSpec)) return rawVal;
+    const trimmed = rawVal.trim();
+    const expectedType = propSpec.type;
+    if (expectedType === 'array' && trimmed.startsWith('[')) {
+        try {
+            const parsed = JSON.parse(trimmed);
+            if (Array.isArray(parsed)) return parsed;
+        } catch { /* keep raw string */ }
+    } else if (expectedType === 'object' && trimmed.startsWith('{')) {
+        try {
+            const parsed = JSON.parse(trimmed);
+            if (isPlainObject(parsed)) return parsed;
+        } catch { /* keep raw string */ }
+    } else if ((expectedType === 'integer' || expectedType === 'number') && trimmed !== '') {
+        const num = Number(trimmed);
+        if (Number.isFinite(num)) {
+            return expectedType === 'integer' ? Math.trunc(num) : num;
+        }
+    } else if (expectedType === 'boolean' && /^(true|false)$/i.test(trimmed)) {
+        return trimmed.toLowerCase() === 'true';
+    }
+    return rawVal;
 }
 
 /**
@@ -125,6 +170,7 @@ function extractStepContractFromRecord(record, pluginManager) {
     let detectedRouteKey = null;
     let detectedCommand = null;
     let explicitMaidAllowed = false;
+    let matchedParamProperties = null;
 
     if (Array.isArray(rawCommands) && rawCommands.length > 0) {
         for (const cmd of rawCommands) {
@@ -139,13 +185,23 @@ function extractStepContractFromRecord(record, pluginManager) {
                 ) {
                     detectedRouteKey = route.routeKey;
                     detectedCommand = route.routeValue || String(candidateVal);
-                    const props = cmd.parameters?.properties;
-                    explicitMaidAllowed = Boolean(isPlainObject(props) && Object.hasOwn(props, 'maid'));
+                    const norm = normalizeCommandParameters(cmd, {
+                        injectCommand: route.injectCommand,
+                        routeKey: route.routeKey,
+                        routeValue: route.routeValue,
+                        preserveExplicitMaid: true
+                    });
+                    matchedParamProperties = norm.jsonSchema?.properties || cmd.parameters?.properties || null;
+                    explicitMaidAllowed = Boolean(isPlainObject(matchedParamProperties) && Object.hasOwn(matchedParamProperties, 'maid'));
                     break;
                 }
             } else {
-                const props = cmd.parameters?.properties;
-                if (isPlainObject(props) && Object.hasOwn(props, 'maid')) {
+                const norm = normalizeCommandParameters(cmd, {
+                    injectCommand: false,
+                    preserveExplicitMaid: true
+                });
+                matchedParamProperties = norm.jsonSchema?.properties || cmd.parameters?.properties || null;
+                if (isPlainObject(matchedParamProperties) && Object.hasOwn(matchedParamProperties, 'maid')) {
                     explicitMaidAllowed = true;
                 }
             }
@@ -158,8 +214,8 @@ function extractStepContractFromRecord(record, pluginManager) {
         detectedCommand = rawCall.action.trim();
     }
 
-    // Target-scoped memory/diary plugins keep explicit maid if present
-    if (/^(DailyNote|LightMemo|TopicSponsor|TopicMemo)$/i.test(toolName)) {
+    // Target-scoped memory/diary/persona plugins keep explicit maid if present
+    if (/^(DailyNote|LightMemo|TopicSponsor|TopicMemo|DeepMemo|BladeGame)$/i.test(toolName)) {
         explicitMaidAllowed = true;
     }
 
@@ -169,7 +225,7 @@ function extractStepContractFromRecord(record, pluginManager) {
         if (INTERNAL_EPHEMERAL_ARG_KEYS.has(k)) continue;
         if (detectedRouteKey && k === detectedRouteKey) continue;
         if (k === 'maid' && !explicitMaidAllowed) continue;
-        cleanArgs[k] = v;
+        cleanArgs[k] = coerceRecordedArgBySchema(v, matchedParamProperties?.[k]);
     }
 
     return {
@@ -372,8 +428,70 @@ function createWorkflowManagerService({
                         layers: snapshot.layers,
                         steps: snapshot.steps,
                         outputs: snapshot.outputs,
-                        outputsNormalized: snapshot.outputsNormalized,
                         ...(snapshot.error ? { error: snapshot.error } : {})
+                    };
+                }
+
+                case 'ListRecentRecords': {
+                    const activeStore = engine.recordStore || recordStore;
+                    if (!activeStore || typeof activeStore.queryRecords !== 'function') {
+                        throw new Error('ToolCallRecordStore.queryRecords is unavailable in current runtime.');
+                    }
+                    const allCallers = rawArgs.allCallers === true || rawArgs.allCallers === 'true';
+                    const callerMaid = allCallers
+                        ? null
+                        : (typeof (rawArgs.caller || rawArgs.callerMaid || rawArgs.maid) === 'string'
+                            ? String(rawArgs.caller || rawArgs.callerMaid || rawArgs.maid).trim() || null
+                            : null);
+                    const limit = Math.min(Math.max(1, Number.parseInt(rawArgs.limit, 10) || 10), 50);
+                    const toolNames = parseStringArrayArg(rawArgs.toolNames, 'toolNames', { allowEmpty: true });
+                    const includeMetaTools = rawArgs.includeMetaTools === true || rawArgs.includeMetaTools === 'true';
+
+                    const queried = activeStore.queryRecords({
+                        callerSignature: callerMaid || undefined,
+                        status: 'success',
+                        success: true,
+                        limit: Math.min(Math.max(limit * 4, 25), 100),
+                        detail: true
+                    });
+                    const rawList = Array.isArray(queried?.records) ? queried.records : [];
+                    const toolFilterSet = new Set(toolNames.map(t => t.toLowerCase()));
+                    const matched = [];
+                    for (const rec of rawList) {
+                        if (!rec || rec.success === false || rec.status === 'failure' || rec.status === 'failed' || rec.status === 'running') {
+                            continue;
+                        }
+                        if (callerMaid && rec.callerSignature && rec.callerSignature !== callerMaid) {
+                            continue;
+                        }
+                        const tLower = String(rec.toolName || '').toLowerCase();
+                        if (toolFilterSet.size > 0) {
+                            if (!toolFilterSet.has(tLower)) continue;
+                        } else if (!includeMetaTools && DEFAULT_EXCLUDED_META_TOOLS.has(tLower)) {
+                            continue;
+                        }
+                        const extracted = extractStepContractFromRecord(rec, engine.pluginManager || pluginManager);
+                        const rawOutput = rec.returnContent ?? rec.result ?? '';
+                        const env = normalizeToolResultEnvelope(rawOutput);
+                        matched.push({
+                            id: rec.id,
+                            toolName: extracted.toolName,
+                            command: extracted.command || null,
+                            caller: rec.callerSignature || null,
+                            sourceNode: rec.sourceNode || null,
+                            startedAt: rec.startedAt || null,
+                            durationMs: rec.durationMs ?? null,
+                            argsPreview: JSON.stringify(extracted.args).slice(0, 200),
+                            outputPreview: String(env.text || '').slice(0, 200)
+                        });
+                        if (matched.length >= limit) break;
+                    }
+
+                    return {
+                        status: 'success',
+                        caller: callerMaid || 'all',
+                        count: matched.length,
+                        records: matched
                     };
                 }
 
@@ -382,24 +500,77 @@ function createWorkflowManagerService({
                     const name = String(rawArgs.name || '').trim();
                     if (!workflowId) throw new Error('Missing required parameter "workflowId".');
                     if (!name) throw new Error('Missing required parameter "name".');
-                    const recordIds = parseStringArrayArg(rawArgs.recordIds, 'recordIds');
-                    if (recordIds.length === 0) {
-                        throw new Error('At least one tcr-* recordId is required for DistillFromRecords.');
-                    }
+                    const recordIds = parseStringArrayArg(rawArgs.recordIds, 'recordIds', { allowEmpty: true });
 
                     const activeStore = engine.recordStore || recordStore;
-                    if (!activeStore || typeof activeStore.getRecordsByIds !== 'function') {
+                    if (!activeStore) {
                         throw new Error('ToolCallRecordStore is unavailable in current runtime.');
                     }
 
-                    const fetched = activeStore.getRecordsByIds(recordIds);
-                    const byId = new Map(fetched.map(r => [r.id, r]));
-                    const missingIds = recordIds.filter(id => !byId.has(id));
-                    if (missingIds.length > 0) {
-                        throw new Error(`ToolCallRecord(s) not found: ${missingIds.join(', ')}`);
+                    let orderedRecords = [];
+                    if (recordIds.length > 0) {
+                        if (typeof activeStore.getRecordsByIds !== 'function') {
+                            throw new Error('ToolCallRecordStore.getRecordsByIds is unavailable in current runtime.');
+                        }
+                        const fetched = activeStore.getRecordsByIds(recordIds);
+                        const byId = new Map(fetched.map(r => [r.id, r]));
+                        const missingIds = recordIds.filter(id => !byId.has(id));
+                        if (missingIds.length > 0) {
+                            throw new Error(`ToolCallRecord(s) not found: ${missingIds.join(', ')}`);
+                        }
+                        orderedRecords = recordIds.map(id => byId.get(id));
+                    } else {
+                        const rawFilter = rawArgs.recentFilter !== undefined && rawArgs.recentFilter !== null && rawArgs.recentFilter !== ''
+                            ? parseObjectArg(rawArgs.recentFilter, 'recentFilter')
+                            : (rawArgs.recentCount ? { limit: Number(rawArgs.recentCount) } : null);
+                        if (!rawFilter) {
+                            throw new Error('Provide either non-empty "recordIds" (["tcr-..."]) or "recentFilter" ({ limit, callerMaid?, toolNames? }) for DistillFromRecords.');
+                        }
+                        if (typeof activeStore.queryRecords !== 'function') {
+                            throw new Error('ToolCallRecordStore.queryRecords is unavailable for recentFilter.');
+                        }
+                        const allCallers = rawFilter.allCallers === true || rawFilter.allCallers === 'true';
+                        const filterCaller = allCallers
+                            ? null
+                            : (typeof (rawFilter.callerMaid || rawFilter.caller || rawArgs.maid) === 'string'
+                                ? String(rawFilter.callerMaid || rawFilter.caller || rawArgs.maid).trim() || null
+                                : null);
+                        const limit = Math.min(Math.max(1, Number.parseInt(rawFilter.limit, 10) || 5), 25);
+                        const toolNames = parseStringArrayArg(rawFilter.toolNames, 'recentFilter.toolNames', { allowEmpty: true });
+                        const includeMetaTools = rawFilter.includeMetaTools === true || rawFilter.includeMetaTools === 'true';
+                        const toolFilterSet = new Set(toolNames.map(t => t.toLowerCase()));
+
+                        const queried = activeStore.queryRecords({
+                            callerSignature: filterCaller || undefined,
+                            status: 'success',
+                            success: true,
+                            limit: Math.min(Math.max(limit * 5, 30), 100),
+                            detail: true
+                        });
+                        const rawList = Array.isArray(queried?.records) ? queried.records : [];
+                        for (const rec of rawList) {
+                            if (!rec || rec.success === false || rec.status === 'failure' || rec.status === 'failed' || rec.status === 'running') {
+                                continue;
+                            }
+                            if (filterCaller && rec.callerSignature && rec.callerSignature !== filterCaller) {
+                                continue;
+                            }
+                            const tLower = String(rec.toolName || '').toLowerCase();
+                            if (toolFilterSet.size > 0) {
+                                if (!toolFilterSet.has(tLower)) continue;
+                            } else if (!includeMetaTools && DEFAULT_EXCLUDED_META_TOOLS.has(tLower)) {
+                                continue;
+                            }
+                            orderedRecords.push(rec);
+                            if (orderedRecords.length >= limit) break;
+                        }
+                        if (orderedRecords.length === 0) {
+                            throw new Error('No matching successful tool call records found for recentFilter.');
+                        }
+                        // queryRecords returns newest-first; reverse prior to timestamp sort for natural chronological order
+                        orderedRecords.reverse();
                     }
 
-                    const orderedRecords = recordIds.map(id => byId.get(id));
                     // Sort chronologically if all records carry valid startedAt timestamps
                     if (orderedRecords.every(r => r.startedAt && Number.isFinite(Date.parse(r.startedAt)))) {
                         orderedRecords.sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt));
@@ -448,7 +619,7 @@ function createWorkflowManagerService({
                                 i === 0 &&
                                 argKey !== 'maid' &&
                                 /^[A-Za-z_][A-Za-z0-9_-]*$/.test(argKey) &&
-                                (typeof argVal === 'string' || typeof argVal === 'number' || typeof argVal === 'boolean')
+                                (typeof argVal === 'string' || typeof argVal === 'number' || typeof argVal === 'boolean' || Array.isArray(argVal) || isPlainObject(argVal))
                             ) {
                                 let inputKey = argKey;
                                 if (Object.hasOwn(inputProperties, inputKey)) {
@@ -466,7 +637,7 @@ function createWorkflowManagerService({
                         }
 
                         const stepDef = {
-                            name: `${extracted.toolName}${extracted.command ? ` (${extracted.command})` : ''}`,
+                            label: `${extracted.toolName}${extracted.command ? ` (${extracted.command})` : ''}`,
                             op: 'tool',
                             tool: extracted.toolName,
                             ...(extracted.command ? { command: extracted.command } : {}),
@@ -521,7 +692,8 @@ function createWorkflowManagerService({
                     return {
                         status: 'success',
                         saved: shouldSave,
-                        ...(savedMeta ? { filePath: savedMeta.filePath } : {}),
+                        ...(savedMeta?.filePath ? { filePath: savedMeta.filePath } : {}),
+                        distilledRecordIds: orderedRecords.map(r => r.id),
                         stitchedLinks,
                         layers: validation.layers,
                         definition: distilledDefinition
@@ -531,7 +703,7 @@ function createWorkflowManagerService({
                 default:
                     return {
                         status: 'error',
-                        error: `Unknown WorkflowManager command "${command}". Expected one of: ListWorkflows, GetWorkflow, ValidateWorkflow, SaveWorkflow, DeleteWorkflow, RunWorkflow, DistillFromRecords.`
+                        error: `Unknown WorkflowManager command "${command}". Expected one of: ListWorkflows, GetWorkflow, ValidateWorkflow, SaveWorkflow, DeleteWorkflow, RunWorkflow, ListRecentRecords, DistillFromRecords.`
                     };
             }
         } catch (err) {

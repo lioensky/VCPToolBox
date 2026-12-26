@@ -190,11 +190,49 @@
         }
       },
       {
+        "commandIdentifier": "ListRecentRecords",
+        "command": "ListRecentRecords",
+        "shortDescription": "自查当前伙伴近期已成功执行的 tcr-* 工具调用账本（供对话内逆向提炼工作流挑选 ID）",
+        "description": "无需额外查询插件，直接按调用者署名（默认取当前顶层 maid）检索近期成功落盘的工具调用记录摘要（自动排除 WorkflowManager / ToolCallRecordQuery 元调用），返回可直接喂给 DistillFromRecords 的 tcr-* ID 列表。",
+        "example": "{\"tool_name\":\"WorkflowManager\",\"command\":\"ListRecentRecords\",\"limit\":5}",
+        "invocation": {
+          "routeKey": "command",
+          "command": "ListRecentRecords",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "caller": {
+              "type": "string",
+              "description": "指定查询的调用者署名（省略时默认查询当前调用者本人；设 allCallers=true 可看全局）"
+            },
+            "allCallers": {
+              "type": "boolean",
+              "default": false,
+              "description": "是否跨所有伙伴查询近期成功记录"
+            },
+            "limit": {
+              "type": "integer",
+              "default": 10,
+              "description": "返回记录条数上限（1-50）"
+            },
+            "toolNames": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "可选工具名白名单过滤（如 [\"BilibiliFetch\", \"DailyNote\"]）"
+            }
+          }
+        }
+      },
+      {
         "commandIdentifier": "DistillFromRecords",
         "command": "DistillFromRecords",
-        "shortDescription": "从一组历史成功调用的 tcr-* 账本记录确定性缝合提炼工作流骨架",
-        "description": "读取指定的一串历史 tcr-* 工具调用记录，自动剥离运行时噪音、缝合跨步数据引用（$steps.<prev>.text / data / media）并将首步外部字面量提升为 $inputs 参数，生成通过静态门禁校验的标准工作流定义（设 save=true 可一步落盘）。",
-        "example": "{\"tool_name\":\"WorkflowManager\",\"command\":\"DistillFromRecords\",\"workflowId\":\"arxiv_to_diary\",\"name\":\"论文检索归档\",\"recordIds\":[\"tcr-101\",\"tcr-102\"],\"save\":false}",
+        "shortDescription": "从历史 tcr-* 账本记录（或 recentFilter 近期轨迹）确定性缝合提炼工作流骨架",
+        "description": "读取指定的历史 tcr-* 记录列表（若对话内未知 tcr-* ID，可直接传 recentFilter: { limit: 2, toolNames?: [...] } 自动抓取当前伙伴刚跑成功的轨迹），剥离运行时噪音、按目标 Schema 还原原生数组/数值类型、缝合跨步数据引用（$steps.<prev>.text / data / media）并将首步入参提升为 $inputs 参数，生成通过静态门禁校验的工作流定义（设 save=true 可一步落盘）。",
+        "example": "{\"tool_name\":\"WorkflowManager\",\"command\":\"DistillFromRecords\",\"workflowId\":\"arxiv_to_diary\",\"name\":\"论文检索归档\",\"recentFilter\":{\"limit\":2},\"save\":false}",
         "invocation": {
           "routeKey": "command",
           "command": "DistillFromRecords",
@@ -204,8 +242,7 @@
           "type": "object",
           "required": [
             "workflowId",
-            "name",
-            "recordIds"
+            "name"
           ],
           "properties": {
             "workflowId": {
@@ -221,7 +258,11 @@
               "items": {
                 "type": "string"
               },
-              "description": "按调用先后排列的历史 tcr-* 记录 ID 数组"
+              "description": "可选：按调用先后排列的历史 tcr-* 记录 ID 数组（与 recentFilter 二选一）"
+            },
+            "recentFilter": {
+              "type": "object",
+              "description": "可选：免填 recordIds，按 { limit?: number, callerMaid?: string, toolNames?: string[], allCallers?: boolean } 自动抓取近期成功调用轨迹"
             },
             "description": {
               "type": "string",
@@ -237,5 +278,5 @@
       }
     ]
   },
-  "infDescription": "核心契约: 管理与编排确定性 DAG 工作流（单源拓扑由 `$steps.<id>.text|data|media` 引用自动推导，支持 `tool`、`transform`、`map`、`switch`、`llm` 五类无 eval 算子）。新建或改写管线调 `SaveWorkflow`（内建无环与插件必填参数静态门禁）；把刚跑通的多步工具轨迹固化为可复用微应用调 `DistillFromRecords`（传 `recordIds:[\"tcr-...\"]` 自动缝合 `$inputs` 与 `$steps`）；增量调试调 `RunWorkflow` 配 `pinnedSteps`。"
+  "infDescription": "核心契约: 管理与编排确定性 DAG 工作流（单源拓扑由 `$steps.<id>.text|data|media` 引用自动推导，支持 `tool`、`transform`、`map`、`switch`、`llm` 五类无 eval 算子）。新建或改写管线调 `SaveWorkflow`（内建无环与可执行插件静态门禁）；对话内把刚跑通的多步工具轨迹固化为工作流可先调 `ListRecentRecords` 挑选或直接调 `DistillFromRecords`（传 `recordIds` 或 `recentFilter:{limit,toolNames?}` 自动缝合 `$inputs` 与 `$steps`）；增量调试调 `RunWorkflow` 配 `pinnedSteps`。"
 }
