@@ -1010,7 +1010,11 @@ class WorkflowEngine {
             let current = Object.hasOwn(stepSpec, 'input')
                 ? evaluateTemplateOrValue(stepSpec.input, evalCtx)
                 : evalCtx.inputs;
-            const pipeline = Array.isArray(stepSpec.pipeline) ? stepSpec.pipeline : [];
+            const pipeline = Array.isArray(stepSpec.pipeline)
+                ? stepSpec.pipeline
+                : ((stepSpec.kind || stepSpec.transformOp)
+                    ? [{ ...stepSpec, kind: stepSpec.kind || stepSpec.transformOp }]
+                    : []);
             for (const opItem of pipeline) {
                 current = applyTransformOperation(current, opItem, evalCtx);
             }
@@ -1277,7 +1281,8 @@ class WorkflowEngine {
             if (!record) {
                 throw new Error(`Pinned ToolCallRecord "${tcrId}" for step "${stepId}" was not found.`);
             }
-            const normalized = normalizeToolResultEnvelope(record.result ?? record.error);
+            const rawOutput = record.returnContent ?? record.result ?? (record.errorText ? { plugin_error: record.errorText } : record.error);
+            const normalized = normalizeToolResultEnvelope(rawOutput);
             if (!normalized.meta.tcrId) normalized.meta.tcrId = record.id || tcrId;
             return normalized;
         }

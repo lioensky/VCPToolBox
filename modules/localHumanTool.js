@@ -197,6 +197,7 @@ function createLocalHumanTool({
             const queryResult = recordStore.queryRecords({
                 toolName: req.query.toolName || undefined,
                 caller: req.query.caller || undefined,
+                callerSignature: req.query.caller || undefined,
                 status: req.query.status || undefined,
                 sourceNode: req.query.source || undefined,
                 limit,
@@ -216,9 +217,10 @@ function createLocalHumanTool({
         try {
             const record = recordStore.getRecordById(req.params.recordId);
             if (!record) return res.status(404).json({ error: 'Record not found' });
+            const rawOutput = record.returnContent ?? record.result ?? (record.errorText ? { plugin_error: record.errorText } : record.error);
             return res.status(200).json({
                 record,
-                normalized: normalizeToolResultEnvelope(record.result ?? record.error)
+                normalized: normalizeToolResultEnvelope(rawOutput)
             });
         } catch {
             return res.status(500).json({ error: 'Failed to read tool record' });
