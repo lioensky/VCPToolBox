@@ -29,6 +29,7 @@ const shellRoutes: RouteRecordRaw[] = APP_ROUTE_MANIFEST.filter(
   (route) => route.id !== "login"
 ).map((route) => ({
   path: route.path.replace(/^\//, ""),
+  ...(route.aliases?.length ? { alias: route.aliases.map((a) => a.replace(/^\//, "")) } : {}),
   name: route.routeName,
   component: APP_ROUTE_COMPONENTS[route.id],
   meta: { requiresAuth: route.requiresAuth },
