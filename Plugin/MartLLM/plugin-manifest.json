@@ -1,0 +1,99 @@
+{
+  "author": "MartLLM",
+  "capabilities": {
+    "invocationCommands": [
+      {
+        "commandIdentifier": "list_tools",
+        "command": "list_tools",
+        "invocation": {
+          "routeKey": "command",
+          "command": "list_tools",
+          "injectCommand": true
+        },
+        "shortDescription": "列出 MartLLM MCP 服务提供的全部工具名（无密钥时为只读的模型目录与报价工具）",
+        "description": "## MartLLM - Image, Video, Music & Speech Models over MCP\n\nStreamable HTTP MCP bridge to [MartLLM](https://martllm.com/docs/mcp?ref=agent:vcptoolbox). Without a key it uses the public read-only server `https://api.martllm.com/mcp/public` with 3 tools: `list_models` (find models by type and words), `get_model` (one model's price and the JSON Schema of its request options) and `quote` (check one image, video, music or speech request and price it). Nothing is made or charged. With `MARTLLM_API_KEY` in config.env it uses the signed-in server `https://api.martllm.com/mcp`, whose tools make images, videos, music and speech and spend from the account's prepaid balance.\n\n### Commands\n\n| command | Description |\n|---|---|\n| capabilities | Show the endpoint and whether a key is set (no network call). |\n| list_tools | List the MCP tools of the configured server. |\n| call_tool | Invoke a MartLLM MCP tool (`toolName` + `arguments`). |\n\n### Examples\n\nFind video models:\n```\ncommand:「始」call_tool「末」,\ntoolName:「始」list_models「末」,\narguments:「始」{\"type\":\"video\",\"search\":\"veo\",\"limit\":3}「末」\n```\n\nPrice a request before making it:\n```\ncommand:「始」call_tool「末」,\ntoolName:「始」quote「末」,\narguments:「始」{\"model\":\"google/veo-3.1-fast\",\"prompt\":\"A paper boat drifting down a rainy street\",\"duration_seconds\":8,\"resolution\":\"720p\",\"max_cost\":2}「末」\n```",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」MartLLM「末」,\ncommand:「始」list_tools「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "parameters": {
+          "type": "object",
+          "properties": {}
+        }
+      },
+      {
+        "commandIdentifier": "capabilities",
+        "command": "capabilities",
+        "invocation": {
+          "routeKey": "command",
+          "command": "capabilities",
+          "injectCommand": true
+        },
+        "shortDescription": "检查本地 MartLLM MCP 端点与密钥配置状态",
+        "description": "离线查看当前插件连接端点以及是否已配置 MARTLLM_API_KEY。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」MartLLM「末」,\ncommand:「始」capabilities「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "parameters": {
+          "type": "object",
+          "properties": {}
+        }
+      },
+      {
+        "commandIdentifier": "call_tool",
+        "command": "call_tool",
+        "invocation": {
+          "routeKey": "command",
+          "command": "call_tool",
+          "injectCommand": true
+        },
+        "shortDescription": "按 toolName 与 arguments 调用指定的 MartLLM MCP 工具（查模型、报价，或配置密钥后生成图片、视频、音乐、语音）",
+        "description": "转发调用指定的 MartLLM MCP 工具并返回结果。生成类工具会从预付余额扣费：先调用 quote，并在请求中带上它给出的 max_cost。视频和音乐工具接受 idempotency_key，重试时使用同一个值，不会重复开始任务。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」MartLLM「末」,\ncommand:「始」call_tool「末」,\ntoolName:「始」quote「末」,\narguments:「始」{\"model\":\"black-forest-labs/flux-2-dev\",\"prompt\":\"A red bicycle in the snow\"}「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "parameters": {
+          "type": "object",
+          "required": [
+            "toolName"
+          ],
+          "properties": {
+            "toolName": {
+              "type": "string",
+              "description": "由 list_tools 获取的精确 MCP 工具名"
+            },
+            "arguments": {
+              "type": "object",
+              "description": "传给目标工具的 JSON 参数对象"
+            }
+          }
+        }
+      }
+    ]
+  },
+  "communication": {
+    "protocol": "stdio",
+    "timeout": 180000
+  },
+  "configSchema": {
+    "MARTLLM_API_KEY": {
+      "default": "",
+      "description": "Optional MartLLM key (https://martllm.com/dashboard/keys). Empty = the public read-only server; set = the signed-in server that makes images, videos, music and speech from the prepaid balance.",
+      "type": "string"
+    },
+    "MARTLLM_MCP_URL": {
+      "default": "",
+      "description": "Override the MCP endpoint. Empty = https://api.martllm.com/mcp/public without a key, https://api.martllm.com/mcp with one.",
+      "type": "string"
+    },
+    "MARTLLM_TIMEOUT_MS": {
+      "default": 170000,
+      "description": "Per-request HTTP timeout in milliseconds.",
+      "type": "integer"
+    }
+  },
+  "description": "Streamable HTTP MCP plugin for MartLLM: find image, video, music and speech models and price a request without a key; with MARTLLM_API_KEY, make them from one prepaid balance.",
+  "displayName": "MartLLM MCP",
+  "entryPoint": {
+    "command": "node MartLLM.js",
+    "type": "nodejs"
+  },
+  "manifestVersion": "1.0.0",
+  "name": "MartLLM",
+  "pluginType": "synchronous",
+  "version": "0.1.0",
+  "infDescription": "核心契约: 先执行 `list_tools` 获取可用工具名；无密钥时只有 list_models、get_model、quote 三个只读工具。生成前先 `call_tool(toolName:\"quote\", arguments)` 取得价格与 corrected_request，再把 max_cost 带入生成请求。"
+}
