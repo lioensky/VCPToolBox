@@ -660,3 +660,190 @@ test('4. localHumanTool HTTP/SSE integration: action routeKey, direct PS command
     assert.equal(survivedSnap.status, 'succeeded');
     assert.equal(survivedSnap.outputs.out, 'BILI:BILI:BV_SSE_1');
 });
+
+test('Phase 4: unwrapThrownToolError, static plugin gate, fallbackStepId rescued ledger, disk run hydration, and sourceNode filter', async (t) => {
+    const { unwrapThrownToolError } = require('../modules/toolResultNormalizer');
+    const { referencesVault } = require('../modules/protectedToolArgs');
+    const os = require('node:os');
+
+    // 1. Plugin.js serialized JSON error unwrapping preserves tcrId/maid/timestamp & enforces Vault redaction
+    const thrownNormal = new Error(JSON.stringify({
+        plugin_execution_error: '未找到 Agent 或群: TestOperator',
+        MaidName: 'TestOperator',
+        timestamp: '2026-12-27T01:00:00+08:00',
+        tool_call_record_id: 'tcr-err-unwrap-1'
+    }));
+    const unwrapped = unwrapThrownToolError(thrownNormal, { isProtected: referencesVault });
+    const normErr = normalizeToolResultEnvelope(unwrapped);
+    assert.equal(normErr.ok, false);
+    assert.equal(normErr.text, '未找到 Agent 或群: TestOperator');
+    assert.equal(normErr.meta.tcrId, 'tcr-err-unwrap-1');
+    assert.equal(normErr.meta.maid, 'TestOperator');
+
+    const thrownVault = new Error(JSON.stringify({
+        plugin_execution_error: `Leaked secret path ${VAULT_BASENAME}/key.txt`,
+        MaidName: 'TestOperator',
+        timestamp: '2026-12-27T01:00:01+08:00',
+        tool_call_record_id: 'tcr-err-vault-2'
+    }));
+    const normVault = normalizeToolResultEnvelope(unwrapThrownToolError(thrownVault, { isProtected: referencesVault }));
+    assert.equal(normVault.ok, false);
+    assert.equal(normVault.text, 'Tool execution failed');
+    assert.equal(normVault.meta.tcrId, 'tcr-err-vault-2', 'tcrId must survive even when error text is Vault-redacted');
+
+    // 2. Static placeholder plugin compile-time gate + fallbackStepId rescued/succeeded ledger + disk run hydration
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ht-p4-'));
+    t.after(() => fs.rmSync(tmpRoot, { recursive: true, force: true }));
+
+    const mockPlugins = new Map([
+        ['WeatherInfoNow', {
+            name: 'WeatherInfoNow',
+            pluginType: 'static',
+            capabilities: { invocationCommands: [] }
+        }],
+        ['GoogleSearch', {
+            name: 'GoogleSearch',
+            pluginType: 'synchronous',
+            communication: { protocol: 'stdio' },
+            capabilities: { invocationCommands: [{ commandIdentifier: 'search', parameters: { type: 'object', properties: { q: { type: 'string' } } } }] }
+        }],
+        ['TavilySearch', {
+            name: 'TavilySearch',
+            pluginType: 'synchronous',
+            communication: { protocol: 'stdio' },
+            capabilities: { invocationCommands: [{ commandIdentifier: 'search', parameters: { type: 'object', properties: { q: { type: 'string' } } } }] }
+        }]
+    ]);
+
+    const wfDir = path.join(tmpRoot, 'Workflows');
+    const runsDir = path.join(tmpRoot, 'VCPWorkflowRuns');
+    const engine = new WorkflowEngine({
+        workflowsDir: wfDir,
+        runsDir,
+        pluginManager: { plugins: mockPlugins },
+        toolDispatcher: async (toolName) => {
+            if (toolName === 'GoogleSearch') {
+                throw new Error(JSON.stringify({
+                    plugin_error: 'GOOGLE_CX is not configured.',
+                    MaidName: 'Tester',
+                    timestamp: '2026-12-27T01:02:00+08:00',
+                    tool_call_record_id: 'tcr-google-fail-01'
+                }));
+            }
+            if (toolName === 'TavilySearch') {
+                return {
+                    original_plugin_output: 'TAVILY_RESCUED_PAYLOAD',
+                    MaidName: 'Tester',
+                    tool_call_record_id: 'tcr-tavily-ok-02'
+                };
+            }
+            throw new Error(`Unexpected tool ${toolName}`);
+        }
+    });
+
+    // 2a. Static plugin rejected at compile/validate time
+    const staticCheck = engine.validateWorkflow({
+        id: 'bad_static_call',
+        name: 'Static Call Trap',
+        steps: {
+            s1: { op: 'tool', tool: 'WeatherInfoNow', args: {} }
+        }
+    }, { verifyPlugins: true });
+    assert.equal(staticCheck.valid, false);
+    assert.match(staticCheck.errors.join(' '), /non-executable plugin "WeatherInfoNow" \(pluginType="static"\)/);
+
+    // 2b. Save & run fallback workflow -> verify filePath, rescued primary ledger, succeeded backup ledger, and standby untouched backup
+    const saved = await engine.saveWorkflow({
+        id: 'fallback_ledger_verify',
+        name: 'Fallback Ledger Separation',
+        steps: {
+            primary_google: {
+                op: 'tool',
+                tool: 'GoogleSearch',
+                command: 'search',
+                args: { q: 'DAG' },
+                fallbackStepId: 'backup_tavily'
+            },
+            backup_tavily: {
+                op: 'tool',
+                tool: 'TavilySearch',
+                command: 'search',
+                args: { q: 'DAG' }
+            },
+            unused_backup: {
+                op: 'transform',
+                transformOp: 'template',
+                input: 'unused',
+                template: '{{$value}}'
+            },
+            ok_step: {
+                op: 'transform',
+                transformOp: 'template',
+                input: '$steps.primary_google.text',
+                template: 'FINAL:{{$value}}',
+                fallbackStepId: 'unused_backup'
+            }
+        },
+        outputs: { report: '$steps.ok_step.text', bigPayload: 'X'.repeat(5000) }
+    });
+    assert.ok(saved.filePath && fs.existsSync(saved.filePath), 'saveWorkflow must return persisted filePath');
+
+    const sseEvents = [];
+    const snap = await engine.runWorkflow('fallback_ledger_verify', {}, {
+        callerMaid: 'Tester',
+        onEvent: (pkt) => sseEvents.push(pkt)
+    });
+    assert.equal(snap.status, 'succeeded');
+    assert.equal(snap.outputs.report, 'FINAL:TAVILY_RESCUED_PAYLOAD');
+
+    // Primary step keeps its OWN failed tcrId and rescued status; backup step records succeeded + its own tcrId; unused backup stays standby!
+    assert.equal(snap.steps.primary_google.status, 'rescued');
+    assert.equal(snap.steps.primary_google.tcrId, 'tcr-google-fail-01');
+    assert.equal(snap.steps.primary_google.rescuedBy, 'backup_tavily');
+    assert.equal(snap.steps.primary_google.effectiveTcrId, 'tcr-tavily-ok-02');
+    assert.equal(snap.steps.backup_tavily.status, 'succeeded');
+    assert.equal(snap.steps.backup_tavily.tcrId, 'tcr-tavily-ok-02');
+    assert.equal(snap.steps.unused_backup.status, 'standby');
+
+    const startedEvt = sseEvents.find(e => e.event === 'run.started');
+    assert.ok(Array.isArray(startedEvt.fallbackOnlySteps) && startedEvt.fallbackOnlySteps.includes('unused_backup'));
+
+    // 2c. Lightweight summary projection & fresh-instance disk hydration (zero outputs bloat, restart immunity!)
+    const summaries = engine.listRecentRuns({ limit: 5 });
+    assert.equal(summaries.length, 1);
+    assert.equal(summaries[0].runId, snap.runId);
+    assert.equal(Object.hasOwn(summaries[0], 'outputs'), false, 'listRecentRuns must omit heavy outputs payload');
+
+    const rebootedEngine = new WorkflowEngine({ workflowsDir: wfDir, runsDir });
+    const hydratedList = rebootedEngine.listRecentRuns({ limit: 5 });
+    assert.equal(hydratedList.length, 1);
+    assert.equal(hydratedList[0].runId, snap.runId);
+    const diskSnap = rebootedEngine.getRun(snap.runId);
+    assert.ok(diskSnap && diskSnap.outputs.report === 'FINAL:TAVILY_RESCUED_PAYLOAD', 'getRun must recover full snapshot from disk after restart');
+
+    // 3. toolCallRecordStore buildWhere sourceNode SQL filtering (isolated temp SQLite sandbox)
+    const { createRequire } = require('node:module');
+    const { compileFunction } = require('node:vm');
+    const storeFilename = require.resolve('../modules/toolCallRecordStore');
+    const storeModule = { exports: {} };
+    compileFunction(fs.readFileSync(storeFilename, 'utf8'), ['require', 'module', '__dirname'], { filename: storeFilename })(
+        createRequire(storeFilename), storeModule, path.join(tmpRoot, 'modules')
+    );
+    const store = storeModule.exports;
+    t.after(() => store.shutdown());
+    fs.mkdirSync(path.dirname(store.CONFIG_PATH), { recursive: true });
+    fs.writeFileSync(store.CONFIG_PATH, JSON.stringify({ enabled: true, autoCleanupEnabled: false }));
+
+    const rHuman = store.beginRecord({ toolName: 'BilibiliFetch', args: { maid: 'Tester' }, sourceNode: 'human/tool' });
+    store.finishRecord(rHuman, { success: true, result: { ok: 1 } });
+    const rWf = store.beginRecord({ toolName: 'TavilySearch', args: { maid: 'Tester' }, sourceNode: 'workflow:wfr-777:step_a' });
+    store.finishRecord(rWf, { success: true, result: { ok: 1 } });
+    const rPost = store.beginRecord({ toolName: 'LightMemo', args: { maid: 'Tester' }, sourceNode: 'post' });
+    store.finishRecord(rPost, { success: true, result: { ok: 1 } });
+
+    assert.equal(store.queryRecords({ sourceNode: 'human/tool' }).total, 1);
+    assert.equal(store.queryRecords({ sourceNode: 'workflow' }).total, 1);
+    assert.equal(store.queryRecords({ sourceNode: 'workflow:wfr-777' }).total, 1);
+    assert.equal(store.queryRecords({ sourceNode: 'non_existent_source_xyz' }).total, 0);
+    store.shutdown();
+});

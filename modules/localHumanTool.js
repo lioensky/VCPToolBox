@@ -7,7 +7,7 @@ const express = require('express');
 const { normalizeHumanToolRequest } = require('./humanToolRequest');
 const { isHumanToolToken } = require('./humanToolToken');
 const { referencesVault } = require('./protectedToolArgs');
-const { normalizeToolResultEnvelope } = require('./toolResultNormalizer');
+const { normalizeToolResultEnvelope, unwrapThrownToolError } = require('./toolResultNormalizer');
 const { buildToolRouteIndex, buildHumanToolCatalog } = require('./humanCatalogBuilder');
 const { WorkflowEngine, WorkflowValidationError } = require('./workflowEngine');
 
@@ -157,8 +157,7 @@ function createLocalHumanTool({
             return res.status(200).json(result);
         } catch (err) {
             if (wantsNormalized) {
-                const safeMsg = referencesVault(err?.message || '') ? 'Tool execution failed' : (err?.message || 'Tool execution failed');
-                const errPayload = { plugin_execution_error: safeMsg };
+                const errPayload = unwrapThrownToolError(err, { isProtected: referencesVault });
                 return res.status(200).json({
                     raw: errPayload,
                     normalized: normalizeToolResultEnvelope(errPayload)
@@ -200,6 +199,7 @@ function createLocalHumanTool({
                 callerSignature: req.query.caller || undefined,
                 status: req.query.status || undefined,
                 sourceNode: req.query.source || undefined,
+                search: req.query.search || undefined,
                 limit,
                 offset,
                 detail: req.query.detail === 'true'
@@ -360,8 +360,19 @@ function createLocalHumanTool({
         req.socket?.setTimeout?.(0);
 
         let clientClosed = false;
+        const heartbeatTimer = setInterval(() => {
+            if (clientClosed || res.writableEnded || res.destroyed) return;
+            try {
+                res.write(': heartbeat\n\n');
+            } catch {
+                clientClosed = true;
+            }
+        }, 20_000);
+        if (typeof heartbeatTimer.unref === 'function') heartbeatTimer.unref();
+
         res.on('close', () => {
             clientClosed = true;
+            clearInterval(heartbeatTimer);
         });
 
         const sendSseEvent = (packet) => {
@@ -389,6 +400,7 @@ function createLocalHumanTool({
                 });
             }
         } finally {
+            clearInterval(heartbeatTimer);
             if (!res.writableEnded && !res.destroyed) {
                 res.end();
             }

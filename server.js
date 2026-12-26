@@ -1513,7 +1513,60 @@ async function initialize() {
 let server;
 let humanServer;
 
+async function hostWorkflowLoopbackLlmClient({ model, systemPrompt, prompt, temperature = 0.3, signal }) {
+    const autoDefault = semanticModelRouter?.config?.presets?.default?.defaultModel;
+    const canUseSemanticAuto = Boolean(
+        semanticModelRouter?.config?.enabled &&
+        autoDefault &&
+        autoDefault !== '请填写默认模型ID'
+    );
+    const targetModel = (!model || model === 'auto' || model === 'auto-fast')
+        ? (canUseSemanticAuto
+            ? (semanticModelRouter.config.autoModelName || 'VCPModelAuto')
+            : (process.env.DEFAULT_MODEL || process.env.JEV_MODEL || process.env.TagModel || 'gemini-2.5-flash'))
+        : model;
+
+    // Prepend [[VCPToolUse=Forbidden]] so local /v1/chat/completions expands all {{VCP*}} static/dynamic
+    // placeholders, ModelRedirect aliases, and upstream API_URL channels without triggering nested tool loops.
+    const guardedSystemPrompt = systemPrompt && String(systemPrompt).trim()
+        ? `[[VCPToolUse=Forbidden]]\n${String(systemPrompt)}`
+        : '[[VCPToolUse=Forbidden]]';
+
+    const messages = [
+        { role: 'system', content: guardedSystemPrompt },
+        { role: 'user', content: String(prompt ?? '') }
+    ];
+
+    const localChatUrl = `http://127.0.0.1:${port}/v1/chat/completions`;
+    const res = await fetch(localChatUrl, {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${serverKey}`
+        },
+        body: JSON.stringify({
+            model: targetModel,
+            messages,
+            temperature,
+            stream: false
+        }),
+        signal
+    });
+    if (!res.ok) {
+        const errBody = await res.text().catch(() => '');
+        throw new Error(`Host LLM HTTP ${res.status}: ${errBody.slice(0, 300)}`);
+    }
+    const json = await res.json();
+    const content = json?.choices?.[0]?.message?.content ?? json?.choices?.[0]?.text ?? '';
+    return String(content);
+}
+
 async function startHumanListener() {
+    const sharedWorkflowEngine = getSharedWorkflowEngine({
+        pluginManager,
+        recordStore: toolCallRecordStore,
+        llmClient: hostWorkflowLoopbackLlmClient
+    });
     const settings = trust.humanToolConfig();
     if (!settings) {
         console.log('[Server] HumanTool not listening: no valid credential and tool allowlist.');
@@ -1528,10 +1581,6 @@ async function startHumanListener() {
         if (!keyPath || !certPath || !path.isAbsolute(keyPath) || !path.isAbsolute(certPath)) throw new Error('HumanTool TLS requires absolute paths');
         tls = { key: await fs.readFile(keyPath), cert: await fs.readFile(certPath) };
     }
-    const sharedWorkflowEngine = getSharedWorkflowEngine({
-        pluginManager,
-        recordStore: toolCallRecordStore
-    });
     const listener = createLocalHumanTool({
         ...settings,
         tls,

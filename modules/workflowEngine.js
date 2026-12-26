@@ -5,9 +5,10 @@ const fsp = require('node:fs/promises');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { resolveRouteContract, normalizeCommandParameters } = require('./manifestContractCompiler');
-const { normalizeToolResultEnvelope } = require('./toolResultNormalizer');
+const { normalizeToolResultEnvelope, unwrapThrownToolError } = require('./toolResultNormalizer');
 
 const SAFE_WORKFLOW_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+const SAFE_RUN_ID_RE = /^wfr-[0-9]+-[A-Za-z0-9_-]{4,64}$/;
 const SAFE_STEP_ID_RE = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/;
 const VALID_STEP_OPS = new Set(['tool', 'transform', 'map', 'switch', 'llm']);
 const FORBIDDEN_PATH_SEGMENTS = new Set(['__proto__', 'prototype', 'constructor']);
@@ -384,13 +385,17 @@ function sleepWithSignal(ms, signal) {
 }
 
 async function defaultHostLlmClient({ model, systemPrompt, prompt, temperature = 0.3, signal }) {
-    const baseUrl = String(process.env.API_Url || process.env.VCP_API_URL || '').trim().replace(/\/+$/, '');
-    const apiKey = String(process.env.API_Key || process.env.VCP_API_KEY || '').trim();
+    const baseUrl = String(
+        process.env.API_URL || process.env.API_Url || process.env.VCP_API_URL || ''
+    ).trim().replace(/\/+$/, '');
+    const apiKey = String(
+        process.env.API_Key || process.env.API_KEY || process.env.VCP_API_KEY || ''
+    ).trim();
     if (!baseUrl) {
-        throw new Error('Host LLM endpoint (API_Url) is not configured for workflow llm step.');
+        throw new Error('Host LLM endpoint (API_URL) is not configured for workflow llm step.');
     }
     const targetModel = (!model || model === 'auto' || model === 'auto-fast')
-        ? (process.env.DEFAULT_MODEL || process.env.JEV_MODEL || 'gpt-4o-mini')
+        ? (process.env.DEFAULT_MODEL || process.env.JEV_MODEL || process.env.TagModel || 'gpt-4o-mini')
         : model;
     const chatUrl = baseUrl.endsWith('/v1')
         ? `${baseUrl}/chat/completions`
@@ -447,6 +452,7 @@ class WorkflowEngine {
         this.activeRuns = new Map(); // runId -> { abortController, promise, snapshot, subscribers: Set<fn> }
         this.recentRuns = new Map(); // runId -> snapshot (bounded LRU)
         this.maxRecentRuns = 60;
+        this._diskRunsHydrated = false;
     }
 
     _assertSafeWorkflowId(id) {
@@ -719,6 +725,26 @@ class WorkflowEngine {
             return;
         }
 
+        if (manifest.pluginType && !manifest.isDistributed) {
+            const pType = String(manifest.pluginType).trim().toLowerCase();
+            const proto = manifest.communication?.protocol
+                ? String(manifest.communication.protocol).trim().toLowerCase()
+                : null;
+            const isChromeDirect = manifest.name === 'ChromeControl' && proto === 'direct';
+            const isHybridDirect = pType === 'hybridservice' && (!proto || proto === 'direct');
+            const isStdioTool = (pType === 'synchronous' || pType === 'asynchronous') && (!proto || proto === 'stdio');
+
+            if (!isChromeDirect && !isHybridDirect && !isStdioTool) {
+                const hint = pType === 'static'
+                    ? ' Static placeholder plugins expose {{placeholder}} variables for "llm" prompts rather than callable tool commands.'
+                    : '';
+                errors.push(
+                    `Tool step "${label}" references non-executable plugin "${toolName}" (pluginType="${manifest.pluginType}").${hint}`
+                );
+                return;
+            }
+        }
+
         const commands = manifest.capabilities?.invocationCommands;
         if (!Array.isArray(commands) || commands.length === 0) return;
 
@@ -857,7 +883,8 @@ class WorkflowEngine {
         const raw = await fsp.readFile(filePath, 'utf8');
         const definition = JSON.parse(raw);
         const stat = await fsp.stat(filePath);
-        const compiled = this.compileTopology(definition, { verifyPlugins: Boolean(this.pluginManager) });
+        // Compile structural DAG topology without rejecting legacy/chaos test plugins already persisted on disk
+        const compiled = this.compileTopology(definition, { verifyPlugins: false });
         return {
             definition,
             compiled,
@@ -882,6 +909,7 @@ class WorkflowEngine {
         await fsp.writeFile(tmpPath, JSON.stringify(normalizedDef, null, 2), 'utf8');
         await fsp.rename(tmpPath, filePath);
         return {
+            filePath,
             definition: normalizedDef,
             compiled
         };
@@ -991,10 +1019,24 @@ class WorkflowEngine {
                 resolvedArgs,
                 execMeta.callerMaid
             );
-            const rawResult = await this._dispatchSingleTool(stepSpec.tool.trim(), finalArgs, {
-                ...execMeta,
-                stepId
-            });
+            let rawResult;
+            try {
+                rawResult = await this._dispatchSingleTool(stepSpec.tool.trim(), finalArgs, {
+                    ...execMeta,
+                    stepId
+                });
+            } catch (dispatchErr) {
+                if (dispatchErr?.statusCode === 403) {
+                    throw dispatchErr;
+                }
+                const unwrapped = unwrapThrownToolError(dispatchErr);
+                const errEnv = normalizeToolResultEnvelope(unwrapped);
+                throw new WorkflowStepError(errEnv.text || dispatchErr?.message || `Tool "${stepSpec.tool}" failed`, {
+                    stepId,
+                    envelope: errEnv,
+                    code: errEnv.meta?.errorCode || null
+                });
+            }
             const normalized = normalizeToolResultEnvelope(rawResult);
             if (!normalized.ok) {
                 throw new WorkflowStepError(normalized.text || `Tool "${stepSpec.tool}" failed`, {
@@ -1218,6 +1260,11 @@ class WorkflowEngine {
         if (stepSpec.fallbackStepId && depth < 3) {
             const fbId = String(stepSpec.fallbackStepId).trim();
             if (def.steps[fbId]) {
+                const primaryFailedTcrId = lastError?.envelope?.meta?.tcrId || null;
+                const primaryFailedMsg = lastError?.message || 'Primary step failed';
+                if (execMeta.stepRecords?.[fbId]) {
+                    execMeta.stepRecords[fbId].status = 'running';
+                }
                 execMeta.emit('step.state', {
                     stepId: fbId,
                     status: 'running',
@@ -1226,21 +1273,63 @@ class WorkflowEngine {
                 const fbStart = Date.now();
                 try {
                     const fbResult = await this._executeStepWithPolicy(fbId, def, evalCtx, execMeta, depth + 1);
+                    const fbDuration = Date.now() - fbStart;
+                    const fbTcrId = fbResult.meta?.tcrId || null;
+                    const fbPreview = String(fbResult.text || '').slice(0, 240);
                     evalCtx.steps[fbId] = fbResult;
+                    execMeta.stepStatuses?.set(fbId, 'succeeded');
+                    if (execMeta.stepRecords?.[fbId]) {
+                        execMeta.stepRecords[fbId] = {
+                            ...execMeta.stepRecords[fbId],
+                            status: 'succeeded',
+                            durationMs: fbDuration,
+                            tcrId: fbTcrId,
+                            preview: fbPreview,
+                            error: null,
+                            fallbackFor: stepId
+                        };
+                    }
                     execMeta.emit('step.state', {
                         stepId: fbId,
                         status: 'succeeded',
-                        durationMs: Date.now() - fbStart,
-                        tcrId: fbResult.meta?.tcrId || null,
+                        durationMs: fbDuration,
+                        tcrId: fbTcrId,
+                        preview: fbPreview,
+                        media: fbResult.media || [],
                         fallbackFor: stepId
                     });
-                    return fbResult;
+                    return {
+                        ...fbResult,
+                        meta: {
+                            ...(fbResult.meta || {}),
+                            tcrId: primaryFailedTcrId || fbTcrId,
+                            effectiveTcrId: fbTcrId,
+                            primaryFailedTcrId,
+                            rescuedBy: fbId,
+                            originalError: primaryFailedMsg
+                        }
+                    };
                 } catch (fbErr) {
+                    const fbDuration = Date.now() - fbStart;
+                    const fbErrTcrId = fbErr?.envelope?.meta?.tcrId || null;
+                    execMeta.stepStatuses?.set(fbId, 'failed');
+                    if (execMeta.stepRecords?.[fbId]) {
+                        execMeta.stepRecords[fbId] = {
+                            ...execMeta.stepRecords[fbId],
+                            status: 'failed',
+                            durationMs: fbDuration,
+                            tcrId: fbErrTcrId,
+                            error: fbErr.message,
+                            fallbackFor: stepId
+                        };
+                    }
                     execMeta.emit('step.state', {
                         stepId: fbId,
                         status: 'failed',
-                        durationMs: Date.now() - fbStart,
-                        error: fbErr.message
+                        durationMs: fbDuration,
+                        tcrId: fbErrTcrId,
+                        error: fbErr.message,
+                        fallbackFor: stepId
                     });
                     lastError = fbErr;
                 }
@@ -1370,7 +1459,7 @@ class WorkflowEngine {
         for (const stepId of Object.keys(def.steps)) {
             stepRecords[stepId] = {
                 stepId,
-                label: def.steps[stepId].label || stepId,
+                label: def.steps[stepId].label || def.steps[stepId].name || stepId,
                 op: def.steps[stepId].op,
                 status: compiled.fallbackOnlySteps.includes(stepId) ? 'standby' : 'queued',
                 durationMs: null,
@@ -1414,7 +1503,8 @@ class WorkflowEngine {
         emit('run.started', {
             workflowName: compiled.name,
             layers: compiled.layers,
-            dependencies: compiled.dependencies
+            dependencies: compiled.dependencies,
+            fallbackOnlySteps: compiled.fallbackOnlySteps
         });
 
         const evalCtx = {
@@ -1429,7 +1519,9 @@ class WorkflowEngine {
             callerMaid,
             requestIp: options.requestIp || null,
             signal: abortController.signal,
-            emit
+            emit,
+            stepRecords,
+            stepStatuses
         };
 
         try {
@@ -1497,13 +1589,19 @@ class WorkflowEngine {
                                 const env = await this._executeStepWithPolicy(stepId, def, evalCtx, execMeta, 0);
                                 const durationMs = Date.now() - stepStartMs;
                                 evalCtx.steps[stepId] = env;
-                                const finalStatus = env.ok ? 'succeeded' : 'failed';
+                                const wasRescued = Boolean(env.ok && env.meta?.rescuedBy);
+                                const finalStatus = env.ok ? (wasRescued ? 'rescued' : 'succeeded') : 'failed';
                                 stepStatuses.set(stepId, finalStatus);
                                 stepRecords[stepId] = {
                                     ...stepRecords[stepId],
                                     status: finalStatus,
                                     durationMs,
                                     tcrId: env.meta?.tcrId || null,
+                                    ...(wasRescued ? {
+                                        rescuedBy: env.meta.rescuedBy,
+                                        effectiveTcrId: env.meta.effectiveTcrId || null,
+                                        originalError: env.meta.originalError || null
+                                    } : {}),
                                     preview: String(env.text || '').slice(0, 240),
                                     error: env.ok ? null : env.text
                                 };
@@ -1512,6 +1610,11 @@ class WorkflowEngine {
                                     status: finalStatus,
                                     durationMs,
                                     tcrId: env.meta?.tcrId || null,
+                                    ...(wasRescued ? {
+                                        rescuedBy: env.meta.rescuedBy,
+                                        effectiveTcrId: env.meta.effectiveTcrId || null,
+                                        originalError: env.meta.originalError || null
+                                    } : {}),
                                     preview: stepRecords[stepId].preview,
                                     media: env.media || []
                                 });
@@ -1604,16 +1707,107 @@ class WorkflowEngine {
         return true;
     }
 
-    getRun(runId) {
-        if (this.activeRuns.has(runId)) return this.activeRuns.get(runId).snapshot;
-        if (this.recentRuns.has(runId)) return this.recentRuns.get(runId);
+    _summarizeRunSnapshot(snapshot) {
+        if (!isPlainObject(snapshot)) return null;
+        return {
+            runId: snapshot.runId,
+            workflowId: snapshot.workflowId,
+            workflowName: snapshot.workflowName || snapshot.workflowId,
+            status: snapshot.status,
+            callerMaid: snapshot.callerMaid || null,
+            startedAt: snapshot.startedAt || null,
+            finishedAt: snapshot.finishedAt || null,
+            durationMs: snapshot.durationMs ?? null,
+            stepCount: isPlainObject(snapshot.steps) ? Object.keys(snapshot.steps).length : 0,
+            error: snapshot.error || null
+        };
+    }
+
+    _ensureRecentRunsHydrated() {
+        if (this._diskRunsHydrated) return;
+        this._diskRunsHydrated = true;
+        if (!this.runsDir || !fs.existsSync(this.runsDir)) return;
+        try {
+            const monthDirs = fs.readdirSync(this.runsDir, { withFileTypes: true })
+                .filter(d => d.isDirectory())
+                .map(d => d.name)
+                .sort()
+                .reverse();
+            const candidates = [];
+            for (const mDir of monthDirs) {
+                const fullDir = path.join(this.runsDir, mDir);
+                for (const entry of fs.readdirSync(fullDir, { withFileTypes: true })) {
+                    if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+                    const fp = path.join(fullDir, entry.name);
+                    try {
+                        const st = fs.statSync(fp);
+                        candidates.push({ fp, mtimeMs: st.mtimeMs });
+                    } catch { /* ignore transient file race */ }
+                }
+                if (candidates.length >= this.maxRecentRuns * 2) break;
+            }
+            candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+            const slice = candidates.slice(0, this.maxRecentRuns).reverse();
+            const hydrated = new Map();
+            for (const item of slice) {
+                try {
+                    const parsed = JSON.parse(fs.readFileSync(item.fp, 'utf8'));
+                    if (parsed && typeof parsed.runId === 'string') {
+                        hydrated.set(parsed.runId, this._summarizeRunSnapshot(parsed));
+                    }
+                } catch { /* skip malformed run file */ }
+            }
+            for (const [k, v] of this.recentRuns.entries()) {
+                hydrated.delete(k);
+                hydrated.set(k, v);
+            }
+            this.recentRuns = hydrated;
+            while (this.recentRuns.size > this.maxRecentRuns) {
+                const oldestKey = this.recentRuns.keys().next().value;
+                this.recentRuns.delete(oldestKey);
+            }
+        } catch {
+            // Non-fatal if runs directory is inaccessible
+        }
+    }
+
+    _readRunFromDisk(runId) {
+        if (typeof runId !== 'string' || !SAFE_RUN_ID_RE.test(runId.trim())) return null;
+        if (!this.runsDir || !fs.existsSync(this.runsDir)) return null;
+        const cleanId = runId.trim();
+        try {
+            const monthDirs = fs.readdirSync(this.runsDir, { withFileTypes: true })
+                .filter(d => d.isDirectory())
+                .map(d => d.name)
+                .sort()
+                .reverse();
+            for (const mDir of monthDirs) {
+                const fp = path.join(this.runsDir, mDir, `${cleanId}.json`);
+                if (fs.existsSync(fp)) {
+                    return JSON.parse(fs.readFileSync(fp, 'utf8'));
+                }
+            }
+        } catch {
+            return null;
+        }
         return null;
     }
 
+    getRun(runId) {
+        if (this.activeRuns.has(runId)) return this.activeRuns.get(runId).snapshot;
+        const cached = this.recentRuns.get(runId);
+        if (cached && isPlainObject(cached.steps)) return cached;
+        return this._readRunFromDisk(runId);
+    }
+
     listRecentRuns({ workflowId = null, limit = 20 } = {}) {
+        this._ensureRecentRunsHydrated();
         const all = Array.from(this.recentRuns.values()).reverse();
-        const filtered = workflowId ? all.filter(r => r.workflowId === workflowId) : all;
-        return filtered.slice(0, Math.max(1, Math.min(limit, 100)));
+        const filtered = workflowId ? all.filter(r => r && r.workflowId === workflowId) : all;
+        return filtered
+            .slice(0, Math.max(1, Math.min(limit, 100)))
+            .map(r => (isPlainObject(r.steps) || r.outputs !== undefined) ? this._summarizeRunSnapshot(r) : r)
+            .filter(Boolean);
     }
 
     async shutdown() {
@@ -1634,6 +1828,9 @@ function getSharedWorkflowEngine(initOptions = null) {
         }
         if (initOptions.recordStore && !sharedWorkflowEngine.recordStore) {
             sharedWorkflowEngine.recordStore = initOptions.recordStore;
+        }
+        if (typeof initOptions.llmClient === 'function') {
+            sharedWorkflowEngine.llmClient = initOptions.llmClient;
         }
         if (initOptions.workflowsDir) sharedWorkflowEngine.workflowsDir = initOptions.workflowsDir;
         if (initOptions.runsDir) sharedWorkflowEngine.runsDir = initOptions.runsDir;

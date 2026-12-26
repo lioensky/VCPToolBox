@@ -526,6 +526,22 @@ function buildWhere(options = {}) {
     clauses.push('caller_type = @callerType');
     params.callerType = String(options.callerType);
   }
+  if (options.sourceNode !== undefined && options.sourceNode !== null && String(options.sourceNode).trim() !== '') {
+    const rawSource = String(options.sourceNode).trim();
+    if (rawSource === 'workflow' || rawSource === 'workflow:') {
+      clauses.push("(source_node = 'workflow' OR source_node LIKE 'workflow:%')");
+    } else if (rawSource.endsWith('*') || rawSource.endsWith('%')) {
+      clauses.push('source_node LIKE @sourceNodePrefix');
+      params.sourceNodePrefix = `${rawSource.slice(0, -1)}%`;
+    } else if (rawSource.startsWith('workflow:') && rawSource.split(':').length === 2) {
+      clauses.push('(source_node = @sourceNode OR source_node LIKE @sourceNodeSub)');
+      params.sourceNode = rawSource;
+      params.sourceNodeSub = `${rawSource}:%`;
+    } else {
+      clauses.push('source_node = @sourceNode');
+      params.sourceNode = rawSource;
+    }
+  }
   if (options.status) {
     clauses.push('status = @status');
     params.status = String(options.status);

@@ -82,6 +82,83 @@ function decodeErrorPayload(rawError) {
     return { message: text || '未知工具执行错误', code: null };
 }
 
+/**
+ * Unwrap an Error thrown by Plugin.js#processToolCall (which serializes
+ * `{ plugin_execution_error, MaidName, timestamp, tool_call_record_id }` into `err.message`),
+ * preserving `tool_call_record_id` / `MaidName` / `timestamp` while enforcing Vault redaction.
+ *
+ * @param {any} err
+ * @param {{ isProtected?: (val: any) => boolean }} [options]
+ * @returns {Record<string, any>}
+ */
+function unwrapThrownToolError(err, options = {}) {
+    const isProtected = typeof options?.isProtected === 'function' ? options.isProtected : null;
+    const isErrorInstance = err instanceof Error || (
+        isPlainObject(err) &&
+        typeof err.message === 'string' &&
+        typeof err.stack === 'string' &&
+        !Object.hasOwn(err, 'plugin_error') &&
+        !Object.hasOwn(err, 'plugin_execution_error')
+    );
+    if (isPlainObject(err) && !isErrorInstance) {
+        if (isProtected && isProtected(err)) {
+            return {
+                plugin_execution_error: 'Tool execution failed',
+                ...(typeof err.tool_call_record_id === 'string' && !isProtected(err.tool_call_record_id)
+                    ? { tool_call_record_id: err.tool_call_record_id }
+                    : {}),
+                ...(typeof err.timestamp === 'string' ? { timestamp: err.timestamp } : {})
+            };
+        }
+        return { ...err };
+    }
+
+    const rawMsg = typeof err?.message === 'string' ? err.message : String(err ?? 'Tool execution failed');
+    const stripped = rawMsg.trim().replace(/^执行错误[:：]\s*/, '').trim();
+    const parsed = tryParseJsonStructure(stripped);
+
+    if (parsed.parsed && isPlainObject(parsed.value)) {
+        const obj = parsed.value;
+        const looksLikeEnvelope = (
+            Object.hasOwn(obj, 'plugin_execution_error') ||
+            Object.hasOwn(obj, 'plugin_error') ||
+            Object.hasOwn(obj, 'error') ||
+            Object.hasOwn(obj, 'tool_call_record_id') ||
+            Object.hasOwn(obj, 'MaidName') ||
+            obj.status === 'error' ||
+            obj.success === false
+        );
+        if (looksLikeEnvelope) {
+            if (isProtected && isProtected(obj)) {
+                return {
+                    plugin_execution_error: 'Tool execution failed',
+                    ...(typeof obj.tool_call_record_id === 'string' && !isProtected(obj.tool_call_record_id)
+                        ? { tool_call_record_id: obj.tool_call_record_id }
+                        : {}),
+                    ...(typeof obj.MaidName === 'string' && !isProtected(obj.MaidName)
+                        ? { MaidName: obj.MaidName }
+                        : {}),
+                    ...(typeof obj.timestamp === 'string' ? { timestamp: obj.timestamp } : {})
+                };
+            }
+            if (
+                !Object.hasOwn(obj, 'plugin_execution_error') &&
+                !Object.hasOwn(obj, 'plugin_error') &&
+                obj.status !== 'error' &&
+                obj.success !== false
+            ) {
+                return { ...obj, plugin_execution_error: obj.error || obj.message || 'Tool execution failed' };
+            }
+            return { ...obj };
+        }
+    }
+
+    const safeMsg = (isProtected && isProtected(rawMsg))
+        ? 'Tool execution failed'
+        : (rawMsg || 'Tool execution failed');
+    return { plugin_execution_error: safeMsg };
+}
+
 function extractMediaFromContentArray(parts, mediaList, seen) {
     const textParts = [];
     for (const part of parts) {
@@ -389,5 +466,6 @@ function normalizeToolResultEnvelope(rawResult) {
 module.exports = {
     ENVELOPE_META_KEYS,
     isSafeMediaUri,
+    unwrapThrownToolError,
     normalizeToolResultEnvelope
 };
