@@ -614,6 +614,34 @@ function queryRecords(options = {}) {
   };
 }
 
+// Read at most one extra character per column. Never parse partial JSON.
+function getCardById(id) {
+  initialize();
+  const n = Math.min(config.listPayloadPreviewChars, 8192);
+  const row = initDb().prepare(`
+    SELECT id, tool_name, status, success, duration_ms, started_at, finished_at,
+           substr(call_content_json, 1, @cap) AS args,
+           substr(return_content_json, 1, @cap) AS result,
+           substr(error_text, 1, @cap) AS error
+    FROM tool_call_records WHERE id = @id
+  `).get({ id: String(id), cap: n + 1 });
+  if (!row) return null;
+  let truncated = false;
+  function project(text, json = true) {
+    if (text == null) return null;
+    const chars = Array.from(text);
+    if (chars.length <= n) return json ? parseJsonField(text) : text;
+    truncated = true;
+    return chars.slice(0, n).join('') + '…';
+  }
+  return {
+    id: row.id, toolName: row.tool_name, status: row.status, success: row.success === 1,
+    durationMs: row.duration_ms, startedAt: row.started_at, finishedAt: row.finished_at,
+    callContent: project(row.args), returnContent: project(row.result),
+    errorText: project(row.error, false), truncated
+  };
+}
+
 function getRecordById(id, { includeDistributedTarget = false } = {}) {
   initialize();
   const row = initDb().prepare('SELECT * FROM tool_call_records WHERE id = ?').get(String(id || ''));
@@ -684,6 +712,7 @@ module.exports = {
   recordDistributedTarget,
   finishRecord,
   queryRecords,
+  getCardById,
   getRecordById,
   getRecordsByIds,
   normalizeIdList,

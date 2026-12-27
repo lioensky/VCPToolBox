@@ -1,0 +1,22 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+test('single card projects bounded JSON prefixes without changing detail', t => {
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'card-'));
+  process.env.VCP_TOOL_CALL_RECORDS_CONFIG_PATH = path.join(dir, 'config.json');
+  process.env.VCP_TOOL_CALL_RECORDS_DB_PATH = path.join(dir, 'db.sqlite');
+  fs.writeFileSync(process.env.VCP_TOOL_CALL_RECORDS_CONFIG_PATH, JSON.stringify({enabled:true,autoCleanupEnabled:false,listPayloadPreviewChars:100}));
+  const store = require('../modules/toolCallRecordStore');
+  t.after(() => { store.shutdown(); fs.rmSync(dir,{recursive:true,force:true}); });
+  store.initialize();
+  const h = store.beginRecord({toolName:'FileOperator',args:{x:1}});
+  const result = '🍀'.repeat(5000);
+  store.finishRecord(h,{success:true,result});
+  const card = store.getCardById(h.id);
+  assert.equal(card.truncated,true);
+  assert.equal(Array.from(card.returnContent).length,101);
+  assert.equal(card.callContent.arguments.x,1);
+  assert.equal(store.getRecordById(h.id).returnContent,result);
+  assert.equal(store.getCardById('missing'),null);
+});
