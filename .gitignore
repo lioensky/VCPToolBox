@@ -319,6 +319,9 @@ rust-vexus-lite/crates/vcp-tdb-index/target/
 Plugin/DailyNoteSearcher/src/target/
 Plugin/CodeSearcher/src/target/
 Plugin/PaperReader/paperreader-rs/target/
+Plugin/PaperReader/bin/paperreader-cli
+Plugin/PaperReader/bin/paperreader-cli-*linux*
+Plugin/PaperReader/bin/paperreader-cli-*apple*
 AdminPanel-Vue/dist
 
 
