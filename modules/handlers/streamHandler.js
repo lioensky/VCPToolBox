@@ -252,6 +252,38 @@ class StreamHandler {
         let invalidOwnedNativeTurn = false;
         let nativeRejection = null;
         const nativeToolFrames = [];
+        // Client-owned FC is committed only after upstream validation. Keep
+        // standalone usage (including its input audit) behind that same turn's
+        // terminal choice. Internal usage observation remains immediate.
+        const deferredUsageFrames = [];
+        const MAX_DEFERRED_USAGE_BYTES = 256 * 1024;
+        let deferredUsageBytes = 0;
+        let usagePassthrough = false;
+        const flushDeferredUsage = () => {
+          const frames = deferredUsageFrames.splice(0);
+          deferredUsageBytes = 0;
+          for (const frame of frames) {
+            if (res.destroyed || res.writableEnded || abortController?.signal.aborted) return;
+            res.write(frame);
+          }
+        };
+        const deferClientUsage = payload => {
+          if (this.context.ownsNativeVcpTools || !nativeToolFrames.length ||
+              usagePassthrough || invalidPayload || payload?.error ||
+              !payload?.usage || typeof payload.usage !== 'object') return false;
+          const frame = 'data: ' + JSON.stringify(payload) + '\n\n';
+          const size = Buffer.byteLength(frame);
+          // Bound temporary retention without dropping accounting or rejecting FC.
+          if (deferredUsageBytes + size > MAX_DEFERRED_USAGE_BYTES ||
+              deferredUsageFrames.length >= 64) {
+            usagePassthrough = true;
+            flushDeferredUsage();
+            return false;
+          }
+          deferredUsageFrames.push(frame);
+          deferredUsageBytes += size;
+          return true;
+        };
         let previewOpen = false;
         const preview = parts => {
           if (!this.context.ownsNativeVcpTools || !(this.context.explicitlyHostedNativeFc || process.env.VCP_FC_FORWARD_TO_CLIENT === 'true') || res.destroyed || res.writableEnded || abortController?.signal.aborted) return;
@@ -266,6 +298,11 @@ class StreamHandler {
         const result = () => {
           const firstSettle = !streamSettled;
           streamSettled = true;
+          // Rejected or interrupted turns never transfer pending FC to the
+          // client. Preserve already observed usage where delivery is possible.
+          if (!nativeToolCallCommitted && deferredUsageFrames.length) {
+            try { flushDeferredUsage(); } catch { streamAborted = true; }
+          }
           if (toolTailTimer) clearTimeout(toolTailTimer);
           if (firstSettle && !streamAborted && !sawNativeToolCall && collectedContentThisTurn.trim().length === 0) {
             console.warn(
@@ -281,6 +318,8 @@ class StreamHandler {
             endedEarly: !finishReason && !sawDone && !sawErrorPayload && !abortController?.signal.aborted,
             content: collectedContentThisTurn, message, malformedFunctionCall, malformedReason,
             streamAborted, hasPayloadError, sawNativeToolCall: nativeToolCallCommitted,
+            flushNativeUsage: nativeToolCallCommitted && deferredUsageFrames.length
+              ? flushDeferredUsage : undefined,
             ownedNativeTurn, invalidOwnedNativeTurn, nativeRejection,
             finishReason, nativeFinishReason,
             completed: !streamAborted && !invalidPayload && aiResponse.ok && (
@@ -421,6 +460,14 @@ class StreamHandler {
               } catch { /* 保留原始用量和正文 */ }
             }
           }
+          // A later usage must never overtake an already queued one, even
+          // when accompanied by visible content or an upstream error.
+          if (deferredUsageFrames.length && transformed?.usage &&
+              (invalidPayload || transformed.error || !nativeToolFrames.length ||
+               (transformed.choices != null && !Array.isArray(transformed.choices)))) {
+            flushDeferredUsage();
+          }
+          if (transformed?.choices == null && deferClientUsage(transformed)) return;
           if (!Array.isArray(transformed?.choices) || !sawNativeToolCall) {
             res.write(`data: ${JSON.stringify(transformed)}\n`);
             return;
@@ -481,7 +528,22 @@ class StreamHandler {
             }
           }
           if (immediate.length || !pending.length || transformed.usage) {
-            res.write(`data: ${JSON.stringify({ ...transformed, choices: immediate })}\n`);
+            const visible = { ...transformed, choices: immediate };
+            if (!immediate.length && deferClientUsage(visible)) return;
+            if (immediate.length && deferredUsageFrames.length && visible.usage) {
+              // Only accounting moves; never replay the visible delta or
+              // duplicate unrelated extension fields in a statistics frame.
+              const { id, object, created, model, system_fingerprint,
+                usage, vcp_input_audit } = visible;
+              if (deferClientUsage({ id, object, created, model, system_fingerprint,
+                  choices: [], usage, vcp_input_audit })) {
+                delete visible.usage;
+                delete visible.vcp_input_audit;
+              } else if (deferredUsageFrames.length) {
+                flushDeferredUsage();
+              }
+            }
+            res.write(`data: ${JSON.stringify(visible)}\n`);
           }
         };
 
@@ -801,6 +863,9 @@ class StreamHandler {
             streamAborted = true;
             resolve(result());
             return;
+          }
+          if (deferredUsageFrames.length) {
+            try { flushDeferredUsage(); } catch { streamAborted = true; }
           }
           console.error('Error reading AI response stream:', streamError);
           if (!res.writableEnded) {
@@ -1267,6 +1332,8 @@ class StreamHandler {
               };
               res.write(`data: ${JSON.stringify(finalToolChunkPayload)}\n\n`);
             }
+            // The outer loop may have synthesized the native terminal above.
+            lastAIResponseData.flushNativeUsage?.();
             res.write('data: [DONE]\n\n', () => res.end());
           } catch (writeError) {
             console.error('[VCP Stream Loop] Failed to write final chunk:', writeError.message);
@@ -1616,6 +1683,7 @@ class StreamHandler {
           object: 'chat.completion.chunk',
           choices: [{ index: 0, delta: {}, finish_reason: 'tool-limit' }],
         })}\n\n`);
+        lastAIResponseData.flushNativeUsage?.();
         res.write('data: [DONE]\n\n', () => {
           try { res.end(); } catch (e) { }
         });
