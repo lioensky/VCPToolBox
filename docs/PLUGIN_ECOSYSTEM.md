@@ -1487,7 +1487,7 @@ Agent 可在上下文中显式请求展开分类或工具：
 1. **M0 全域速查路标（`{{InfCatalog}}` / `ToolQuery(mode:"list")`）**：单插件一行展示名称、定位与子命令集，体积较 `{{VCPAllTools}}` 压缩约 **25× ~ 30×**。
 2. **M1 紧凑 TypeScript 签名（`{{Inf<PluginName>}}` / `{{InfAllTools}}` / `ToolQuery(mode:"inf")`）**：自动将 `invocation + parameters` 编译为「必填参数在前、可选参数在后」的 TS 函数签名，并附带 `infDescription` 核心协议摘要；`AgentAssistant` 的 `inject_tools` 亦支持直接传入 `Inf<PluginName>` 向子代理注入紧凑契约。
 3. **M2 按需批量自举（`ToolQuery`）**：支持 `ToolQuery(mode:"inf", targetTools:["PluginA", "PluginB"], ink:"mark_history")` 单轮批量拉取多个低频工具的精确签名，保持角色 System Prompt 静态前缀稳定以最大化 KV Cache 命中率。
-4. **M3 多端结构化同源**：`VCPToolBridge`、`SnowBridge`、前端 `VCPHumanToolBox` 表单与 `WorkflowEditor` 动态 `routeKey` 拼参直接消费同一份 JSON Schema。
+4. **M3 多端结构化同源**：`VCPToolBridge`、`SnowBridge`、人类工具箱 V2（`GET /v1/human/catalog`）原生表单与无头工作流引擎（`WorkflowEngine` / `WorkflowManager`，详见 [`Plugin/WorkflowManager/README.md`](../Plugin/WorkflowManager/README.md)）动态 `routeKey` 拼参直接消费同一份 JSON Schema。
 5. **正向零禁令风尚**：确定性参数与枚举归 JSON Schema，`shortDescription` 与 `infDescription` 采用直接指明有效路径与前置不变量的正向陈述，并将 `<<<[TOOL_REQUEST]>>>` 示例统一归入 `example` 字段。
 
 完整 Schema 字段定义、四类路由契约、正向风尚对照表与三阶插件模板请阅读专项文档：**[INF_MANIFEST_CONTRACT_SSOT.md](./INF_MANIFEST_CONTRACT_SSOT.md)**。

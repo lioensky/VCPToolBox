@@ -258,11 +258,45 @@ Authorization: Bearer <serverKey>
 
 ---
 
-### 3.5 人类直接调用工具
+### 3.5 人类工具箱与无头工作流网关 (`/v1/human/*`)
+
+> 挂载于本地信任边界监听器（默认 `HUMAN_TOOL_PORT = PORT + 2`，同时在主监听端口兼容挂载 `/v1/human/tool`），统一通过 `Authorization: Bearer <Key>` 鉴权，并内置 `vault://` 敏感引用拦截守卫。
+
+#### `GET /v1/human/catalog`
+
+编译并返回当前所有已启用本地与分布式插件的同源结构化契约（基于 `manifestContractCompiler`）及存量工作流摘要，供前端 `HumanToolBox V2` 或外部 GUI 零配置渲染原生 JSON Schema 表单。
+
+- **协商缓存**：响应携带基于内容 SHA-256 的强 `ETag`；客户端携带匹配的 `If-None-Match` 时直接返回 `HTTP 304 Not Modified`。
+- **响应结构（`200 OK`）：**
+```json
+{
+  "etag": "\"sha256-...\"",
+  "generatedAt": "2026-12-27T10:00:00.000Z",
+  "tools": [
+    {
+      "name": "DailyNote",
+      "displayName": "日记管理",
+      "category": "memory",
+      "origin": "local",
+      "hasExplicitMaid": true,
+      "commands": [
+        {
+          "commandIdentifier": "create",
+          "invocation": { "routeKey": "command", "routeValue": "create", "injectCommand": true },
+          "parameters": { "type": "object", "properties": {}, "required": [] }
+        }
+      ]
+    }
+  ],
+  "workflows": [
+    { "id": "omni_intel_diamond_radar", "name": "万界全息情报菱形雷达", "stepCount": 11 }
+  ]
+}
+```
 
 #### `POST /v1/human/tool`
 
-允许人类用户或外部 harness 直接调用已加载的 VCP 工具，无需 MCP 桥接、模型请求或启用 `VCP_FC_DEBUG`。两种输入都使用 `Authorization: Bearer <VCP 服务端 Key>`，沿用现有插件执行与人工审批流程。
+允许人类用户或外部 harness 直接调用已加载的 VCP 工具，无需 MCP 桥接、模型请求或启用 `VCP_FC_DEBUG`。支持动态 `routeKey` 白名单校验（与 `manifestContractCompiler` 同源，自动放行 `injectCommand: false` 插件的同名业务参数如 `command`）。
 
 **请求体（`application/json`）：** 可直接提交 OpenAI Chat Completions 的一条 `tool_calls` 元素：
 
@@ -281,7 +315,7 @@ Authorization: Bearer <serverKey>
 
 函数名使用已加载插件的精确名称；使用通用函数 `vcptools` 时，在参数中提供 `tool_name` 作为目标插件。`tool_name` 是路由字段，不传给插件；若同时提供具体函数名及不匹配的 `tool_name`，请求会被拒绝。此入口不解释对话循环控制字段，也不生成模型续轮回执。
 
-每个请求只执行一次工具调用，空批次、多项批次及非法调用格式返回 HTTP 400。调用 ID 不改变响应结构，也不提供幂等保证；harness 可自行用原始 ID 关联响应。
+每个请求只执行一次工具调用，空批次、多项批次及非法调用格式返回 HTTP 400。
 
 **旧请求体（`text/plain`，仍支持）：**
 ```
@@ -291,13 +325,48 @@ param1:「始」value1「末」
 <<<[END_TOOL_REQUEST]>>>
 ```
 
-**响应（两种输入相同）：** 直接返回既有插件执行结果，不包装成 OpenAI 工具回执。以下为示例，实际字段由插件决定：
+**响应（默认原始回执，兼容旧调用方）：**
 ```json
 {
   "status": "success",
   "result": "工具执行结果"
 }
 ```
+
+**归一化信封模式（`POST /v1/human/tool?envelope=normalized`）：**
+为前端 V6 渲染表面与自动化测试提供统一的强类型回执（即使底层 `Plugin.js` 抛出 JSON 异常信封，也会自动剥壳还原 `tcrId` 与 `maid` 血缘）：
+```json
+{
+  "ok": true,
+  "status": "succeeded",
+  "text": "Markdown 或格式化文本主视图",
+  "data": { "structured": true },
+  "media": [{ "type": "image", "url": "http://..." }],
+  "error": null,
+  "meta": {
+    "tcrId": "tcr-1798302460571-...",
+    "durationMs": 42,
+    "maid": "Human",
+    "timestamp": "2026-12-27T10:00:00.000Z"
+  }
+}
+```
+
+#### `GET /v1/human/records` 与 `GET /v1/human/records/:id`
+
+直连 SQLite `toolCallRecordStore` 检索工具执行账本：
+- **查询参数（`GET /v1/human/records`）**：`toolName`（支持逗号分隔多工具 SQL 下推）、`caller`、`status`（`running` / `success` / `failure`）、`source`（精确匹配或前缀匹配如 `workflow:`、`human/tool`）、`search`、`limit`、`offset`、`detail`（`true` 或 `1` 展开完整载荷）。
+- **单条详情（`GET /v1/human/records/:id`）**：返回指定 `tcr-*` 记录的完整入参、归一化回执与多模态引用，供前端参数回填或工作流 `Pin-Data` 断点钉住使用。
+
+#### `/v1/human/workflows` 无头工作流 CRUD 与 SSE 执行流
+
+- `GET /v1/human/workflows`：列出 `Workflows/*.workflow.json` 全部工作流定义摘要。
+- `GET /v1/human/workflows/:id`：读取指定工作流完整 DAG 定义。
+- `POST /v1/human/workflows`：静态编译校验并原子落盘工作流定义（自动拦截环路、非法 `$steps` 引用与不可直调的 `static` 占位符插件）。
+- `DELETE /v1/human/workflows/:id`：删除指定工作流定义。
+- `POST /v1/human/workflows/:id/run`：启动一次无头工作流运行，以 **WHATWG 标准 `text/event-stream` (SSE)** 实时推送 `run.started`、`step.started`、`step.retrying`、`step.succeeded`、`step.cached`、`step.pruned`、`step.failed` 及唯一终帧 `run.finished` / `run.failed` / `run.cancelled`。请求体支持 `{ "inputs": {}, "pinnedSteps": { "stepA": "tcr-..." }, "callerMaid": "Human" }`；**客户端关闭 SSE 连接仅解绑视图监听器，不中断后端运行单**。
+- `POST /v1/human/workflow-runs/:runId/cancel`：向活跃运行单发送协作式取消信号（归档提交窗口期准确拒绝迟到取消）。
+- `GET /v1/human/workflow-runs/:runId`：读取运行中内存快照或已归档的 `VCPWorkflowRuns/wfr-*.json` 持久化终态快照（用于关窗重连或断流自愈恢复）。
 
 ---
 

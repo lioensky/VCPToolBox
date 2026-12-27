@@ -139,7 +139,7 @@ app.use(specialModelRouter);           // 特殊模型透传
 app.get('/v1/models', ...);            // 模型列表
 app.post('/v1/chat/completions', ...); // 主聊天端点
 app.post('/v1/interrupt', ...);        // 中断控制
-app.post('/v1/human/tool', ...);       // 人类直接调用工具
+app.post('/v1/human/tool', ...);       // 人类直调工具（另在 HUMAN_TOOL_PORT 挂载完整 /v1/human/* SSOT Catalog、账本与 WorkflowEngine SSE 网关）
 app.post('/plugin-callback/...', ...); // 插件回调
 ```
 

@@ -38,7 +38,7 @@ function buildQuery(args, idList = []) {
   return {
     id: idList.length === 1 ? idList[0] : (idList.length > 1 ? idList : undefined),
     toolName: args.targetTool || args.toolName || args.tool_name || args.tool,
-    callerSignature: args.callerSignature || args.caller || args.maid,
+    callerSignature: args.callerSignature || args.caller || args.maid || args.valet,
     callerType: args.callerType || args.caller_type,
     status: args.status,
     success: normalizeBoolean(args.success),

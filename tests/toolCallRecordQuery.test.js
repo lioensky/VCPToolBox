@@ -181,6 +181,17 @@ test('ToolCallRecordQuery supports single id backward compatibility and multi-id
     assert.equal(overLimit.code, 1);
     assert.equal(overLimit.parsed.status, 'error');
     assert.match(overLimit.parsed.error, /最多支持 20 个记录ID/);
+
+    // 7. callerSignature / caller / maid / valet 四种调用者署名别名均支持模糊筛选
+    for (const aliasKey of ['callerSignature', 'caller', 'maid', 'valet']) {
+      const matched = await runQueryPlugin({ [aliasKey]: 'Nova', format: 'json' }, env);
+      assert.equal(matched.code, 0);
+      assert.equal(matched.parsed.result.total, 3, `${aliasKey}=Nova should match 3 records`);
+
+      const unmatched = await runQueryPlugin({ [aliasKey]: 'NonExistentCaller', format: 'json' }, env);
+      assert.equal(unmatched.code, 0);
+      assert.equal(unmatched.parsed.result.total, 0, `${aliasKey}=NonExistentCaller should match 0 records`);
+    }
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

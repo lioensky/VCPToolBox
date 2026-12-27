@@ -114,18 +114,18 @@
 
 ---
 
-### 2.4 人类直接调用工具 (Human Tool Call)
+### 2.4 人类工具箱网关与无头工作流引擎 (HumanToolBox V2 & WorkflowEngine)
 
 | 属性 | 说明 |
 |------|------|
-| **功能描述** | 允许人类用户直接调用 VCP 工具，绕过 AI 对话 |
-| **入口文件** | `server.js` |
-| **入口函数** | `app.post('/v1/human/tool', ...)` |
-| **触发条件** | HTTP POST 请求到 `/v1/human/tool`，请求体为 VCP 指令文本 |
-| **处理流程** | 1. 解析 VCP 指令 → 2. 调用 pluginManager.processToolCall() → 3. 返回执行结果 |
-| **相关配置** | `Key` |
-| **输出格式** | JSON 结果对象 |
-| **限制条件** | 指令格式必须符合 VCP 协议 |
+| **功能描述** | 提供 SSOT 插件契约目录、原生 JSON 类型工具直调、`tcr-*` 执行账本检索，以及五算子确定性 DAG 无头工作流调度与 SSE 实时投影 |
+| **入口文件** | `server.js`、`routes/v1/localHumanTool.js`、`modules/workflowEngine.js`、`Plugin/WorkflowManager/index.js` |
+| **核心端点** | `GET /v1/human/catalog`、`POST /v1/human/tool(?envelope=normalized)`、`GET /v1/human/records`、`/v1/human/workflows(/*)` |
+| **触发条件** | 本地信任边界 HTTP 请求（携带 Bearer `Key`）或 Agent 在对话中调用 `WorkflowManager` 元插件 |
+| **处理流程** | 1. 单工具：`localHumanTool` 校验动态 `routeKey` 与 `vault://` 守卫 → `pluginManager.processToolCall()` → `toolResultNormalizer` 归一化回执与 `tcrId`<br>2. 工作流：`WorkflowEngine` 静态编译 DAG（`tool` / `transform` / `map` / `switch` / `llm`）→ 按依赖就绪并发唤醒、`settleStep` 降级结算与 `Pin-Data` 缓存复用 → 推送 SSE 事件流并原子归档 `wfr-*.json` |
+| **相关配置** | `Key`、`HUMAN_TOOL_PORT`（默认 `PORT + 2`） |
+| **输出格式** | 原始插件 JSON / 归一化 `NormalizedEnvelope` / WHATWG `text/event-stream` |
+| **安全边界** | 拦截 `vault://` 凭据注入、禁止 `eval` / 原型链属性穿透、编译期拦截不可直调的 `static` 占位符插件 |
 
 **请求示例：**
 ```
