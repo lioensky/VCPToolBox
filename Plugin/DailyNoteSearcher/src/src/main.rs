@@ -1702,19 +1702,13 @@ fn truncate_str_to_token_budget(text: &str, budget_tokens: usize) -> String {
         } else {
             char_offsets[mid]
         };
-        if estimate_tokens(&text[..byte_end]) <= budget_tokens {
+        if estimate_tokens(&format!("{}...", &text[..byte_end])) <= budget_tokens {
             low = mid;
         } else {
             high = mid - 1;
         }
     }
-    let final_byte = if low == 0 {
-        char_offsets.get(1).copied().unwrap_or(text.len())
-    } else if low >= char_offsets.len() {
-        text.len()
-    } else {
-        char_offsets[low]
-    };
+    let final_byte = char_offsets.get(low).copied().unwrap_or(text.len());
     format!("{}...", text[..final_byte].trim_end())
 }
 
@@ -2358,6 +2352,28 @@ mod tests {
         );
         let all_escape = parse_folder_list("*");
         assert!(all_escape.is_empty());
+    }
+
+    #[test]
+    fn truncation_includes_suffix_in_budget() {
+        let samples = [
+            "Mixed 123 文本 🌙 with spaces".to_string(),
+            "中文测试🌙".to_string(),
+            "abc123456789".to_string(),
+            "🌙🌙🌙".to_string(),
+            String::new(),
+            "甲乙丙丁".repeat(100),
+        ];
+        for text in samples {
+            assert_eq!(super::truncate_str_to_token_budget(&text, 0), text);
+            for budget in 1..=100 {
+                let result = super::truncate_str_to_token_budget(&text, budget);
+                assert!(super::estimate_tokens(&result) <= budget);
+                if super::estimate_tokens(&text) <= budget {
+                    assert_eq!(result, text);
+                }
+            }
+        }
     }
 
     #[test]
