@@ -375,7 +375,11 @@ function createLocalHumanTool({
             clearInterval(heartbeatTimer);
         });
 
+        let terminalSent = false;
         const sendSseEvent = (packet) => {
+            if (packet && (packet.event === 'run.finished' || packet.event === 'run.error')) {
+                terminalSent = true;
+            }
             if (clientClosed || res.writableEnded || res.destroyed) return;
             try {
                 res.write(`event: ${packet.event}\ndata: ${JSON.stringify(packet)}\n\n`);
@@ -392,11 +396,18 @@ function createLocalHumanTool({
                 onEvent: sendSseEvent
             });
         } catch (err) {
-            if (err instanceof WorkflowValidationError) {
+            if (!terminalSent) {
+                const rawErrMsg = err?.message || 'Workflow execution failed';
+                const safeErrMsg = err?.statusCode === 403
+                    ? 'Tool or action not allowed'
+                    : (referencesVault(rawErrMsg) ? 'Workflow execution failed' : rawErrMsg);
                 sendSseEvent({
                     event: 'run.error',
-                    error: err.message,
-                    errors: err.errors
+                    ok: false,
+                    status: 'failed',
+                    error: safeErrMsg,
+                    ...(err instanceof WorkflowValidationError ? { errors: err.errors } : {}),
+                    ...(err?.statusCode ? { statusCode: err.statusCode } : {})
                 });
             }
         } finally {

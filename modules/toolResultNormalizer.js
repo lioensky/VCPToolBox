@@ -1,5 +1,7 @@
 'use strict';
 
+const { types: utilTypes } = require('node:util');
+
 const ENVELOPE_META_KEYS = new Set([
     'MaidName',
     'timestamp',
@@ -93,7 +95,7 @@ function decodeErrorPayload(rawError) {
  */
 function unwrapThrownToolError(err, options = {}) {
     const isProtected = typeof options?.isProtected === 'function' ? options.isProtected : null;
-    const isErrorInstance = err instanceof Error || (
+    const isErrorInstance = Boolean(utilTypes?.isNativeError?.(err)) || err instanceof Error || (
         isPlainObject(err) &&
         typeof err.message === 'string' &&
         typeof err.stack === 'string' &&

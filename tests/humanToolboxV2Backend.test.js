@@ -847,3 +847,413 @@ test('Phase 4: unwrapThrownToolError, static plugin gate, fallbackStepId rescued
     assert.equal(store.queryRecords({ sourceNode: 'non_existent_source_xyz' }).total, 0);
     store.shutdown();
 });
+
+test('Phase 5 (A01-A05, C01-C10, Vault & Cross-Realm): deterministic fallback readiness, atomic cancel gate, multi-level rescue, pin admission, and schema enforcement', async (t) => {
+    const vm = require('node:vm');
+    const { getEventListeners } = require('node:events');
+    const { workflowsDir, runsDir } = makeTempDirs(t);
+    const { unwrapThrownToolError } = require('../modules/toolResultNormalizer');
+    const { referencesVault } = require('../modules/protectedToolArgs');
+
+    // 0. Cross-VM-realm Error unwrapping + Vault secret redaction symmetry
+    const crossRealmErr = vm.runInNewContext(
+        `new Error(${JSON.stringify(JSON.stringify({
+            plugin_execution_error: ` leaked path /etc/${VAULT_BASENAME} `,
+            MaidName: 'Analyst',
+            tool_call_record_id: 'tcr-xrealm-001',
+            timestamp: '2026-12-27T09:00:00.000Z'
+        }))})`
+    );
+    assert.equal(crossRealmErr instanceof Error, false, 'Sanity: cross-realm Error is not instanceof host Error');
+    const unwrappedXRealm = unwrapThrownToolError(crossRealmErr, { isProtected: referencesVault });
+    assert.equal(unwrappedXRealm.tool_call_record_id, 'tcr-xrealm-001');
+    assert.equal(unwrappedXRealm.plugin_execution_error, 'Tool execution failed');
+    assert.equal(JSON.stringify(unwrappedXRealm).includes(VAULT_BASENAME), false);
+
+    // A01. Fallback upstream dependency readiness determinism across timing & concurrency permutations
+    const runA01Trial = async ({ delayA, delayB, maxConcurrency, reverseOrder = false }) => {
+        const stepsForward = {
+            primaryA: {
+                op: 'tool',
+                tool: 'PrimaryFastFail',
+                fallbackStepId: 'fallbackF'
+            },
+            sourceB: {
+                op: 'tool',
+                tool: 'IndependentSlowSource'
+            },
+            fallbackF: {
+                op: 'transform',
+                input: '$steps.sourceB.data.token',
+                pipeline: [{ kind: 'default', value: 'MISSING' }]
+            }
+        };
+        const steps = reverseOrder
+            ? { sourceB: stepsForward.sourceB, fallbackF: stepsForward.fallbackF, primaryA: stepsForward.primaryA }
+            : stepsForward;
+
+        const eng = new WorkflowEngine({
+            workflowsDir,
+            runsDir,
+            toolDispatcher: async (toolName) => {
+                if (toolName === 'PrimaryFastFail') {
+                    await new Promise(r => setTimeout(r, delayA));
+                    throw new Error(JSON.stringify({
+                        plugin_execution_error: 'Primary failed',
+                        tool_call_record_id: 'tcr-a01-fail'
+                    }));
+                }
+                if (toolName === 'IndependentSlowSource') {
+                    await new Promise(r => setTimeout(r, delayB));
+                    return { token: 'READY', tool_call_record_id: 'tcr-a01-src' };
+                }
+                return { ok: true };
+            }
+        });
+
+        const snap = await eng.runWorkflow({
+            id: 'a01_determinism',
+            name: 'A01 Fallback Readiness',
+            config: { maxConcurrency },
+            steps,
+            outputs: { received: '$steps.primaryA.data' }
+        });
+        return snap;
+    };
+
+    for (const cfg of [
+        { delayA: 3, delayB: 60, maxConcurrency: 2, reverseOrder: false },
+        { delayA: 60, delayB: 3, maxConcurrency: 2, reverseOrder: false },
+        { delayA: 3, delayB: 60, maxConcurrency: 1, reverseOrder: false },
+        { delayA: 3, delayB: 45, maxConcurrency: 4, reverseOrder: true }
+    ]) {
+        const snap = await runA01Trial(cfg);
+        assert.equal(snap.status, 'succeeded');
+        assert.equal(snap.outputs.received, 'READY', `A01 failed determinism for ${JSON.stringify(cfg)}`);
+        assert.equal(snap.steps.primaryA.status, 'rescued');
+        assert.equal(snap.steps.fallbackF.status, 'succeeded');
+    }
+
+    // A02. Cancel, timeout, and shutdown on last-layer slow non-abort-aware tool must NEVER commit succeeded
+    const verifyLateToolNeverSucceeds = async (mode) => {
+        let capturedRunId = null;
+        const eng = new WorkflowEngine({
+            workflowsDir,
+            runsDir,
+            toolDispatcher: async () => {
+                // Intentionally ignores AbortSignal and resolves late after 65ms
+                await new Promise(r => setTimeout(r, 65));
+                return { original_plugin_output: 'LATE_TOOL_RETURN', tool_call_record_id: 'tcr-late-1' };
+            }
+        });
+
+        const def = {
+            id: `a02_cancel_${mode}`,
+            name: 'A02 Last Layer Slow Tool',
+            config: { timeoutMs: mode === 'timeout' ? 15 : 60_000 },
+            steps: {
+                lastSlow: { op: 'tool', tool: 'UnresponsiveStdioTool' }
+            }
+        };
+
+        const runPromise = eng.runWorkflow(def, {}, {
+            onEvent: (pkt) => {
+                if (pkt.event === 'run.started') {
+                    capturedRunId = pkt.runId;
+                    if (mode === 'manual') {
+                        setTimeout(() => eng.cancelRun(pkt.runId, 'Manual cancel test'), 12);
+                    } else if (mode === 'shutdown') {
+                        setTimeout(() => { eng.shutdown(); }, 12);
+                    }
+                }
+            }
+        });
+
+        await assert.rejects(runPromise);
+        assert.ok(capturedRunId, 'runId must be captured on run.started');
+        // Wait until the 65ms unresponsive tool finishes in the background
+        await new Promise(r => setTimeout(r, 85));
+        const finalSnap = eng.getRun(capturedRunId);
+        assert.equal(finalSnap.status, 'cancelled', `Mode "${mode}" must remain cancelled after late tool return`);
+        assert.equal(finalSnap.outputs, null);
+        const diskCopy = eng._readRunFromDisk(capturedRunId);
+        assert.equal(diskCopy.status, 'cancelled', `Persisted disk snapshot for "${mode}" must remain cancelled`);
+    };
+
+    await verifyLateToolNeverSucceeds('manual');
+    await verifyLateToolNeverSucceeds('timeout');
+    await verifyLateToolNeverSucceeds('shutdown');
+
+    // A03. Exclusive fallback ownership, no dual primary/fallback identity, and indirect causality cycle detection
+    const probeEngine = new WorkflowEngine({ workflowsDir, runsDir });
+    const sharedFbCheck = probeEngine.compileTopology({
+        id: 'shared_fb_bad',
+        steps: {
+            a: { op: 'tool', tool: 'T1', fallbackStepId: 'fb' },
+            b: { op: 'tool', tool: 'T2', fallbackStepId: 'fb' },
+            fb: { op: 'transform', input: 'rescue' }
+        }
+    }, { verifyPlugins: false });
+    assert.equal(sharedFbCheck.valid, false);
+    assert.match(sharedFbCheck.errors.join(' '), /cannot be shared by multiple steps/);
+
+    const dualIdentityCheck = probeEngine.compileTopology({
+        id: 'dual_id_bad',
+        steps: {
+            a: { op: 'tool', tool: 'T1', fallbackStepId: 'fb' },
+            fb: { op: 'transform', input: 'rescue' }
+        },
+        outputs: { leak: '$steps.fb.text' }
+    }, { verifyPlugins: false });
+    assert.equal(dualIdentityCheck.valid, false);
+    assert.match(dualIdentityCheck.errors.join(' '), /cannot directly reference fallback step/);
+
+    const indirectCycleCheck = probeEngine.compileTopology({
+        id: 'indirect_fb_cycle',
+        steps: {
+            a: { op: 'tool', tool: 'T1', fallbackStepId: 'fb' },
+            downstreamOfA: { op: 'transform', input: '$steps.a.text' },
+            fb: { op: 'transform', input: '$steps.downstreamOfA.text' }
+        }
+    }, { verifyPlugins: false });
+    assert.equal(indirectCycleCheck.valid, false);
+    assert.match(indirectCycleCheck.errors.join(' '), /Circular dependency detected/);
+
+    // A04. Multi-level fallback lineage (A -> B -> C) & failed onError:'continue' fallback must NOT rescue
+    const multiFbEngine = new WorkflowEngine({
+        workflowsDir,
+        runsDir,
+        toolDispatcher: async (toolName) => {
+            if (toolName === 'StepATool') {
+                throw new Error(JSON.stringify({
+                    plugin_execution_error: `Vault leak ${VAULT_BASENAME}`,
+                    tool_call_record_id: 'tcr-A-primary-fail'
+                }));
+            }
+            if (toolName === 'StepBTool') {
+                throw new Error(JSON.stringify({
+                    plugin_execution_error: 'Secondary failed',
+                    tool_call_record_id: 'tcr-B-secondary-fail'
+                }));
+            }
+            if (toolName === 'StepCTool') {
+                return { original_plugin_output: 'TERTIARY_WIN', tool_call_record_id: 'tcr-C-tertiary-ok' };
+            }
+            throw new Error('Unexpected tool');
+        }
+    });
+
+    const multiSnap = await multiFbEngine.runWorkflow({
+        id: 'a04_multilevel_rescue',
+        steps: {
+            stepA: { op: 'tool', tool: 'StepATool', fallbackStepId: 'stepB' },
+            stepB: { op: 'tool', tool: 'StepBTool', fallbackStepId: 'stepC' },
+            stepC: { op: 'tool', tool: 'StepCTool' }
+        },
+        outputs: { final: '$steps.stepA.text' }
+    });
+    assert.equal(multiSnap.status, 'succeeded');
+    assert.equal(multiSnap.outputs.final, 'TERTIARY_WIN');
+    assert.equal(multiSnap.steps.stepA.status, 'rescued');
+    assert.equal(multiSnap.steps.stepA.tcrId, 'tcr-A-primary-fail');
+    assert.equal(multiSnap.steps.stepA.effectiveTcrId, 'tcr-C-tertiary-ok');
+    assert.deepEqual(multiSnap.steps.stepA.rescueChain, ['stepB', 'stepC']);
+    assert.equal(multiSnap.steps.stepA.originalError.includes(VAULT_BASENAME), false, 'WorkflowEngine must redact Vault path in thrown error');
+    assert.equal(multiSnap.steps.stepB.status, 'rescued');
+    assert.equal(multiSnap.steps.stepB.tcrId, 'tcr-B-secondary-fail');
+    assert.equal(multiSnap.steps.stepB.effectiveTcrId, 'tcr-C-tertiary-ok');
+    assert.equal(multiSnap.steps.stepC.status, 'succeeded');
+    assert.equal(multiSnap.steps.stepC.tcrId, 'tcr-C-tertiary-ok');
+
+    let badContRunId = null;
+    await assert.rejects(
+        multiFbEngine.runWorkflow({
+            id: 'a04_continue_fb_no_rescue',
+            steps: {
+                primaryStrict: { op: 'tool', tool: 'StepATool', fallbackStepId: 'fbContinueFail' },
+                fbContinueFail: { op: 'tool', tool: 'StepBTool', onError: 'continue' }
+            }
+        }, {}, {
+            onEvent: (pkt) => { if (pkt.event === 'run.started') badContRunId = pkt.runId; }
+        })
+    );
+    const badContSnap = multiFbEngine.getRun(badContRunId);
+    assert.equal(badContSnap.status, 'failed');
+    assert.equal(badContSnap.steps.fbContinueFail.status, 'failed');
+    assert.equal(badContSnap.steps.primaryStrict.status, 'failed');
+
+    // A05. Strict Pin-Data admission rejects failed, empty, missing, and ok:false pins and marks step 'failed'
+    const pinStoreRecords = new Map([
+        ['tcr-fail-rec', { id: 'tcr-fail-rec', status: 'failure', success: false, errorText: 'Boom' }],
+        ['tcr-empty-rec', { id: 'tcr-empty-rec', status: 'success', success: true, returnContent: null, result: null }],
+        ['tcr-err-body', { id: 'tcr-err-body', status: 'success', success: true, returnContent: { plugin_error: 'Soft plugin error' } }]
+    ]);
+    const pinEngine = new WorkflowEngine({
+        workflowsDir,
+        runsDir,
+        recordStore: { getRecordById: (id) => pinStoreRecords.get(id) || null },
+        toolDispatcher: async () => ({ original_plugin_output: 'LIVE' })
+    });
+    const pinDef = {
+        id: 'a05_pin_guard',
+        steps: { s1: { op: 'tool', tool: 'AnyTool' } }
+    };
+    for (const badPin of [
+        'tcr-fail-rec',
+        'tcr-empty-rec',
+        'tcr-err-body',
+        'tcr-nonexistent-404',
+        { ok: false, status: 'failed', text: 'Inline failed envelope' }
+    ]) {
+        let pinRunId = null;
+        await assert.rejects(
+            pinEngine.runWorkflow(pinDef, {}, {
+                pinnedSteps: { s1: badPin },
+                onEvent: (pkt) => { if (pkt.event === 'run.started') pinRunId = pkt.runId; }
+            })
+        );
+        const failedPinSnap = pinEngine.getRun(pinRunId);
+        assert.equal(failedPinSnap.status, 'failed');
+        assert.equal(failedPinSnap.steps.s1.status, 'failed', 'Rejected pin must settle step status as failed, not queued');
+    }
+
+    // C01. Backend inputsSchema type, range, null-required, and enum validation
+    const schemaDef = {
+        id: 'c01_input_schema',
+        inputsSchema: {
+            type: 'object',
+            required: ['count', 'mode'],
+            properties: {
+                count: { type: 'integer', minimum: 1, default: 5 },
+                mode: { type: 'string', enum: ['fast', 'deep'] }
+            }
+        },
+        steps: { noop: { op: 'transform', input: '$inputs.count' } }
+    };
+    await assert.rejects(probeEngine.runWorkflow(schemaDef, { count: '16', mode: 'fast' }), WorkflowValidationError);
+    await assert.rejects(probeEngine.runWorkflow(schemaDef, { count: -2, mode: 'fast' }), WorkflowValidationError);
+    await assert.rejects(probeEngine.runWorkflow(schemaDef, { count: null, mode: 'fast' }), WorkflowValidationError);
+    await assert.rejects(probeEngine.runWorkflow(schemaDef, { count: 3, mode: 'illegal_mode' }), WorkflowValidationError);
+    const validSchemaSnap = await probeEngine.runWorkflow(schemaDef, { mode: 'deep' });
+    assert.equal(validSchemaSnap.outputs.noop, 5);
+
+    // C02, C03, C04, C05, C06, C08, C10 combined verification
+    let activeLeaf = 0;
+    let peakLeaf = 0;
+    const cEngine = new WorkflowEngine({
+        workflowsDir,
+        runsDir,
+        toolDispatcher: async (toolName, args) => {
+            activeLeaf += 1;
+            peakLeaf = Math.max(peakLeaf, activeLeaf);
+            await new Promise(r => setTimeout(r, 12));
+            activeLeaf -= 1;
+            if (args.item === 'FAIL_ITEM') {
+                throw new Error('Item error');
+            }
+            if (toolName === 'MediaTool') {
+                return {
+                    text: 'Rendered image',
+                    image_url: 'https://example.com/render.png',
+                    tool_call_record_id: 'tcr-media-1'
+                };
+            }
+            return { val: `OK:${args.item}` };
+        }
+    });
+
+    const multiFeatureDef = {
+        id: 'c_series_convergence',
+        config: { maxConcurrency: 2 },
+        steps: {
+            // Short leaf branch (layer 0, out-degree 0) + media persistence (C02 + C10)
+            shortMediaLeaf: {
+                op: 'tool',
+                tool: 'MediaTool'
+            },
+            // Prose mentioning $steps.nonexistent_ghost without {{...}} must NOT create phantom dependency error (C08)
+            seedList: {
+                op: 'transform',
+                input: ['a', 'FAIL_ITEM', 'c', 'd', 'e']
+            },
+            mapOne: {
+                op: 'map',
+                items: '$steps.seedList.data',
+                maxItems: 2,
+                concurrency: 3,
+                itemErrorPolicy: 'continue',
+                iterator: { op: 'tool', tool: 'WorkerA', args: { item: '$item' } }
+            },
+            mapTwo: {
+                op: 'map',
+                items: '$steps.seedList.data',
+                maxItems: 2,
+                concurrency: 3,
+                itemErrorPolicy: 'continue',
+                iterator: { op: 'tool', tool: 'WorkerB', args: { item: '$item' } }
+            },
+            longLeaf: {
+                op: 'transform',
+                transformOp: 'template',
+                input: '$steps.mapOne.data',
+                template: 'Doc mentions literal $steps.nonexistent_ghost safely; real={{$steps.mapOne.data[0].val}} & {{$steps.mapTwo.data[0].val}}'
+            }
+        }
+    };
+
+    const sharedAbort = new AbortController();
+    let diskExistedAtFinishedEvent = false;
+    let lastSnap = null;
+    for (let i = 0; i < 6; i++) {
+        lastSnap = await cEngine.runWorkflow(multiFeatureDef, {}, {
+            signal: sharedAbort.signal,
+            onEvent: (pkt) => {
+                if (pkt.event === 'run.finished') {
+                    const diskCopy = cEngine._readRunFromDisk(pkt.runId);
+                    diskExistedAtFinishedEvent = Boolean(diskCopy && diskCopy.status === 'succeeded');
+                }
+            }
+        });
+    }
+
+    assert.equal(getEventListeners(sharedAbort.signal, 'abort').length, 0, 'C05: zero parent AbortSignal listeners leaked after 6 runs');
+    assert.equal(diskExistedAtFinishedEvent, true, 'C06: snapshot must already be persisted on disk when run.finished fires');
+    assert.ok(peakLeaf <= 2, `C04: shared leaf concurrency budget must stay <= 2, got ${peakLeaf}`);
+    assert.ok(Object.hasOwn(lastSnap.outputs, 'shortMediaLeaf') && Object.hasOwn(lastSnap.outputs, 'longLeaf'), 'C02: unequal-depth zero-out-degree leaves both collected');
+    assert.equal(Object.hasOwn(lastSnap.outputs, 'seedList'), false, 'C02: non-leaf intermediate node excluded from default terminal outputs');
+    assert.deepEqual(lastSnap.steps.mapOne.mapStats.truncated, true, 'C03: mapStats marks truncation');
+    assert.equal(lastSnap.steps.mapOne.mapStats.totalInput, 5);
+    assert.equal(lastSnap.steps.mapOne.mapStats.processed, 2);
+    assert.equal(lastSnap.steps.mapOne.mapStats.succeededCount, 1);
+    assert.equal(lastSnap.steps.mapOne.mapStats.failedCount, 1);
+    assert.equal(lastSnap.steps.shortMediaLeaf.media?.[0]?.url, 'https://example.com/render.png', 'C10: non-Base64 media URL persisted on stepRecord');
+
+    // B01 Backend SSE: missing workflow / pre-start non-validation error emits structured run.error frame instead of empty stream
+    const token = 'Phase5SseToken';
+    const tokenHash = createHash('sha256').update(token).digest('hex');
+    const { server: sseSrv } = createLocalHumanTool({
+        tokenHash,
+        workflowEngine: cEngine,
+        http: { MediaTool: [null] },
+        dispatch: async () => ({ ok: true })
+    });
+    sseSrv.listen({ port: 0, host: '127.0.0.1' });
+    await once(sseSrv, 'listening');
+    t.after(() => new Promise(resolve => {
+        sseSrv.close(() => resolve());
+        sseSrv.closeAllConnections?.();
+    }));
+    const ssePort = sseSrv.address().port;
+    const missingWfSseRes = await fetch(`http://127.0.0.1:${ssePort}/v1/human/workflows/missing_wf_id_404/run`, {
+        method: 'POST',
+        headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+            Accept: 'text/event-stream'
+        },
+        body: JSON.stringify({ stream: true, inputs: {} })
+    });
+    assert.equal(missingWfSseRes.status, 200);
+    const sseText = await missingWfSseRes.text();
+    assert.match(sseText, /event:\s*run\.error/, 'B01: SSE endpoint must emit terminal run.error frame on non-validation pre-start errors');
+});
