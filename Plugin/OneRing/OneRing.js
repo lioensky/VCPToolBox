@@ -1301,6 +1301,7 @@ class OneRingPreprocessor {
     _createRawClientTimelineStrategy(bindingInfo) {
         return new RawClientTimelineStrategy({
             bindingInfo,
+            maxRecords: getOneRingMaxDbRecords(),
             projectBasePath,
             debug: debugMode,
             discardPatterns: DISCARD_PATTERNS,
