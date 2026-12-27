@@ -1609,3 +1609,238 @@ test('Phase 5.1 Modular Invariants (D01, D02, D04, D07-D12): syntax-directed pay
         store.shutdown();
     });
 });
+
+test('Phase 5.2 Final Closure: E01 Map iterator AtomicOperator gate, E03 publish-after-rename snapshot atomicity, and E05 DistillFromRecords scan diagnostics', async (t) => {
+    const { workflowsDir, runsDir } = makeTempDirs(t);
+
+    await t.test('E01: compileTopology rejects unimplemented step-level scheduling policies on map.iterator while allowing upstream filterArray and map-level policies', async () => {
+        const eng = new WorkflowEngine({
+            workflowsDir,
+            runsDir,
+            toolDispatcher: async (_tool, args) => ({ doubled: Number(args.val) * 2 }),
+            llmClient: async ({ prompt }) => `LLM:${prompt}`
+        });
+
+        const rejectedCases = [
+            { key: 'when', spec: { op: 'tool', tool: 'Echo', when: false, args: { val: '$item' } } },
+            { key: 'when', spec: { op: 'tool', tool: 'Echo', when: { left: '$item', op: '>', right: 1 }, args: { val: '$item' } } },
+            { key: 'when', spec: { op: 'llm', when: false, prompt: 'Item $item' } },
+            { key: 'when', spec: { op: 'transform', when: false, input: '$item' } },
+            { key: 'retry', spec: { op: 'tool', tool: 'Echo', retry: { maxRetries: 1 }, args: { val: '$item' } } },
+            { key: 'onError', spec: { op: 'tool', tool: 'Echo', onError: 'continue', args: { val: '$item' } } },
+            { key: 'fallbackStepId', spec: { op: 'tool', tool: 'Echo', fallbackStepId: 'fb', args: { val: '$item' } } },
+            { key: 'dependsOn', spec: { op: 'transform', dependsOn: ['pre'], input: '$item' } },
+            { key: 'joinMode', spec: { op: 'transform', joinMode: 'any', input: '$item' } },
+            { key: 'itemErrorPolicy', spec: { op: 'tool', tool: 'Echo', itemErrorPolicy: 'continue', args: { val: '$item' } } }
+        ];
+
+        for (const [idx, c] of rejectedCases.entries()) {
+            const def = {
+                id: `e01_reject_${idx}`,
+                steps: {
+                    pre: { op: 'transform', input: [1, 2, 3] },
+                    fb: { op: 'transform', input: 'fallback' },
+                    m: {
+                        op: 'map',
+                        items: '$steps.pre.data',
+                        iterator: c.spec
+                    }
+                }
+            };
+            const compiled = eng.compileTopology(def, { verifyPlugins: false });
+            assert.equal(compiled.valid, false, `E01 must reject map.iterator.${c.key}`);
+            assert.ok(
+                compiled.errors.some(msg => msg.includes(`"${c.key}"`) && msg.includes('AtomicOperator')),
+                `Expected actionable AtomicOperator diagnostic for "${c.key}", got: ${compiled.errors.join(' | ')}`
+            );
+            await assert.rejects(eng.runWorkflow(def), WorkflowValidationError);
+        }
+
+        // Canonical orthogonal pattern: upstream filterArray + map-level when/retry/itemErrorPolicy + pure AtomicOperator iterator
+        const cleanSnap = await eng.runWorkflow({
+            id: 'e01_orthogonal_valid',
+            steps: {
+                filtered: {
+                    op: 'transform',
+                    input: [1, 2, 3, 4],
+                    pipeline: [{ kind: 'filterArray', op: '>', value: 2 }]
+                },
+                mapped: {
+                    op: 'map',
+                    when: { left: 1, op: '==', right: 1 },
+                    retry: { maxRetries: 1, initialDelayMs: 5 },
+                    itemErrorPolicy: 'stop',
+                    items: '$steps.filtered.data',
+                    iterator: {
+                        op: 'tool',
+                        tool: 'Echo',
+                        args: { val: '$item' }
+                    }
+                }
+            },
+            outputs: { result: '$steps.mapped.data' }
+        });
+        assert.equal(cleanSnap.status, 'succeeded');
+        assert.deepEqual(cleanSnap.outputs.result.map(x => x.doubled), [6, 8]);
+    });
+
+    await t.test('E03: _persistRunSnapshot keeps memory persisted=null until atomic rename completes and unlinks orphan .tmp file on rename failure', async () => {
+        const fsp = require('node:fs/promises');
+        const isolatedRunsDir = path.join(runsDir, 'e03_isolated');
+        fs.mkdirSync(isolatedRunsDir, { recursive: true });
+
+        const eng = new WorkflowEngine({ workflowsDir, runsDir: isolatedRunsDir });
+        const origRename = fsp.rename;
+
+        // 1. Mid-commit window: intercept fsp.rename after tmp write completes
+        let releaseRename;
+        let midWindowObserved = null;
+        fsp.rename = async (src, dest) => {
+            for (const entry of eng.activeRuns.values()) {
+                midWindowObserved = {
+                    runId: entry.snapshot.runId,
+                    memStatus: entry.snapshot.status,
+                    memPersisted: entry.snapshot.persisted,
+                    tmpExists: fs.existsSync(src),
+                    destExists: fs.existsSync(dest),
+                    cancelAccepted: eng.cancelRun(entry.snapshot.runId, 'late cancel during rename')
+                };
+            }
+            await new Promise(resolve => { releaseRename = resolve; });
+            return origRename.call(fsp, src, dest);
+        };
+
+        try {
+            const runPromise = eng.runWorkflow({
+                id: 'e03_mid_commit_probe',
+                steps: { s1: { op: 'transform', input: 'OK' } }
+            });
+            while (!releaseRename) {
+                await new Promise(r => setTimeout(r, 5));
+            }
+            assert.ok(midWindowObserved, 'Must observe in-flight rename window');
+            assert.equal(midWindowObserved.memStatus, 'succeeded');
+            assert.equal(midWindowObserved.memPersisted, null, 'E03: memory snapshot must keep persisted=null until rename finishes');
+            assert.equal(midWindowObserved.tmpExists, true);
+            assert.equal(midWindowObserved.destExists, false);
+            assert.equal(midWindowObserved.cancelAccepted, false);
+
+            releaseRename();
+            const finishedSnap = await runPromise;
+            assert.equal(finishedSnap.persisted, true, 'E03: memory snapshot transitions to persisted=true after rename');
+            const diskCopy = eng._readRunFromDisk(finishedSnap.runId);
+            assert.equal(diskCopy?.persisted, true, 'E03: disk JSON must record persisted=true');
+        } finally {
+            fsp.rename = origRename;
+        }
+
+        // 2. Simulated rename failure: sets persisted=false and cleans up orphan .tmp file
+        const failRunsDir = path.join(runsDir, 'e03_rename_fail');
+        fs.mkdirSync(failRunsDir, { recursive: true });
+        const engFail = new WorkflowEngine({ workflowsDir, runsDir: failRunsDir });
+
+        fsp.rename = async () => {
+            throw new Error('EPERM: simulated atomic rename failure');
+        };
+        try {
+            const failedPersistSnap = await engFail.runWorkflow({
+                id: 'e03_rename_fail_probe',
+                steps: { s1: { op: 'transform', input: 'STILL_SUCCEEDED' } }
+            });
+            assert.equal(failedPersistSnap.status, 'succeeded');
+            assert.equal(failedPersistSnap.persisted, false);
+            assert.match(failedPersistSnap.persistError || '', /simulated atomic rename failure/);
+
+            const remainingFiles = [];
+            const walk = (dir) => {
+                for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+                    const full = path.join(dir, ent.name);
+                    if (ent.isDirectory()) walk(full);
+                    else remainingFiles.push(ent.name);
+                }
+            };
+            walk(failRunsDir);
+            assert.deepEqual(remainingFiles, [], 'E03: failed rename must unlink temporary .tmp file leaving zero orphans');
+        } finally {
+            fsp.rename = origRename;
+        }
+    });
+
+    await t.test('E05: DistillFromRecords forwards scannedCount and partial diagnostics in recentFilter mode while keeping explicit recordIds contract unchanged', async () => {
+        const { createWorkflowManagerService } = require('../Plugin/WorkflowManager');
+        const pluginManager = createFixturePluginManager();
+
+        // Legacy paginated mock store that ignores toolNames pushdown and forces 5-page partial scan
+        const allMockRows = [];
+        for (let i = 0; i < 260; i++) {
+            const isTarget = i === 10;
+            allMockRows.push({
+                id: `tcr-e05-${String(i).padStart(3, '0')}`,
+                toolName: isTarget ? 'BilibiliFetch' : 'OtherNoiseTool',
+                callerSignature: 'Analyst',
+                status: 'success',
+                success: true,
+                startedAt: new Date(1798300000000 + i * 1000).toISOString(),
+                callContent: isTarget
+                    ? { command: 'fetch_video', video: 'BV1xx411c7mD' }
+                    : { q: `noise_${i}` },
+                returnContent: { ok: true, seq: i }
+            });
+        }
+
+        const legacyStore = {
+            queryRecords({ limit = 50, offset = 0 } = {}) {
+                return {
+                    status: 'ok',
+                    total: allMockRows.length,
+                    limit,
+                    offset,
+                    records: allMockRows.slice(offset, offset + limit)
+                };
+            },
+            getRecordsByIds(ids) {
+                return allMockRows.filter(r => ids.includes(r.id));
+            }
+        };
+
+        const wfMgr = createWorkflowManagerService({
+            workflowEngine: new WorkflowEngine({ workflowsDir, runsDir, pluginManager, recordStore: legacyStore }),
+            pluginManager,
+            recordStore: legacyStore
+        });
+
+        const listOut = await wfMgr.processToolCall({
+            command: 'ListRecentRecords',
+            maid: 'Analyst',
+            toolNames: ['BilibiliFetch'],
+            limit: 3
+        });
+        assert.equal(listOut.partial, true);
+        assert.equal(listOut.scannedCount, 180);
+
+        const distillRecent = await wfMgr.processToolCall({
+            command: 'DistillFromRecords',
+            maid: 'Analyst',
+            workflowId: 'e05_distilled_recent',
+            name: 'E05 Distilled Recent',
+            recentFilter: {
+                callerMaid: 'Analyst',
+                toolNames: ['BilibiliFetch'],
+                limit: 3
+            }
+        });
+        assert.equal(distillRecent.status, 'success');
+        assert.equal(distillRecent.scannedCount, listOut.scannedCount, 'E05: DistillFromRecords(recentFilter) must report scannedCount');
+        assert.equal(distillRecent.partial, true, 'E05: DistillFromRecords(recentFilter) must report partial=true when scan cap reached');
+
+        const distillExplicit = await wfMgr.processToolCall({
+            command: 'DistillFromRecords',
+            workflowId: 'e05_distilled_explicit',
+            name: 'E05 Distilled Explicit',
+            recordIds: ['tcr-e05-010']
+        });
+        assert.equal(distillExplicit.status, 'success');
+        assert.equal(Object.hasOwn(distillExplicit, 'scannedCount'), false, 'Explicit recordIds mode keeps clean contract without scan fields');
+        assert.equal(Object.hasOwn(distillExplicit, 'partial'), false);
+    });
+});

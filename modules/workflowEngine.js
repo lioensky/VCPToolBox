@@ -287,14 +287,18 @@ function collectAndValidateConditionSpec(condSpec, stepRefs, inputRefs, errors =
     collectValueReferences(condSpec.right, stepRefs, inputRefs);
 }
 
-function collectStepExpressionPayloads(label, spec, stepRefs, inputRefs, errors, verifyPlugins, engine) {
+const FORBIDDEN_ITERATOR_SCHEDULING_KEYS = Object.freeze([
+    'when',
+    'joinMode',
+    'dependsOn',
+    'retry',
+    'fallbackStepId',
+    'onError',
+    'itemErrorPolicy'
+]);
+
+function collectAtomicOperatorPayloads(label, spec, stepRefs, inputRefs, errors, verifyPlugins, engine) {
     if (!isPlainObject(spec)) return;
-    if (spec.joinMode !== undefined && !VALID_JOIN_MODES.has(spec.joinMode)) {
-        errors?.push(`Step "${label}" specifies unsupported joinMode "${spec.joinMode}". Allowed: all, any.`);
-    }
-    if (Object.hasOwn(spec, 'when')) {
-        collectAndValidateConditionSpec(spec.when, stepRefs, inputRefs, errors, label);
-    }
 
     if (spec.op === 'tool') {
         engine?._validateToolStepSpec(label, spec, errors || [], verifyPlugins);
@@ -345,6 +349,35 @@ function collectStepExpressionPayloads(label, spec, stepRefs, inputRefs, errors,
         return;
     }
 
+    if (spec.op === 'llm') {
+        if (typeof spec.prompt !== 'string' || !spec.prompt.trim()) {
+            errors?.push(`LLM step "${label}" requires a non-empty "prompt" string.`);
+        } else {
+            collectValueReferences(spec.prompt, stepRefs, inputRefs);
+        }
+        if (spec.systemPrompt !== undefined) {
+            collectValueReferences(spec.systemPrompt, stepRefs, inputRefs);
+        }
+        if (spec.model !== undefined) {
+            collectValueReferences(spec.model, stepRefs, inputRefs);
+        }
+    }
+}
+
+function collectStepExpressionPayloads(label, spec, stepRefs, inputRefs, errors, verifyPlugins, engine) {
+    if (!isPlainObject(spec)) return;
+    if (spec.joinMode !== undefined && !VALID_JOIN_MODES.has(spec.joinMode)) {
+        errors?.push(`Step "${label}" specifies unsupported joinMode "${spec.joinMode}". Allowed: all, any.`);
+    }
+    if (Object.hasOwn(spec, 'when')) {
+        collectAndValidateConditionSpec(spec.when, stepRefs, inputRefs, errors, label);
+    }
+
+    if (spec.op === 'tool' || spec.op === 'transform' || spec.op === 'llm') {
+        collectAtomicOperatorPayloads(label, spec, stepRefs, inputRefs, errors, verifyPlugins, engine);
+        return;
+    }
+
     if (spec.op === 'switch') {
         if (spec.value !== undefined) {
             collectValueReferences(spec.value, stepRefs, inputRefs);
@@ -376,21 +409,6 @@ function collectStepExpressionPayloads(label, spec, stepRefs, inputRefs, errors,
         return;
     }
 
-    if (spec.op === 'llm') {
-        if (typeof spec.prompt !== 'string' || !spec.prompt.trim()) {
-            errors?.push(`LLM step "${label}" requires a non-empty "prompt" string.`);
-        } else {
-            collectValueReferences(spec.prompt, stepRefs, inputRefs);
-        }
-        if (spec.systemPrompt !== undefined) {
-            collectValueReferences(spec.systemPrompt, stepRefs, inputRefs);
-        }
-        if (spec.model !== undefined) {
-            collectValueReferences(spec.model, stepRefs, inputRefs);
-        }
-        return;
-    }
-
     if (spec.op === 'map') {
         if (spec.items === undefined) {
             errors?.push(`Map step "${label}" requires an "items" property.`);
@@ -400,7 +418,17 @@ function collectStepExpressionPayloads(label, spec, stepRefs, inputRefs, errors,
         if (!isPlainObject(spec.iterator) || !['tool', 'transform', 'llm'].includes(spec.iterator.op)) {
             errors?.push(`Map step "${label}" requires an "iterator" with op in [tool, transform, llm].`);
         } else {
-            collectStepExpressionPayloads(
+            for (const forbiddenKey of FORBIDDEN_ITERATOR_SCHEDULING_KEYS) {
+                if (Object.hasOwn(spec.iterator, forbiddenKey)) {
+                    const guidance = forbiddenKey === 'when'
+                        ? 'Filter items upstream via a "transform" (filterArray) step'
+                        : `Declare "${forbiddenKey === 'onError' ? 'itemErrorPolicy' : forbiddenKey}" on the map step itself`;
+                    errors?.push(
+                        `Map step "${label}" iterator is a constrained AtomicOperator and cannot declare scheduling policy "${forbiddenKey}". ${guidance}.`
+                    );
+                }
+            }
+            collectAtomicOperatorPayloads(
                 `${label}.iterator`,
                 spec.iterator,
                 stepRefs,
@@ -1934,18 +1962,27 @@ class WorkflowEngine {
     }
 
     async _persistRunSnapshot(snapshot) {
+        let tmpPath = null;
         try {
             const monthFolder = snapshot.startedAt.slice(0, 7);
             const targetDir = path.join(this.runsDir, monthFolder);
             await fsp.mkdir(targetDir, { recursive: true });
             const filePath = path.join(targetDir, `${snapshot.runId}.json`);
-            const tmpPath = `${filePath}.${process.pid}.${++snapshotWriteSeq}.tmp`;
+            tmpPath = `${filePath}.${process.pid}.${++snapshotWriteSeq}.tmp`;
+            const diskPayload = JSON.stringify({
+                ...snapshot,
+                persisted: true,
+                persistError: null
+            }, null, 2);
+            await fsp.writeFile(tmpPath, diskPayload, 'utf8');
+            await fsp.rename(tmpPath, filePath);
             snapshot.persisted = true;
             snapshot.persistError = null;
-            await fsp.writeFile(tmpPath, JSON.stringify(snapshot, null, 2), 'utf8');
-            await fsp.rename(tmpPath, filePath);
             return { persisted: true, filePath, error: null };
         } catch (err) {
+            if (tmpPath) {
+                await fsp.unlink(tmpPath).catch(() => {});
+            }
             snapshot.persisted = false;
             snapshot.persistError = err.message;
             console.warn(`[WorkflowEngine] Failed to persist run snapshot ${snapshot.runId}: ${err.message}`);
