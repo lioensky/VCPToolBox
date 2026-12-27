@@ -91,6 +91,7 @@ class RawClientTimelineStrategy {
         this.bindingInfo = options.bindingInfo || { bindings: [] };
         this.projectBasePath = options.projectBasePath || '';
         this.debug = !!options.debug;
+        this.maxRecords = options.maxRecords ?? 100;
         this.classifyUserContent = options.classifyUserContent;
         this.classifyAssistantContent = options.classifyAssistantContent;
         this.discardPatterns = Array.isArray(options.discardPatterns) ? options.discardPatterns : [];
@@ -478,7 +479,8 @@ class RawClientTimelineStrategy {
                         senderName: item.senderName || (item.role === 'assistant' ? agentName : '?'),
                         frontendSource,
                         content: item.dbText,
-                        timestamp: item.timestamp
+                        timestamp: item.timestamp,
+                        maxRecords: this.maxRecords
                     }, this.projectBasePath);
                     inserted++;
                     if (this.debug) {
