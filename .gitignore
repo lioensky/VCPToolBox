@@ -213,6 +213,8 @@ Plugin/VCPTavern/access_logs.json
 Plugin/VCPTimeLine/timeline_summaries.json
 Plugin/OneRing/memo/
 VCPAsyncResults/
+/Workflows/
+/VCPWorkflowRuns/
 file/document/AgentTask/
 Plugin/UrlFetch/browser-profiles
 Plugin/ChromeBridge/ChromeScripts
