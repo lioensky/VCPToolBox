@@ -260,36 +260,43 @@ Authorization: Bearer <serverKey>
 
 ### 3.5 人类工具箱与无头工作流网关 (`/v1/human/*`)
 
-> 挂载于本地信任边界监听器（默认 `HUMAN_TOOL_PORT = PORT + 2`，同时在主监听端口兼容挂载 `/v1/human/tool`），统一通过 `Authorization: Bearer <Key>` 鉴权，并内置 `vault://` 敏感引用拦截守卫。
+> 由 `modules/localHumanTool.js` 实现，挂载于本地信任边界监听器（默认 `HUMAN_TOOL_PORT = PORT + 2`，同时在主监听端口兼容挂载 `/v1/human/tool`），统一通过 `Authorization: Bearer <Key>` 鉴权，并内置 `vault://` 敏感引用拦截守卫与动态 `routeKey` 动作白名单。
 
 #### `GET /v1/human/catalog`
 
-编译并返回当前所有已启用本地与分布式插件的同源结构化契约（基于 `manifestContractCompiler`）及存量工作流摘要，供前端 `HumanToolBox V2` 或外部 GUI 零配置渲染原生 JSON Schema 表单。
+编译并返回当前所有已启用本地与分布式插件的同源结构化契约（由 `modules/humanCatalogBuilder.js` 基于 `manifestContractCompiler` 生成）及存量工作流摘要，供前端 `HumanToolBox V2` 或外部 GUI 零配置渲染原生 JSON Schema 表单。
 
-- **协商缓存**：响应携带基于内容 SHA-256 的强 `ETag`；客户端携带匹配的 `If-None-Match` 时直接返回 `HTTP 304 Not Modified`。
+- **协商缓存**：响应携带弱校验标签 `ETag: W/"<20-hex>"`；客户端携带匹配的 `If-None-Match` 时直接返回 `HTTP 304 Not Modified`。
 - **响应结构（`200 OK`）：**
 ```json
 {
-  "etag": "\"sha256-...\"",
+  "version": "2.0",
+  "etag": "W/\"a1b2c3d4e5f60718293a\"",
   "generatedAt": "2026-12-27T10:00:00.000Z",
   "tools": [
     {
       "name": "DailyNote",
-      "displayName": "日记管理",
+      "displayName": "日记系统 (常驻队列服务)",
+      "pluginType": "hybridservice",
       "category": "memory",
-      "origin": "local",
-      "hasExplicitMaid": true,
+      "shortDescription": "常驻内存的日记创建与更新服务",
+      "source": "local",
       "commands": [
         {
+          "id": "create",
           "commandIdentifier": "create",
-          "invocation": { "routeKey": "command", "routeValue": "create", "injectCommand": true },
-          "parameters": { "type": "object", "properties": {}, "required": [] }
+          "label": "create",
+          "shortDescription": "“创建日记”: 用于创建一篇新的日记",
+          "invocation": { "injectCommand": true, "routeKey": "command", "routeValue": "create" },
+          "hasExplicitMaid": true,
+          "dynamicImages": false,
+          "parametersSchema": { "type": "object", "properties": {}, "required": [] }
         }
       ]
     }
   ],
   "workflows": [
-    { "id": "omni_intel_diamond_radar", "name": "万界全息情报菱形雷达", "stepCount": 11 }
+    { "id": "omni_intel_diamond_radar", "name": "万界全息情报菱形雷达", "stepCount": 11, "valid": true }
   ]
 }
 ```
@@ -333,40 +340,51 @@ param1:「始」value1「末」
 }
 ```
 
-**归一化信封模式（`POST /v1/human/tool?envelope=normalized`）：**
-为前端 V6 渲染表面与自动化测试提供统一的强类型回执（即使底层 `Plugin.js` 抛出 JSON 异常信封，也会自动剥壳还原 `tcrId` 与 `maid` 血缘）：
+**归一化信封模式（`POST /v1/human/tool?envelope=normalized` 或请求头 `X-VCP-Envelope: normalized`）：**
+同时返回原始插件结果 `raw` 与统一归一化信封 `normalized`（即使底层 `Plugin.js` 抛出 JSON 异常信封，也会自动经 `unwrapThrownToolError` 剥壳还原 `tcrId` 与 `maid` 血缘并以 `HTTP 200` 结构化返回）：
 ```json
 {
-  "ok": true,
-  "status": "succeeded",
-  "text": "Markdown 或格式化文本主视图",
-  "data": { "structured": true },
-  "media": [{ "type": "image", "url": "http://..." }],
-  "error": null,
-  "meta": {
-    "tcrId": "tcr-1798302460571-...",
-    "durationMs": 42,
-    "maid": "Human",
-    "timestamp": "2026-12-27T10:00:00.000Z"
+  "raw": {
+    "status": "success",
+    "result": "工具执行结果",
+    "tool_call_record_id": "tcr-1798302460571-..."
+  },
+  "normalized": {
+    "ok": true,
+    "status": "succeeded",
+    "text": "工具执行结果",
+    "data": { "status": "success", "result": "工具执行结果" },
+    "media": [],
+    "meta": {
+      "tcrId": "tcr-1798302460571-...",
+      "maid": "Human",
+      "timestamp": "2026-12-27T10:00:00.000Z",
+      "approvalFeedback": null,
+      "errorCode": null,
+      "errorMessage": null
+    }
   }
 }
 ```
 
-#### `GET /v1/human/records` 与 `GET /v1/human/records/:id`
+#### `GET /v1/human/records` 与 `GET /v1/human/records/:recordId`
 
 直连 SQLite `toolCallRecordStore` 检索工具执行账本：
-- **查询参数（`GET /v1/human/records`）**：`toolName`（支持逗号分隔多工具 SQL 下推）、`caller`、`status`（`running` / `success` / `failure`）、`source`（精确匹配或前缀匹配如 `workflow:`、`human/tool`）、`search`、`limit`、`offset`、`detail`（`true` 或 `1` 展开完整载荷）。
-- **单条详情（`GET /v1/human/records/:id`）**：返回指定 `tcr-*` 记录的完整入参、归一化回执与多模态引用，供前端参数回填或工作流 `Pin-Data` 断点钉住使用。
+- **列表查询（`GET /v1/human/records`）**：支持 `toolName`、`caller`、`status`（`running` / `success` / `failure`）、`source`（映射为 `sourceNode`，支持精确或前缀匹配如 `workflow:`、`human/tool`）、`search`、`limit`（`1..100`，默认 `25`）、`offset`、`detail`（`true` 或 `1` 展开完整载荷）。
+- **单条详情（`GET /v1/human/records/:recordId`）**：返回 `{ "record": { ... }, "normalized": { ... } }`，供前端参数回填或工作流 `Pin-Data` 断点钉住使用。
 
 #### `/v1/human/workflows` 无头工作流 CRUD 与 SSE 执行流
 
-- `GET /v1/human/workflows`：列出 `Workflows/*.workflow.json` 全部工作流定义摘要。
-- `GET /v1/human/workflows/:id`：读取指定工作流完整 DAG 定义。
-- `POST /v1/human/workflows`：静态编译校验并原子落盘工作流定义（自动拦截环路、非法 `$steps` 引用与不可直调的 `static` 占位符插件）。
-- `DELETE /v1/human/workflows/:id`：删除指定工作流定义。
-- `POST /v1/human/workflows/:id/run`：启动一次无头工作流运行，以 **WHATWG 标准 `text/event-stream` (SSE)** 实时推送 `run.started`、`step.started`、`step.retrying`、`step.succeeded`、`step.cached`、`step.pruned`、`step.failed` 及唯一终帧 `run.finished` / `run.failed` / `run.cancelled`。请求体支持 `{ "inputs": {}, "pinnedSteps": { "stepA": "tcr-..." }, "callerMaid": "Human" }`；**客户端关闭 SSE 连接仅解绑视图监听器，不中断后端运行单**。
-- `POST /v1/human/workflow-runs/:runId/cancel`：向活跃运行单发送协作式取消信号（归档提交窗口期准确拒绝迟到取消）。
-- `GET /v1/human/workflow-runs/:runId`：读取运行中内存快照或已归档的 `VCPWorkflowRuns/wfr-*.json` 持久化终态快照（用于关窗重连或断流自愈恢复）。
+- `GET /v1/human/workflows`：返回 `{ workflows, recentRuns }`（全部 `Workflows/*.workflow.json` 摘要与最近 20 条运行摘要）。
+- `GET /v1/human/workflows/:workflowId`：返回 `{ definition, compiled, updatedAt, recentRuns }`。
+- `POST /v1/human/workflows`：接收 `{ definition }`（或直接提交定义对象），经静态编译校验通过后原子落盘（详见 [`Plugin/WorkflowManager/README.md`](../Plugin/WorkflowManager/README.md)）。
+- `DELETE /v1/human/workflows/:workflowId`：删除指定工作流定义文件。
+- `POST /v1/human/workflows/:workflowId/run`（`:workflowId` 传 `_inline` 时可在请求体附带 `definition` 临时运行）：
+  - 请求体：`{ "inputs": {}, "pinnedSteps": { "stepA": "tcr-..." }, "maid": "Human", "stream": true }`。
+  - 当 `stream: true` 或请求头 `Accept: text/event-stream` 时，以 **WHATWG 标准 `text/event-stream` (SSE)** 推送 `run.started`、统一的节点结算事件 `step.state`（`status` 取值 `running` / `retrying` / `succeeded` / `rescued` / `cached` / `pruned` / `failed`）、每 20 秒 `: heartbeat` 保活注释帧，以及唯一终帧 `run.finished`（`status`: `succeeded` / `failed` / `cancelled`，运行前校验异常发 `run.error`）；否则同步等待执行完毕直接返回完整 JSON `snapshot`。**客户端关闭 SSE 连接仅解绑视图监听器，不中断后端运行单。**
+- `GET /v1/human/workflows/runs`：按可选 `workflowId` 与 `limit`（`1..100`）查询近期运行单摘要 `{ runs }`。
+- `GET /v1/human/workflows/runs/:runId`：读取运行中内存快照或已归档的 `VCPWorkflowRuns/<YYYY-MM>/<runId>.json` 持久化终态快照（用于关窗重连或断流自愈恢复）。
+- `POST /v1/human/workflows/runs/:runId/cancel`：向活跃运行单发送协作式取消信号（归档提交锁定后准确返回 `{ "success": false }` 拒绝迟到取消）。
 
 ---
 
