@@ -202,7 +202,7 @@ function createLocalHumanTool({
                 search: req.query.search || undefined,
                 limit,
                 offset,
-                detail: req.query.detail === 'true'
+                detail: req.query.detail === 'true' || req.query.detail === '1'
             });
             return res.status(200).json(queryResult);
         } catch {

@@ -14,6 +14,17 @@ const SAFE_WORKFLOW_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const SAFE_RUN_ID_RE = /^wfr-[0-9]+-[A-Za-z0-9_-]{4,64}$/;
 const SAFE_STEP_ID_RE = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/;
 const VALID_STEP_OPS = new Set(['tool', 'transform', 'map', 'switch', 'llm']);
+const VALID_TRANSFORM_KINDS = new Set([
+    'pick', 'default', 'jsonParse', 'jsonStringify', 'template',
+    'regex', 'filterArray', 'mapField', 'slice', 'unique', 'join'
+]);
+const VALID_PREDICATE_OPS = new Set([
+    '==', 'eq', '!=', 'neq', '>', '>=', '<', '<=',
+    'contains', 'notContains', 'startsWith', 'endsWith',
+    'matchesRegex', 'in', 'isEmpty', 'isNotEmpty', 'truthy', 'falsy'
+]);
+const VALID_JOIN_MODES = new Set(['all', 'any']);
+const MAX_FALLBACK_DEPTH = 3;
 const FORBIDDEN_PATH_SEGMENTS = new Set(['__proto__', 'prototype', 'constructor']);
 
 const DIRECT_REF_RE = /^\$(inputs|steps|item|index|value)(?:(?:\.[A-Za-z0-9_-]+)|(?:\[\d+\]))*$/;
@@ -221,7 +232,7 @@ function recordEvaluatedRefRoot(refExpr, stepRefs, inputRefs) {
     else if (m[1] === 'inputs') inputRefs.add(m[2]);
 }
 
-function collectReferencesFromNode(node, stepRefs, inputRefs) {
+function collectValueReferences(node, stepRefs, inputRefs) {
     if (typeof node === 'string') {
         const trimmed = node.trim();
         if (DIRECT_REF_RE.test(trimmed)) {
@@ -236,13 +247,168 @@ function collectReferencesFromNode(node, stepRefs, inputRefs) {
         return;
     }
     if (Array.isArray(node)) {
-        for (const item of node) collectReferencesFromNode(item, stepRefs, inputRefs);
+        for (const item of node) collectValueReferences(item, stepRefs, inputRefs);
         return;
     }
     if (isPlainObject(node)) {
         for (const [k, v] of Object.entries(node)) {
-            if (k === 'fallbackStepId' || k === 'dependsOn' || k === 'label' || k === 'name' || k === 'description') continue;
-            collectReferencesFromNode(v, stepRefs, inputRefs);
+            if (FORBIDDEN_PATH_SEGMENTS.has(k)) continue;
+            collectValueReferences(v, stepRefs, inputRefs);
+        }
+    }
+}
+
+function collectAndValidateConditionSpec(condSpec, stepRefs, inputRefs, errors = null, label = '') {
+    if (condSpec === undefined || condSpec === null || typeof condSpec === 'boolean') return;
+    if (typeof condSpec === 'string') {
+        collectValueReferences(condSpec, stepRefs, inputRefs);
+        return;
+    }
+    if (!isPlainObject(condSpec)) return;
+
+    if (Array.isArray(condSpec.all)) {
+        for (const sub of condSpec.all) collectAndValidateConditionSpec(sub, stepRefs, inputRefs, errors, label);
+        return;
+    }
+    if (Array.isArray(condSpec.any)) {
+        for (const sub of condSpec.any) collectAndValidateConditionSpec(sub, stepRefs, inputRefs, errors, label);
+        return;
+    }
+    if (Object.hasOwn(condSpec, 'not')) {
+        collectAndValidateConditionSpec(condSpec.not, stepRefs, inputRefs, errors, label);
+        return;
+    }
+
+    const op = condSpec.op || '==';
+    if (errors && !VALID_PREDICATE_OPS.has(op)) {
+        errors.push(`Step "${label}" condition uses unsupported predicate op "${op}".`);
+    }
+    collectValueReferences(condSpec.left, stepRefs, inputRefs);
+    collectValueReferences(condSpec.right, stepRefs, inputRefs);
+}
+
+function collectStepExpressionPayloads(label, spec, stepRefs, inputRefs, errors, verifyPlugins, engine) {
+    if (!isPlainObject(spec)) return;
+    if (spec.joinMode !== undefined && !VALID_JOIN_MODES.has(spec.joinMode)) {
+        errors?.push(`Step "${label}" specifies unsupported joinMode "${spec.joinMode}". Allowed: all, any.`);
+    }
+    if (Object.hasOwn(spec, 'when')) {
+        collectAndValidateConditionSpec(spec.when, stepRefs, inputRefs, errors, label);
+    }
+
+    if (spec.op === 'tool') {
+        engine?._validateToolStepSpec(label, spec, errors || [], verifyPlugins);
+        if (spec.args !== undefined) {
+            collectValueReferences(spec.args, stepRefs, inputRefs);
+        }
+        return;
+    }
+
+    if (spec.op === 'transform') {
+        if (Object.hasOwn(spec, 'input')) {
+            collectValueReferences(spec.input, stepRefs, inputRefs);
+        }
+        const hasExplicitPipeline = Array.isArray(spec.pipeline);
+        const hasShorthand = Boolean(spec.kind || spec.transformOp);
+        if (spec.pipeline !== undefined && !hasExplicitPipeline) {
+            errors?.push(`Transform step "${label}" "pipeline" must be an array.`);
+            return;
+        }
+        const pipeline = hasExplicitPipeline
+            ? spec.pipeline
+            : (hasShorthand ? [{ ...spec, kind: spec.kind || spec.transformOp }] : []);
+
+        for (let idx = 0; idx < pipeline.length; idx++) {
+            const opItem = pipeline[idx];
+            if (!isPlainObject(opItem) || !VALID_TRANSFORM_KINDS.has(opItem.kind)) {
+                errors?.push(`Transform step "${label}" stage[${idx}] has unsupported kind "${opItem?.kind}".`);
+                continue;
+            }
+            if (opItem.kind === 'default' && Object.hasOwn(opItem, 'value')) {
+                collectValueReferences(opItem.value, stepRefs, inputRefs);
+            } else if (opItem.kind === 'jsonParse' && Object.hasOwn(opItem, 'fallback')) {
+                collectValueReferences(opItem.fallback, stepRefs, inputRefs);
+            } else if (opItem.kind === 'template' && Object.hasOwn(opItem, 'template')) {
+                collectValueReferences(opItem.template, stepRefs, inputRefs);
+            } else if (opItem.kind === 'regex' && Object.hasOwn(opItem, 'replacement')) {
+                collectValueReferences(opItem.replacement, stepRefs, inputRefs);
+            } else if (opItem.kind === 'filterArray') {
+                const predOp = opItem.op || 'truthy';
+                if (!VALID_PREDICATE_OPS.has(predOp)) {
+                    errors?.push(`Transform step "${label}" filterArray uses unsupported predicate op "${predOp}".`);
+                }
+                if (Object.hasOwn(opItem, 'value')) {
+                    collectValueReferences(opItem.value, stepRefs, inputRefs);
+                }
+            }
+        }
+        return;
+    }
+
+    if (spec.op === 'switch') {
+        if (spec.value !== undefined) {
+            collectValueReferences(spec.value, stepRefs, inputRefs);
+        }
+        if (Array.isArray(spec.cases)) {
+            for (const c of spec.cases) {
+                if (!isPlainObject(c)) continue;
+                if (
+                    isPlainObject(c.match) &&
+                    !Object.hasOwn(c.match, 'left') &&
+                    !c.match.all &&
+                    !c.match.any &&
+                    !Object.hasOwn(c.match, 'not')
+                ) {
+                    for (const [opKey, rightRaw] of Object.entries(c.match)) {
+                        if (!VALID_PREDICATE_OPS.has(opKey)) {
+                            errors?.push(`Switch step "${label}" case uses unsupported predicate op "${opKey}".`);
+                        }
+                        collectValueReferences(rightRaw, stepRefs, inputRefs);
+                    }
+                } else if (c.match !== undefined) {
+                    collectAndValidateConditionSpec(c.match, stepRefs, inputRefs, errors, label);
+                }
+                if (Object.hasOwn(c, 'output')) {
+                    collectValueReferences(c.output, stepRefs, inputRefs);
+                }
+            }
+        }
+        return;
+    }
+
+    if (spec.op === 'llm') {
+        if (typeof spec.prompt !== 'string' || !spec.prompt.trim()) {
+            errors?.push(`LLM step "${label}" requires a non-empty "prompt" string.`);
+        } else {
+            collectValueReferences(spec.prompt, stepRefs, inputRefs);
+        }
+        if (spec.systemPrompt !== undefined) {
+            collectValueReferences(spec.systemPrompt, stepRefs, inputRefs);
+        }
+        if (spec.model !== undefined) {
+            collectValueReferences(spec.model, stepRefs, inputRefs);
+        }
+        return;
+    }
+
+    if (spec.op === 'map') {
+        if (spec.items === undefined) {
+            errors?.push(`Map step "${label}" requires an "items" property.`);
+        } else {
+            collectValueReferences(spec.items, stepRefs, inputRefs);
+        }
+        if (!isPlainObject(spec.iterator) || !['tool', 'transform', 'llm'].includes(spec.iterator.op)) {
+            errors?.push(`Map step "${label}" requires an "iterator" with op in [tool, transform, llm].`);
+        } else {
+            collectStepExpressionPayloads(
+                `${label}.iterator`,
+                spec.iterator,
+                stepRefs,
+                inputRefs,
+                errors,
+                verifyPlugins,
+                engine
+            );
         }
     }
 }
@@ -615,7 +781,7 @@ class WorkflowEngine {
 
             const stepRefs = new Set();
             const inputRefs = new Set();
-            collectReferencesFromNode(step, stepRefs, inputRefs);
+            collectStepExpressionPayloads(stepId, step, stepRefs, inputRefs, errors, verifyPlugins, this);
 
             if (Array.isArray(step.dependsOn)) {
                 for (const dep of step.dependsOn) {
@@ -652,35 +818,17 @@ class WorkflowEngine {
                 }
             }
 
-            // Operator-specific static validation
-            if (step.op === 'tool') {
-                this._validateToolStepSpec(stepId, step, errors, verifyPlugins);
-            } else if (step.op === 'map') {
-                if (step.items === undefined) {
-                    errors.push(`Map step "${stepId}" requires an "items" property.`);
-                }
-                if (!isPlainObject(step.iterator) || !['tool', 'transform', 'llm'].includes(step.iterator.op)) {
-                    errors.push(`Map step "${stepId}" requires an "iterator" with op in [tool, transform, llm].`);
-                } else if (step.iterator.op === 'tool') {
-                    this._validateToolStepSpec(`${stepId}.iterator`, step.iterator, errors, verifyPlugins);
-                }
-            } else if (step.op === 'llm') {
-                if (typeof step.prompt !== 'string' || !step.prompt.trim()) {
-                    errors.push(`LLM step "${stepId}" requires a non-empty "prompt" string.`);
-                }
-            }
-
             dependencies.set(stepId, stepRefs);
         }
 
-        // Validate outputs references
+        // Validate outputs references (pure value payload: zero metadata key exemptions)
+        const outStepRefs = new Set();
         if (def.outputs !== undefined) {
             if (!isPlainObject(def.outputs)) {
                 errors.push('Workflow "outputs" must be an object when provided.');
             } else {
-                const outStepRefs = new Set();
                 const outInputRefs = new Set();
-                collectReferencesFromNode(def.outputs, outStepRefs, outInputRefs);
+                collectValueReferences(def.outputs, outStepRefs, outInputRefs);
                 for (const depId of outStepRefs) {
                     if (!stepIdSet.has(depId)) {
                         errors.push(`Workflow "outputs" references unknown step "$steps.${depId}".`);
@@ -713,15 +861,11 @@ class WorkflowEngine {
                 }
             }
         }
-        if (isPlainObject(def.outputs)) {
-            const outStepRefs = new Set();
-            collectReferencesFromNode(def.outputs, outStepRefs, new Set());
-            for (const dep of outStepRefs) {
-                if (fallbackTargets.has(dep)) {
-                    errors.push(
-                        `Workflow "outputs" cannot directly reference fallback step "$steps.${dep}"; reference its primary step instead.`
-                    );
-                }
+        for (const dep of outStepRefs) {
+            if (fallbackTargets.has(dep)) {
+                errors.push(
+                    `Workflow "outputs" cannot directly reference fallback step "$steps.${dep}"; reference its primary step instead.`
+                );
             }
         }
 
@@ -751,6 +895,23 @@ class WorkflowEngine {
                 valid: false,
                 errors: [`Circular dependency detected: ${cyclePath.join(' -> ')}`]
             };
+        }
+
+        // Validate maximum fallback chain depth so compile contract matches runtime MAX_FALLBACK_DEPTH
+        for (const startId of stepIds) {
+            if (fallbackTargets.has(startId)) continue;
+            let hops = 0;
+            let cur = def.steps[startId]?.fallbackStepId ? String(def.steps[startId].fallbackStepId).trim() : null;
+            while (cur && def.steps[cur]) {
+                hops += 1;
+                if (hops > MAX_FALLBACK_DEPTH) {
+                    return {
+                        valid: false,
+                        errors: [`Fallback chain starting at "${startId}" exceeds maximum depth of ${MAX_FALLBACK_DEPTH} hops.`]
+                    };
+                }
+                cur = def.steps[cur]?.fallbackStepId ? String(def.steps[cur].fallbackStepId).trim() : null;
+            }
         }
 
         const fallbackOnlySteps = new Set(fallbackTargets);
@@ -1049,7 +1210,7 @@ class WorkflowEngine {
         }
     }
 
-    _validateSingleInputConstraint(key, val, prop, errors) {
+    _validateSchemaValue(pathLabel, val, prop, errors) {
         if (!isPlainObject(prop)) return;
         const allowedTypes = Array.isArray(prop.type)
             ? prop.type
@@ -1059,7 +1220,7 @@ class WorkflowEngine {
             const matched = allowedTypes.some(t => this._matchesSchemaType(val, t));
             if (!matched) {
                 const actual = val === null ? 'null' : (Array.isArray(val) ? 'array' : typeof val);
-                errors.push(`Workflow input "${key}" expected type ${allowedTypes.join('|')}, got ${actual}.`);
+                errors.push(`Workflow input "${pathLabel}" expected type ${allowedTypes.join('|')}, got ${actual}.`);
                 return;
             }
         }
@@ -1068,7 +1229,7 @@ class WorkflowEngine {
             const hit = prop.enum.some(item => Object.is(item, val));
             if (!hit) {
                 errors.push(
-                    `Workflow input "${key}" value ${JSON.stringify(val)} is not in allowed enum [${prop.enum.map(e => JSON.stringify(e)).join(', ')}].`
+                    `Workflow input "${pathLabel}" value ${JSON.stringify(val)} is not in allowed enum [${prop.enum.map(e => JSON.stringify(e)).join(', ')}].`
                 );
                 return;
             }
@@ -1076,34 +1237,53 @@ class WorkflowEngine {
 
         if (typeof val === 'number' && Number.isFinite(val)) {
             if (typeof prop.minimum === 'number' && val < prop.minimum) {
-                errors.push(`Workflow input "${key}" (${val}) must be >= ${prop.minimum}.`);
+                errors.push(`Workflow input "${pathLabel}" (${val}) must be >= ${prop.minimum}.`);
             }
             if (typeof prop.maximum === 'number' && val > prop.maximum) {
-                errors.push(`Workflow input "${key}" (${val}) must be <= ${prop.maximum}.`);
+                errors.push(`Workflow input "${pathLabel}" (${val}) must be <= ${prop.maximum}.`);
             }
             if (typeof prop.exclusiveMinimum === 'number' && val <= prop.exclusiveMinimum) {
-                errors.push(`Workflow input "${key}" (${val}) must be > ${prop.exclusiveMinimum}.`);
+                errors.push(`Workflow input "${pathLabel}" (${val}) must be > ${prop.exclusiveMinimum}.`);
             }
             if (typeof prop.exclusiveMaximum === 'number' && val >= prop.exclusiveMaximum) {
-                errors.push(`Workflow input "${key}" (${val}) must be < ${prop.exclusiveMaximum}.`);
+                errors.push(`Workflow input "${pathLabel}" (${val}) must be < ${prop.exclusiveMaximum}.`);
             }
         }
 
         if (typeof val === 'string') {
             if (typeof prop.minLength === 'number' && val.length < prop.minLength) {
-                errors.push(`Workflow input "${key}" length (${val.length}) must be >= ${prop.minLength}.`);
+                errors.push(`Workflow input "${pathLabel}" length (${val.length}) must be >= ${prop.minLength}.`);
             }
             if (typeof prop.maxLength === 'number' && val.length > prop.maxLength) {
-                errors.push(`Workflow input "${key}" length (${val.length}) must be <= ${prop.maxLength}.`);
+                errors.push(`Workflow input "${pathLabel}" length (${val.length}) must be <= ${prop.maxLength}.`);
             }
         }
 
         if (Array.isArray(val)) {
             if (typeof prop.minItems === 'number' && val.length < prop.minItems) {
-                errors.push(`Workflow input "${key}" item count (${val.length}) must be >= ${prop.minItems}.`);
+                errors.push(`Workflow input "${pathLabel}" item count (${val.length}) must be >= ${prop.minItems}.`);
             }
             if (typeof prop.maxItems === 'number' && val.length > prop.maxItems) {
-                errors.push(`Workflow input "${key}" item count (${val.length}) must be <= ${prop.maxItems}.`);
+                errors.push(`Workflow input "${pathLabel}" item count (${val.length}) must be <= ${prop.maxItems}.`);
+            }
+            if (isPlainObject(prop.items)) {
+                for (let idx = 0; idx < val.length; idx++) {
+                    this._validateSchemaValue(`${pathLabel}[${idx}]`, val[idx], prop.items, errors);
+                }
+            }
+        }
+
+        if (isPlainObject(val) && isPlainObject(prop.properties)) {
+            const nestedReq = new Set(Array.isArray(prop.required) ? prop.required : []);
+            for (const rKey of nestedReq) {
+                if (!Object.hasOwn(val, rKey) || val[rKey] === undefined) {
+                    errors.push(`Missing required property "${pathLabel}.${rKey}".`);
+                }
+            }
+            for (const [subKey, subProp] of Object.entries(prop.properties)) {
+                if (Object.hasOwn(val, subKey) && val[subKey] !== undefined) {
+                    this._validateSchemaValue(`${pathLabel}.${subKey}`, val[subKey], subProp, errors);
+                }
             }
         }
     }
@@ -1125,29 +1305,32 @@ class WorkflowEngine {
                     ? prop.type
                     : (typeof prop?.type === 'string' && prop.type.trim() ? [prop.type.trim()] : []);
                 const allowsNull = allowedTypes.includes('null');
+                const allowsEmptyString = allowedTypes.includes('string') && prop?.minLength === 0;
                 const hasRaw = Object.hasOwn(safeRaw, key);
                 const rawVal = hasRaw ? safeRaw[key] : undefined;
 
                 if (hasRaw && rawVal === null) {
                     if (allowsNull) {
                         inputs[key] = null;
+                        this._validateSchemaValue(key, null, prop, errors);
                     } else if (requiredSet.has(key)) {
                         errors.push(`Workflow input "${key}" is required and cannot be null.`);
                     } else if (isPlainObject(prop) && prop.default !== undefined) {
                         inputs[key] = prop.default;
+                        this._validateSchemaValue(key, prop.default, prop, errors);
                     }
                     continue;
                 }
 
-                if (hasRaw && rawVal !== undefined && rawVal !== '') {
+                if (hasRaw && rawVal !== undefined && (rawVal !== '' || allowsEmptyString)) {
                     inputs[key] = rawVal;
-                    this._validateSingleInputConstraint(key, rawVal, prop, errors);
+                    this._validateSchemaValue(key, rawVal, prop, errors);
                 } else if (hasRaw && rawVal === '' && allowedTypes.includes('string') && !requiredSet.has(key) && prop?.default === undefined) {
                     inputs[key] = '';
-                    this._validateSingleInputConstraint(key, '', prop, errors);
+                    this._validateSchemaValue(key, '', prop, errors);
                 } else if (isPlainObject(prop) && prop.default !== undefined) {
                     inputs[key] = prop.default;
-                    this._validateSingleInputConstraint(key, prop.default, prop, errors);
+                    this._validateSchemaValue(key, prop.default, prop, errors);
                 }
             }
 
@@ -1522,25 +1705,24 @@ class WorkflowEngine {
                 lastError = err;
                 if (attempt < maxRetries) {
                     const waitMs = Math.min(backoffMs * Math.pow(multiplier, attempt), maxBackoffMs);
-                    execMeta.emit('step.state', {
-                        stepId,
+                    execMeta.settleStep(stepId, {
                         status: 'retrying',
+                        error: err.message,
                         attempt: attempt + 1,
                         maxRetries,
-                        waitMs,
-                        error: err.message
-                    });
+                        waitMs
+                    }, { updateStatusMap: false });
                     await sleepWithSignal(waitMs, execMeta.signal);
                 }
             }
         }
 
-        // Retries exhausted -> check fallbackStepId (depth capped at 3)
-        if (stepSpec.fallbackStepId && depth < 3) {
+        // Retries exhausted -> check fallbackStepId (depth capped at MAX_FALLBACK_DEPTH)
+        if (stepSpec.fallbackStepId && depth < MAX_FALLBACK_DEPTH) {
             const fbId = String(stepSpec.fallbackStepId).trim();
             if (def.steps[fbId]) {
                 const primaryFailedTcrId = lastError?.envelope?.meta?.tcrId || null;
-                const primaryFailedMsg = lastError?.message || 'Primary step failed';
+                const primaryFailedMsg = lastError?.originalError || lastError?.message || 'Primary step failed';
 
                 // Ensure all upstream primary dependencies of fallback step `fbId` have settled first!
                 if (typeof execMeta.waitForStepDeps === 'function') {
@@ -1552,30 +1734,18 @@ class WorkflowEngine {
 
                 const fbDeps = execMeta.compiledDependencies?.[fbId] || [];
                 if (this._shouldPruneStep(fbId, def.steps[fbId], fbDeps, execMeta.stepStatuses, evalCtx)) {
-                    execMeta.stepStatuses?.set(fbId, 'pruned');
-                    if (execMeta.stepRecords?.[fbId]) {
-                        execMeta.stepRecords[fbId] = {
-                            ...execMeta.stepRecords[fbId],
-                            status: 'pruned',
-                            durationMs: 0,
-                            fallbackFor: stepId
-                        };
-                    }
-                    execMeta.emit('step.state', {
-                        stepId: fbId,
+                    execMeta.settleStep(fbId, {
                         status: 'pruned',
                         durationMs: 0,
-                        fallbackFor: stepId
+                        fallbackFor: stepId,
+                        error: null
                     });
                 } else {
-                    if (execMeta.stepRecords?.[fbId]) {
-                        execMeta.stepRecords[fbId].status = 'running';
-                    }
-                    execMeta.emit('step.state', {
-                        stepId: fbId,
+                    execMeta.settleStep(fbId, {
                         status: 'running',
-                        fallbackFor: stepId
-                    });
+                        fallbackFor: stepId,
+                        error: null
+                    }, { updateStatusMap: false });
                     const fbStart = Date.now();
                     try {
                         const fbResult = await this._executeStepWithPolicy(fbId, def, evalCtx, execMeta, depth + 1);
@@ -1595,48 +1765,30 @@ class WorkflowEngine {
                         const fbDuration = Date.now() - fbStart;
                         const fbWasRescued = Boolean(fbResult.meta?.rescuedBy);
                         const fbFinalStatus = fbWasRescued ? 'rescued' : 'succeeded';
-                        const fbOwnTcrId = fbResult.meta?.tcrId || null;
-                        const winningTcrId = fbResult.meta?.effectiveTcrId || fbOwnTcrId;
+                        const fbOwnTcrId = fbResult.meta?.tcrId ?? null;
+                        // D01: strictly branch by fbWasRescued so null (no-tcr transform/llm winner) never falls back to a failed secondary tcrId!
+                        const winningTcrId = fbWasRescued
+                            ? (fbResult.meta?.effectiveTcrId ?? null)
+                            : fbOwnTcrId;
                         const subChain = Array.isArray(fbResult.meta?.rescueChain) ? fbResult.meta.rescueChain : [];
                         const rescueChain = [fbId, ...subChain];
                         const fbPreview = String(fbResult.text || '').slice(0, 240);
-                        const fbSafeMedia = sanitizeSnapshotMedia(fbResult.media);
 
                         evalCtx.steps[fbId] = fbResult;
-                        execMeta.stepStatuses?.set(fbId, fbFinalStatus);
-                        if (execMeta.stepRecords?.[fbId]) {
-                            execMeta.stepRecords[fbId] = {
-                                ...execMeta.stepRecords[fbId],
-                                status: fbFinalStatus,
-                                durationMs: fbDuration,
-                                tcrId: fbOwnTcrId,
-                                ...(fbWasRescued ? {
-                                    rescuedBy: fbResult.meta.rescuedBy,
-                                    effectiveTcrId: winningTcrId,
-                                    rescueChain: subChain,
-                                    originalError: fbResult.meta.originalError || null
-                                } : {}),
-                                ...(fbSafeMedia.length > 0 ? { media: fbSafeMedia } : {}),
-                                preview: fbPreview,
-                                error: null,
-                                fallbackFor: stepId
-                            };
-                        }
-                        execMeta.emit('step.state', {
-                            stepId: fbId,
+                        execMeta.settleStep(fbId, {
                             status: fbFinalStatus,
                             durationMs: fbDuration,
                             tcrId: fbOwnTcrId,
-                            ...(fbWasRescued ? {
-                                rescuedBy: fbResult.meta.rescuedBy,
-                                effectiveTcrId: winningTcrId,
-                                rescueChain: subChain,
-                                originalError: fbResult.meta.originalError || null
-                            } : {}),
+                            rescuedBy: fbWasRescued ? fbResult.meta.rescuedBy : null,
+                            effectiveTcrId: fbWasRescued ? winningTcrId : null,
+                            rescueChain: fbWasRescued ? subChain : null,
+                            originalError: fbWasRescued ? (fbResult.meta.originalError || null) : null,
+                            mapStats: fbResult.meta?.mapStats || null,
                             preview: fbPreview,
-                            media: fbResult.media || [],
+                            error: null,
                             fallbackFor: stepId
-                        });
+                        }, { liveMedia: fbResult.media || [] });
+
                         return {
                             ...fbResult,
                             meta: {
@@ -1655,26 +1807,24 @@ class WorkflowEngine {
                         }
                         const fbDuration = Date.now() - fbStart;
                         const fbErrTcrId = fbErr?.envelope?.meta?.tcrId || null;
-                        execMeta.stepStatuses?.set(fbId, 'failed');
-                        if (execMeta.stepRecords?.[fbId]) {
-                            execMeta.stepRecords[fbId] = {
-                                ...execMeta.stepRecords[fbId],
-                                status: 'failed',
-                                durationMs: fbDuration,
-                                tcrId: fbErrTcrId,
-                                error: fbErr.message,
-                                fallbackFor: stepId
-                            };
-                        }
-                        execMeta.emit('step.state', {
-                            stepId: fbId,
+                        execMeta.settleStep(fbId, {
                             status: 'failed',
                             durationMs: fbDuration,
                             tcrId: fbErrTcrId,
+                            originalError: fbErr?.originalError || null,
                             error: fbErr.message,
                             fallbackFor: stepId
                         });
-                        lastError = fbErr;
+                        // Preserve this primary/owner step's OWN failed envelope & tcrId when both primary and fallback fail!
+                        const combinedMsg = `${primaryFailedMsg} (fallback "${fbId}" also failed: ${fbErr.message})`;
+                        const wrappedErr = new WorkflowStepError(combinedMsg, {
+                            stepId,
+                            envelope: lastError?.envelope || null,
+                            code: lastError?.code || fbErr?.code || 'STEP_AND_FALLBACK_FAILED'
+                        });
+                        wrappedErr.originalError = primaryFailedMsg;
+                        wrappedErr.fallbackError = fbErr.message;
+                        lastError = wrappedErr;
                     }
                 }
             }
@@ -1790,10 +1940,16 @@ class WorkflowEngine {
             await fsp.mkdir(targetDir, { recursive: true });
             const filePath = path.join(targetDir, `${snapshot.runId}.json`);
             const tmpPath = `${filePath}.${process.pid}.${++snapshotWriteSeq}.tmp`;
+            snapshot.persisted = true;
+            snapshot.persistError = null;
             await fsp.writeFile(tmpPath, JSON.stringify(snapshot, null, 2), 'utf8');
             await fsp.rename(tmpPath, filePath);
+            return { persisted: true, filePath, error: null };
         } catch (err) {
+            snapshot.persisted = false;
+            snapshot.persistError = err.message;
             console.warn(`[WorkflowEngine] Failed to persist run snapshot ${snapshot.runId}: ${err.message}`);
+            return { persisted: false, filePath: null, error: err.message };
         }
     }
 
@@ -1873,6 +2029,13 @@ class WorkflowEngine {
                 status: compiled.fallbackOnlySteps.includes(stepId) ? 'standby' : 'queued',
                 durationMs: null,
                 tcrId: null,
+                rescuedBy: null,
+                effectiveTcrId: null,
+                rescueChain: null,
+                originalError: null,
+                fallbackFor: null,
+                mapStats: null,
+                media: [],
                 preview: '',
                 error: null
             };
@@ -1887,6 +2050,8 @@ class WorkflowEngine {
             startedAt,
             finishedAt: null,
             durationMs: null,
+            persisted: null,
+            persistError: null,
             layers: compiled.layers,
             dependencies: compiled.dependencies,
             inputs: resolvedInputs,
@@ -1906,13 +2071,15 @@ class WorkflowEngine {
             }
         };
 
-        this.activeRuns.set(runId, {
+        const activeRunEntry = {
             abortController,
             triggerCancel,
+            commitLocked: false,
             settledPromise,
             snapshot,
             subscribers
-        });
+        };
+        this.activeRuns.set(runId, activeRunEntry);
         this._rememberRecentRun(snapshot);
 
         emit('run.started', {
@@ -1957,6 +2124,63 @@ class WorkflowEngine {
             );
         };
 
+        // Single Step Settlement Primitive (D07): guarantees 1:1 field equivalence between stepRecords snapshot and SSE step.state stream
+        const settleStep = (stepId, patch = {}, { updateStatusMap = true, liveMedia = null } = {}) => {
+            const prev = stepRecords[stepId] || { stepId, label: stepId, op: def.steps[stepId]?.op || 'tool', media: [] };
+            const nextStatus = patch.status || prev.status;
+            if (
+                updateStatusMap &&
+                nextStatus !== 'running' &&
+                nextStatus !== 'retrying' &&
+                nextStatus !== 'queued' &&
+                nextStatus !== 'standby'
+            ) {
+                stepStatuses.set(stepId, nextStatus);
+            }
+            const rawMedia = liveMedia !== null
+                ? liveMedia
+                : (Object.hasOwn(patch, 'media') ? patch.media : prev.media);
+            const diskMedia = sanitizeSnapshotMedia(rawMedia);
+
+            const nextRec = {
+                ...prev,
+                status: nextStatus,
+                durationMs: Object.hasOwn(patch, 'durationMs') ? patch.durationMs : prev.durationMs,
+                tcrId: Object.hasOwn(patch, 'tcrId') ? patch.tcrId : prev.tcrId,
+                rescuedBy: Object.hasOwn(patch, 'rescuedBy') ? patch.rescuedBy : prev.rescuedBy,
+                effectiveTcrId: Object.hasOwn(patch, 'effectiveTcrId') ? patch.effectiveTcrId : prev.effectiveTcrId,
+                rescueChain: Object.hasOwn(patch, 'rescueChain') ? patch.rescueChain : prev.rescueChain,
+                originalError: Object.hasOwn(patch, 'originalError') ? patch.originalError : prev.originalError,
+                fallbackFor: Object.hasOwn(patch, 'fallbackFor') ? patch.fallbackFor : prev.fallbackFor,
+                mapStats: Object.hasOwn(patch, 'mapStats') ? patch.mapStats : prev.mapStats,
+                media: diskMedia,
+                preview: Object.hasOwn(patch, 'preview') ? patch.preview : prev.preview,
+                error: Object.hasOwn(patch, 'error') ? patch.error : prev.error
+            };
+            stepRecords[stepId] = nextRec;
+
+            const ssePayload = {
+                stepId,
+                status: nextRec.status,
+                durationMs: nextRec.durationMs,
+                tcrId: nextRec.tcrId,
+                rescuedBy: nextRec.rescuedBy,
+                effectiveTcrId: nextRec.effectiveTcrId,
+                rescueChain: nextRec.rescueChain,
+                originalError: nextRec.originalError,
+                fallbackFor: nextRec.fallbackFor,
+                mapStats: nextRec.mapStats,
+                media: Array.isArray(rawMedia) ? rawMedia : diskMedia,
+                preview: nextRec.preview,
+                error: nextRec.error
+            };
+            if (patch.attempt !== undefined) ssePayload.attempt = patch.attempt;
+            if (patch.maxRetries !== undefined) ssePayload.maxRetries = patch.maxRetries;
+            if (patch.waitMs !== undefined) ssePayload.waitMs = patch.waitMs;
+            emit('step.state', ssePayload);
+            return nextRec;
+        };
+
         const execMeta = {
             runId,
             callerMaid,
@@ -1967,6 +2191,7 @@ class WorkflowEngine {
             leafLimiter,
             compiledDependencies: compiled.dependencies,
             waitForStepDeps,
+            settleStep,
             emit,
             stepRecords,
             stepStatuses
@@ -1980,7 +2205,7 @@ class WorkflowEngine {
             // 1. Branch pruning check
             if (this._shouldPruneStep(stepId, stepSpec, deps, stepStatuses, evalCtx)) {
                 if (execMeta.isTerminated()) return;
-                const prunedEnv = {
+                evalCtx.steps[stepId] = {
                     ok: true,
                     status: 'pruned',
                     text: '',
@@ -1988,51 +2213,32 @@ class WorkflowEngine {
                     media: [],
                     meta: { tcrId: null, maid: callerMaid, timestamp: new Date().toISOString(), approvalFeedback: null, errorCode: null, errorMessage: null }
                 };
-                evalCtx.steps[stepId] = prunedEnv;
-                stepStatuses.set(stepId, 'pruned');
-                stepRecords[stepId] = {
-                    ...stepRecords[stepId],
-                    status: 'pruned',
-                    durationMs: 0
-                };
-                emit('step.state', { stepId, status: 'pruned', durationMs: 0 });
+                settleStep(stepId, { status: 'pruned', durationMs: 0, error: null });
                 return;
             }
 
             const stepStartMs = Date.now();
             try {
-                // 2. Pin-Data (cached tcr-* replay) check inside unified step settlement try/catch
+                // 2. Pin-Data (cached tcr-* replay) check
                 if (Object.hasOwn(pinnedSteps, stepId) && pinnedSteps[stepId] !== null && pinnedSteps[stepId] !== undefined) {
                     const pinnedEnv = this._resolvePinnedStepEnvelope(stepId, pinnedSteps[stepId]);
                     if (pinnedEnv) {
                         if (execMeta.isTerminated()) return;
-                        const safeMedia = sanitizeSnapshotMedia(pinnedEnv.media);
                         evalCtx.steps[stepId] = pinnedEnv;
-                        stepStatuses.set(stepId, 'cached');
-                        stepRecords[stepId] = {
-                            ...stepRecords[stepId],
+                        settleStep(stepId, {
                             status: 'cached',
                             durationMs: 0,
                             tcrId: pinnedEnv.meta?.tcrId || null,
-                            ...(safeMedia.length > 0 ? { media: safeMedia } : {}),
-                            preview: String(pinnedEnv.text || '').slice(0, 240)
-                        };
-                        emit('step.state', {
-                            stepId,
-                            status: 'cached',
-                            durationMs: 0,
-                            tcrId: pinnedEnv.meta?.tcrId || null,
-                            preview: stepRecords[stepId].preview,
-                            media: pinnedEnv.media || []
-                        });
+                            preview: String(pinnedEnv.text || '').slice(0, 240),
+                            error: null
+                        }, { liveMedia: pinnedEnv.media || [] });
                         return;
                     }
                 }
 
                 // 3. Normal live execution with retry/fallback policy
                 if (execMeta.isTerminated()) return;
-                stepRecords[stepId].status = 'running';
-                emit('step.state', { stepId, status: 'running' });
+                settleStep(stepId, { status: 'running', error: null }, { updateStatusMap: false });
 
                 const env = await this._executeStepWithPolicy(stepId, def, evalCtx, execMeta, 0);
                 if (execMeta.isTerminated()) return;
@@ -2041,58 +2247,28 @@ class WorkflowEngine {
                 evalCtx.steps[stepId] = env;
                 const wasRescued = Boolean(env.ok && env.meta?.rescuedBy);
                 const finalStatus = env.ok ? (wasRescued ? 'rescued' : 'succeeded') : 'failed';
-                const safeMedia = sanitizeSnapshotMedia(env.media);
-                stepStatuses.set(stepId, finalStatus);
-                stepRecords[stepId] = {
-                    ...stepRecords[stepId],
+                settleStep(stepId, {
                     status: finalStatus,
                     durationMs,
-                    tcrId: env.meta?.tcrId || null,
-                    ...(wasRescued ? {
-                        rescuedBy: env.meta.rescuedBy,
-                        effectiveTcrId: env.meta.effectiveTcrId || null,
-                        rescueChain: env.meta.rescueChain || [env.meta.rescuedBy],
-                        originalError: env.meta.originalError || null
-                    } : {}),
-                    ...(safeMedia.length > 0 ? { media: safeMedia } : {}),
-                    ...(env.meta?.mapStats ? { mapStats: env.meta.mapStats } : {}),
+                    tcrId: env.meta?.tcrId ?? null,
+                    rescuedBy: wasRescued ? env.meta.rescuedBy : null,
+                    effectiveTcrId: wasRescued ? (env.meta.effectiveTcrId ?? null) : null,
+                    rescueChain: wasRescued ? (env.meta.rescueChain || [env.meta.rescuedBy]) : null,
+                    originalError: wasRescued ? (env.meta.originalError || null) : null,
+                    mapStats: env.meta?.mapStats || null,
                     preview: String(env.text || '').slice(0, 240),
-                    error: env.ok ? null : env.text
-                };
-                emit('step.state', {
-                    stepId,
-                    status: finalStatus,
-                    durationMs,
-                    tcrId: env.meta?.tcrId || null,
-                    ...(wasRescued ? {
-                        rescuedBy: env.meta.rescuedBy,
-                        effectiveTcrId: env.meta.effectiveTcrId || null,
-                        rescueChain: env.meta.rescueChain || [env.meta.rescuedBy],
-                        originalError: env.meta.originalError || null
-                    } : {}),
-                    ...(env.meta?.mapStats ? { mapStats: env.meta.mapStats } : {}),
-                    preview: stepRecords[stepId].preview,
-                    media: env.media || []
-                });
+                    error: env.ok ? null : (env.meta?.errorMessage || env.text || 'Step failed')
+                }, { liveMedia: env.media || [] });
             } catch (stepErr) {
                 if (execMeta.isTerminated()) {
                     throw stepErr;
                 }
                 const durationMs = Date.now() - stepStartMs;
-                stepStatuses.set(stepId, 'failed');
-                const errTcrId = stepErr?.envelope?.meta?.tcrId || null;
-                stepRecords[stepId] = {
-                    ...stepRecords[stepId],
+                settleStep(stepId, {
                     status: 'failed',
                     durationMs,
-                    tcrId: errTcrId,
-                    error: stepErr.message
-                };
-                emit('step.state', {
-                    stepId,
-                    status: 'failed',
-                    durationMs,
-                    tcrId: errTcrId,
+                    tcrId: stepErr?.envelope?.meta?.tcrId ?? null,
+                    originalError: stepErr?.originalError || null,
                     error: stepErr.message
                 });
                 throw stepErr;
@@ -2192,6 +2368,7 @@ class WorkflowEngine {
                 throw abortController.signal.reason || new Error('Workflow cancelled');
             }
             runTerminated = true;
+            activeRunEntry.commitLocked = true;
 
             const resolvedOutputs = def.outputs
                 ? evaluateTemplateOrValue(def.outputs, evalCtx)
@@ -2202,24 +2379,30 @@ class WorkflowEngine {
             snapshot.finishedAt = new Date().toISOString();
             snapshot.durationMs = Date.now() - startMs;
 
+            const persistRes = await this._persistRunSnapshot(snapshot);
             this._rememberRecentRun(snapshot);
-            await this._persistRunSnapshot(snapshot);
             snapshotPersisted = true;
 
             emit('run.finished', {
                 ok: true,
                 status: 'succeeded',
                 durationMs: snapshot.durationMs,
+                persisted: persistRes.persisted,
+                ...(persistRes.error ? { persistError: persistRes.error } : {}),
                 outputs: resolvedOutputs
             });
 
             return snapshot;
         } catch (err) {
             runTerminated = true;
+            activeRunEntry.commitLocked = true;
             const isCancelled = Boolean(cancelTriggered || options.signal?.aborted);
-            for (const rec of Object.values(stepRecords)) {
-                if (rec && rec.status === 'running') {
-                    rec.status = isCancelled ? 'cancelled' : 'failed';
+            for (const [sId, rec] of Object.entries(stepRecords)) {
+                if (rec && (rec.status === 'running' || rec.status === 'retrying')) {
+                    settleStep(sId, {
+                        status: isCancelled ? 'cancelled' : 'failed',
+                        error: rec.error || (isCancelled ? (err?.message || 'Workflow cancelled') : 'Interrupted by workflow failure')
+                    });
                 }
             }
             snapshot.status = isCancelled ? 'cancelled' : 'failed';
@@ -2227,14 +2410,16 @@ class WorkflowEngine {
             snapshot.finishedAt = new Date().toISOString();
             snapshot.durationMs = Date.now() - startMs;
 
+            const persistRes = await this._persistRunSnapshot(snapshot);
             this._rememberRecentRun(snapshot);
-            await this._persistRunSnapshot(snapshot);
             snapshotPersisted = true;
 
             emit('run.finished', {
                 ok: false,
                 status: snapshot.status,
                 durationMs: snapshot.durationMs,
+                persisted: persistRes.persisted,
+                ...(persistRes.error ? { persistError: persistRes.error } : {}),
                 error: snapshot.error
             });
 
@@ -2246,8 +2431,8 @@ class WorkflowEngine {
             }
             this.activeRuns.delete(runId);
             if (!snapshotPersisted) {
-                this._rememberRecentRun(snapshot);
                 await this._persistRunSnapshot(snapshot);
+                this._rememberRecentRun(snapshot);
             }
             resolveSettled();
         }
@@ -2276,7 +2461,7 @@ class WorkflowEngine {
 
     cancelRun(runId, reason = 'Cancelled by user') {
         const active = this.activeRuns.get(runId);
-        if (!active) return false;
+        if (!active || active.commitLocked) return false;
         active.triggerCancel(new Error(reason));
         return true;
     }
@@ -2292,6 +2477,8 @@ class WorkflowEngine {
             startedAt: snapshot.startedAt || null,
             finishedAt: snapshot.finishedAt || null,
             durationMs: snapshot.durationMs ?? null,
+            persisted: snapshot.persisted ?? true,
+            ...(snapshot.persistError ? { persistError: snapshot.persistError } : {}),
             stepCount: isPlainObject(snapshot.steps) ? Object.keys(snapshot.steps).length : 0,
             error: snapshot.error || null
         };

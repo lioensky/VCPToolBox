@@ -1257,3 +1257,355 @@ test('Phase 5 (A01-A05, C01-C10, Vault & Cross-Realm): deterministic fallback re
     const sseText = await missingWfSseRes.text();
     assert.match(sseText, /event:\s*run\.error/, 'B01: SSE endpoint must emit terminal run.error frame on non-validation pre-start errors');
 });
+
+test('Phase 5.1 Modular Invariants (D01, D02, D04, D07-D12): syntax-directed payloads, null-tcr rescue, settleStep convergence, commit lock, and SQL pushdown', async (t) => {
+    const { workflowsDir, runsDir } = makeTempDirs(t);
+
+    await t.test('D04 Invariant 1: business field names (value/name/label/description/dependsOn/fallbackStepId) preserve dependencies across all 24 permutations and catch invalid outputs.name', async () => {
+        const candidateKeys = ['value', 'name', 'label', 'description', 'dependsOn', 'fallbackStepId'];
+
+        for (const bizKey of candidateKeys) {
+            for (const reverseOrder of [false, true]) {
+                for (const maxConcurrency of [1, 2]) {
+                    const sourceStep = { op: 'tool', tool: 'DelayedSource' };
+                    const consumerStep = {
+                        op: 'tool',
+                        tool: 'Consumer',
+                        args: {
+                            [bizKey]: '$steps.S.data.token',
+                            nested: { [bizKey]: '{{$steps.S.data.token}}' }
+                        }
+                    };
+                    const steps = reverseOrder
+                        ? { C: consumerStep, S: sourceStep }
+                        : { S: sourceStep, C: consumerStep };
+
+                    const eng = new WorkflowEngine({
+                        workflowsDir,
+                        runsDir,
+                        toolDispatcher: async (toolName, args) => {
+                            if (toolName === 'DelayedSource') {
+                                await new Promise(r => setTimeout(r, 18));
+                                return { token: 'READY' };
+                            }
+                            return {
+                                top: args[bizKey] || 'MISSING',
+                                nested: args.nested?.[bizKey] || 'MISSING'
+                            };
+                        }
+                    });
+
+                    const compiled = eng.compileTopology({ id: `d04_${bizKey}`, steps }, { verifyPlugins: false });
+                    assert.equal(compiled.valid, true);
+                    assert.deepEqual(compiled.dependencies.C, ['S'], `D04 failed static dependency on key "${bizKey}"`);
+
+                    const snap = await eng.runWorkflow({
+                        id: `d04_${bizKey}`,
+                        config: { maxConcurrency },
+                        steps,
+                        outputs: { [bizKey]: '$steps.C.data.top', nested: '$steps.C.data.nested' }
+                    });
+                    assert.equal(snap.outputs[bizKey], 'READY', `D04 top field "${bizKey}" lost dependency`);
+                    assert.equal(snap.outputs.nested, 'READY', `D04 nested field "${bizKey}" lost dependency`);
+                }
+            }
+        }
+
+        const eng = new WorkflowEngine({ workflowsDir, runsDir });
+        const badOutputsCheck = eng.compileTopology({
+            id: 'd04_bad_outputs_name',
+            steps: { s1: { op: 'transform', input: 'ok' } },
+            outputs: { name: '$steps.missing_ghost.text' }
+        }, { verifyPlugins: false });
+        assert.equal(badOutputsCheck.valid, false, 'D04: outputs.name referencing unknown step must fail compilation');
+        assert.match(badOutputsCheck.errors.join(' '), /unknown step "\$steps\.missing_ghost"/);
+    });
+
+    await t.test('D01 Invariant 2: multi-level fallback ending in transform or llm keeps effectiveTcrId === null, and dual failure preserves each step own failed tcrId', async () => {
+        for (const terminalMode of ['transform', 'llm']) {
+            const eng = new WorkflowEngine({
+                workflowsDir,
+                runsDir,
+                llmClient: async () => 'LLM_RESCUED_OK',
+                toolDispatcher: async (toolName) => {
+                    if (toolName === 'PrimaryA') {
+                        throw new Error(JSON.stringify({ plugin_execution_error: 'A fail', tool_call_record_id: 'tcr-A-fail' }));
+                    }
+                    if (toolName === 'SecondaryB') {
+                        throw new Error(JSON.stringify({ plugin_execution_error: 'B fail', tool_call_record_id: 'tcr-B-fail' }));
+                    }
+                    throw new Error('Unexpected tool');
+                }
+            });
+
+            const terminalStep = terminalMode === 'transform'
+                ? { op: 'transform', input: 'TRANSFORM_RESCUED_OK' }
+                : { op: 'llm', prompt: 'Rescue without tool tcr' };
+
+            const snap = await eng.runWorkflow({
+                id: `d01_no_tcr_${terminalMode}`,
+                steps: {
+                    stepA: { op: 'tool', tool: 'PrimaryA', fallbackStepId: 'stepB' },
+                    stepB: { op: 'tool', tool: 'SecondaryB', fallbackStepId: 'stepC' },
+                    stepC: terminalStep
+                },
+                outputs: { text: '$steps.stepA.text' }
+            });
+
+            assert.equal(snap.status, 'succeeded');
+            assert.equal(snap.steps.stepA.tcrId, 'tcr-A-fail');
+            assert.equal(snap.steps.stepA.effectiveTcrId, null, `D01 (${terminalMode}): stepA effectiveTcrId must be null, never tcr-B-fail`);
+            assert.equal(snap.steps.stepB.tcrId, 'tcr-B-fail');
+            assert.equal(snap.steps.stepB.effectiveTcrId, null, `D01 (${terminalMode}): stepB effectiveTcrId must be null`);
+            assert.equal(snap.steps.stepC.tcrId, null);
+        }
+
+        // Dual failure: both A and B fail -> A keeps tcr-A-fail, B keeps tcr-B-fail
+        let dualFailRunId = null;
+        const failEng = new WorkflowEngine({
+            workflowsDir,
+            runsDir,
+            toolDispatcher: async (toolName) => {
+                if (toolName === 'PrimaryA') {
+                    throw new Error(JSON.stringify({ plugin_execution_error: 'Primary boom', tool_call_record_id: 'tcr-own-A-fail' }));
+                }
+                throw new Error(JSON.stringify({ plugin_execution_error: 'Backup boom', tool_call_record_id: 'tcr-own-B-fail' }));
+            }
+        });
+        await assert.rejects(
+            failEng.runWorkflow({
+                id: 'd01_dual_fail',
+                steps: {
+                    stepA: { op: 'tool', tool: 'PrimaryA', fallbackStepId: 'stepB' },
+                    stepB: { op: 'tool', tool: 'BackupB' }
+                }
+            }, {}, { onEvent: (p) => { if (p.event === 'run.started') dualFailRunId = p.runId; } })
+        );
+        const dualSnap = failEng.getRun(dualFailRunId);
+        assert.equal(dualSnap.steps.stepA.tcrId, 'tcr-own-A-fail', 'D01: primary failed tcrId must not be overwritten by fallback failure');
+        assert.equal(dualSnap.steps.stepB.tcrId, 'tcr-own-B-fail');
+        assert.match(dualSnap.steps.stepA.error, /Primary boom.*Backup boom/);
+    });
+
+    await t.test('D07, D08, D09: settleStep emits error:null on retry recovery, settles interrupted siblings on cancel/hard-fail, locks cancelRun during commit, and reports persisted:false on disk I/O error', async () => {
+        let attempts = 0;
+        const ssePackets = [];
+        const eng = new WorkflowEngine({
+            workflowsDir,
+            runsDir,
+            toolDispatcher: async (toolName) => {
+                if (toolName === 'FlakyOnce') {
+                    attempts += 1;
+                    if (attempts === 1) throw new Error('First transient error');
+                    return { original_plugin_output: 'RECOVERED' };
+                }
+                if (toolName === 'ContinueFail') {
+                    throw new Error('Soft continue failure');
+                }
+                return { original_plugin_output: 'OK' };
+            }
+        });
+
+        const snap = await eng.runWorkflow({
+            id: 'd07_settle_equivalence',
+            steps: {
+                flaky: { op: 'tool', tool: 'FlakyOnce', retry: { maxRetries: 1, backoffMs: 5 } },
+                softFail: { op: 'tool', tool: 'ContinueFail', onError: 'continue' }
+            }
+        }, {}, { onEvent: (p) => ssePackets.push(p) });
+
+        const flakyFinishedFrame = [...ssePackets].reverse().find(p => p.event === 'step.state' && p.stepId === 'flaky');
+        assert.equal(flakyFinishedFrame.status, 'succeeded');
+        assert.equal(flakyFinishedFrame.error, null, 'D07: succeeded frame after retry must explicitly carry error: null');
+
+        const softFailFrame = [...ssePackets].reverse().find(p => p.event === 'step.state' && p.stepId === 'softFail');
+        assert.equal(softFailFrame.status, 'failed');
+        assert.match(softFailFrame.error, /Soft continue failure/, 'D07: onError:continue step.state frame must carry error');
+        assert.equal(snap.persisted, true);
+
+        // Hard-fail sibling interruption emits terminal step.state for sibling running step
+        const siblingEvents = [];
+        const sibEng = new WorkflowEngine({
+            workflowsDir,
+            runsDir,
+            toolDispatcher: async (toolName) => {
+                if (toolName === 'FastBomb') {
+                    await new Promise(r => setTimeout(r, 8));
+                    throw new Error('Hard crash');
+                }
+                await new Promise(r => setTimeout(r, 80));
+                return { ok: true };
+            }
+        });
+        await assert.rejects(
+            sibEng.runWorkflow({
+                id: 'd07_sibling_hardfail',
+                steps: {
+                    bomb: { op: 'tool', tool: 'FastBomb' },
+                    slowSibling: { op: 'tool', tool: 'SlowSibling' }
+                }
+            }, {}, { onEvent: (p) => siblingEvents.push(p) })
+        );
+        const lastSlowFrame = [...siblingEvents].reverse().find(p => p.event === 'step.state' && p.stepId === 'slowSibling');
+        assert.equal(lastSlowFrame.status, 'failed', 'D07: interrupted running sibling must emit terminal failed step.state before run.finished');
+
+        // D08: cancelRun returns false during _persistRunSnapshot commit window
+        let cancelDuringPersistResult = null;
+        const slowPersistEng = new WorkflowEngine({ workflowsDir, runsDir });
+        const origPersist = slowPersistEng._persistRunSnapshot.bind(slowPersistEng);
+        slowPersistEng._persistRunSnapshot = async (s) => {
+            cancelDuringPersistResult = slowPersistEng.cancelRun(s.runId, 'Too late cancel');
+            return origPersist(s);
+        };
+        const committedSnap = await slowPersistEng.runWorkflow({
+            id: 'd08_commit_lock',
+            steps: { s1: { op: 'transform', input: 'DONE' } }
+        });
+        assert.equal(committedSnap.status, 'succeeded');
+        assert.equal(cancelDuringPersistResult, false, 'D08: cancelRun must return false once run has entered final commit persistence');
+
+        // D09: Unwritable runsDir reports persisted: false without losing succeeded business output
+        const blockedRunsFile = path.join(workflowsDir, 'not_a_directory_blocker');
+        fs.writeFileSync(blockedRunsFile, 'blocker');
+        const unpersistedEng = new WorkflowEngine({ workflowsDir, runsDir: blockedRunsFile });
+        let finishedFrame = null;
+        const memOnlySnap = await unpersistedEng.runWorkflow({
+            id: 'd09_persist_failure_observable',
+            steps: { s1: { op: 'transform', input: 'MEM_OK' } }
+        }, {}, { onEvent: (p) => { if (p.event === 'run.finished') finishedFrame = p; } });
+        assert.equal(memOnlySnap.status, 'succeeded');
+        assert.equal(memOnlySnap.persisted, false, 'D09: failed disk archival must mark snapshot.persisted = false');
+        assert.ok(typeof memOnlySnap.persistError === 'string' && memOnlySnap.persistError.length > 0);
+        assert.equal(finishedFrame?.persisted, false);
+    });
+
+    await t.test('D10 & D11: recursive JSON Schema validation and static operator/predicate/fallback-depth>3 compile gates', async () => {
+        const eng = new WorkflowEngine({ workflowsDir, runsDir });
+
+        const recSchemaDef = {
+            id: 'd10_recursive_schema',
+            inputsSchema: {
+                type: 'object',
+                required: ['emptyAllowed'],
+                properties: {
+                    nums: { type: 'array', items: { type: 'integer' } },
+                    cfg: {
+                        type: 'object',
+                        required: ['limit'],
+                        properties: { limit: { type: 'integer', minimum: 1 } }
+                    },
+                    nullableChoice: { type: ['string', 'null'], enum: ['alpha', 'beta'] },
+                    badDefaultNum: { type: 'integer', minimum: 10, default: 2 },
+                    emptyAllowed: { type: 'string', minLength: 0 }
+                }
+            },
+            steps: { s1: { op: 'transform', input: '$inputs.emptyAllowed' } }
+        };
+
+        await assert.rejects(eng.runWorkflow(recSchemaDef, { emptyAllowed: '', nums: [1, 'x'] }), WorkflowValidationError);
+        await assert.rejects(eng.runWorkflow(recSchemaDef, { emptyAllowed: '', cfg: { limit: '5' } }), WorkflowValidationError);
+        await assert.rejects(eng.runWorkflow(recSchemaDef, { emptyAllowed: '', nullableChoice: null }), WorkflowValidationError);
+        await assert.rejects(eng.runWorkflow(recSchemaDef, { emptyAllowed: '', badDefaultNum: null }), WorkflowValidationError);
+
+        const validEmptySnap = await eng.runWorkflow({
+            id: 'd10_empty_min0_ok',
+            inputsSchema: {
+                type: 'object',
+                required: ['emptyAllowed'],
+                properties: { emptyAllowed: { type: 'string', minLength: 0 } }
+            },
+            steps: { s1: { op: 'transform', input: '$inputs.emptyAllowed' } }
+        }, { emptyAllowed: '' });
+        assert.equal(validEmptySnap.outputs.s1, '');
+
+        // D11 static operator/predicate/depth gates
+        for (const invalidDef of [
+            { id: 'bad_tf', steps: { s: { op: 'transform', kind: 'nonexistentKind' } } },
+            { id: 'bad_map_llm', steps: { s: { op: 'map', items: [1], iterator: { op: 'llm', prompt: '   ' } } } },
+            { id: 'bad_sw', steps: { s: { op: 'switch', value: 'x', cases: [{ match: { unknownPred: 'y' } }] } } },
+            { id: 'bad_join', steps: { s: { op: 'transform', joinMode: 'invalidJoin', input: 'x' } } },
+            {
+                id: 'too_deep_fb',
+                steps: {
+                    n1: { op: 'transform', input: 1, fallbackStepId: 'n2' },
+                    n2: { op: 'transform', input: 2, fallbackStepId: 'n3' },
+                    n3: { op: 'transform', input: 3, fallbackStepId: 'n4' },
+                    n4: { op: 'transform', input: 4, fallbackStepId: 'n5' },
+                    n5: { op: 'transform', input: 5 }
+                }
+            }
+        ]) {
+            const res = eng.compileTopology(invalidDef, { verifyPlugins: false });
+            assert.equal(res.valid, false, `D11 expected invalid definition "${invalidDef.id}" to fail compileTopology`);
+        }
+    });
+
+    await t.test('D02 & D12: /v1/human/records detail=true|1 returns full payload, and SQLite multi-tool IN/NOT IN pushdown hits offset #151 in 1 query', async (tSub) => {
+        const { createRequire } = require('node:module');
+        const { compileFunction } = require('node:vm');
+        const { createWorkflowManagerService } = require('../Plugin/WorkflowManager');
+
+        const tmpDbRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ht-p51-sql-'));
+        const storeFilename = require.resolve('../modules/toolCallRecordStore');
+        const storeModule = { exports: {} };
+        compileFunction(fs.readFileSync(storeFilename, 'utf8'), ['require', 'module', '__dirname'], { filename: storeFilename })(
+            createRequire(storeFilename), storeModule, path.join(tmpDbRoot, 'modules')
+        );
+        const store = storeModule.exports;
+        tSub.after(() => {
+            store.shutdown();
+            fs.rmSync(tmpDbRoot, { recursive: true, force: true });
+        });
+        fs.mkdirSync(path.dirname(store.CONFIG_PATH), { recursive: true });
+        fs.writeFileSync(store.CONFIG_PATH, JSON.stringify({ enabled: true, autoCleanupEnabled: false, listPayloadPreviewChars: 20 }));
+
+        // Insert 201 records: DesiredTool is buried 151 rows deep under noise records
+        const longPayload = { nestedDetailText: 'X'.repeat(120) };
+        for (let idx = 0; idx < 201; idx++) {
+            const tName = idx === 50 ? 'DesiredAlpha' : 'NoiseTool';
+            const h = store.beginRecord({ toolName: tName, args: { maid: 'Analyst', seq: idx }, sourceNode: 'post' });
+            store.finishRecord(h, { success: true, result: longPayload });
+        }
+
+        // D12: multi-tool filter ['DesiredAlpha', 'DesiredBeta'] with limit=1 finds DesiredAlpha via SQLite IN pushdown!
+        const wfMgr = createWorkflowManagerService({
+            workflowEngine: new WorkflowEngine({ workflowsDir, runsDir, recordStore: store }),
+            recordStore: store
+        });
+        const found = await wfMgr.processToolCall({
+            command: 'ListRecentRecords',
+            maid: 'Analyst',
+            toolNames: ['DesiredAlpha', 'DesiredBeta'],
+            limit: 1
+        });
+        assert.equal(found.count, 1, 'D12: SQLite multi-tool IN pushdown must locate deep record without exhausting 5-page cap');
+        assert.equal(found.records[0].toolName, 'DesiredAlpha');
+
+        // D02: HTTP /v1/human/records?detail=true AND ?detail=1 both return un-truncated object callContent/returnContent
+        const token = 'D02DetailToken';
+        const tokenHash = createHash('sha256').update(token).digest('hex');
+        const { server } = createLocalHumanTool({
+            tokenHash,
+            recordStore: store,
+            http: { NoiseTool: [null] },
+            dispatch: async () => ({ ok: true })
+        });
+        server.listen({ port: 0, host: '127.0.0.1' });
+        await once(server, 'listening');
+        tSub.after(() => new Promise(resolve => {
+            server.close(() => resolve());
+            server.closeAllConnections?.();
+        }));
+        const port = server.address().port;
+
+        for (const detailParam of ['true', '1']) {
+            const res = await fetch(`http://127.0.0.1:${port}/v1/human/records?limit=1&detail=${detailParam}`, {
+                headers: { Authorization: `Bearer ${token}` }
+            });
+            const body = await res.json();
+            assert.equal(typeof body.records[0].returnContent, 'object', `detail=${detailParam} must return full parsed object, not 20-char preview string`);
+            assert.equal(body.records[0].returnContent.nestedDetailText.length, 120);
+        }
+        store.shutdown();
+    });
+});

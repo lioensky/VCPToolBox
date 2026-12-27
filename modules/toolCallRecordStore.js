@@ -514,9 +514,30 @@ function buildWhere(options = {}) {
       clauses.push(`id IN (${placeholders.join(', ')})`);
     }
   }
-  if (options.toolName) {
+  if (Array.isArray(options.toolNames) && options.toolNames.length > 0) {
+    const cleanNames = [...new Set(options.toolNames.map(n => String(n || '').trim().toLowerCase()).filter(Boolean))];
+    if (cleanNames.length > 0) {
+      const placeholders = cleanNames.map((n, idx) => {
+        const key = `toolNameIn_${idx}`;
+        params[key] = n;
+        return `@${key}`;
+      });
+      clauses.push(`LOWER(tool_name) IN (${placeholders.join(', ')})`);
+    }
+  } else if (options.toolName) {
     clauses.push('tool_name LIKE @toolName');
     params.toolName = `%${String(options.toolName)}%`;
+  }
+  if (Array.isArray(options.excludeToolNames) && options.excludeToolNames.length > 0) {
+    const cleanEx = [...new Set(options.excludeToolNames.map(n => String(n || '').trim().toLowerCase()).filter(Boolean))];
+    if (cleanEx.length > 0) {
+      const placeholders = cleanEx.map((n, idx) => {
+        const key = `toolNameEx_${idx}`;
+        params[key] = n;
+        return `@${key}`;
+      });
+      clauses.push(`LOWER(tool_name) NOT IN (${placeholders.join(', ')})`);
+    }
   }
   if (options.callerSignature) {
     clauses.push('caller_signature LIKE @callerSignature');
