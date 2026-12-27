@@ -146,13 +146,15 @@ const ChatCompletionHandler = require('./modules/chatCompletionHandler.js');
 const activeRequests = new Map(); // 新增：用于存储活动中的请求，以便中止
 
 const SERVER_LIFECYCLE = Object.freeze({
+    STARTING: 'STARTING',
     RUNNING: 'RUNNING',
     DRAINING: 'DRAINING',
     SHUTTING_DOWN: 'SHUTTING_DOWN',
     EXITING: 'EXITING'
 });
 
-let serverLifecycleState = SERVER_LIFECYCLE.RUNNING;
+let serverLifecycleState = SERVER_LIFECYCLE.STARTING;
+const bootResources = new Set();
 let shutdownPromise = null;
 let shutdownStartedAt = null;
 let shutdownReason = null;
@@ -252,43 +254,24 @@ function destroyIdleSockets() {
     console.log(`[Server] Destroyed ${destroyedCount} idle socket(s).`);
 }
 
-async function closeHttpServerGracefully(maxWaitMs = 5000) {
-    if (!server || typeof server.close !== 'function') {
-        return;
-    }
-
-    console.log(`[Server] Preparing to close HTTP server. trackedSockets=${trackedSockets.size}, activeHttpRequests=${activeHttpRequests.size}`);
-
-    destroyIdleSockets();
-
-    await new Promise((resolve) => {
-        let settled = false;
-        const finish = () => {
-            if (settled) return;
-            settled = true;
-            clearTimeout(timer);
-            resolve();
-        };
-        const timer = setTimeout(() => {
-            console.warn(`[Server] server.close() still waiting on ${activeHttpRequests.size} active HTTP socket(s) after ${maxWaitMs}ms; proceeding to request drain/abort phase.`);
-            finish();
-        }, maxWaitMs);
-        if (typeof timer.unref === 'function') timer.unref();
-
+// Keep this listener until process exit, including storage teardown.
+async function bindMainPort(app, port, stopping) {
+    const listener = http.createServer(app);
+    for (let attempt = 0; ; attempt++) {
         try {
-            server.close((error) => {
-                if (error) {
-                    console.error('[Server] Error while closing HTTP server:', error);
-                } else {
-                    console.log('[Server] HTTP server stopped accepting new connections.');
-                }
-                finish();
+            await new Promise((resolve, reject) => {
+                const failed = err => { listener.off('listening', ready); reject(err); };
+                const ready = () => { listener.off('error', failed); resolve(); };
+                listener.once('error', failed).once('listening', ready);
+                listener.listen(port);
             });
-        } catch (error) {
-            console.error('[Server] Failed to invoke server.close():', error);
-            finish();
+            return listener;
+        } catch (err) {
+            if (err.code !== 'EADDRINUSE' || attempt >= 4 || stopping()) throw err;
+            await new Promise(resolve => setTimeout(resolve, 250));
+            if (stopping()) throw err;
         }
-    });
+    }
 }
 
 async function waitForActiveRequestsToDrain(timeoutMs = 30000) {
@@ -617,6 +600,13 @@ else console.log('未加载任何全局上下文转换规则。');
 
 
 const app = express();
+function lifecycleGate(req, res, next) {
+    if (serverLifecycleState === SERVER_LIFECYCLE.RUNNING ||
+        (serverLifecycleState === SERVER_LIFECYCLE.DRAINING && bootResources.has('ready'))) return next();
+    res.set({ 'Retry-After': '3', Connection: 'close' });
+    return res.status(503).json({ status: serverLifecycleState });
+}
+app.use(lifecycleGate);
 app.set('trust proxy', true); // 新增：信任代理，以便正确解析 X-Forwarded-For 头，解决本地IP识别为127.0.0.1的问题
 app.use(cors({ origin: '*' })); // 启用 CORS，允许所有来源的跨域请求，方便本地文件调试
 
@@ -1390,32 +1380,40 @@ app.post('/plugin-callback/:pluginName/:taskId', createCallbackHandler({
 
 async function initialize() {
     console.log('开始初始化工具调用记录存储...');
+    bootResources.add('records');
     toolCallRecordStore.initialize();
     console.log('工具调用记录存储初始化完成。');
 
     console.log('开始初始化向量数据库...');
+    bootResources.add('kb');
     await knowledgeBaseManager.initialize(); // 在加载插件之前启动，确保服务就绪
+    if (shutdownPromise) return;
     console.log('向量数据库初始化完成。');
 
     try {
+        bootResources.add('tdb');
         await tdbKnowledgeManager.initialize();
     } catch (error) {
         console.warn('[VexusCold] Cold knowledge unavailable:', error.message);
     }
 
+    if (shutdownPromise) return;
     pluginManager.setProjectBasePath(__dirname);
     pluginManager.setVectorDBManager(knowledgeBaseManager); // 注入 knowledgeBaseManager
     if (tdbKnowledgeManager.initialized || tdbKnowledgeManager.migrationTask) {
         pluginManager.setTdbKnowledgeManager(tdbKnowledgeManager);
     }
+    bootResources.add('plugins');
     await dynamicToolRegistry.initialize({
         pluginManager,
         projectBasePath: __dirname,
         debugMode: DEBUG_MODE
     });
 
+    if (shutdownPromise) return;
     console.log('开始加载插件...');
     await pluginManager.loadPlugins();
+    if (shutdownPromise) return;
     console.log('插件加载完成。');
 
     console.log('开始初始化服务类插件...');
@@ -1425,6 +1423,7 @@ async function initialize() {
     pluginManager.setWebSocketServer(webSocketServer);
 
     await pluginManager.initializeServices(app, adminPanelRoutes, __dirname);
+    if (shutdownPromise) return;
     // Register children only on the authenticated parent (including late plugin routes).
     adminRoot.use(adminPanelRoutes);
     adminRoot.use('/forum', forumApiRoutes);
@@ -1461,12 +1460,14 @@ async function initialize() {
 
     console.log('开始初始化静态插件...');
     await pluginManager.initializeStaticPlugins();
+    if (shutdownPromise) return;
     console.log('静态插件初始化完成。'); // Keep
     await pluginManager.prewarmPythonPlugins(); // 新增：预热Python插件以解决冷启动问题
     // EmojiListGenerator (static plugin) is automatically executed as part of the initializeStaticPlugins call above.
     // Its script (`emoji-list-generator.js`) will run and generate/update the .txt files
     // in its `generated_lists` directory. No need to call it separately here.
 
+    if (shutdownPromise) return;
     if (DEBUG_MODE) console.log('开始从插件目录加载表情包列表到缓存 (由EmojiListGenerator插件生成)...');
     const emojiListSourceDir = path.join(__dirname, 'Plugin', 'EmojiListGenerator', 'generated_lists');
     cachedEmojiLists.clear();
@@ -1503,6 +1504,7 @@ async function initialize() {
 
     // 所有插件运行时、服务路由和静态任务就绪后再启动清单监听，
     // 避免启动阶段的文件写入触发多余重载。
+    if (shutdownPromise) return;
     pluginManager.startPluginWatcher();
 }
 
@@ -1541,26 +1543,54 @@ async function startHumanListener() {
 }
 
 async function startServer() {
+    server = await bindMainPort(app, port, () => Boolean(shutdownPromise));
+    server.on('connection', (socket) => {
+        trackedSockets.add(socket);
+
+        socket.on('close', () => {
+            trackedSockets.delete(socket);
+            activeHttpRequests.delete(socket);
+        });
+    });
+
+    server.on('request', (req, res) => {
+        if (req.socket) {
+            activeHttpRequests.add(req.socket);
+            res.on('finish', () => {
+                activeHttpRequests.delete(req.socket);
+            });
+            res.on('close', () => {
+                activeHttpRequests.delete(req.socket);
+            });
+        }
+    });
+
+    if (shutdownPromise) return;
     await loadBlacklist(); // 新增：在服务器启动时加载IP黑名单
 
     // 确保 Agent 目录存在
+    if (shutdownPromise) return;
     await ensureAgentDirectory();
     // 确保 TVStxt 目录存在
+    if (shutdownPromise) return;
     await ensureTvsDirectory();
 
     // 新增：加载模型重定向配置
     console.log('正在加载模型重定向配置...');
     modelRedirectHandler.setDebugMode(DEBUG_MODE);
+    if (shutdownPromise) return;
     await modelRedirectHandler.loadModelRedirectConfig(path.join(__dirname, 'ModelRedirect.json'));
     console.log('模型重定向配置加载完成。');
 
     console.log('正在加载语义模型路由配置...');
+    if (shutdownPromise) return;
     await semanticModelRouter.initialize(path.join(__dirname, 'SemanticModelRouter.json'), DEBUG_MODE);
     console.log('语义模型路由配置加载完成。');
 
     // 新增：初始化Agent管理器
     console.log('正在初始化Agent管理器...');
     agentManager.setAgentDir(AGENT_DIR);
+    if (shutdownPromise) return;
     await agentManager.initialize(DEBUG_MODE);
     console.log('Agent管理器初始化完成。');
 
@@ -1571,87 +1601,70 @@ async function startServer() {
 
     console.log('正在初始化Toolbox管理器...');
     toolboxManager.setTvsDir(TVS_DIR);
+    if (shutdownPromise) return;
     await toolboxManager.initialize(DEBUG_MODE);
     console.log('Toolbox管理器初始化完成。');
 
     console.log('正在初始化SarPrompt管理器...');
+    if (shutdownPromise) return;
     await sarPromptManager.initialize(DEBUG_MODE);
     console.log('SarPrompt管理器初始化完成。');
 
-    // 🌟 关键修复：在监听端口前完成所有初始化
+    // 主端口已绑定，全部服务就绪前由 lifecycleGate 拦截业务。
+    if (shutdownPromise) return;
     await initialize(); // This loads plugins and initializes services
 
     // 🌟 核心网络优化：100% 确保首请求的 node-fetch ESM 模块热启动，消除冷启动导致的延迟和上游挂断风险
     console.log('[Server] 正在预热 node-fetch ESM 模块...');
+    if (shutdownPromise) return;
     await import('node-fetch');
     console.log('[Server] node-fetch 模块预热完毕，准备处理请求。');
 
+    if (shutdownPromise) return;
     try {
         await startHumanListener();
     } catch (error) {
         const code = typeof error.code === 'string' && /^[A-Z0-9_]+$/.test(error.code) ? error.code : 'INVALID_CONFIGURATION';
         console.warn(`[Server] HumanTool listener disabled (${code}); main service will continue.`);
     }
-    server = app.listen(port, (error) => {
-        // Express 5 会把监听失败（如端口被占用）传给本回调。未监听成功的实例不能继续初始化，
-        // 否则会作为残留进程持有向量库和文件监听。
-        if (error) {
-            console.error(`[Server] 无法监听端口 ${port}（${error.code || error.message}），本实例退出。`);
-            process.exit(1);
-        }
-        console.log(`中间层服务器正在监听端口 ${port}`);
-
-
-        server.on('connection', (socket) => {
-            trackedSockets.add(socket);
-
-            socket.on('close', () => {
-                trackedSockets.delete(socket);
-                activeHttpRequests.delete(socket);
-            });
-        });
-
-        server.on('request', (req, res) => {
-            if (req.socket) {
-                activeHttpRequests.add(req.socket);
-                res.on('finish', () => {
-                    activeHttpRequests.delete(req.socket);
-                });
-                res.on('close', () => {
-                    activeHttpRequests.delete(req.socket);
-                });
-            }
-        });
-
-        // Initialize the new WebSocketServer
-        if (DEBUG_MODE) console.log('[Server] Initializing WebSocketServer...');
-        const vcpKeyValue = trust.websocketKey();
-        const distributedMusicPlaylistSyncEnabled = (process.env.DISTRIBUTED_MUSIC_PLAYLIST_SYNC_ENABLED || 'false').toLowerCase() === 'true';
-        const webSocketHeartbeatEnabled = (process.env.WEBSOCKET_HEARTBEAT_ENABLED || 'false').toLowerCase() === 'true';
-        webSocketServer.initialize(server, {
-            debugMode: DEBUG_MODE,
-            vcpKey: vcpKeyValue,
-            distributedMusicPlaylistSyncEnabled,
-            heartbeatEnabled: webSocketHeartbeatEnabled
-        });
-
-        // --- 注入依赖 ---
-        webSocketServer.setPluginManager(pluginManager);
-
-        // 初始化 FileFetcherServer
-        FileFetcherServer.initialize(webSocketServer);
-
-        // 初始化通用任务调度器。启动时会立即补跑过期任务，必须等 WebSocket 服务就绪，
-        // 否则执行结果的通知既发不出去，也进不了离线补发缓存。
-        taskScheduler.initialize(pluginManager, webSocketServer, DEBUG_MODE);
-
-        if (DEBUG_MODE) console.log('[Server] WebSocketServer, PluginManager, and FileFetcherServer have been interconnected.');
+    if (shutdownPromise) return;
+    // Initialize the new WebSocketServer
+    if (DEBUG_MODE) console.log('[Server] Initializing WebSocketServer...');
+    const vcpKeyValue = trust.websocketKey();
+    const distributedMusicPlaylistSyncEnabled = (process.env.DISTRIBUTED_MUSIC_PLAYLIST_SYNC_ENABLED || 'false').toLowerCase() === 'true';
+    const webSocketHeartbeatEnabled = (process.env.WEBSOCKET_HEARTBEAT_ENABLED || 'false').toLowerCase() === 'true';
+    bootResources.add('ws');
+    webSocketServer.initialize(server, {
+        debugMode: DEBUG_MODE,
+        vcpKey: vcpKeyValue,
+        distributedMusicPlaylistSyncEnabled,
+        heartbeatEnabled: webSocketHeartbeatEnabled
     });
+
+    // --- 注入依赖 ---
+    webSocketServer.setPluginManager(pluginManager);
+
+    // 初始化 FileFetcherServer
+    FileFetcherServer.initialize(webSocketServer);
+
+    // 初始化通用任务调度器。启动时会立即补跑过期任务，必须等 WebSocket 服务就绪，
+    // 否则执行结果的通知既发不出去，也进不了离线补发缓存。
+    bootResources.add('scheduler');
+    taskScheduler.initialize(pluginManager, webSocketServer, DEBUG_MODE);
+
+    if (DEBUG_MODE) console.log('[Server] WebSocketServer, PluginManager, and FileFetcherServer have been interconnected.');
+    bootResources.add('ready');
+    serverLifecycleState = SERVER_LIFECYCLE.RUNNING;
+    console.log('中间层服务器正在监听端口 %s', port);
+    if (process.connected && process.env.pm_id !== undefined) process.send?.('ready', () => {});
 }
 
-startServer().catch(err => {
+const bootPromise = startServer();
+bootPromise.catch(err => {
+    if (shutdownPromise) return;
     console.error('[Server] Failed to start server:', err);
-    process.exit(1);
+    if (!server) process.exit(err.code === 'EADDRINUSE' ? 78 : 1);
+    else void gracefulShutdown(1, 'startup_failure');
 });
 
 
@@ -1665,8 +1678,6 @@ async function gracefulShutdown(exitCode = 0, reason = 'signal') {
     shutdownReason = reason;
     shutdownStartedAt = Date.now();
     serverLifecycleState = SERVER_LIFECYCLE.DRAINING;
-    humanServer?.close();
-    humanServer?.closeAllConnections();
 
     console.log(`[Server] Initiating graceful shutdown. reason=${reason}, exitCode=${exitCode}`);
     console.log(`[Server][ShutdownTrace] Phase 0/10 - shutdown requested. activeRequests=${activeRequests.size}`);
@@ -1674,13 +1685,16 @@ async function gracefulShutdown(exitCode = 0, reason = 'signal') {
     forceShutdownTimer = setTimeout(() => {
         console.error('[Server] Graceful shutdown timed out. Forcing process exit.');
         serverLifecycleState = SERVER_LIFECYCLE.EXITING;
-        process.exit(exitCode);
+        process.exit(1);
     }, 60000);
     forceShutdownTimer.unref();
 
     shutdownPromise = (async () => {
         try {
-            if (webSocketServer && typeof webSocketServer.beginDrain === 'function') {
+            await bootPromise.catch(() => {});
+            humanServer?.close();
+            humanServer?.closeAllConnections();
+            if (bootResources.has('ws') && typeof webSocketServer.beginDrain === 'function') {
                 console.log(`[Server][ShutdownTrace] Phase 1/10 - begin WebSocket drain`);
                 console.log('[Server] Draining WebSocket upgrade handling...');
                 await webSocketServer.beginDrain();
@@ -1689,9 +1703,12 @@ async function gracefulShutdown(exitCode = 0, reason = 'signal') {
                 console.log(`[Server][ShutdownTrace] Phase 1/10 - WebSocket drain skipped`);
             }
 
-            console.log(`[Server][ShutdownTrace] Phase 2/10 - closing HTTP server listener`);
-            await closeHttpServerGracefully();
-            console.log(`[Server][ShutdownTrace] Phase 2/10 - HTTP server listener closed. trackedSockets=${trackedSockets.size}, activeHttpRequests=${activeHttpRequests.size}`);
+            // Retain the listener while existing requests drain.
+            destroyIdleSockets();
+            const deadline = Date.now() + 5000;
+            while (activeHttpRequests.size && Date.now() < deadline) {
+                await new Promise(resolve => setTimeout(resolve, 100));
+            }
 
             console.log(`[Server][ShutdownTrace] Phase 3/10 - waiting active requests to drain (initial=${activeRequests.size})`);
             const drainedNaturally = await waitForActiveRequestsToDrain(30000);
@@ -1723,7 +1740,7 @@ async function gracefulShutdown(exitCode = 0, reason = 'signal') {
             serverLifecycleState = SERVER_LIFECYCLE.SHUTTING_DOWN;
             console.log(`[Server][ShutdownTrace] Phase 5/10 - lifecycle switched to SHUTTING_DOWN`);
 
-            if (taskScheduler) {
+            if (bootResources.has('scheduler')) {
                 console.log(`[Server][ShutdownTrace] Phase 6/10 - taskScheduler.shutdown start`);
                 taskScheduler.shutdown();
                 console.log(`[Server][ShutdownTrace] Phase 6/10 - taskScheduler.shutdown done`);
@@ -1731,7 +1748,7 @@ async function gracefulShutdown(exitCode = 0, reason = 'signal') {
                 console.log(`[Server][ShutdownTrace] Phase 6/10 - taskScheduler shutdown skipped`);
             }
 
-            if (webSocketServer) {
+            if (bootResources.has('ws')) {
                 console.log(`[Server][ShutdownTrace] Phase 7/10 - webSocketServer.shutdown start`);
                 console.log('[Server] Shutting down WebSocketServer...');
                 await Promise.resolve(webSocketServer.shutdown());
@@ -1740,7 +1757,7 @@ async function gracefulShutdown(exitCode = 0, reason = 'signal') {
                 console.log(`[Server][ShutdownTrace] Phase 7/10 - WebSocketServer shutdown skipped`);
             }
 
-            if (pluginManager) {
+            if (bootResources.has('plugins')) {
                 console.log(`[Server][ShutdownTrace] Phase 8/10 - pluginManager.shutdownAllPlugins start`);
                 let pluginShutdownTimer = null;
                 await Promise.race([
@@ -1760,15 +1777,15 @@ async function gracefulShutdown(exitCode = 0, reason = 'signal') {
                 console.log(`[Server][ShutdownTrace] Phase 8/10 - pluginManager shutdown skipped`);
             }
 
-            if (toolCallRecordStore) {
+            if (bootResources.has('records')) {
                 console.log(`[Server][ShutdownTrace] Phase 8/10 - toolCallRecordStore.shutdown start`);
                 toolCallRecordStore.shutdown();
                 console.log(`[Server][ShutdownTrace] Phase 8/10 - toolCallRecordStore.shutdown done`);
             }
 
 
-            await tdbKnowledgeManager.shutdown();
-            if (knowledgeBaseManager) {
+            if (bootResources.has('tdb')) await tdbKnowledgeManager.shutdown();
+            if (bootResources.has('kb')) {
                 console.log(`[Server][ShutdownTrace] Phase 9/10 - knowledgeBaseManager.shutdown start`);
                 await knowledgeBaseManager.shutdown();
                 console.log(`[Server][ShutdownTrace] Phase 9/10 - knowledgeBaseManager.shutdown done`);
@@ -1791,6 +1808,9 @@ async function gracefulShutdown(exitCode = 0, reason = 'signal') {
             } else {
                 console.log(`[Server][ShutdownTrace] Phase 10/10 - log stream close skipped`);
             }
+        } catch (error) {
+            console.error('[Server] Shutdown failed:', error);
+            exitCode = 1;
         } finally {
             if (forceShutdownTimer) {
                 clearTimeout(forceShutdownTimer);
@@ -1808,6 +1828,9 @@ async function gracefulShutdown(exitCode = 0, reason = 'signal') {
 
 process.on('SIGINT', () => gracefulShutdown(0, 'SIGINT'));
 process.on('SIGTERM', () => gracefulShutdown(0, 'SIGTERM'));
+process.on('message', message => {
+    if (message === 'shutdown') void gracefulShutdown(0, 'pm2_shutdown');
+});
 
 // 新增：捕获未处理的异常，防止服务器崩溃
 process.on('uncaughtException', (error) => {

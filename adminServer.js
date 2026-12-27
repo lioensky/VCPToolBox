@@ -1049,7 +1049,11 @@ app.post("/admin_api/config/main/reload-notify", async (req, res) => {
 // ============================================================
 // 启动服务器
 // ============================================================
-app.listen(ADMIN_PORT, () => {
+const adminHttpServer = app.listen(ADMIN_PORT, (error) => {
+  if (error) {
+    console.error('[AdminServer] Listen failed:', error);
+    process.exit(error.code === 'EADDRINUSE' ? 78 : 1);
+  }
   console.log(`[AdminServer] 管理面板独立进程已启动，监听端口 ${ADMIN_PORT}`);
   console.log(
     `[AdminServer] 管理面板地址: http://localhost:${ADMIN_PORT}/AdminPanel/`
@@ -1063,4 +1067,17 @@ app.listen(ADMIN_PORT, () => {
   console.log(
     `[AdminServer] 未匹配的 /admin_api 请求将自动代理到主进程 PORT ${MAIN_PORT}`
   );
+});
+
+let adminStopping = false;
+function stopAdmin() {
+  if (adminStopping) return;
+  adminStopping = true;
+  setTimeout(() => process.exit(1), 4000).unref();
+  adminHttpServer.close(() => process.exit(0));
+}
+process.on('SIGINT', stopAdmin);
+process.on('SIGTERM', stopAdmin);
+process.on('message', message => {
+  if (message === 'shutdown') stopAdmin();
 });
