@@ -76,8 +76,23 @@ function main() {
     const destinationPath = path.join(pluginDir, `${options.binaryName}-${target}${extension}`);
 
     if (!fs.existsSync(sourcePath)) fail(`Cargo reported success but the binary was not found: ${sourcePath}`);
-    fs.copyFileSync(sourcePath, destinationPath);
-    if (process.platform !== 'win32') fs.chmodSync(destinationPath, 0o755);
+
+    const tempPath = `${destinationPath}.${process.pid}.${Date.now()}.tmp`;
+    try {
+        fs.copyFileSync(sourcePath, tempPath);
+        if (process.platform !== 'win32') fs.chmodSync(tempPath, 0o755);
+        fs.renameSync(tempPath, destinationPath);
+    } catch (error) {
+        try {
+            if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath);
+        } catch (_) {
+            // Best-effort cleanup of temp artifact.
+        }
+        if (process.platform === 'win32' && ['EPERM', 'EBUSY', 'EACCES'].includes(error.code)) {
+            fail(`failed to replace ${destinationPath} (${error.code}); stop any running process using it and retry`);
+        }
+        fail(`failed to deploy ${destinationPath}: ${error.message}`);
+    }
 
     console.log(`[build-rust-plugin] Deployed ${path.relative(projectRoot, destinationPath)}`);
 }
