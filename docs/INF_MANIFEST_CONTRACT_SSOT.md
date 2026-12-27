@@ -22,7 +22,7 @@
 随着 VCP 插件生态扩展至上百个本地与分布式工具，传统的纯自然语言工具说明书（`{{VCPAllTools}}` / `{{VCP<PluginName>}}`）在工程演进中面临三重张力：
 
 1. **常驻上下文膨胀**：全量加载上百个插件的散文描述与 `<<<[TOOL_REQUEST]>>>` 示例块动辄消耗数十万字符，挤占有效推理窗口并抬高首字延迟。
-2. **多端重复维护与口径漂移**：同一插件的参数与路由规则往往同时散落在 `invocationCommands[].description` 自然语言、`example` 示例块、前端 `VCPHumanToolBox` / `WorkflowEditor` 正则抠参逻辑、外部桥接 Schema 以及人工手写的 `TVStxt/*.txt` 工具手册中，任一处更新遗漏都会产生契约脑裂。
+2. **多端重复维护与口径漂移**：同一插件的参数与路由规则往往同时散落在 `invocationCommands[].description` 自然语言、`example` 示例块、早期前端工具箱正则抠参逻辑、外部桥接 Schema 以及人工手写的 `TVStxt/*.txt` 工具手册中，任一处更新遗漏都会产生契约脑裂。
 3. **负向禁令堆砌干扰注意力**：早期说明书习惯用大量「严禁 / 禁止 / 切勿 / 不得」围堵模型错误，既拉长 Token 长度，又在模型自回归注意力中反复激活错误路径词元。
 
 **Inf 同源四态工具契约**（*Infimum* 信息下确界 · *Information* 高信噪结构化契约 · *infinite-vector* 渐进暴露流形）从第一性原理出发确立两条核心铁律：
@@ -40,7 +40,7 @@ flowchart LR
     Compiler --> M0["M0 全域速查路标: {{InfCatalog}} / ToolQuery(mode='list')"]
     Compiler --> M1["M1 紧凑 TS 签名: {{InfPlugin}} / {{InfAllTools}} / ToolQuery(mode='inf')"]
     Compiler --> M2["M2 渐进展开与子代理注入: ToolQuery 批量查询 / AgentAssistant.inject_tools"]
-    Compiler --> M3["M3 结构化同源消费: VCPToolBridge / SnowBridge / HumanToolBox / WorkflowEditor"]
+    Compiler --> M3["M3 结构化同源消费: VCPToolBridge / SnowBridge / HumanToolBox V2 / WorkflowEngine"]
 ```
 
 ### 2.1 四态职责与占位符对照表
@@ -50,7 +50,7 @@ flowchart LR
 | **M0 全域路标** | `{{InfCatalog}}`<br>`ToolQuery(mode:"list", keyword?, origin?)` | **~25× – 30×** | 单插件一行：正式名称、中文显示名、核心定位与可用子命令列表（或 `[直调]` 标记）。适合常驻角色提示词，赋予模型零幻觉的全局工具感知。 |
 | **M1 紧凑契约** | `{{Inf<PluginName>}}`<br>`{{InfAllTools}}`<br>`ToolQuery(mode:"inf", targetTool\|targetTools)` | **~3.5× – 6×** | TypeScript 风格函数签名（必填参数在前、可选参数在后，内联类型、枚举与默认值）+ 一句话功能摘要 + 可选 `> 核心契约`（`infDescription`）。适合高频主力工具常驻或运行期按需拉取。 |
 | **M2 渐进自举** | `ToolQuery(targetTools:[...], mode:"inf", ink:"mark_history")`<br>`AgentAssistant(inject_tools:["InfPluginA"])` | **按需 O(1) 展开** | 模型在 M0 路标中定位到低频工具后，单轮批量拉取多个工具的 M1 紧凑签名（附加 `ink:"mark_history"` 可跨轮留存）；主代理向子代理派工时可直接注入紧凑版 `Inf<PluginName>`。 |
-| **M3 多端 Schema** | `VCPToolBridge` / `SnowBridge`<br>前端 `VCPHumanToolBox` / `WorkflowEditor` | **零正则猜测** | 外部 Function Calling 桥接器、GUI 手动工具箱表单与工作流节点编辑器直接读取同一份 `invocation + parameters` JSON Schema，彻底消除正则抠参失真与动态 `routeKey` 拼参错位。 |
+| **M3 多端 Schema** | `VCPToolBridge` / `SnowBridge`<br>`GET /v1/human/catalog` ➔ `HumanToolBox V2` & `WorkflowEngine` | **零正则猜测** | 外部 Function Calling 桥接器、人类工具箱 V2 原生类型表单与无头工作流引擎（`WorkflowEngine` / `WorkflowManager`）直接读取同一份 `invocation + parameters` JSON Schema，彻底消除正则抠参失真与动态 `routeKey` 拼参错位。 |
 
 > **向后兼容与物理分轨保证**：`PluginManager` 内部同时维护 `individualPluginDescriptions`（服务原有的 `{{VCP<PluginName>}}` 与 `{{VCPAllTools}}`）和 `individualInfDescriptions`（服务新增的 `{{Inf<PluginName>}}`、`{{InfAllTools}}` 与 `{{InfCatalog}}`）两张物理隔离映射表。既有角色模板无需任何改动即可原样运行，支持按角色或按单个工具平滑演进。
 
@@ -122,7 +122,7 @@ flowchart LR
 }
 ```
 - **M1 编译形态**：`- [action='history'] history(limit?:integer=20, days?:integer=7) — 查询近期观看历史`
-- 签名头部显式标注 `[action='history']`，直观提示模型传入 `action:「始」history「末」` 而非 `command`，前端 `WorkflowEditor` 亦同步按 `routeKey` 动态拼装请求。
+- 签名头部显式标注 `[action='history']`，直观提示模型传入 `action:「始」history「末」` 而非 `command`，前端 `HumanToolBox V2` 与后端 `WorkflowEngine` 亦同步按 `routeKey` 动态拼装请求。
 
 #### 类型 C：无子命令直调（`injectCommand: false`）
 单功能插件直接读取顶层业务字段（如 `SciCalculator`、`VSearch`、`KeenableSearch`、`ServerPowerShellExecutor`）：
