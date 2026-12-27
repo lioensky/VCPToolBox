@@ -21,9 +21,16 @@ module.exports = {
       interpreter: NODE_INTERPRETER,
       watch: false,
       // 不设置 max_memory_restart：允许主服务按系统可用内存自然增长。
-      kill_timeout: 15000,
+      shutdown_with_message: true,
+      kill_timeout: 65000,
+      restart_delay: 3000,
+      min_uptime: '15s',
+      max_restarts: 5,
+      autorestart: true,
       env: {
-        NODE_ENV: 'production'
+        NODE_ENV: 'production',
+        PYTHONUTF8: '1',
+        UV_THREADPOOL_SIZE: '64'
       }
     },
     {
@@ -32,10 +39,14 @@ module.exports = {
       interpreter: NODE_INTERPRETER,
       watch: false,
       // 不设置 max_memory_restart：避免管理面板被 PM2 因短时 RSS 波动重启。
+      shutdown_with_message: true,
       kill_timeout: 5000,
       // 等待主服务初始化后再启动管理面板
       wait_ready: false,
       restart_delay: 5000,
+      min_uptime: '10s',
+      max_restarts: 10,
+      autorestart: true,
       env: {
         NODE_ENV: 'production'
       }

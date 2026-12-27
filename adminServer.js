@@ -519,15 +519,21 @@ app.get("/admin_api/system-monitor/memory/profile", async (req, res) => {
   );
 
   profileReq.on("error", (err) => {
-    console.error(
-      `[AdminServer] Failed to forward memory profile request to main process: ${
-        err.code || err.message
-      }`
-    );
+    const isTransientMainOffline =
+      err.code === "ECONNREFUSED" || err.code === "ECONNRESET";
+    if (!isTransientMainOffline || DEBUG_MODE) {
+      console.error(
+        `[AdminServer] Failed to forward memory profile request to main process: ${
+          err.code || err.message
+        }`
+      );
+    }
     if (!res.headersSent) {
-      res.status(502).json({
+      res.status(isTransientMainOffline ? 503 : 502).json({
         success: false,
-        error: "无法将记忆库内存剖面请求转发给主服务。",
+        error: isTransientMainOffline
+          ? "主服务正在启动或重启中，记忆库内存剖面暂不可用。"
+          : "无法将记忆库内存剖面请求转发给主服务。",
         details: err.message,
       });
     }
@@ -1049,7 +1055,13 @@ app.post("/admin_api/config/main/reload-notify", async (req, res) => {
 // ============================================================
 // 启动服务器
 // ============================================================
-app.listen(ADMIN_PORT, () => {
+const adminHttpServer = app.listen(ADMIN_PORT, (error) => {
+  if (error) {
+    console.error(
+      `[AdminServer] 无法监听端口 ${ADMIN_PORT}（${error.code || error.message}），本实例安全退出。`
+    );
+    process.exit(1);
+  }
   console.log(`[AdminServer] 管理面板独立进程已启动，监听端口 ${ADMIN_PORT}`);
   console.log(
     `[AdminServer] 管理面板地址: http://localhost:${ADMIN_PORT}/AdminPanel/`
@@ -1063,4 +1075,19 @@ app.listen(ADMIN_PORT, () => {
   console.log(
     `[AdminServer] 未匹配的 /admin_api 请求将自动代理到主进程 PORT ${MAIN_PORT}`
   );
+});
+
+function shutdownAdminServer() {
+  try {
+    adminHttpServer.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 2000).unref();
+  } catch {
+    process.exit(0);
+  }
+}
+
+process.on("SIGINT", shutdownAdminServer);
+process.on("SIGTERM", shutdownAdminServer);
+process.on("message", (msg) => {
+  if (msg === "shutdown") shutdownAdminServer();
 });

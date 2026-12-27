@@ -1,4 +1,17 @@
 // server.js
+const INSTANCE_LEDGER_PATH = require('node:path').join(__dirname, 'config', '.vcp-main-worker.pid');
+const {
+    writeInstanceLedger,
+    releaseInstanceLedgerIfOwned,
+    runWindowsPm2SupervisorIfNeeded,
+    startSupervisorWatchdog,
+    acquireInstanceSovereignty
+} = require('./modules/instanceSovereignty');
+
+if (runWindowsPm2SupervisorIfNeeded({ entryScript: __filename, ledgerPath: INSTANCE_LEDGER_PATH })) {
+    return;
+}
+
 const trust = require('./modules/trustRuntime');
 const { acceptsCallbackToken } = require('./modules/pluginCallbackCredential');
 const { createLocalHumanTool } = require('./modules/localHumanTool');
@@ -1389,19 +1402,25 @@ app.post('/plugin-callback/:pluginName/:taskId', createCallbackHandler({
 
 
 async function initialize() {
+    const isBootAborted = () => Boolean(shutdownPromise || serverLifecycleState !== SERVER_LIFECYCLE.RUNNING);
+    if (isBootAborted()) return;
+
     console.log('开始初始化工具调用记录存储...');
     toolCallRecordStore.initialize();
     console.log('工具调用记录存储初始化完成。');
+    if (isBootAborted()) return;
 
     console.log('开始初始化向量数据库...');
     await knowledgeBaseManager.initialize(); // 在加载插件之前启动，确保服务就绪
     console.log('向量数据库初始化完成。');
+    if (isBootAborted()) return;
 
     try {
         await tdbKnowledgeManager.initialize();
     } catch (error) {
         console.warn('[VexusCold] Cold knowledge unavailable:', error.message);
     }
+    if (isBootAborted()) return;
 
     pluginManager.setProjectBasePath(__dirname);
     pluginManager.setVectorDBManager(knowledgeBaseManager); // 注入 knowledgeBaseManager
@@ -1413,10 +1432,12 @@ async function initialize() {
         projectBasePath: __dirname,
         debugMode: DEBUG_MODE
     });
+    if (isBootAborted()) return;
 
     console.log('开始加载插件...');
     await pluginManager.loadPlugins();
     console.log('插件加载完成。');
+    if (isBootAborted()) return;
 
     console.log('开始初始化服务类插件...');
     // --- 关键顺序调整 ---
@@ -1425,6 +1446,7 @@ async function initialize() {
     pluginManager.setWebSocketServer(webSocketServer);
 
     await pluginManager.initializeServices(app, adminPanelRoutes, __dirname);
+    if (isBootAborted()) return;
     // Register children only on the authenticated parent (including late plugin routes).
     adminRoot.use(adminPanelRoutes);
     adminRoot.use('/forum', forumApiRoutes);
@@ -1462,7 +1484,9 @@ async function initialize() {
     console.log('开始初始化静态插件...');
     await pluginManager.initializeStaticPlugins();
     console.log('静态插件初始化完成。'); // Keep
+    if (isBootAborted()) return;
     await pluginManager.prewarmPythonPlugins(); // 新增：预热Python插件以解决冷启动问题
+    if (isBootAborted()) return;
     // EmojiListGenerator (static plugin) is automatically executed as part of the initializeStaticPlugins call above.
     // Its script (`emoji-list-generator.js`) will run and generate/update the .txt files
     // in its `generated_lists` directory. No need to call it separately here.
@@ -1503,6 +1527,7 @@ async function initialize() {
 
     // 所有插件运行时、服务路由和静态任务就绪后再启动清单监听，
     // 避免启动阶段的文件写入触发多余重载。
+    if (isBootAborted()) return;
     pluginManager.startPluginWatcher();
 }
 
@@ -1541,6 +1566,11 @@ async function startHumanListener() {
 }
 
 async function startServer() {
+    await acquireInstanceSovereignty({
+        port,
+        ledgerPath: INSTANCE_LEDGER_PATH
+    });
+
     await loadBlacklist(); // 新增：在服务器启动时加载IP黑名单
 
     // 确保 Agent 目录存在
@@ -1580,11 +1610,17 @@ async function startServer() {
 
     // 🌟 关键修复：在监听端口前完成所有初始化
     await initialize(); // This loads plugins and initializes services
+    if (shutdownPromise || serverLifecycleState !== SERVER_LIFECYCLE.RUNNING) {
+        return;
+    }
 
     // 🌟 核心网络优化：100% 确保首请求的 node-fetch ESM 模块热启动，消除冷启动导致的延迟和上游挂断风险
     console.log('[Server] 正在预热 node-fetch ESM 模块...');
     await import('node-fetch');
     console.log('[Server] node-fetch 模块预热完毕，准备处理请求。');
+    if (shutdownPromise || serverLifecycleState !== SERVER_LIFECYCLE.RUNNING) {
+        return;
+    }
 
     try {
         await startHumanListener();
@@ -1599,6 +1635,11 @@ async function startServer() {
             console.error(`[Server] 无法监听端口 ${port}（${error.code || error.message}），本实例退出。`);
             process.exit(1);
         }
+        writeInstanceLedger(INSTANCE_LEDGER_PATH, {
+            workerPid: process.pid,
+            port: Number(port) || port,
+            state: SERVER_LIFECYCLE.RUNNING
+        });
         console.log(`中间层服务器正在监听端口 ${port}`);
 
 
@@ -1646,6 +1687,14 @@ async function startServer() {
         taskScheduler.initialize(pluginManager, webSocketServer, DEBUG_MODE);
 
         if (DEBUG_MODE) console.log('[Server] WebSocketServer, PluginManager, and FileFetcherServer have been interconnected.');
+
+        if (typeof process.send === 'function') {
+            try {
+                process.send('ready');
+            } catch {
+                // IPC channel may already be closed in standalone runs
+            }
+        }
     });
 }
 
@@ -1665,6 +1714,10 @@ async function gracefulShutdown(exitCode = 0, reason = 'signal') {
     shutdownReason = reason;
     shutdownStartedAt = Date.now();
     serverLifecycleState = SERVER_LIFECYCLE.DRAINING;
+    writeInstanceLedger(INSTANCE_LEDGER_PATH, {
+        workerPid: process.pid,
+        state: SERVER_LIFECYCLE.DRAINING
+    });
     humanServer?.close();
     humanServer?.closeAllConnections();
 
@@ -1721,6 +1774,10 @@ async function gracefulShutdown(exitCode = 0, reason = 'signal') {
             destroyIdleSockets();
 
             serverLifecycleState = SERVER_LIFECYCLE.SHUTTING_DOWN;
+            writeInstanceLedger(INSTANCE_LEDGER_PATH, {
+                workerPid: process.pid,
+                state: SERVER_LIFECYCLE.SHUTTING_DOWN
+            });
             console.log(`[Server][ShutdownTrace] Phase 5/10 - lifecycle switched to SHUTTING_DOWN`);
 
             if (taskScheduler) {
@@ -1808,6 +1865,14 @@ async function gracefulShutdown(exitCode = 0, reason = 'signal') {
 
 process.on('SIGINT', () => gracefulShutdown(0, 'SIGINT'));
 process.on('SIGTERM', () => gracefulShutdown(0, 'SIGTERM'));
+process.on('message', (msg) => {
+    if (msg === 'shutdown') {
+        gracefulShutdown(0, 'pm2_shutdown');
+    }
+});
+startSupervisorWatchdog({
+    onSupervisorLost: (reason) => gracefulShutdown(0, reason)
+});
 
 // 新增：捕获未处理的异常，防止服务器崩溃
 process.on('uncaughtException', (error) => {
@@ -1850,6 +1915,7 @@ process.on('unhandledRejection', (reason, promise) => {
 
 // Ensure log stream is flushed on uncaught exceptions or synchronous exit, though less reliable
 process.on('exit', (code) => {
+    releaseInstanceLedgerIfOwned(INSTANCE_LEDGER_PATH, { workerPid: process.pid });
     logger.originalConsoleLog(`[Server] Exiting with code ${code}.`);
     const serverLogWriteStream = logger.getLogWriteStream();
     const currentServerLogPath = logger.getServerLogPath();

@@ -6,6 +6,17 @@ const os = require('os');
 const util = require('util');
 const execAsync = util.promisify(exec);
 const pm2 = require('pm2');
+let pidusage = null;
+try {
+    pidusage = require('pidusage');
+} catch {
+    try {
+        const pm2Dir = path.dirname(require.resolve('pm2/package.json'));
+        pidusage = require(require.resolve('pidusage', { paths: [pm2Dir] }));
+    } catch {
+        pidusage = null;
+    }
+}
 const { getAuthCode } = require('../../modules/captchaDecoder');
 const { getFreshWeather } = require('../../Plugin/WeatherReporter/weather-data');
 const trust = require('../../modules/trustRuntime');
@@ -109,23 +120,47 @@ module.exports = function(options) {
     const router = express.Router();
     const { vectorDBManager, tdbKnowledgeManager } = options;
 
+    const workerMetaPath = path.join(__dirname, '..', '..', 'config', '.vcp-main-worker.pid');
+
     // 获取PM2进程列表和资源使用情况
     router.get('/system-monitor/pm2/processes', (req, res) => {
-        pm2.list((err, list) => {
+        pm2.list(async (err, list) => {
             if (err) {
                 console.error('[SystemMonitor] PM2 API Error:', err);
                 return res.status(500).json({ success: false, error: 'Failed to get PM2 processes via API', details: err.message });
             }
 
-            const processInfo = list.map(proc => ({
-                name: proc.name,
-                pid: proc.pid,
-                status: proc.pm2_env.status,
-                cpu: proc.monit.cpu,
-                memory: proc.monit.memory,
-                uptime: proc.pm2_env.pm_uptime,
-                restarts: proc.pm2_env.restart_time
-            }));
+            let workerStat = null;
+            let supervisedMainPid = null;
+            try {
+                if (pidusage) {
+                    const rawMeta = await fs.readFile(workerMetaPath, 'utf8');
+                    const meta = JSON.parse(rawMeta);
+                    if (Number.isInteger(meta?.workerPid) && meta.workerPid > 0) {
+                        supervisedMainPid = meta.supervisorPid;
+                        workerStat = await pidusage(meta.workerPid);
+                    }
+                }
+            } catch {
+                // Supervised worker metadata absent on non-Windows or during transition
+            }
+
+            const processInfo = list.map(proc => {
+                const isSupervisedMain = Boolean(workerStat && proc.name === 'vcp-main' && proc.pid === supervisedMainPid);
+                return {
+                    name: proc.name,
+                    pid: proc.pid,
+                    status: proc.pm2_env.status,
+                    cpu: isSupervisedMain
+                        ? Math.round(((proc.monit.cpu || 0) + (workerStat.cpu || 0)) * 10) / 10
+                        : proc.monit.cpu,
+                    memory: isSupervisedMain
+                        ? (proc.monit.memory || 0) + (workerStat.memory || 0)
+                        : proc.monit.memory,
+                    uptime: proc.pm2_env.pm_uptime,
+                    restarts: proc.pm2_env.restart_time
+                };
+            });
 
             res.json({ success: true, processes: processInfo });
         });
