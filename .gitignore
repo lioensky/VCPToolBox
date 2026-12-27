@@ -318,6 +318,12 @@ rust-vexus-lite/target/
 rust-vexus-lite/crates/vcp-tdb-index/target/
 Plugin/DailyNoteSearcher/src/target/
 Plugin/CodeSearcher/src/target/
+Plugin/CodeSearcher/CodeSearcher
+Plugin/CodeSearcher/CodeSearcher-*linux*
+Plugin/CodeSearcher/CodeSearcher-*apple*
+Plugin/DailyNoteSearcher/DailyNoteSearcher
+Plugin/DailyNoteSearcher/DailyNoteSearcher-*linux*
+Plugin/DailyNoteSearcher/DailyNoteSearcher-*apple*
 Plugin/PaperReader/paperreader-rs/target/
 AdminPanel-Vue/dist
 

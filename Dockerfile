@@ -68,6 +68,23 @@ RUN echo ">>> Building rust-vexus-lite native addon..." && \
     cd .. && \
     echo ">>> rust-vexus-lite build complete."
 
+# 编译 CodeSearcher 与 DailyNoteSearcher（单独 COPY 以复用 Docker layer cache）
+# 产物暂存到 /tmp，并在运行阶段放入 /usr/local/bin/，避免被 docker-compose 的 bind mount 覆盖。
+COPY Plugin/CodeSearcher/src/Cargo.toml Plugin/CodeSearcher/src/Cargo.lock ./Plugin/CodeSearcher/src/
+COPY Plugin/CodeSearcher/src/src ./Plugin/CodeSearcher/src/src
+COPY Plugin/DailyNoteSearcher/src/Cargo.toml Plugin/DailyNoteSearcher/src/Cargo.lock ./Plugin/DailyNoteSearcher/src/
+COPY Plugin/DailyNoteSearcher/src/src ./Plugin/DailyNoteSearcher/src/src
+
+RUN echo ">>> Building CodeSearcher and DailyNoteSearcher..." && \
+    mkdir -p /tmp/rust-searchers-built && \
+    cargo build --release --locked --manifest-path Plugin/CodeSearcher/src/Cargo.toml && \
+    cp Plugin/CodeSearcher/src/target/release/CodeSearcher /tmp/rust-searchers-built/CodeSearcher && \
+    chmod 0755 /tmp/rust-searchers-built/CodeSearcher && \
+    cargo build --release --locked --manifest-path Plugin/DailyNoteSearcher/src/Cargo.toml && \
+    cp Plugin/DailyNoteSearcher/src/target/release/DailyNoteSearcher /tmp/rust-searchers-built/DailyNoteSearcher && \
+    chmod 0755 /tmp/rust-searchers-built/DailyNoteSearcher && \
+    echo ">>> Rust searchers build complete."
+
 # 复制所有源代码
 COPY . .
 
@@ -131,6 +148,8 @@ RUN apk add --no-cache \
 # 设置 PYTHONPATH 环境变量，让 Python 能找到我们安装的依赖
 ENV PYTHONPATH=/usr/src/app/pydeps
 ENV PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium-browser
+ENV CODE_SEARCHER_BIN=/usr/local/bin/CodeSearcher
+ENV DAILY_NOTE_SEARCHER_BIN=/usr/local/bin/DailyNoteSearcher
 
 # 设置时区：依赖于运行时传入的 TZ 环境变量（例如 docker-compose.yml 中的配置）。
 # 基础镜像 node:22-alpine 已安装 tzdata，运行时设置 TZ 即可生效。
@@ -150,6 +169,9 @@ COPY --from=build /usr/src/app/requirements.txt ./
 # 必须显式 COPY：否则未使用 bind mount 的用户运行时 require('./rust-vexus-lite')
 # 会失败，触发 KnowledgeBaseManager.js 的 process.exit(1)。
 COPY --from=build /usr/src/app/rust-vexus-lite ./rust-vexus-lite
+# 复制容器内现编的 Rust 搜索器二进制到 /usr/local/bin/（不被 - .:/usr/src/app 挂载覆盖）
+COPY --from=build /tmp/rust-searchers-built/CodeSearcher /usr/local/bin/CodeSearcher
+COPY --from=build /tmp/rust-searchers-built/DailyNoteSearcher /usr/local/bin/DailyNoteSearcher
 # 复制 AdminPanel-Vue 构建产物（管理面板前端）
 COPY --from=build /usr/src/app/AdminPanel-Vue/dist ./AdminPanel-Vue/dist
 

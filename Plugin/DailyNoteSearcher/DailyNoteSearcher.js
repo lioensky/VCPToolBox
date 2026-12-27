@@ -81,14 +81,16 @@ function getEffectiveBusinessConfig() {
     return effective;
 }
 
+const ENV_BIN_KEY = 'DAILY_NOTE_SEARCHER_BIN';
+
 function getPlatformTarget() {
     const targets = {
-        'win32:x64': { triple: 'x86_64-pc-windows-msvc', extension: '.exe' },
-        'win32:arm64': { triple: 'aarch64-pc-windows-msvc', extension: '.exe' },
-        'linux:x64': { triple: 'x86_64-unknown-linux-gnu', extension: '' },
-        'linux:arm64': { triple: 'aarch64-unknown-linux-musl', extension: '' },
-        'darwin:x64': { triple: 'x86_64-apple-darwin', extension: '' },
-        'darwin:arm64': { triple: 'aarch64-apple-darwin', extension: '' }
+        'win32:x64': { triples: ['x86_64-pc-windows-msvc'], extension: '.exe' },
+        'win32:arm64': { triples: ['aarch64-pc-windows-msvc'], extension: '.exe' },
+        'linux:x64': { triples: ['x86_64-unknown-linux-gnu', 'x86_64-unknown-linux-musl'], extension: '' },
+        'linux:arm64': { triples: ['aarch64-unknown-linux-gnu', 'aarch64-unknown-linux-musl'], extension: '' },
+        'darwin:x64': { triples: ['x86_64-apple-darwin'], extension: '' },
+        'darwin:arm64': { triples: ['aarch64-apple-darwin'], extension: '' }
     };
     return targets[`${process.platform}:${process.arch}`] || null;
 }
@@ -100,16 +102,29 @@ function getExecutableCandidates() {
     const pluginDir = __dirname;
     const binaryName = `DailyNoteSearcher${target.extension}`;
     return [
-        path.join(pluginDir, `DailyNoteSearcher-${target.triple}${target.extension}`),
+        ...target.triples.map(triple => path.join(pluginDir, `DailyNoteSearcher-${triple}${target.extension}`)),
         path.join(pluginDir, binaryName),
-        path.join(pluginDir, 'src', 'target', target.triple, 'release', binaryName),
-        path.join(pluginDir, 'src', 'target', target.triple, 'debug', binaryName),
+        ...target.triples.map(triple => path.join(pluginDir, 'src', 'target', triple, 'release', binaryName)),
         path.join(pluginDir, 'src', 'target', 'release', binaryName),
+        ...target.triples.map(triple => path.join(pluginDir, 'src', 'target', triple, 'debug', binaryName)),
         path.join(pluginDir, 'src', 'target', 'debug', binaryName)
     ];
 }
 
 async function findExecutable() {
+    const envPath = String(process.env[ENV_BIN_KEY] || '').trim();
+    const accessMode = process.platform === 'win32' ? fsSync.constants.F_OK : fsSync.constants.X_OK;
+    if (envPath) {
+        try {
+            await fs.access(envPath, accessMode);
+            return envPath;
+        } catch (_) {
+            throw new Error(
+                `${ENV_BIN_KEY} is set to "${envPath}", but the file was not found or is not executable.`
+            );
+        }
+    }
+
     const target = getPlatformTarget();
     if (!target) {
         throw new Error(`DailyNoteSearcher does not support platform ${process.platform}/${process.arch}`);
@@ -118,15 +133,15 @@ async function findExecutable() {
     const candidates = getExecutableCandidates();
     for (const candidate of candidates) {
         try {
-            await fs.access(candidate, process.platform === 'win32' ? undefined : 1);
+            await fs.access(candidate, accessMode);
             return candidate;
         } catch (_) {
             // Try the next platform-compatible artifact.
         }
     }
     throw new Error(
-        `DailyNoteSearcher executable for ${process.platform}/${process.arch} (${target.triple}) was not found or is not executable. ` +
-        `Build it with Cargo or provide one of: ${candidates.join(', ')}`
+        `DailyNoteSearcher executable for ${process.platform}/${process.arch} (${target.triples.join(' / ')}) was not found or is not executable. ` +
+        `Run "npm run build:daily-note-searcher" locally or provide one of: ${candidates.join(', ')}`
     );
 }
 
@@ -502,5 +517,7 @@ module.exports = {
     ensureServiceStarted,
     postJson,
     buildRequestPayloadWithEnvDefaults,
-    parseDotEnvContent
+    parseDotEnvContent,
+    getExecutableCandidates,
+    findExecutable
 };
