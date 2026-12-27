@@ -238,6 +238,75 @@ function extractStepContractFromRecord(record, pluginManager) {
     };
 }
 
+function collectRecentCleanRecords(activeStore, {
+    callerMaid = null,
+    limit = 10,
+    toolNames = [],
+    includeMetaTools = false,
+    maxPages = 6
+} = {}) {
+    const toolFilterSet = new Set(toolNames.map(t => String(t).trim().toLowerCase()).filter(Boolean));
+    const singleToolQuery = toolNames.length === 1 ? toolNames[0] : undefined;
+    const excludeTools = (toolFilterSet.size === 0 && !includeMetaTools)
+        ? [...DEFAULT_EXCLUDED_META_TOOLS]
+        : undefined;
+    const pageSize = Math.min(Math.max(limit * 4, 30), 100);
+    const seenIds = new Set();
+    const matched = [];
+    let scannedCount = 0;
+    let exhaustedSource = false;
+
+    for (let page = 0; page < maxPages && matched.length < limit; page++) {
+        const queried = activeStore.queryRecords({
+            callerSignature: callerMaid || undefined,
+            toolName: singleToolQuery,
+            toolNames: toolNames.length > 0 ? toolNames : undefined,
+            excludeToolNames: excludeTools,
+            status: 'success',
+            success: true,
+            limit: pageSize,
+            offset: page * pageSize,
+            detail: true
+        });
+        const rawList = Array.isArray(queried?.records) ? queried.records : [];
+        if (rawList.length === 0) {
+            exhaustedSource = true;
+            break;
+        }
+        let newSeenInPage = 0;
+        for (const rec of rawList) {
+            if (!rec || !rec.id || seenIds.has(rec.id)) continue;
+            seenIds.add(rec.id);
+            newSeenInPage += 1;
+            scannedCount += 1;
+            if (rec.success === false || rec.status === 'failure' || rec.status === 'failed' || rec.status === 'running') {
+                continue;
+            }
+            if (callerMaid && rec.callerSignature && rec.callerSignature !== callerMaid) {
+                continue;
+            }
+            const tLower = String(rec.toolName || '').toLowerCase();
+            if (toolFilterSet.size > 0) {
+                if (!toolFilterSet.has(tLower)) continue;
+            } else if (!includeMetaTools && DEFAULT_EXCLUDED_META_TOOLS.has(tLower)) {
+                continue;
+            }
+            matched.push(rec);
+            if (matched.length >= limit) break;
+        }
+        if (rawList.length < pageSize || newSeenInPage === 0) {
+            exhaustedSource = true;
+            break;
+        }
+    }
+
+    return {
+        records: matched,
+        scannedCount,
+        partial: matched.length < limit && !exhaustedSource
+    };
+}
+
 /**
  * Attempt to rewrite a literal argument value into a `$steps.<prevId>.*` reference
  * by matching against previous normalized outputs.
@@ -450,64 +519,35 @@ function createWorkflowManagerService({
                     const toolNames = parseStringArrayArg(rawArgs.toolNames, 'toolNames', { allowEmpty: true });
                     const includeMetaTools = rawArgs.includeMetaTools === true || rawArgs.includeMetaTools === 'true';
 
-                    const toolFilterSet = new Set(toolNames.map(t => t.toLowerCase()));
-                    const singleToolQuery = toolNames.length === 1 ? toolNames[0] : undefined;
-                    const pageSize = Math.min(Math.max(limit * 4, 25), 100);
-                    const seenIds = new Set();
-                    const matched = [];
-
-                    for (let page = 0; page < 5 && matched.length < limit; page++) {
-                        const queried = activeStore.queryRecords({
-                            callerSignature: callerMaid || undefined,
-                            toolName: singleToolQuery,
-                            status: 'success',
-                            success: true,
-                            limit: pageSize,
-                            offset: page * pageSize,
-                            detail: true
-                        });
-                        const rawList = Array.isArray(queried?.records) ? queried.records : [];
-                        if (rawList.length === 0) break;
-                        let newSeenInPage = 0;
-                        for (const rec of rawList) {
-                            if (!rec || !rec.id || seenIds.has(rec.id)) continue;
-                            seenIds.add(rec.id);
-                            newSeenInPage += 1;
-                            if (rec.success === false || rec.status === 'failure' || rec.status === 'failed' || rec.status === 'running') {
-                                continue;
-                            }
-                            if (callerMaid && rec.callerSignature && rec.callerSignature !== callerMaid) {
-                                continue;
-                            }
-                            const tLower = String(rec.toolName || '').toLowerCase();
-                            if (toolFilterSet.size > 0) {
-                                if (!toolFilterSet.has(tLower)) continue;
-                            } else if (!includeMetaTools && DEFAULT_EXCLUDED_META_TOOLS.has(tLower)) {
-                                continue;
-                            }
-                            const extracted = extractStepContractFromRecord(rec, engine.pluginManager || pluginManager);
-                            const rawOutput = rec.returnContent ?? rec.result ?? '';
-                            const env = normalizeToolResultEnvelope(rawOutput);
-                            matched.push({
-                                id: rec.id,
-                                toolName: extracted.toolName,
-                                command: extracted.command || null,
-                                caller: rec.callerSignature || null,
-                                sourceNode: rec.sourceNode || null,
-                                startedAt: rec.startedAt || null,
-                                durationMs: rec.durationMs ?? null,
-                                argsPreview: JSON.stringify(extracted.args).slice(0, 200),
-                                outputPreview: String(env.text || '').slice(0, 200)
-                            });
-                            if (matched.length >= limit) break;
-                        }
-                        if (rawList.length < pageSize || newSeenInPage === 0) break;
-                    }
+                    const { records: rawMatched, scannedCount, partial } = collectRecentCleanRecords(activeStore, {
+                        callerMaid,
+                        limit,
+                        toolNames,
+                        includeMetaTools
+                    });
+                    const matched = rawMatched.map((rec) => {
+                        const extracted = extractStepContractFromRecord(rec, engine.pluginManager || pluginManager);
+                        const rawOutput = rec.returnContent ?? rec.result ?? '';
+                        const env = normalizeToolResultEnvelope(rawOutput);
+                        return {
+                            id: rec.id,
+                            toolName: extracted.toolName,
+                            command: extracted.command || null,
+                            caller: rec.callerSignature || null,
+                            sourceNode: rec.sourceNode || null,
+                            startedAt: rec.startedAt || null,
+                            durationMs: rec.durationMs ?? null,
+                            argsPreview: JSON.stringify(extracted.args).slice(0, 200),
+                            outputPreview: String(env.text || '').slice(0, 200)
+                        };
+                    });
 
                     return {
                         status: 'success',
                         caller: callerMaid || 'all',
                         count: matched.length,
+                        scannedCount,
+                        partial,
                         records: matched
                     };
                 }
@@ -555,46 +595,14 @@ function createWorkflowManagerService({
                         const limit = Math.min(Math.max(1, Number.parseInt(rawFilter.limit, 10) || 5), 25);
                         const toolNames = parseStringArrayArg(rawFilter.toolNames, 'recentFilter.toolNames', { allowEmpty: true });
                         const includeMetaTools = rawFilter.includeMetaTools === true || rawFilter.includeMetaTools === 'true';
-                        const toolFilterSet = new Set(toolNames.map(t => t.toLowerCase()));
 
-                        const singleToolQuery = toolNames.length === 1 ? toolNames[0] : undefined;
-                        const pageSize = Math.min(Math.max(limit * 5, 30), 100);
-                        const seenIds = new Set();
-
-                        for (let page = 0; page < 5 && orderedRecords.length < limit; page++) {
-                            const queried = activeStore.queryRecords({
-                                callerSignature: filterCaller || undefined,
-                                toolName: singleToolQuery,
-                                status: 'success',
-                                success: true,
-                                limit: pageSize,
-                                offset: page * pageSize,
-                                detail: true
-                            });
-                            const rawList = Array.isArray(queried?.records) ? queried.records : [];
-                            if (rawList.length === 0) break;
-                            let newSeenInPage = 0;
-                            for (const rec of rawList) {
-                                if (!rec || !rec.id || seenIds.has(rec.id)) continue;
-                                seenIds.add(rec.id);
-                                newSeenInPage += 1;
-                                if (rec.success === false || rec.status === 'failure' || rec.status === 'failed' || rec.status === 'running') {
-                                    continue;
-                                }
-                                if (filterCaller && rec.callerSignature && rec.callerSignature !== filterCaller) {
-                                    continue;
-                                }
-                                const tLower = String(rec.toolName || '').toLowerCase();
-                                if (toolFilterSet.size > 0) {
-                                    if (!toolFilterSet.has(tLower)) continue;
-                                } else if (!includeMetaTools && DEFAULT_EXCLUDED_META_TOOLS.has(tLower)) {
-                                    continue;
-                                }
-                                orderedRecords.push(rec);
-                                if (orderedRecords.length >= limit) break;
-                            }
-                            if (rawList.length < pageSize || newSeenInPage === 0) break;
-                        }
+                        const collected = collectRecentCleanRecords(activeStore, {
+                            callerMaid: filterCaller,
+                            limit,
+                            toolNames,
+                            includeMetaTools
+                        });
+                        orderedRecords = collected.records;
                         if (orderedRecords.length === 0) {
                             throw new Error('No matching successful tool call records found for recentFilter.');
                         }
