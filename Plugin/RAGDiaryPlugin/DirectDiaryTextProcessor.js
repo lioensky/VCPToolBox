@@ -179,11 +179,16 @@ class DirectDiaryTextProcessor {
     }
 
     async tryRustBM25DiaryContent(characterName, queryText, queryTokens, recentFiles, limit, mode) {
+        const hasExplicitEnvBin = Boolean(String(process.env.DAILY_NOTE_SEARCHER_BIN || '').trim());
         let executablePath;
         try {
             executablePath = await this.resolveDailyNoteSearcherExecutable();
         } catch (error) {
-            this.logger.warn(`[DirectDiaryTextProcessor] Rust DailyNoteSearcher executable unavailable, falling back to JS BM25: ${error.message}`);
+            if (hasExplicitEnvBin) {
+                this.logger.error(`[DirectDiaryTextProcessor] Invalid DAILY_NOTE_SEARCHER_BIN configuration, falling back to JS BM25: ${error.message}`);
+            } else {
+                this.logger.warn(`[DirectDiaryTextProcessor] Rust DailyNoteSearcher executable unavailable, falling back to JS BM25: ${error.message}`);
+            }
             return null;
         }
         if (!executablePath) {
