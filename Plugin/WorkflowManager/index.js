@@ -565,6 +565,7 @@ function createWorkflowManagerService({
                     }
 
                     let orderedRecords = [];
+                    let recentScanDiagnostics = null;
                     if (recordIds.length > 0) {
                         if (typeof activeStore.getRecordsByIds !== 'function') {
                             throw new Error('ToolCallRecordStore.getRecordsByIds is unavailable in current runtime.');
@@ -603,6 +604,10 @@ function createWorkflowManagerService({
                             includeMetaTools
                         });
                         orderedRecords = collected.records;
+                        recentScanDiagnostics = {
+                            scannedCount: collected.scannedCount,
+                            partial: collected.partial
+                        };
                         if (orderedRecords.length === 0) {
                             throw new Error('No matching successful tool call records found for recentFilter.');
                         }
@@ -732,6 +737,7 @@ function createWorkflowManagerService({
                         status: 'success',
                         saved: shouldSave,
                         ...(savedMeta?.filePath ? { filePath: savedMeta.filePath } : {}),
+                        ...(recentScanDiagnostics || {}),
                         distilledRecordIds: orderedRecords.map(r => r.id),
                         stitchedLinks,
                         layers: validation.layers,
