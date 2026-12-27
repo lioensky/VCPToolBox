@@ -40,7 +40,7 @@ if (Test-Path $manifestPath) {
     } catch {
       $manifest = $manifestJson | ConvertFrom-Json
     }
-    $expectedCommand = "bin\paperreader-cli.exe"
+    $expectedCommand = "node PaperReader.js"
     if ($manifest.entryPoint.command -ne $expectedCommand) {
       Write-Warning ("plugin-manifest.json entryPoint.command is '{0}', expected '{1}'" -f $manifest.entryPoint.command, $expectedCommand)
     }

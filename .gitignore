@@ -325,6 +325,9 @@ Plugin/DailyNoteSearcher/DailyNoteSearcher
 Plugin/DailyNoteSearcher/DailyNoteSearcher-*linux*
 Plugin/DailyNoteSearcher/DailyNoteSearcher-*apple*
 Plugin/PaperReader/paperreader-rs/target/
+Plugin/PaperReader/bin/paperreader-cli
+Plugin/PaperReader/bin/paperreader-cli-*linux*
+Plugin/PaperReader/bin/paperreader-cli-*apple*
 AdminPanel-Vue/dist
 
 

@@ -7,8 +7,8 @@
   "author": "VCP",
   "pluginType": "synchronous",
   "entryPoint": {
-    "type": "executable",
-    "command": "bin\\paperreader-cli.exe"
+    "type": "nodejs",
+    "command": "node PaperReader.js"
   },
   "communication": {
     "protocol": "stdio",
