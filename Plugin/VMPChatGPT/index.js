@@ -3,6 +3,7 @@
 const { createDefaultPlanStore } = require('./lib/planStore');
 const { createPlanAccounts } = require('./lib/planAccounts');
 const { createPlanProvider } = require('./lib/planProvider');
+const { closeCachedAgent } = require('./lib/planProxy');
 
 const descriptor = Object.freeze({
     version: 1,
@@ -57,6 +58,38 @@ async function attachVmp({ version, ProviderError, onChange, omitSampling = true
     const record = { accounts: null, provider: null, generation: -1, closed: false };
     attached = record;
     const current = () => initialized && !record.closed && attached === record;
+    let lastWarmAttemptAt = 0;
+    let warmingProvider = null;
+    let warmAttempts = 0;
+
+    function warmCatalog(targetProvider, forceThrottle = false) {
+        if (!current() || !targetProvider || record.provider !== targetProvider) return;
+        const now = Date.now();
+        if (warmingProvider === targetProvider) return;
+        if (!forceThrottle && (warmAttempts >= 2 || now - lastWarmAttemptAt < 15000)) return;
+        lastWarmAttemptAt = now;
+        warmAttempts++;
+        warmingProvider = targetProvider;
+        Promise.resolve()
+            .then(() => targetProvider.adapter.listModels({ signal: AbortSignal.timeout(25000) }))
+            .then(() => {
+                if (!current() || record.provider !== targetProvider) return;
+                warmAttempts = 0;
+                const st = accounts().status();
+                try {
+                    Promise.resolve(onChange(Object.freeze({
+                        providerId: descriptor.providerId,
+                        generation: st.generation,
+                        ready: Boolean(st.ready && record.provider),
+                        phase: st.phase
+                    }))).catch(() => {});
+                } catch { /* VMP separately checks adapter identity on every call. */ }
+            })
+            .catch(() => { /* Quietly stop looping after bounded attempts. */ })
+            .finally(() => {
+                if (warmingProvider === targetProvider) warmingProvider = null;
+            });
+    }
 
     function changed(state) {
         if (!current()) return;
@@ -65,6 +98,7 @@ async function attachVmp({ version, ProviderError, onChange, omitSampling = true
             const old = record.provider;
             record.provider = null;
             record.generation = state.generation;
+            warmAttempts = 0;
             old?.owner.close();
         }
         if (state.ready && !record.provider && current()) {
@@ -77,6 +111,8 @@ async function attachVmp({ version, ProviderError, onChange, omitSampling = true
                     freezeDynamicInLoop,
                     showReasoningSummary: defaultShowReasoningSummary
                 });
+                warmAttempts = 0;
+                warmCatalog(record.provider, true);
             }
         }
         if (!current()) return;
@@ -127,10 +163,14 @@ async function attachVmp({ version, ProviderError, onChange, omitSampling = true
             management: Object.freeze({
                 status,
                 models() {
-                    accounts();
-                    return record.provider?.owner.catalogView() ?? Object.freeze({
+                    const state = accounts().status();
+                    const view = record.provider?.owner.catalogView() ?? Object.freeze({
                         available: false, updatedAt: null, models: Object.freeze([])
                     });
+                    if (state.ready && !state.lastError && record.provider && !view.available) {
+                        warmCatalog(record.provider, false);
+                    }
+                    return view;
                 },
                 async refreshModels() {
                     accounts();
@@ -143,6 +183,7 @@ async function attachVmp({ version, ProviderError, onChange, omitSampling = true
                     if (!current() || record.provider !== provider) {
                         throw failure('PROVIDER_CHANGED');
                     }
+                    warmAttempts = 0;
                     const view = provider.owner.catalogView();
                     if (!view.available) throw failure('PROVIDER_CATALOG_UNAVAILABLE');
                     return view;
@@ -229,6 +270,7 @@ function detach(record) {
 
 function shutdown() {
     initialized = false;
+    closeCachedAgent();
     return detach(attached);
 }
 

@@ -24,7 +24,7 @@ function selected(state) {
     return state.profiles.find(profile => profile.id === state.activeId) ?? null;
 }
 
-function viewOf(state) {
+function viewOf(state, planAllowed = oauth.planAllowed) {
     const active = selected(state);
     const profiles = state.profiles.map((profile, index) => Object.freeze({
         id: profile.id,
@@ -37,15 +37,41 @@ function viewOf(state) {
         profiles: Object.freeze(profiles),
         activeId: active?.id ?? null,
         signedIn: Boolean(active?.session),
-        planEnabled: oauth.planAllowed(active?.session),
-        welcomePending: Boolean(active?.session && oauth.planAllowed(active.session) &&
+        planEnabled: planAllowed(active?.session),
+        welcomePending: Boolean(active?.session && planAllowed(active.session) &&
             active.planWelcomeAcknowledged !== true)
     });
 }
 
 // Only this owner and its private store see credential records.
 // An active connection is replaced on account changes, not on normal renewal.
-function createPlanAccounts({ store, onChange = () => {} } = {}) {
+function parseEarliestRefreshMs(earliest) {
+    if (earliest === undefined || earliest === null || earliest === '') return null;
+    if (Number.isSafeInteger(earliest) && earliest >= 0) {
+        return earliest < 100000000000 ? earliest * 1000 : earliest;
+    }
+    if (typeof earliest === 'string') {
+        const trimmed = earliest.trim();
+        if (!trimmed) return null;
+        if (/^\d+$/.test(trimmed)) {
+            const num = Number(trimmed);
+            if (Number.isSafeInteger(num) && num >= 0) {
+                return num < 100000000000 ? num * 1000 : num;
+            }
+        }
+        const parsed = Date.parse(trimmed);
+        return Number.isFinite(parsed) && parsed >= 0 ? parsed : NaN;
+    }
+    return NaN;
+}
+
+function createPlanAccounts({
+    store,
+    onChange = () => {},
+    oauthImpl = oauth,
+    getCatalogImpl = getModelCatalog,
+    streamTextImpl = streamPlanText
+} = {}) {
     if (typeof store?.transaction !== 'function' ||
         typeof store?.close !== 'function' || typeof onChange !== 'function') {
         throw failure('PLAN_ACCOUNT_CONFIGURATION');
@@ -60,6 +86,7 @@ function createPlanAccounts({ store, onChange = () => {} } = {}) {
     let loginController = null;
     let shutdownPromise = null;
     let paused = false;
+    let reauthRequired = false;
     let lastError = null;
     let view = Object.freeze({
         profiles: Object.freeze([]), activeId: null,
@@ -72,12 +99,13 @@ function createPlanAccounts({ store, onChange = () => {} } = {}) {
                 !initialized ? 'initializing' :
                 loginController ? 'signing-in' :
                 paused ? 'usage-paused' :
+                reauthRequired ? 'reauth-required' :
                 active && view.planEnabled ? 'connected' :
                 view.signedIn ? 'plan-disabled' :
                 lastError === 'PLAN_REAUTH_REQUIRED' ? 'reauth-required' : 'disconnected',
             generation,
             ready: Boolean(!closed && initialized && active &&
-                view.planEnabled && !paused && !active.controller.signal.aborted),
+                view.planEnabled && !paused && !reauthRequired && !active.controller.signal.aborted),
             accounts: view.profiles,
             activeId: view.activeId,
             signedIn: view.signedIn,
@@ -101,6 +129,7 @@ function createPlanAccounts({ store, onChange = () => {} } = {}) {
         const previous = active;
         active = null;
         paused = false;
+        reauthRequired = false;
         generation++;
         previous?.controller.abort();
     }
@@ -124,7 +153,7 @@ function createPlanAccounts({ store, onChange = () => {} } = {}) {
 
     function snapshotOf(state) {
         return Object.freeze({
-            view: viewOf(state),
+            view: viewOf(state, oauthImpl.planAllowed),
             activationId: selected(state)?.session?.activationId ?? null
         });
     }
@@ -189,7 +218,7 @@ function createPlanAccounts({ store, onChange = () => {} } = {}) {
                 }, signal);
 
                 signal.throwIfAborted();
-                const grant = await oauth.signIn({
+                const grant = await oauthImpl.signIn({
                     hostId: start.hostId,
                     registration: start.registration,
                     requestConsent,
@@ -245,13 +274,13 @@ function createPlanAccounts({ store, onChange = () => {} } = {}) {
 
     function current(record) {
         return !closed && initialized && active === record &&
-            !record.controller.signal.aborted && !paused;
+            !record.controller.signal.aborted && !paused && !reauthRequired;
     }
 
     // The selected profile and its activation are checked again under the
     // database lock. A session replacement can never be silently adopted by
     // an existing request or its continuation.
-    async function acquire(record, signal) {
+    async function acquire(record, signal, { forceRefresh = false, failedToken = null } = {}) {
         signal.throwIfAborted();
         if (!current(record)) throw failure('PLAN_SESSION_UNAVAILABLE');
         const result = await store.transaction(async state => {
@@ -263,27 +292,30 @@ function createPlanAccounts({ store, onChange = () => {} } = {}) {
             }
 
             let session = profile.session;
-            if (!oauth.planAllowed(session)) {
+            if (!oauthImpl.planAllowed(session)) {
                 return { changed: true, snapshot: snapshotOf(state) };
             }
 
+            // If another concurrent request already rotated the failed token,
+            // reuse the fresh token instead of issuing another refresh & write.
+            if (forceRefresh && failedToken !== null && session.accessToken !== failedToken) {
+                return { accessToken: session.accessToken };
+            }
+
             const now = Date.now();
-            // Respect the server-provided earliest time when its representation
-            // is known. Do not infer an undocumented time from a string.
-            const earliest = session.earliestRefreshAt;
-            const refreshAt = Number.isSafeInteger(earliest) && earliest >= 0 &&
-                earliest < 100000000000 ? earliest * 1000 : null;
-            const due = session.expiresAt - now <= 60000;
-            const permitted = earliest == null ||
-                (refreshAt !== null && now >= refreshAt);
+            const refreshAt = parseEarliestRefreshMs(session.earliestRefreshAt);
+            const due = forceRefresh || (session.expiresAt - now <= 60000);
+            const permitted = refreshAt !== null && Number.isNaN(refreshAt)
+                ? false
+                : (forceRefresh || refreshAt === null || now >= refreshAt);
             if (due && !permitted && now >= session.expiresAt) {
-                throw failure('PLAN_REFRESH_TIME_UNCONFIRMED');
+                return { unconfirmedRefreshTime: true };
             }
             if (due && permitted) {
                 try {
                     // Once renewal begins it owns its bounded lifetime. A
                     // cancelled chat must not discard a successful rotation.
-                    const renewed = await oauth.refreshSession(
+                    const renewed = await oauthImpl.refreshSession(
                         session, AbortSignal.timeout(65000)
                     );
                     session = { ...renewed, activationId: record.activationId };
@@ -299,11 +331,20 @@ function createPlanAccounts({ store, onChange = () => {} } = {}) {
                     throw error;
                 }
             }
-            if (!oauth.planAllowed(session)) {
+            if (!oauthImpl.planAllowed(session)) {
                 return { changed: true, snapshot: snapshotOf(state) };
             }
             return { accessToken: session.accessToken };
         }, signal);
+
+        if (result.unconfirmedRefreshTime) {
+            if (active === record && !closed) {
+                reauthRequired = true;
+                lastError = 'PLAN_REFRESH_TIME_UNCONFIRMED';
+                notify();
+            }
+            throw failure('PLAN_REFRESH_TIME_UNCONFIRMED');
+        }
 
         if (result.replaced) {
             if (active === record && !closed) {
@@ -333,11 +374,25 @@ function createPlanAccounts({ store, onChange = () => {} } = {}) {
     function observeFailure(record, error) {
         if (active !== record || closed) return;
         if (error?.code === 'PLAN_USAGE_LIMIT') {
-            paused = true;
+            // Soft notice only: keep connection & model catalog alive so the
+            // user automatically recovers once the rolling usage window resets.
             lastError = 'PLAN_USAGE_LIMIT';
             notify();
         } else if (error?.code === 'PLAN_REAUTH_REQUIRED') {
             lastError = 'PLAN_REAUTH_REQUIRED';
+            notify();
+        }
+    }
+
+    function observeSuccess(record, kind) {
+        if (active !== record || closed) return;
+        if (kind === 'inference' && (paused ||
+            lastError === 'PLAN_USAGE_LIMIT' || lastError === 'PLAN_REAUTH_REQUIRED')) {
+            paused = false;
+            lastError = null;
+            notify();
+        } else if (kind === 'catalog' && lastError === 'PLAN_REAUTH_REQUIRED') {
+            lastError = null;
             notify();
         }
     }
@@ -351,25 +406,84 @@ function createPlanAccounts({ store, onChange = () => {} } = {}) {
             isReady: () => current(record),
             async getCatalog(signal) {
                 const combined = AbortSignal.any([lifetime, signal]);
+                let failedToken = null;
                 try {
                     const token = await acquire(record, combined);
+                    failedToken = token;
                     combined.throwIfAborted();
-                    return await getModelCatalog(token, combined);
+                    const result = await getCatalogImpl(token, combined);
+                    observeSuccess(record, 'catalog');
+                    return result;
                 } catch (error) {
+                    if (error?.code === 'PLAN_REAUTH_REQUIRED' &&
+                        !combined.aborted && current(record)) {
+                        try {
+                            const renewedToken = await acquire(record, combined, {
+                                forceRefresh: true, failedToken
+                            });
+                            combined.throwIfAborted();
+                            const result = await getCatalogImpl(renewedToken, combined);
+                            observeSuccess(record, 'catalog');
+                            return result;
+                        } catch (retryError) {
+                            if (retryError?.code === 'PLAN_REAUTH_REQUIRED') {
+                                if (active === record && !closed) {
+                                    reauthRequired = true;
+                                    lastError = 'PLAN_REAUTH_REQUIRED';
+                                    notify();
+                                }
+                            } else {
+                                observeFailure(record, retryError);
+                            }
+                            throw retryError;
+                        }
+                    }
                     observeFailure(record, error);
                     throw error;
                 }
             },
             async *openText(request, signal, options) {
                 const combined = AbortSignal.any([lifetime, signal]);
+                let yielded = false;
+                let failedToken = null;
                 try {
                     const token = await acquire(record, combined);
+                    failedToken = token;
                     combined.throwIfAborted();
-                    for await (const event of streamPlanText(token, request, combined, options)) {
+                    for await (const event of streamTextImpl(token, request, combined, options)) {
                         combined.throwIfAborted();
+                        yielded = true;
                         yield event;
                     }
+                    observeSuccess(record, 'inference');
                 } catch (error) {
+                    if (!yielded && error?.code === 'PLAN_REAUTH_REQUIRED' &&
+                        !combined.aborted && current(record)) {
+                        try {
+                            const renewedToken = await acquire(record, combined, {
+                                forceRefresh: true, failedToken
+                            });
+                            combined.throwIfAborted();
+                            for await (const event of streamTextImpl(renewedToken, request, combined, options)) {
+                                combined.throwIfAborted();
+                                yielded = true;
+                                yield event;
+                            }
+                            observeSuccess(record, 'inference');
+                            return;
+                        } catch (retryError) {
+                            if (retryError?.code === 'PLAN_REAUTH_REQUIRED') {
+                                if (active === record && !closed) {
+                                    reauthRequired = true;
+                                    lastError = 'PLAN_REAUTH_REQUIRED';
+                                    notify();
+                                }
+                            } else {
+                                observeFailure(record, retryError);
+                            }
+                            throw retryError;
+                        }
+                    }
                     observeFailure(record, error);
                     throw error;
                 }
@@ -380,7 +494,7 @@ function createPlanAccounts({ store, onChange = () => {} } = {}) {
     async function revoke(session) {
         for (let attempt = 0; attempt < 3; attempt++) {
             try {
-                await oauth.revokeSession(session, AbortSignal.timeout(25000));
+                await oauthImpl.revokeSession(session, AbortSignal.timeout(25000));
                 return true;
             } catch (error) {
                 const temporary = [
@@ -436,9 +550,9 @@ function createPlanAccounts({ store, onChange = () => {} } = {}) {
                 const profile = selected(state);
                 if (!profile || profile.id !== profileId ||
                     profile.session?.activationId !== activation ||
-                    !oauth.planAllowed(profile.session)) throw failure('PLAN_ACCOUNT_CHANGED');
+                    !oauthImpl.planAllowed(profile.session)) throw failure('PLAN_ACCOUNT_CHANGED');
                 profile.planWelcomeAcknowledged = true;
-                return viewOf(state);
+                return viewOf(state, oauthImpl.planAllowed);
             });
             if (closed || activation !== publishedActivation || profileId !== view.activeId) {
                 throw failure('PLAN_ACCOUNT_CHANGED');
@@ -449,7 +563,7 @@ function createPlanAccounts({ store, onChange = () => {} } = {}) {
     }
 
     function resumeAfterUsageReview() {
-        if (closed || !active || !paused) return false;
+        if (closed || !active || (!paused && lastError !== 'PLAN_USAGE_LIMIT')) return false;
         paused = false;
         lastError = null;
         notify();

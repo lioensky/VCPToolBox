@@ -69,8 +69,10 @@ function openSystemBrowser(targetUrl) {
             windowsHide: true
         });
         child.once('error', reject);
-        child.unref();
-        resolve(child);
+        child.once('spawn', () => {
+            child.unref();
+            resolve(child);
+        });
     });
 }
 

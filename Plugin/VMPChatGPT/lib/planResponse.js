@@ -93,6 +93,7 @@ async function* encodeEvents(identity, events, signal) {
     let terminal = null;
     let sentRole = false;
     let sentText = false;
+    let sentContent = '';
     for await (const event of events) {
         signal.throwIfAborted();
         if (terminal !== null) {
@@ -118,6 +119,7 @@ async function* encodeEvents(identity, events, signal) {
                 : { role: 'assistant', content: event.text };
             sentRole = true;
             sentText = true;
+            sentContent += event.text;
             yield encodeChunk(identity, delta);
         } else if (event?.type === 'completed') {
             terminal = completedResponse(identity, event);
@@ -129,15 +131,24 @@ async function* encodeEvents(identity, events, signal) {
     if (!terminal) {
         throw new PlanProtocolError('PLAN_MISSING_COMPLETION');
     }
+    const finalText = terminal.choices?.[0]?.message?.content ?? '';
     if (!sentText) {
-        const finalText = terminal.choices?.[0]?.message?.content;
         if (typeof finalText === 'string' && finalText.length) {
             const delta = sentRole
                 ? { content: finalText }
                 : { role: 'assistant', content: finalText };
             sentRole = true;
             sentText = true;
+            sentContent = finalText;
             yield encodeChunk(identity, delta);
+        }
+    } else if (finalText !== sentContent) {
+        if (finalText.startsWith(sentContent)) {
+            const tail = finalText.slice(sentContent.length);
+            sentContent = finalText;
+            yield encodeChunk(identity, { content: tail });
+        } else {
+            throw new PlanProtocolError('PLAN_TEXT_MISMATCH');
         }
     }
     if (!sentText) {

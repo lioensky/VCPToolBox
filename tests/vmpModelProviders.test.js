@@ -11,7 +11,9 @@ const EventEmitter = require('node:events');
 const vmpPlugin = require('../Plugin/VMP/index.js');
 const vmpChatGptPlugin = require('../Plugin/VMPChatGPT/index.js');
 const { createPlanStore } = require('../Plugin/VMPChatGPT/lib/planStore');
-const { signIn, verifyJwtWithJwks } = require('../Plugin/VMPChatGPT/lib/planOAuth');
+const { createTextCollector } = require('../Plugin/VMPChatGPT/lib/planProtocol');
+const { signIn, refreshSession, verifyJwtWithJwks } = require('../Plugin/VMPChatGPT/lib/planOAuth');
+const { createPlanAccounts } = require('../Plugin/VMPChatGPT/lib/planAccounts');
 const { createPlanEventStream } = require('../Plugin/VMPChatGPT/lib/planEventStream');
 const { createPlanProvider, projectTextRequest, deriveSessionId } = require('../Plugin/VMPChatGPT/lib/planProvider');
 const { isPromptCacheKeySupported, resetPromptCacheKeySupport } = require('../Plugin/VMPChatGPT/lib/planHttp');
@@ -1875,6 +1877,606 @@ test('18. Reasoning summary toggle (ON/OFF/persist), HTTP 400 fallback, live Tok
         await rt2.management.restore();
         assert.equal(rt2.management.getShowReasoningSummary('chatgpt-plan'), false);
         await rt2.close();
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('19. Quota soft-notice auto-recovery, 401 self-healing, OAuth transient resilience, catalog dedup/stale-if-error, non-poisoning gateway & Chinese errors', async () => {
+    // Helper: minimal in-memory planStore matching createPlanStore contract.
+    function makeMemStore(initialSession) {
+        const state = {
+            hostId: 'host-test-19',
+            activeId: '11111111-1111-4111-8111-111111111111',
+            profiles: [{
+                id: '11111111-1111-4111-8111-111111111111',
+                clientId: 'app_EMoamEEZ73f0CkXaXp7hrann',
+                subject: 'sub-19',
+                email: 'user@example.com',
+                planWelcomeAcknowledged: true,
+                session: { ...initialSession }
+            }]
+        };
+        return {
+            state,
+            async transaction(fn) {
+                return fn(state);
+            },
+            async close() {}
+        };
+    }
+
+    const baseSession = {
+        activationId: 'act-19',
+        clientId: 'app_EMoamEEZ73f0CkXaXp7hrann',
+        subject: 'sub-19',
+        email: 'user@example.com',
+        accessToken: 'tok-initial',
+        refreshToken: 'ref-initial',
+        idToken: 'id-initial',
+        scopes: ['openid', 'chatgpt.tokens.use.direct', 'resource.invoke'],
+        savedAt: Date.now(),
+        expiresAt: Date.now() + 3600_000,
+        earliestRefreshAt: null
+    };
+
+    // (a) PLAN_USAGE_LIMIT is a soft notice: stays ready/connected & auto-recovers on next openText.
+    {
+        const memStore = makeMemStore(baseSession);
+        let calls = 0;
+        const accounts = createPlanAccounts({
+            store: memStore,
+            oauthImpl: {
+                planAllowed: s => Array.isArray(s?.scopes) && s.scopes.includes('chatgpt.tokens.use.direct'),
+                refreshSession: async s => s,
+                signIn: async () => { throw new Error('unused'); },
+                revokeSession: async () => true
+            },
+            getCatalogImpl: async () => ({ models: [{ slug: 'gpt-6.3-astra', visibility: 'list' }] }),
+            async *streamTextImpl() {
+                calls++;
+                if (calls === 1) {
+                    throw Object.assign(new Error('PLAN_USAGE_LIMIT'), { code: 'PLAN_USAGE_LIMIT' });
+                }
+                yield { type: 'delta', text: 'back!' };
+                yield { type: 'completed', text: 'back!' };
+            }
+        });
+        await accounts.initialize();
+        const conn = accounts.connection();
+        assert.ok(conn);
+
+        await assert.rejects(async () => {
+            for await (const _e of conn.openText({ model: 'gpt-6.3-astra' }, new AbortController().signal)) { /* */ }
+        }, err => err?.code === 'PLAN_USAGE_LIMIT');
+
+        // Still connected & ready — NO hard pause!
+        const stAfterLimit = accounts.status();
+        assert.equal(stAfterLimit.ready, true);
+        assert.equal(stAfterLimit.phase, 'connected');
+        assert.equal(stAfterLimit.lastError, 'PLAN_USAGE_LIMIT');
+
+        // Next message succeeds and automatically clears lastError without calling resumeAfterUsageReview.
+        const out = [];
+        for await (const ev of conn.openText({ model: 'gpt-6.3-astra' }, new AbortController().signal)) {
+            out.push(ev);
+        }
+        assert.equal(out.find(e => e.type === 'completed')?.text, 'back!');
+        assert.equal(accounts.status().lastError, null);
+        assert.equal(accounts.status().ready, true);
+
+        // resumeAfterUsageReview can also clear a lingering soft notice explicitly.
+        await assert.rejects(async () => {
+            calls = 0; // force PLAN_USAGE_LIMIT again
+            for await (const _e of conn.openText({ model: 'gpt-6.3-astra' }, new AbortController().signal)) { /* */ }
+        }, err => err?.code === 'PLAN_USAGE_LIMIT');
+        assert.equal(accounts.status().lastError, 'PLAN_USAGE_LIMIT');
+        assert.equal(accounts.resumeAfterUsageReview(), true);
+        assert.equal(accounts.status().lastError, null);
+        await accounts.close();
+    }
+
+    // (b) Early 401 self-healing (openText & getCatalog) + transient refresh error preserves session + RFC 6749 §6.
+    {
+        const memStore = makeMemStore(baseSession);
+        let refreshes = 0;
+        const tokensSeen = [];
+        const accounts = createPlanAccounts({
+            store: memStore,
+            oauthImpl: {
+                planAllowed: s => Array.isArray(s?.scopes) && s.scopes.includes('chatgpt.tokens.use.direct'),
+                async refreshSession(s) {
+                    refreshes++;
+                    if (refreshes === 1) {
+                        throw Object.assign(new Error('PLAN_OAUTH_NETWORK'), { code: 'PLAN_OAUTH_NETWORK' });
+                    }
+                    return { ...s, accessToken: `tok-renewed-${refreshes}` };
+                },
+                signIn: async () => { throw new Error('unused'); },
+                revokeSession: async () => true
+            },
+            async getCatalogImpl(tok) {
+                tokensSeen.push(['catalog', tok]);
+                if (tok === 'tok-initial') {
+                    throw Object.assign(new Error('PLAN_REAUTH_REQUIRED'), { code: 'PLAN_REAUTH_REQUIRED' });
+                }
+                return { models: [{ slug: 'gpt-6.3-astra', visibility: 'list' }] };
+            },
+            async *streamTextImpl(tok) {
+                tokensSeen.push(['text', tok]);
+                if (tok === 'tok-renewed-2') {
+                    throw Object.assign(new Error('PLAN_REAUTH_REQUIRED'), { code: 'PLAN_REAUTH_REQUIRED' });
+                }
+                yield { type: 'completed', text: 'healed' };
+            }
+        });
+        await accounts.initialize();
+        const conn = accounts.connection();
+
+        // First forced refresh hits transient PLAN_OAUTH_NETWORK -> must NOT wipe stored session!
+        await assert.rejects(() => conn.getCatalog(new AbortController().signal), err => err?.code === 'PLAN_OAUTH_NETWORK');
+        assert.ok(memStore.state.profiles[0].session);
+        assert.equal(accounts.status().signedIn, true);
+
+        // Second attempt heals 401 cleanly on both getCatalog and openText.
+        const cat = await conn.getCatalog(new AbortController().signal);
+        assert.equal(cat.models[0].slug, 'gpt-6.3-astra');
+        const events = [];
+        for await (const ev of conn.openText({ model: 'gpt-6.3-astra' }, new AbortController().signal)) events.push(ev);
+        assert.equal(events[0].text, 'healed');
+        assert.equal(tokensSeen.some(([k, t]) => k === 'catalog' && t === 'tok-renewed-2'), true);
+        assert.equal(tokensSeen.some(([k, t]) => k === 'text' && t === 'tok-renewed-3'), true);
+        assert.equal(accounts.status().lastError, null);
+        await accounts.close();
+
+        // refreshSession must preserve PLAN_OAUTH_NETWORK (not relabel as PLAN_REFRESH_REPLACEMENT_INVALID)
+        // and accept RFC 6749 §6 response omitting refresh_token.
+        const issuer = 'https://auth.openai.com';
+        const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+        const jwk = { ...publicKey.export({ format: 'jwk' }), kid: 'k19', use: 'sig', alg: 'RS256' };
+        const nowSec = Math.floor(Date.now() / 1000);
+        const goodIdToken = signRs256Jwt(
+            { alg: 'RS256', kid: 'k19', typ: 'JWT' },
+            { iss: issuer, sub: 'sub-19', aud: baseSession.clientId, iat: nowSec, exp: nowSec + 3600, email: 'user@example.com' },
+            privateKey
+        );
+
+        let mode = 'jwks-net-fail';
+        const mockFetch = async url => {
+            if (url.endsWith('/.well-known/openid-configuration')) {
+                return new Response(JSON.stringify({
+                    issuer,
+                    authorization_endpoint: issuer + '/authorize',
+                    token_endpoint: issuer + '/token',
+                    jwks_uri: issuer + '/jwks'
+                }), { status: 200 });
+            }
+            if (url.endsWith('/token')) {
+                return new Response(JSON.stringify({
+                    access_token: 'tok-new-rfc',
+                    token_type: 'Bearer',
+                    expires_in: 3600,
+                    id_token: goodIdToken
+                    // refresh_token intentionally omitted per RFC 6749 §6
+                }), { status: 200 });
+            }
+            if (url.endsWith('/jwks')) {
+                if (mode === 'jwks-net-fail') throw new TypeError('network down');
+                return new Response(JSON.stringify({ keys: [jwk] }), { status: 200 });
+            }
+            return new Response('', { status: 404 });
+        };
+
+        await assert.rejects(
+            () => refreshSession(baseSession, new AbortController().signal, { fetchImpl: mockFetch, issuer }),
+            err => err?.code === 'PLAN_OAUTH_NETWORK'
+        );
+
+        mode = 'ok';
+        const renewed = await refreshSession(baseSession, new AbortController().signal, { fetchImpl: mockFetch, issuer });
+        assert.equal(renewed.accessToken, 'tok-new-rfc');
+        assert.equal(renewed.refreshToken, baseSession.refreshToken);
+    }
+
+    // (e) Concurrent listModels() dedup + stale-if-error grace window.
+    {
+        let fetchCount = 0;
+        let shouldFail = false;
+        const provider = createPlanProvider({
+            ProviderError,
+            catalogTtlMs: 1, // force immediate expiry to test stale-if-error
+            connection: {
+                signal: new AbortController().signal,
+                isReady: () => true,
+                async getCatalog() {
+                    fetchCount++;
+                    await new Promise(r => setTimeout(r, 25));
+                    if (shouldFail) throw Object.assign(new Error('PLAN_NETWORK_ERROR'), { code: 'PLAN_NETWORK_ERROR' });
+                    return { models: [{ slug: 'gpt-6.3-astra', display_name: 'GPT-6.3 Astra', visibility: 'list', context_window: 400000 }] };
+                },
+                async *openText() { yield { type: 'completed', text: 'ok' }; }
+            }
+        });
+        const sig1 = new AbortController().signal;
+        const sig2 = new AbortController().signal;
+        const [m1, m2] = await Promise.all([
+            provider.adapter.listModels({ signal: sig1 }),
+            provider.adapter.listModels({ signal: sig2 })
+        ]);
+        assert.equal(fetchCount, 1);
+        assert.equal(m1[0].id, 'gpt-6.3-astra');
+        assert.equal(m2[0].id, 'gpt-6.3-astra');
+
+        // Expire TTL then fail transiently -> keeps last-known-good catalog!
+        await new Promise(r => setTimeout(r, 10));
+        shouldFail = true;
+        const stale = await provider.adapter.listModels({ signal: new AbortController().signal });
+        assert.equal(stale[0].id, 'gpt-6.3-astra');
+        assert.equal(provider.owner.catalogView().available, true);
+        provider.owner.close();
+    }
+
+    // (c, d, f) Non-poisoning gateway snapshot, refreshModels invalidation & actionable Chinese binding errors.
+    {
+        const dir = makeTempDir('vmp-fix19-');
+        const stateFile = path.join(dir, 'state.json');
+        let failCatalog = false;
+        let refreshCalls = 0;
+
+        const makePm = () => {
+            const modelDetails = [{
+                id: 'gpt-6.3-astra', displayName: 'GPT-6.3 Astra',
+                contextWindow: 400000, inputModalities: ['text'], supportedInput: ['text'],
+                reasoningLevels: ['low', 'high']
+            }];
+            const descriptor = Object.freeze({
+                version: 1, providerId: 'chatgpt-plan', serviceName: 'VMPChatGPT',
+                displayName: 'VMP ChatGPT 订阅', toolMode: 'text-only'
+            });
+            const adapter = Object.freeze({
+                version: 1,
+                isReady: async () => true,
+                async listModels() {
+                    if (failCatalog) throw new ProviderError('PROVIDER_UNAVAILABLE', 'PROVIDER_UNAVAILABLE');
+                    return modelDetails.map(m => ({ id: m.id, displayName: m.displayName }));
+                },
+                generate: async () => new Response(JSON.stringify({
+                    id: 'r1', object: 'chat.completion', model: 'gpt-6.3-astra',
+                    choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }]
+                }), { status: 200, headers: { 'content-type': 'application/json' } })
+            });
+            const instance = Object.freeze({
+                descriptor,
+                modelProvider: adapter,
+                management: Object.freeze({
+                    status: () => ({ phase: 'connected', ready: true, signedIn: true, planEnabled: true, accounts: [], omitSampling: true }),
+                    models: () => ({ available: !failCatalog, updatedAt: Date.now(), models: failCatalog ? [] : modelDetails }),
+                    async refreshModels() { refreshCalls++; failCatalog = false; return { available: true, updatedAt: Date.now(), models: modelDetails }; },
+                    resumeAfterUsageReview: () => true
+                }),
+                detach: async () => true
+            });
+            const pm = new EventEmitter();
+            pm.serviceModules = new Map([['VMPChatGPT', {
+                manifest: {
+                    name: 'VMPChatGPT', version: '0.5.5', pluginType: 'service',
+                    communication: { protocol: 'direct' }, vmpProvider: { version: 1, providerId: 'chatgpt-plan' }
+                },
+                module: Object.freeze({ descriptor, attachVmp: async () => instance })
+            }]]);
+            pm.getServiceModule = name => pm.serviceModules.get(name)?.module ?? null;
+            return pm;
+        };
+
+        try {
+            const rt = createVmpRuntime({ pluginManager: makePm(), stateFile });
+            const admin = createAdminService(rt.management);
+            await rt.management.enable('chatgpt-plan');
+
+            // Populate a valid snapshot first.
+            const okCat = await rt.host.extendCatalog({ object: 'list', data: [{ id: 'base-m', object: 'model' }] }, {}, new AbortController().signal);
+            assert.equal(okCat.data.some(m => m.id === 'vmp/chatgpt-plan/gpt-6.3-astra'), true);
+
+            // Transient failure during extendCatalog must NOT poison the existing snapshot!
+            failCatalog = true;
+            await rt.host.extendCatalog({ object: 'list', data: [{ id: 'base-m', object: 'model' }] }, {}, new AbortController().signal);
+            // Calling bindExtension with an unexpanded reasoning suffix yields clear Chinese message + exact code.
+            await assert.rejects(
+                () => rt.host.bindExtension({ req: {}, model: 'vmp/chatgpt-plan/gpt-6.3-astra-high', signal: new AbortController().signal }),
+                err => err?.code === 'PROVIDER_MODEL_UNAVAILABLE' && /展开后缀/.test(err.message)
+            );
+            // Restore catalog visibility so hidden model error is tested too.
+            failCatalog = false;
+            rt.management.setModelVisibility('chatgpt-plan', 'gpt-6.3-astra', false);
+            await assert.rejects(
+                () => rt.host.bindExtension({ req: {}, model: 'vmp/chatgpt-plan/gpt-6.3-astra', signal: new AbortController().signal }),
+                err => err?.code === 'PROVIDER_MODEL_UNAVAILABLE' && /隐藏/.test(err.message)
+            );
+            rt.management.setModelVisibility('chatgpt-plan', 'gpt-6.3-astra', true);
+
+            // Unknown model error is actionable Chinese (not raw English "absent from the extension catalog").
+            await assert.rejects(
+                () => rt.host.bindExtension({ req: {}, model: 'vmp/chatgpt-plan/no-such-model', signal: new AbortController().signal }),
+                err => err?.code === 'PROVIDER_MODEL_UNAVAILABLE' && /不在当前可用目录中/.test(err.message)
+            );
+
+            // refreshModels via admin invalidates upper catalogSelection (catalogRevision bumps, security revision stays intact).
+            const revBefore = rt.management.status().revision;
+            const catRevBefore = rt.management.status().catalogRevision;
+            const job = admin.start('chatgpt-plan', { action: 'refreshModels' });
+            for (let i = 0; i < 40; i++) {
+                const op = admin.list().providers[0].operation;
+                if (op && op.serial === job.serial && !op.pending) {
+                    assert.equal(op.ok, true);
+                    break;
+                }
+                await new Promise(r => setTimeout(r, 10));
+            }
+            assert.ok(refreshCalls >= 1);
+            assert.ok(rt.management.status().catalogRevision > catRevBefore);
+            assert.equal(rt.management.status().revision, revBefore);
+
+            // Disabled provider yields friendly Chinese message + exact code.
+            await rt.management.disable('chatgpt-plan');
+            await assert.rejects(
+                () => rt.host.bindExtension({ req: {}, model: 'vmp/chatgpt-plan/gpt-6.3-astra', signal: new AbortController().signal }),
+                err => err?.code === 'PROVIDER_NOT_REGISTERED' && /未启用或未注册/.test(err.message)
+            );
+
+            admin.close();
+            await rt.close();
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    }
+});
+
+test('20. Codex VMP-check regressions: single-flight 401 refresh, persistent 401 lockout, delta/completed reconciliation, stream stats, isolated typo, 8-way catalog, 403 clear, late listModels, state rollback & cross-store lock', async () => {
+    const dir = makeTempDir('vmp-codex20-');
+    try {
+        // (a) 12-way concurrent 401 on same old token triggers only 1 refresh; persistent 401 locks into reauth-required.
+        const storeDir = path.join(dir, 'store-a');
+        const storeA = createPlanStore({ directory: storeDir });
+        await storeA.transaction(s => {
+            const profile = {
+                id: '22222222-2222-4222-8222-222222222222',
+                clientId: 'mock-client',
+                subject: 'sub-20',
+                email: null,
+                planWelcomeAcknowledged: true
+            };
+            s.activeId = profile.id;
+            s.profiles = [{
+                ...profile,
+                session: {
+                    ...profile,
+                    accessToken: 'old-tok',
+                    refreshToken: 'ref-20',
+                    idToken: 'id-20',
+                    activationId: '33333333-3333-4333-8333-333333333333',
+                    scopes: ['chatgpt.tokens.use.direct', 'resource.invoke'],
+                    savedAt: Date.now(),
+                    expiresAt: Date.now() + 3600_000,
+                    earliestRefreshAt: null
+                }
+            }];
+        });
+        let refreshes = 0;
+        let denyAlways = false;
+        const accounts = createPlanAccounts({
+            store: storeA,
+            oauthImpl: {
+                planAllowed: s => Array.isArray(s?.scopes) && s.scopes.includes('chatgpt.tokens.use.direct'),
+                async refreshSession(s) {
+                    refreshes++;
+                    await new Promise(r => setTimeout(r, 15));
+                    return { ...s, accessToken: `fresh-${refreshes}` };
+                },
+                signIn: async () => { throw new Error('unused'); },
+                revokeSession: async () => true
+            },
+            async getCatalogImpl(tok) {
+                if (denyAlways || tok === 'old-tok') {
+                    throw Object.assign(new Error('PLAN_REAUTH_REQUIRED'), { code: 'PLAN_REAUTH_REQUIRED' });
+                }
+                return { models: [{ slug: 'probe', visibility: 'list' }] };
+            },
+            async *streamTextImpl() { yield { type: 'completed', text: 'ok' }; }
+        });
+        await accounts.initialize();
+        const conn = accounts.connection();
+        const cats = await Promise.all(Array.from({ length: 12 }, () => conn.getCatalog(new AbortController().signal)));
+        assert.equal(cats.length, 12);
+        assert.equal(refreshes, 1);
+
+        // Persistent 401 after refresh sets reauth-required & ready=false (stops polling loop).
+        denyAlways = true;
+        await assert.rejects(() => conn.getCatalog(new AbortController().signal), err => err?.code === 'PLAN_REAUTH_REQUIRED');
+        assert.equal(accounts.status().ready, false);
+        assert.equal(accounts.status().phase, 'reauth-required');
+        await accounts.close();
+
+        // Cross-instance store lock: late transaction cannot overwrite newer disconnect.
+        const one = createPlanStore({ directory: storeDir });
+        const two = createPlanStore({ directory: storeDir });
+        let releaseGate;
+        const gate = new Promise(r => { releaseGate = r; });
+        const first = one.transaction(async s => {
+            await gate;
+            s.profiles[0].planWelcomeAcknowledged = false;
+        });
+        await new Promise(r => setTimeout(r, 20));
+        const second = two.transaction(s => {
+            s.activeId = null;
+            s.profiles[0].session = null;
+        });
+        releaseGate();
+        await Promise.all([first, second]);
+        assert.equal(await two.transaction(s => s.activeId), null);
+        await one.close();
+        await two.close();
+
+        // (b) planProtocol delta vs completed reconciliation (prefix补齐 & mismatch rejection).
+        {
+            const c1 = createTextCollector();
+            c1.push({ type: 'response.output_text.delta', delta: 'a' });
+            c1.push({
+                type: 'response.completed',
+                response: {
+                    id: 'r1', status: 'completed',
+                    output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'abc' }] }]
+                }
+            });
+            assert.equal(c1.finish().text, 'abc');
+
+            const c2 = createTextCollector();
+            c2.push({ type: 'response.output_text.delta', delta: 'xyz' });
+            assert.throws(() => c2.push({
+                type: 'response.completed',
+                response: {
+                    id: 'r2', status: 'completed',
+                    output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'abc' }] }]
+                }
+            }), err => err?.code === 'PLAN_TEXT_MISMATCH');
+        }
+
+        // (c) 403 clears stale catalog & late slow listModels does not overwrite manual refresh.
+        {
+            let forbid = false;
+            const p1 = createPlanProvider({
+                ProviderError,
+                catalogTtlMs: 1,
+                connection: {
+                    signal: new AbortController().signal,
+                    isReady: () => true,
+                    async getCatalog() {
+                        if (forbid) throw Object.assign(new Error('PLAN_ACCESS_DENIED'), { code: 'PLAN_ACCESS_DENIED' });
+                        return { models: [{ slug: 'probe', visibility: 'list' }] };
+                    },
+                    async *openText() { yield { type: 'completed', text: 'ok' }; }
+                }
+            });
+            await p1.adapter.listModels({ signal: new AbortController().signal });
+            assert.equal(p1.owner.catalogView().available, true);
+            await new Promise(r => setTimeout(r, 10));
+            forbid = true;
+            await assert.rejects(() => p1.adapter.listModels({ signal: new AbortController().signal }), err => err?.code === 'PROVIDER_ACCESS_DENIED');
+            assert.equal(p1.owner.catalogView().available, false);
+            p1.owner.close();
+
+            const pending = Promise.withResolvers();
+            let count = 0;
+            const p2 = createPlanProvider({
+                ProviderError,
+                connection: {
+                    signal: new AbortController().signal,
+                    isReady: () => true,
+                    async getCatalog() {
+                        return ++count === 1 ? pending.promise : { models: [{ slug: 'fresh', visibility: 'list' }] };
+                    },
+                    async *openText() { yield { type: 'completed', text: 'ok' }; }
+                }
+            });
+            const slow = p2.adapter.listModels({ signal: new AbortController().signal });
+            await p2.adapter.listModels({ force: true, signal: new AbortController().signal });
+            pending.resolve({ models: [{ slug: 'old', visibility: 'list' }] });
+            await slow;
+            assert.equal(p2.owner.catalogView().models[0]?.id, 'fresh');
+            p2.owner.close();
+        }
+
+        // (d) Isolated typo does not break healthy binding, 8-way concurrent extendCatalog all succeed,
+        //     stream error records failed (not succeeded), state write failure rolls back, providers=null safe.
+        {
+            const stateFile = path.join(dir, 'state.json');
+            fs.writeFileSync(stateFile, JSON.stringify({ providers: null }), 'utf8');
+            let brokenStream = false;
+            const descriptor = Object.freeze({
+                version: 1, providerId: 'chatgpt-plan', serviceName: 'VMPChatGPT',
+                displayName: 'VMP ChatGPT 订阅', toolMode: 'text-only'
+            });
+            const plan = createPlanProvider({
+                ProviderError,
+                connection: {
+                    signal: new AbortController().signal,
+                    isReady: () => true,
+                    async getCatalog() {
+                        await new Promise(r => setTimeout(r, 15));
+                        return { models: [{ slug: 'probe', visibility: 'list', supported_reasoning_levels: ['high'] }] };
+                    },
+                    async *openText() {
+                        yield { type: 'delta', text: 'partial' };
+                        if (brokenStream) {
+                            throw Object.assign(new Error('PLAN_SERVICE_UNAVAILABLE'), { code: 'PLAN_SERVICE_UNAVAILABLE' });
+                        }
+                        yield { type: 'completed', text: 'partial' };
+                    }
+                }
+            });
+            const instance = Object.freeze({
+                descriptor,
+                modelProvider: plan.adapter,
+                management: Object.freeze({
+                    status: () => ({ phase: 'connected', ready: true, signedIn: true, planEnabled: true, accounts: [], omitSampling: true }),
+                    models: () => plan.owner.catalogView(),
+                    refreshModels: async () => { await plan.adapter.listModels({ force: true, signal: new AbortController().signal }); return plan.owner.catalogView(); }
+                }),
+                detach: async () => plan.owner.close()
+            });
+            const pm = new EventEmitter();
+            pm.serviceModules = new Map([['VMPChatGPT', {
+                manifest: {
+                    name: 'VMPChatGPT', version: '0.5.6', pluginType: 'service',
+                    communication: { protocol: 'direct' }, vmpProvider: { version: 1, providerId: 'chatgpt-plan' }
+                },
+                module: Object.freeze({ descriptor, attachVmp: async () => instance })
+            }]]);
+            pm.getServiceModule = name => pm.serviceModules.get(name)?.module ?? null;
+
+            const rt = createVmpRuntime({ pluginManager: pm, stateFile });
+            assert.equal(Array.isArray(rt.management.list()), true);
+            await rt.management.enable('chatgpt-plan');
+
+            // 8-way concurrent extendCatalog must ALL receive the extension model.
+            const cats = await Promise.all(Array.from({ length: 8 }, () =>
+                rt.host.extendCatalog({ object: 'list', data: [] }, {}, new AbortController().signal)
+            ));
+            assert.deepEqual(cats.map(c => c.data.length), [1, 1, 1, 1, 1, 1, 1, 1]);
+
+            // Valid binding survives independent typo on another request.
+            const bound = await rt.host.bindExtension({ req: {}, model: 'vmp/chatgpt-plan/probe', signal: new AbortController().signal });
+            const r1 = await bound.transport(null, { body: JSON.stringify({ model: 'vmp/chatgpt-plan/probe', stream: false, messages: [{ role: 'user', content: 'hi' }] }), signal: new AbortController().signal });
+            await r1.json();
+            await assert.rejects(() => rt.host.bindExtension({ req: {}, model: 'vmp/chatgpt-plan/nope', signal: new AbortController().signal }), err => err?.code === 'PROVIDER_MODEL_UNAVAILABLE');
+            const r2 = await bound.transport(null, { body: JSON.stringify({ model: 'vmp/chatgpt-plan/probe', stream: false, messages: [{ role: 'user', content: 'hi2' }] }), signal: new AbortController().signal });
+            await r2.json();
+
+            // Broken stream must increment failed (not succeeded).
+            brokenStream = true;
+            const beforeStats = rt.management.getStats('chatgpt-plan');
+            const streamRes = await bound.transport(null, { body: JSON.stringify({ model: 'vmp/chatgpt-plan/probe', stream: true, messages: [{ role: 'user', content: 'hi3' }] }), signal: new AbortController().signal });
+            await assert.rejects(() => streamRes.text());
+            await new Promise(r => setTimeout(r, 15));
+            const afterStats = rt.management.getStats('chatgpt-plan');
+            assert.equal(afterStats.succeeded - beforeStats.succeeded, 0);
+            assert.equal(afterStats.failed - beforeStats.failed, 1);
+            bound.release();
+
+            // Simulated rename failure throws VMP_STATE_WRITE_FAILED, rolls back in-memory, leaves 0 .tmp files.
+            const origRename = fs.renameSync;
+            fs.renameSync = (src, dst) => {
+                if (dst === stateFile) throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
+                return origRename(src, dst);
+            };
+            try {
+                assert.throws(() => rt.management.setShowReasoningSummary('chatgpt-plan', false), err => err?.code === 'VMP_STATE_WRITE_FAILED');
+                assert.equal(rt.management.getShowReasoningSummary('chatgpt-plan'), true);
+                assert.equal(fs.readdirSync(dir).filter(f => f.endsWith('.tmp')).length, 0);
+            } finally {
+                fs.renameSync = origRename;
+            }
+            await rt.close();
+        }
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }

@@ -18,6 +18,7 @@ const errors = new Set([
     'VMP_PROVIDER_NOT_ENABLED', 'VMP_PROVIDER_NOT_INSTALLED',
     'VMP_PROVIDER_CONFLICT', 'VMP_PROVIDER_CHANGED',
     'VMP_PROVIDER_INITIALIZATION_FAILED', 'VMP_PROVIDER_CLEANUP_FAILED',
+    'VMP_STATE_WRITE_FAILED',
     'VMP_ACTION_UNAVAILABLE', 'INVALID_PROVIDER_CONTRACT',
     'PROVIDER_NOT_READY', 'PROVIDER_CHANGED', 'PROVIDER_CATALOG_UNAVAILABLE',
     'PROVIDER_AUTH_REQUIRED', 'PROVIDER_ACCESS_DENIED', 'PROVIDER_RATE_LIMITED',
@@ -113,6 +114,7 @@ function providerView(management, entry, operation) {
         displayName: label(entry.displayName, entry.providerId, 120),
         version: label(entry.version, null, 64),
         enabled: entry.enabled === true,
+        omitSampling: entry.omitSampling !== false,
         showReasoningSummary: entry.showReasoningSummary !== false,
         phase: entry.phase,
         error: entry.error ? errorCode({ code: entry.error }) : null,
@@ -326,19 +328,30 @@ function createAdminService(management) {
                 break;
             case 'refreshModels':
                 await api.refreshModels();
+                (management.invalidateCatalog ?? management.invalidate)?.();
                 break;
             case 'resumeAfterUsageReview':
                 if (api.resumeAfterUsageReview() !== true) fail('VMP_ACTION_UNAVAILABLE');
+                (management.invalidateCatalog ?? management.invalidate)?.();
                 break;
             case 'toggleModel':
                 management.setModelVisibility(id, options.modelId, options.visible);
                 break;
             case 'setModelReasoning':
-                if (Object.hasOwn(options, 'reasoningEffort')) {
-                    management.setModelReasoningEffort(id, options.modelId, options.reasoningEffort);
-                }
-                if (Object.hasOwn(options, 'expandVariants')) {
-                    management.setModelReasoningExpanded(id, options.modelId, options.expandVariants);
+                if (typeof management.setModelReasoning === 'function') {
+                    management.setModelReasoning(id, options.modelId, {
+                        hasEffort: Object.hasOwn(options, 'reasoningEffort'),
+                        reasoningEffort: options.reasoningEffort,
+                        hasExpand: Object.hasOwn(options, 'expandVariants'),
+                        expandVariants: options.expandVariants
+                    });
+                } else {
+                    if (Object.hasOwn(options, 'reasoningEffort')) {
+                        management.setModelReasoningEffort(id, options.modelId, options.reasoningEffort);
+                    }
+                    if (Object.hasOwn(options, 'expandVariants')) {
+                        management.setModelReasoningExpanded(id, options.modelId, options.expandVariants);
+                    }
                 }
                 break;
             case 'setReasoningSummary':

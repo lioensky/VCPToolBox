@@ -27,6 +27,12 @@ const CACHE_SPLIT_MARKER = '<!-- VMP_CACHE_SPLIT -->';
 const MAX_FINGERPRINTS = 16;
 const FINGERPRINT_CHUNK_CHARS = 8192;
 const HIGH_CONTEXT_WARN_TOKENS = 180000;
+const CATALOG_RETRY_GRACE_MS = 30 * 1000;
+const TERMINAL_CATALOG_ERRORS = new Set([
+    'PLAN_REAUTH_REQUIRED', 'PLAN_AUTH_UNCONFIRMED', 'PLAN_ACCOUNT_CHANGED',
+    'PLAN_NOT_ELIGIBLE', 'PLAN_PERMISSION_DENIED', 'PLAN_ACCESS_DENIED',
+    'PROVIDER_AUTH_REQUIRED', 'PROVIDER_ACCESS_DENIED', 'PROVIDER_NOT_READY'
+]);
 
 function reject(code) {
     throw new PlanProtocolError(code);
@@ -405,6 +411,9 @@ function createPlanProvider({
     let catalogDetails = null;
     let catalogUpdatedAt = null;
     let catalogGeneration = 0;
+    let catalogRequestSeq = 0;
+    let catalogCommitSeq = 0;
+    let pendingCatalog = null;
     let lastOmitted = Object.freeze([]);
 
     function ready() {
@@ -438,6 +447,24 @@ function createPlanProvider({
         return AbortSignal.any(signals);
     }
 
+    function awaitWithSignal(promise, activeSignal) {
+        if (activeSignal.aborted) return Promise.reject(activeSignal.reason);
+        return new Promise((resolve, reject) => {
+            const onAbort = () => reject(activeSignal.reason);
+            activeSignal.addEventListener('abort', onAbort, { once: true });
+            promise.then(
+                value => {
+                    activeSignal.removeEventListener('abort', onAbort);
+                    resolve(value);
+                },
+                error => {
+                    activeSignal.removeEventListener('abort', onAbort);
+                    reject(error);
+                }
+            );
+        });
+    }
+
     async function listModels({ signal, force = false } = {}) {
         if (!ready()) throw unavailable();
         const active = signalFor(signal);
@@ -446,63 +473,93 @@ function createPlanProvider({
             Date.now() - catalogUpdatedAt < catalogTtlMs) {
             return cachedModels;
         }
-        const generation = ++catalogGeneration;
-
-        try {
-            active.throwIfAborted();
-            const payload = await connection.getCatalog(active);
-            active.throwIfAborted();
-            if (!ready() || generation !== catalogGeneration) {
-                throw new ProviderError('PROVIDER_CHANGED', 'PROVIDER_CHANGED');
-            }
-            const models = projectCatalog(payload);
-            const labels = new Map(models.map(item => [item.id, item.displayName]));
-            const details = [];
-            const bySlug = new Map();
-            for (const row of payload.models) {
-                if (row?.visibility !== 'list') continue;
-                const values = Array.isArray(row.supported_reasoning_levels)
-                    ? row.supported_reasoning_levels : [];
-                const levels = [...new Set(values.map(value =>
-                    typeof value === 'string' ? value : value?.effort
-                ).filter(value => ['none', 'minimal', 'low', 'medium', 'high', 'xhigh']
-                    .includes(value)))];
-                const reasoningLevels = Object.freeze(levels);
-                const modalities = Array.isArray(row.input_modalities)
-                    ? Object.freeze([...new Set(row.input_modalities.filter(value =>
-                        ['text', 'image', 'file', 'audio', 'video'].includes(value)))])
-                    : null;
-                const contextWindow = Number.isSafeInteger(row.context_window) &&
-                    row.context_window > 0 ? row.context_window : null;
-                const imageInput = Boolean(modalities?.includes('image'));
-                bySlug.set(row.slug, Object.freeze({ reasoningLevels, imageInput }));
-                details.push(Object.freeze({
-                    id: row.slug,
-                    displayName: labels.get(row.slug) ?? row.slug,
-                    contextWindow,
-                    inputModalities: modalities,
-                    reasoningLevels: Array.isArray(row.supported_reasoning_levels)
-                        ? reasoningLevels : null,
-                    // The provider's implemented capability is narrower than
-                    // the account catalog. Never advertise them as identical.
-                    supportedInput: Object.freeze(imageInput ? ['text', 'image'] : ['text'])
-                }));
-            }
-            catalog = bySlug;
-            cachedModels = models;
-            catalogDetails = Object.freeze(details);
-            catalogUpdatedAt = Date.now();
-            return models;
-        } catch (error) {
-            if (generation === catalogGeneration) {
-                catalog = null;
-                cachedModels = null;
-                catalogDetails = null;
-                catalogUpdatedAt = null;
-            }
-            if (active.aborted) active.throwIfAborted();
-            throw failure(error);
+        if (!force && pendingCatalog && pendingCatalog.generation === catalogGeneration) {
+            return awaitWithSignal(pendingCatalog.promise, active);
         }
+
+        const generation = catalogGeneration;
+        const reqSeq = ++catalogRequestSeq;
+        const fetchSignal = signalFor(AbortSignal.timeout(25000));
+        const entry = { generation, reqSeq, promise: null };
+
+        entry.promise = (async () => {
+            try {
+                fetchSignal.throwIfAborted();
+                const payload = await connection.getCatalog(fetchSignal);
+                fetchSignal.throwIfAborted();
+                if (!ready() || generation !== catalogGeneration) {
+                    throw new ProviderError('PROVIDER_CHANGED', 'PROVIDER_CHANGED');
+                }
+                if (reqSeq < catalogCommitSeq && cachedModels !== null) {
+                    return cachedModels;
+                }
+                const models = projectCatalog(payload);
+                const labels = new Map(models.map(item => [item.id, item.displayName]));
+                const details = [];
+                const bySlug = new Map();
+                for (const row of payload.models) {
+                    if (row?.visibility !== 'list') continue;
+                    const values = Array.isArray(row.supported_reasoning_levels)
+                        ? row.supported_reasoning_levels : [];
+                    const levels = [...new Set(values.map(value =>
+                        typeof value === 'string' ? value : value?.effort
+                    ).filter(value => ['none', 'minimal', 'low', 'medium', 'high', 'xhigh']
+                        .includes(value)))];
+                    const reasoningLevels = Object.freeze(levels);
+                    const modalities = Array.isArray(row.input_modalities)
+                        ? Object.freeze([...new Set(row.input_modalities.filter(value =>
+                            ['text', 'image', 'file', 'audio', 'video'].includes(value)))])
+                        : null;
+                    const contextWindow = Number.isSafeInteger(row.context_window) &&
+                        row.context_window > 0 ? row.context_window : null;
+                    const imageInput = Boolean(modalities?.includes('image'));
+                    bySlug.set(row.slug, Object.freeze({ reasoningLevels, imageInput }));
+                    details.push(Object.freeze({
+                        id: row.slug,
+                        displayName: labels.get(row.slug) ?? row.slug,
+                        contextWindow,
+                        inputModalities: modalities,
+                        reasoningLevels: Array.isArray(row.supported_reasoning_levels)
+                            ? reasoningLevels : null,
+                        // The provider's implemented capability is narrower than
+                        // the account catalog. Never advertise them as identical.
+                        supportedInput: Object.freeze(imageInput ? ['text', 'image'] : ['text'])
+                    }));
+                }
+                catalog = bySlug;
+                cachedModels = models;
+                catalogDetails = Object.freeze(details);
+                catalogUpdatedAt = Date.now();
+                catalogCommitSeq = reqSeq;
+                return models;
+            } catch (error) {
+                const safeErr = failure(error);
+                const isTerminal = TERMINAL_CATALOG_ERRORS.has(error?.code) ||
+                    TERMINAL_CATALOG_ERRORS.has(safeErr.code);
+                if (generation === catalogGeneration) {
+                    if (isTerminal) {
+                        catalog = null;
+                        cachedModels = null;
+                        catalogDetails = null;
+                        catalogUpdatedAt = null;
+                    } else if (reqSeq < catalogCommitSeq && cachedModels !== null) {
+                        if (!force) return cachedModels;
+                    } else if (!force && cachedModels !== null && catalog !== null) {
+                        // Keep last-known-good catalog on transient errors with a short retry grace.
+                        catalogUpdatedAt = Date.now() - catalogTtlMs + CATALOG_RETRY_GRACE_MS;
+                        return cachedModels;
+                    }
+                }
+                throw safeErr;
+            } finally {
+                if (pendingCatalog === entry) pendingCatalog = null;
+            }
+        })();
+
+        if (!force) {
+            pendingCatalog = entry;
+        }
+        return awaitWithSignal(entry.promise, active);
     }
 
     async function generate(request, requestLifetime) {
@@ -582,8 +639,10 @@ function createPlanProvider({
                     if (typeof upstream?.[Symbol.asyncIterator] !== 'function') {
                         return upstream;
                     }
-                    const rolesStr = fp.map(x => x.role).join(',');
-                    const lensStr = fp.map(x => x.len).join(',');
+                    const summarize = arr => (arr.length > 16 && process.env.DebugMode !== 'true')
+                        ? [...arr.slice(0, 4), '...', ...arr.slice(-4)] : arr;
+                    const rolesStr = summarize(fp.map(x => x.role)).join(',');
+                    const lensStr = summarize(fp.map(x => x.len)).join(',');
                     return (async function* () {
                         for await (const event of upstream) {
                             if (event?.type === 'completed') {
@@ -600,7 +659,7 @@ function createPlanProvider({
                                 );
                                 if (typeof inTokens === 'number' && inTokens >= HIGH_CONTEXT_WARN_TOKENS) {
                                     console.warn(
-                                        `[VMPChatGPT][warn] High context detected: model=${model} sid=${sessionId.slice(0, 14)} input_tokens=${inTokens} (>=${HIGH_CONTEXT_WARN_TOKENS}); consider starting a new topic or enabling LoopCompaction to reduce quota burn.`
+                                        `[VMPChatGPT][warn] High context detected: model=${model} sid=${sessionId.slice(0, 14)} input_tokens=${inTokens} (>=${HIGH_CONTEXT_WARN_TOKENS}); consider starting a new topic or using VCPChat frontend context compaction to reduce quota burn.`
                                     );
                                 }
                             }
@@ -637,6 +696,7 @@ function createPlanProvider({
 
     function invalidateCatalog() {
         catalogGeneration++;
+        pendingCatalog = null;
         catalog = null;
         cachedModels = null;
         catalogDetails = null;
