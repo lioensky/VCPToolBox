@@ -514,9 +514,30 @@ function buildWhere(options = {}) {
       clauses.push(`id IN (${placeholders.join(', ')})`);
     }
   }
-  if (options.toolName) {
+  if (Array.isArray(options.toolNames) && options.toolNames.length > 0) {
+    const cleanNames = [...new Set(options.toolNames.map(n => String(n || '').trim().toLowerCase()).filter(Boolean))];
+    if (cleanNames.length > 0) {
+      const placeholders = cleanNames.map((n, idx) => {
+        const key = `toolNameIn_${idx}`;
+        params[key] = n;
+        return `@${key}`;
+      });
+      clauses.push(`LOWER(tool_name) IN (${placeholders.join(', ')})`);
+    }
+  } else if (options.toolName) {
     clauses.push('tool_name LIKE @toolName');
     params.toolName = `%${String(options.toolName)}%`;
+  }
+  if (Array.isArray(options.excludeToolNames) && options.excludeToolNames.length > 0) {
+    const cleanEx = [...new Set(options.excludeToolNames.map(n => String(n || '').trim().toLowerCase()).filter(Boolean))];
+    if (cleanEx.length > 0) {
+      const placeholders = cleanEx.map((n, idx) => {
+        const key = `toolNameEx_${idx}`;
+        params[key] = n;
+        return `@${key}`;
+      });
+      clauses.push(`LOWER(tool_name) NOT IN (${placeholders.join(', ')})`);
+    }
   }
   if (options.callerSignature) {
     clauses.push('caller_signature LIKE @callerSignature');
@@ -525,6 +546,22 @@ function buildWhere(options = {}) {
   if (options.callerType) {
     clauses.push('caller_type = @callerType');
     params.callerType = String(options.callerType);
+  }
+  if (options.sourceNode !== undefined && options.sourceNode !== null && String(options.sourceNode).trim() !== '') {
+    const rawSource = String(options.sourceNode).trim();
+    if (rawSource === 'workflow' || rawSource === 'workflow:') {
+      clauses.push("(source_node = 'workflow' OR source_node LIKE 'workflow:%')");
+    } else if (rawSource.endsWith('*') || rawSource.endsWith('%')) {
+      clauses.push('source_node LIKE @sourceNodePrefix');
+      params.sourceNodePrefix = `${rawSource.slice(0, -1)}%`;
+    } else if (rawSource.startsWith('workflow:') && rawSource.split(':').length === 2) {
+      clauses.push('(source_node = @sourceNode OR source_node LIKE @sourceNodeSub)');
+      params.sourceNode = rawSource;
+      params.sourceNodeSub = `${rawSource}:%`;
+    } else {
+      clauses.push('source_node = @sourceNode');
+      params.sourceNode = rawSource;
+    }
   }
   if (options.status) {
     clauses.push('status = @status');
