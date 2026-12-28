@@ -154,6 +154,18 @@ function createPlanEventStream({ collector = createTextCollector() } = {}) {
         consumeText(text);
     }
 
+    // After response.completed only an optional [DONE] frame may follow.
+    // A connection that closes partway through that frame is not a failure.
+    function partialDoneAfterCompletion() {
+        if (!completed || transportDone) return false;
+        if (eventName !== '' && eventName !== 'message') return false;
+        if (data.length === 0) {
+            return eventName === '' &&
+                ('data: [DONE]'.startsWith(line) || 'data:[DONE]'.startsWith(line));
+        }
+        return data.length === 1 && data[0] === '[DONE]' && line === '';
+    }
+
     function finish() {
         if (state !== 'open') reject('PLAN_STREAM_NOT_OPEN');
         let tail;
@@ -167,7 +179,8 @@ function createPlanEventStream({ collector = createTextCollector() } = {}) {
         // The SSE algorithm discards an event without a final blank line.
         // A protocol-specific guard additionally rejects unfinished trailing
         // payload after completion rather than accepting ambiguous output.
-        if (line.length !== 0 || data.length !== 0 || eventName !== '') {
+        if ((line.length !== 0 || data.length !== 0 || eventName !== '') &&
+            !partialDoneAfterCompletion()) {
             reject('PLAN_UNFINISHED_EVENT');
         }
 
@@ -183,7 +196,11 @@ function createPlanEventStream({ collector = createTextCollector() } = {}) {
         }
     }
 
-    return Object.freeze({ push, finish, abort });
+    return Object.freeze({
+        push, finish, abort,
+        // True once response.completed has been accepted.
+        get completed() { return completed; }
+    });
 }
 
 module.exports = Object.freeze({ createPlanEventStream });

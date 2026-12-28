@@ -1,6 +1,6 @@
 'use strict';
 
-const { parseModelId } = require('./providerRegistry');
+const { parseModelId, projectReasoningLevels } = require('./providerRegistry');
 
 /**
  * Merge already-authorized, host-projected model catalogs.
@@ -76,10 +76,13 @@ function mergeModelCatalog(baseCatalog, contributions = []) {
             seen.add(id);
 
             // No arbitrary provider metadata or account data is exposed.
+            // reasoning_levels is a capability hint only, re-validated here.
+            const reasoningLevels = projectReasoningLevels(model.reasoning_levels);
             appended.push(Object.freeze({
                 id,
                 object: 'model',
-                owned_by: `vmp-${providerId}`
+                owned_by: `vmp-${providerId}`,
+                ...(reasoningLevels ? { reasoning_levels: reasoningLevels } : {})
             }));
         }
     }

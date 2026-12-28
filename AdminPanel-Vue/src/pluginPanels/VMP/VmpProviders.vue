@@ -55,6 +55,7 @@ interface Model {
   reasoningLevels: string[] | null
   reasoningEffort?: string | null
   expandReasoningVariants?: boolean
+  fast?: boolean
 }
 
 interface Connection {
@@ -1093,6 +1094,15 @@ onBeforeUnmount(() => {
                                     :key="level"
                                     class="vmp-variant-tag">
                                 -{{ level }}
+                              </span>
+                            </div>
+                            <div v-if="item.expandReasoningVariants && item.fast"
+                                 class="vmp-variant-list">
+                              <span class="vmp-variant-tag">-fast</span>
+                              <span v-for="level in item.reasoningLevels || []"
+                                    :key="`${level}-fast`"
+                                    class="vmp-variant-tag">
+                                -{{ level }}-fast
                               </span>
                             </div>
                           </div>

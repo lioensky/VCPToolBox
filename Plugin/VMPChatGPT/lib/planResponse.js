@@ -4,6 +4,11 @@ const { Readable } = require('node:stream');
 const { randomUUID } = require('node:crypto');
 const { PlanProtocolError } = require('./planProtocol');
 
+// The host's generic stream handler ends a stream that delivers no chunk for
+// 90 s by default. A long reasoning phase can stay silent for longer.
+const KEEPALIVE_MS = 30000;
+const KEEPALIVE = Buffer.from(': vmp-keepalive\n\n', 'utf8');
+
 const ERROR_CODES = new Map([
     ['PLAN_USAGE_LIMIT', 'PROVIDER_QUOTA_EXCEEDED'],
     ['PLAN_USAGE_UNAVAILABLE', 'PROVIDER_USAGE_UNAVAILABLE'],
@@ -181,6 +186,7 @@ function createBody(iterator, first, controller, signal) {
                 signal.throwIfAborted();
                 if (item.done) {
                     ended = true;
+                    clearInterval(keepalive);
                     this.push(null);
                     return;
                 }
@@ -191,6 +197,7 @@ function createBody(iterator, first, controller, signal) {
             });
         },
         destroy(error, done) {
+            clearInterval(keepalive);
             signal.removeEventListener('abort', cancel);
             buffered = null;
             controller.abort();
@@ -202,6 +209,13 @@ function createBody(iterator, first, controller, signal) {
             done(error);
         }
     });
+
+    // While the next upstream event is pending, send the host an SSE comment.
+    // It carries no content and does not renew the upstream idle timer.
+    const keepalive = setInterval(() => {
+        if (reading && !ended && !body.destroyed) body.push(KEEPALIVE);
+    }, KEEPALIVE_MS);
+    keepalive.unref?.();
 
     function cancel() {
         if (!body.destroyed && !ended) {

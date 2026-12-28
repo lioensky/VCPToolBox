@@ -3,7 +3,7 @@
 const ID = /^[a-z][a-z0-9-]{0,39}$/;
 const PROFILE = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 const MODEL = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
-const REASONING_LEVELS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh'];
+const REASONING_LEVELS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 const operations = new Set([
     'enable', 'disable', 'connect', 'cancelSignIn', 'disconnect',
     'refreshModels', 'resumeAfterUsageReview', 'acknowledgePlanUse',
@@ -89,6 +89,7 @@ function publicModel(row, hiddenSet, reasoningDefaults, expandedSet) {
         supportedInput: choices(row.supportedInput, ['text', 'image', 'file', 'audio', 'video']),
         reasoningLevels: levels,
         reasoningEffort,
+        fast: row.fast === true,
         expandReasoningVariants: Boolean(expandedSet && expandedSet.has(row.id))
     };
 }

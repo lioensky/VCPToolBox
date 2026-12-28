@@ -37,8 +37,9 @@
   - 开启时向支持推理的模型请求 `reasoning.summary = "auto"`，将上游返回的公开思考摘要流转成聊天框原生可折叠的 `reasoning_content`（不混入正文，不传内部原始思维链）；若某模型返回 HTTP 400 拒绝 `reasoning.summary`，自动按模型缓存并无感回退重试。
   - 关闭时不请求 `summary`，也不输出任何 `reasoning_content`。
 - **推理档位选择（默认档位 + 按模型展开后缀变体）**：
-  - 在 VMP 管理页「模型目录」中可为支持多档位的模型设置默认 `reasoning_effort`（如 `默认（不传）` / `low` / `medium` / `high` / `xhigh`）。
-  - 勾选 **「展开后缀」** 后，`/v1/models` 额外暴露 `vmp/chatgpt-plan/<modelId>-low` / `-medium` / `-high` / `-xhigh` 变体，方便不同 Agent 在原生下拉列表各自选档。
+  - 在 VMP 管理页「模型目录」中可为支持多档位的模型设置默认 `reasoning_effort`（如 `默认（不传）` / `low` / `medium` / `high` / `xhigh` / `max`，以账户模型目录为准）。
+  - 勾选 **「展开后缀」** 后，`/v1/models` 额外暴露 `vmp/chatgpt-plan/<modelId>-low` / `-medium` / `-high` / `-xhigh` / `-max` 变体，方便不同 Agent 在原生下拉列表各自选档。
+  - 账户模型目录为该模型列出 `priority` 服务档时，另行展开 `-fast` 与 `-<档位>-fast` 快速变体（请求附带 `service_tier: priority`）；未列出时不展开，也不接受该参数。
 - **GPT-6.2 / GPT-6.3 Prompt Caching 适配**：
   - 将全部 `system` / `developer` 消息统一投影到 `input[]` 的 `role: "developer"`（避免 GPT-6.2/6.3 将顶层 `instructions` 视为不可缓存的本轮附加字段）。
   - 请求同步携带话题级稳定 `session_id` 请求头与 `prompt_cache_key`（若上游以 HTTP 400 拒绝 `prompt_cache_key`，自动回退为仅发送 `session_id` 请求头）。
