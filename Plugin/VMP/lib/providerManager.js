@@ -8,7 +8,8 @@ const crypto = require('node:crypto');
 const PROVIDER_ID = /^[a-z][a-z0-9-]{0,39}$/;
 const SERVICE_NAME = /^[A-Za-z][A-Za-z0-9_-]{0,79}$/;
 const MODEL_ID = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
-const REASONING_LEVELS = Object.freeze(['none', 'minimal', 'low', 'medium', 'high', 'xhigh']);
+const REASONING_LEVELS = Object.freeze(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+const FAST_SUFFIX = '-fast';
 const REASONING_LEVEL_SET = new Set(REASONING_LEVELS);
 
 function fail(code) {
@@ -346,6 +347,11 @@ function createProviderManager({
         if (hidden.has(modelId)) return true;
         if (typeof modelId === 'string') {
             const expanded = expandedReasoningModels(id);
+            // A -fast variant follows its base model, with or without a level.
+            if (modelId.endsWith(FAST_SUFFIX)) {
+                modelId = modelId.slice(0, -FAST_SUFFIX.length);
+                if (expanded.has(modelId) && hidden.has(modelId)) return true;
+            }
             for (const level of REASONING_LEVELS) {
                 const suffix = `-${level}`;
                 if (modelId.endsWith(suffix)) {
@@ -374,6 +380,19 @@ function createProviderManager({
         return map;
     }
 
+    // Models whose account catalog offers the priority (fast) service tier.
+    function getFastModels(record) {
+        try {
+            const view = record.instance?.management?.models?.();
+            const items = Array.isArray(view?.models) ? view.models : [];
+            return new Set(items
+                .filter(item => typeof item?.id === 'string' && item.fast === true)
+                .map(item => item.id));
+        } catch {
+            return new Set();
+        }
+    }
+
     function wrapServiceForRegistry(record) {
         const instance = record?.instance;
         const inner = instance?.modelProvider;
@@ -390,6 +409,7 @@ function createProviderManager({
                 const baseModels = await inner.listModels(opts);
                 if (!Array.isArray(baseModels)) return baseModels;
                 const levelsByModel = getModelReasoningLevels(record);
+                const fastModels = getFastModels(record);
                 const hidden = hiddenModels(providerId);
                 variantMap.clear();
                 const seen = new Set(baseModels.map(m => m?.id).filter(id => typeof id === 'string'));
@@ -403,17 +423,25 @@ function createProviderManager({
                     }
                     const levels = levelsByModel.get(id);
                     if (!levels?.length) continue;
-                    for (const level of levels) {
-                        const variantId = `${id}-${level}`;
+                    // -fast (default level) and -<level>-fast only when the
+                    // account catalog offers the priority tier for this model.
+                    const variants = levels.map(level => ({ level, fast: false }));
+                    if (fastModels.has(id)) {
+                        variants.push({ level: null, fast: true },
+                            ...levels.map(level => ({ level, fast: true })));
+                    }
+                    for (const { level, fast } of variants) {
+                        const variantId = `${id}${level ? `-${level}` : ''}${fast ? FAST_SUFFIX : ''}`;
                         if (!MODEL_ID.test(variantId) || seen.has(variantId) || variantBudget <= 0) {
                             continue;
                         }
                         seen.add(variantId);
                         variantBudget--;
-                        variantMap.set(variantId, Object.freeze({ baseId: id, effort: level }));
+                        variantMap.set(variantId, Object.freeze({ baseId: id, effort: level, fast }));
+                        const label = [level, fast ? 'fast' : null].filter(Boolean).join(', ');
                         expanded.push(Object.freeze({
                             id: variantId,
-                            displayName: `${entry.displayName || id} (${level})`
+                            displayName: `${entry.displayName || id} (${label})`
                         }));
                     }
                 }
@@ -426,11 +454,13 @@ function createProviderManager({
                 let effort = request?.reasoning_effort;
                 if (variant) {
                     baseModel = variant.baseId;
-                    if (effort === undefined) effort = variant.effort;
-                } else if (effort === undefined && typeof reqModel === 'string') {
-                    const defaultEffort = getDefaultReasoningEffort(providerId, reqModel);
+                    if (effort === undefined && variant.effort) effort = variant.effort;
+                }
+                // A plain -fast variant keeps the base model's default level.
+                if (effort === undefined && typeof baseModel === 'string' && !variant?.effort) {
+                    const defaultEffort = getDefaultReasoningEffort(providerId, baseModel);
                     if (defaultEffort) {
-                        const levels = getModelReasoningLevels(record).get(reqModel);
+                        const levels = getModelReasoningLevels(record).get(baseModel);
                         if (levels?.includes(defaultEffort)) effort = defaultEffort;
                     }
                 }
@@ -457,9 +487,10 @@ function createProviderManager({
                         }
                     })
                     : lifecycle;
-                if (baseModel !== reqModel || effort !== request?.reasoning_effort) {
+                if (baseModel !== reqModel || effort !== request?.reasoning_effort || variant?.fast) {
                     const forwarded = { ...request, model: baseModel };
                     if (effort !== undefined) forwarded.reasoning_effort = effort;
+                    if (variant?.fast) forwarded.service_tier = 'priority';
                     return inner.generate(forwarded, nextLifecycle);
                 }
                 return inner.generate(request, nextLifecycle);

@@ -15,7 +15,7 @@ const { projectProviderError } =
 
 const LOCAL_CONTEXT = Object.freeze({ mode: 'local-personal' });
 const LOCAL_SCOPE = Object.freeze({ scope: 'local-personal' });
-const REASONING_SUFFIX_PATTERN = /^(.+)-(none|minimal|low|medium|high|xhigh)$/;
+const REASONING_SUFFIX_PATTERN = /^(.+?)(?:-(?:none|minimal|low|medium|high|xhigh|max)(?:-fast)?|-fast)$/;
 
 // Default local-personal application policy: allows explicitly selected
 // vmp/<provider>/<model> requests on this machine without modifying VCPChat.

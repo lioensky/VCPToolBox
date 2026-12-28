@@ -13,7 +13,8 @@ const SAMPLING = new Set([
 ]);
 
 const CONTROL = new Set([
-    'model', 'messages', 'stream', 'signal', 'reasoning_effort', 'reasoning_summary'
+    'model', 'messages', 'stream', 'signal', 'reasoning_effort', 'reasoning_summary',
+    'service_tier'
 ]);
 
 const NATIVE_TOOL_KEYS = new Set([
@@ -211,7 +212,8 @@ function projectTextRequest(request, {
     deferredInsertIndex = null,
     frozenDeferred = null,
     imageInput = false,
-    reasoningSummary = false
+    reasoningSummary = false,
+    fast = false
 } = {}) {
     if (!request || typeof request !== 'object' || Array.isArray(request) ||
         typeof request.model !== 'string' || !SLUG.test(request.model) ||
@@ -370,6 +372,15 @@ function projectTextRequest(request, {
         projected.reasoning = Object.freeze({ summary: 'auto' });
     }
 
+    // The priority (fast) tier is sent only when the account catalog lists it
+    // for this model. Any other tier value is rejected rather than forwarded.
+    if (request.service_tier !== undefined) {
+        if (request.service_tier !== 'priority' || fast !== true) {
+            reject('PLAN_UNSUPPORTED_CAPABILITY');
+        }
+        projected.service_tier = 'priority';
+    }
+
     return Object.freeze({
         request: Object.freeze(projected),
         omitted: Object.freeze(omitted),
@@ -503,7 +514,7 @@ function createPlanProvider({
                         ? row.supported_reasoning_levels : [];
                     const levels = [...new Set(values.map(value =>
                         typeof value === 'string' ? value : value?.effort
-                    ).filter(value => ['none', 'minimal', 'low', 'medium', 'high', 'xhigh']
+                    ).filter(value => ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
                         .includes(value)))];
                     const reasoningLevels = Object.freeze(levels);
                     const modalities = Array.isArray(row.input_modalities)
@@ -513,7 +524,9 @@ function createPlanProvider({
                     const contextWindow = Number.isSafeInteger(row.context_window) &&
                         row.context_window > 0 ? row.context_window : null;
                     const imageInput = Boolean(modalities?.includes('image'));
-                    bySlug.set(row.slug, Object.freeze({ reasoningLevels, imageInput }));
+                    const fast = Array.isArray(row.service_tiers) && row.service_tiers.some(tier =>
+                        (typeof tier === 'string' ? tier : tier?.id) === 'priority');
+                    bySlug.set(row.slug, Object.freeze({ reasoningLevels, imageInput, fast }));
                     details.push(Object.freeze({
                         id: row.slug,
                         displayName: labels.get(row.slug) ?? row.slug,
@@ -523,7 +536,8 @@ function createPlanProvider({
                             ? reasoningLevels : null,
                         // The provider's implemented capability is narrower than
                         // the account catalog. Never advertise them as identical.
-                        supportedInput: Object.freeze(imageInput ? ['text', 'image'] : ['text'])
+                        supportedInput: Object.freeze(imageInput ? ['text', 'image'] : ['text']),
+                        fast
                     }));
                 }
                 catalog = bySlug;
@@ -589,6 +603,7 @@ function createPlanProvider({
                 reasoningLevels: capability.reasoningLevels,
                 imageInput: capability.imageInput,
                 reasoningSummary: effectiveSummary,
+                fast: capability.fast === true,
                 deferredInsertIndex: existingLock?.insertIndex ?? null,
                 frozenDeferred: (freezeDynamicInLoop && existingLock?.items) ? existingLock.items : null
             });
