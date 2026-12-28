@@ -57,6 +57,30 @@ async function streamUpstreamErrorAndEnd(res, nextAiAPIResponse, originalModel, 
   }
 }
 
+// 正文复读拦截：模型偶尔在正文里卡死，反复输出同一小段（如成百上千个「0;」）或成段空白，直到被手动停止。
+// 正文满 1200 字后每 200 字检查一次最后 1200 字：32 字窗口每 8 字取一个，去重后占比低于 0.1，
+// 或可见字符不到 2%（空格、换行、零宽字符），就判定为复读并中断本次回复。
+const CONTENT_REPEAT_START_CHARS = 1200;
+const CONTENT_REPEAT_INTERVAL_CHARS = 200;
+const CONTENT_REPEAT_TAIL_CHARS = 1200;
+const CONTENT_REPEAT_WINDOW_CHARS = 32;
+const CONTENT_REPEAT_STEP_CHARS = 8;
+const CONTENT_REPEAT_UNIQUE_THRESHOLD = 0.1;
+const CONTENT_BLANK_VISIBLE_RATIO = 0.02;
+const INVISIBLE_CHARS = /[\s\u200b-\u200f\u2060-\u2064\ufeff\ufffc]/g;
+
+function contentLooks(tail) {
+  const windows = new Set();
+  let total = 0;
+  for (let i = 0; i + CONTENT_REPEAT_WINDOW_CHARS <= tail.length; i += CONTENT_REPEAT_STEP_CHARS) {
+    windows.add(tail.slice(i, i + CONTENT_REPEAT_WINDOW_CHARS));
+    total++;
+  }
+  const uniqueRatio = total ? windows.size / total : 1;
+  const blank = tail.replace(INVISIBLE_CHARS, '').length < tail.length * CONTENT_BLANK_VISIBLE_RATIO;
+  return { repeating: uniqueRatio < CONTENT_REPEAT_UNIQUE_THRESHOLD || blank, blank, uniqueRatio };
+}
+
 class StreamHandler {
   constructor(context) {
     this.context = context;
@@ -151,6 +175,7 @@ class StreamHandler {
     let prevValidUpstreamTurns = true;
     let completed = false;
     let upstreamIdleTimedOut = false;
+    let contentLoopStopped = false;
 
     const containsImageUrlPart = (content) => Array.isArray(content) &&
       content.some(part => part?.type === 'image_url' && part.image_url && typeof part.image_url.url === 'string');
@@ -220,6 +245,7 @@ class StreamHandler {
         let streamAborted = false;
         let keepAliveTimer = null;
         let chunkIdleTimer = null;
+        let nextContentCheckChars = CONTENT_REPEAT_START_CHARS;
         let toolTailTimer = null;
         let streamSettled = false;
         const TOOL_TAIL_TIMEOUT_MS = 15000;
@@ -371,6 +397,8 @@ class StreamHandler {
           if (delta && delta.content) {
             collectedContentThisTurn += delta.content;
             message.content += delta.content;
+            if (collectedContentThisTurn.length >= nextContentCheckChars) checkContentLoop();
+            if (streamAborted) return;
           }
 
           const reasoningText = extractReasoningText(delta);
@@ -680,6 +708,25 @@ class StreamHandler {
             resolve(outcome);
           }, CHUNK_IDLE_TIMEOUT);
         };
+        // 正文复读：与空闲超时同样收尾——中断上游、不再执行本轮的工具调用，最后给前端一行说明。
+        const checkContentLoop = () => {
+          if (streamSettled || streamAborted) return;
+          nextContentCheckChars = collectedContentThisTurn.length + CONTENT_REPEAT_INTERVAL_CHARS;
+          const looks = contentLooks(collectedContentThisTurn.slice(-CONTENT_REPEAT_TAIL_CHARS));
+          if (!looks.repeating) return;
+          console.warn(`[Stream ContentLoop] requestId=${id || 'unknown'} model=${originalBody?.model || 'unknown'} ` +
+            `chars=${collectedContentThisTurn.length} ${looks.blank ? 'blank' : `uniqueRatio=${looks.uniqueRatio.toFixed(3)}`}. Stopping.`);
+          contentLoopStopped = true;
+          streamAborted = true;
+          const outcome = result();
+          if (keepAliveTimer) clearInterval(keepAliveTimer);
+          if (chunkIdleTimer) clearTimeout(chunkIdleTimer);
+          if (contentSilenceTimer) { clearTimeout(contentSilenceTimer); contentSilenceTimer = null; }
+          abortController?.signal.removeEventListener('abort', abortHandler);
+          if (aiResponse.body && !aiResponse.body.destroyed) aiResponse.body.destroy();
+          resolve(outcome);
+        };
+
         /**
          * 内容静默计时：只有实质内容到达才重置。
          * 空 delta / keepalive / role 包一律不算，这正是与 chunkIdleTimer 的区别。
@@ -758,6 +805,7 @@ class StreamHandler {
           sseLineBuffer = lines.pop(); // 最后一项可能是截断的，留到下一轮
 
           for (const line of lines) {
+            if (streamAborted) break;
             const trimmedLine = line.trim();
             const isDoneLine = trimmedLine === 'data: [DONE]' || trimmedLine === 'data:[DONE]';
             if (isDoneLine) sawDone = true;
@@ -1052,7 +1100,7 @@ class StreamHandler {
     }
 
     // --- VCP 循环 ---
-    while (!upstreamIdleTimedOut && recursionDepth < maxRecursion) {
+    while (!upstreamIdleTimedOut && !contentLoopStopped && recursionDepth < maxRecursion) {
       // 检查中止信号
       if (abortController && abortController.signal.aborted) {
         if (DEBUG_MODE) console.log('[VCP Stream Loop] Abort detected, exiting loop.');
@@ -1654,8 +1702,8 @@ class StreamHandler {
     if (writeChatLog) writeChatLog(originalBody, chatLogs);
     // OneRing 由主流程在整轮完成且响应发送完成后提交。
 
-    if (upstreamIdleTimedOut) {
-      // 空闲超时与普通 stop / 轮数上限互斥；这里只写一次下游终态。
+    if (upstreamIdleTimedOut || contentLoopStopped) {
+      // 空闲超时、正文复读与普通 stop / 轮数上限互斥；这里只写一次下游终态。
       if (!res.writableEnded && !res.destroyed) {
         try {
           const stallPayload = {
@@ -1664,7 +1712,8 @@ class StreamHandler {
             created: Math.floor(Date.now() / 1000),
             model: originalBody.model || 'unknown',
             vcp_incomplete: true,
-            choices: [{ index: 0, delta: { content: '\n[上游响应超时，流已中断]' }, finish_reason: 'stop' }],
+            choices: [{ index: 0, delta: { content: contentLoopStopped
+              ? '\n[模型输出陷入重复，已中断]' : '\n[上游响应超时，流已中断]' }, finish_reason: 'stop' }],
           };
           res.write(`data: ${JSON.stringify(stallPayload)}\n\n`);
           res.write('data: [DONE]\n\n');
