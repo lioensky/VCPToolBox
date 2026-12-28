@@ -521,8 +521,10 @@ function createPlanProvider({
                         ? Object.freeze([...new Set(row.input_modalities.filter(value =>
                             ['text', 'image', 'file', 'audio', 'video'].includes(value)))])
                         : null;
-                    const contextWindow = Number.isSafeInteger(row.context_window) &&
-                        row.context_window > 0 ? row.context_window : null;
+                    // context_window is the client's auto-compaction budget;
+                    // max_context_window is the model's actual input limit.
+                    const contextWindow = [row.max_context_window, row.context_window]
+                        .find(value => Number.isSafeInteger(value) && value > 0) ?? null;
                     const imageInput = Boolean(modalities?.includes('image'));
                     const fast = Array.isArray(row.service_tiers) && row.service_tiers.some(tier =>
                         (typeof tier === 'string' ? tier : tier?.id) === 'priority');

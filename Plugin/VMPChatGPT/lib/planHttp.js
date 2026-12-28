@@ -207,6 +207,7 @@ async function getModelCatalog(accessToken, signal) {
                         display_name: item.display_name || item.id,
                         visibility: 'list',
                         context_window: item.context_window ?? null,
+                        max_context_window: item.max_context_window ?? null,
                         input_modalities: item.input_modalities ?? null,
                         service_tiers: item.service_tiers ?? null,
                         supported_reasoning_levels: item.supported_reasoning_levels ?? null

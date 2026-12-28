@@ -322,3 +322,25 @@ test('catalog merge keeps only well-formed reasoning_levels', () => {
         { id: 'vmp/p/c', object: 'model', owned_by: 'vmp-p' }
     ]);
 });
+
+test('context window reports the model input limit, not the compaction budget', async () => {
+    const rows = await planCatalogView([
+        { slug: 'both', visibility: 'list', context_window: 272000, max_context_window: 1000000 },
+        { slug: 'budget-only', visibility: 'list', context_window: 272000 },
+        { slug: 'bad-max', visibility: 'list', context_window: 128000, max_context_window: -1 },
+        { slug: 'none', visibility: 'list' }
+    ]);
+    assert.equal(rows.both.contextWindow, 1000000);
+    assert.equal(rows['budget-only'].contextWindow, 272000);
+    assert.equal(rows['bad-max'].contextWindow, 128000);
+    assert.equal(rows.none.contextWindow, null);
+
+    // The data-format catalog keeps max_context_window for the same projection.
+    await withFetch(async () => new Response(JSON.stringify({
+        data: [{ id: 'm', context_window: 272000, max_context_window: 1000000 }]
+    }), { status: 200, headers: { 'content-type': 'application/json' } }), async () => {
+        const catalog = await getModelCatalog('tok', new AbortController().signal);
+        assert.equal(catalog.models[0].max_context_window, 1000000);
+        assert.equal(catalog.models[0].context_window, 272000);
+    });
+});
