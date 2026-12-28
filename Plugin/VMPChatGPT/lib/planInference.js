@@ -225,6 +225,9 @@ async function* streamPlanText(accessToken, request, signal, options) {
         for await (const bytes of upstream) {
             signal.throwIfAborted();
             parser.push(bytes);
+            // The terminal frame is in. Release the HTTP connection instead
+            // of waiting for a proxy or server to close it.
+            if (parser.completed) break;
             const reasoningDelta = collector.drainReasoning();
             if (reasoningDelta) {
                 yield Object.freeze({ type: 'reasoning', text: reasoningDelta });
