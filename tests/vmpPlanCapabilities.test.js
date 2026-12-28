@@ -129,9 +129,9 @@ async function withRuntime(fn) {
     }
 }
 
-async function invoke(runtime, publicModel, extra = {}) {
+async function invoke(runtime, publicModel, extra = {}, origin = {}) {
     const signal = new AbortController().signal;
-    const binding = await runtime.host.bindExtension({ req: {}, model: publicModel, signal });
+    const binding = await runtime.host.bindExtension({ req: {}, model: publicModel, signal, ...origin });
     try {
         const res = await binding.transport(null, {
             body: JSON.stringify({
@@ -342,5 +342,14 @@ test('context window reports the model input limit, not the compaction budget', 
         const catalog = await getModelCatalog('tok', new AbortController().signal);
         assert.equal(catalog.models[0].max_context_window, 1000000);
         assert.equal(catalog.models[0].context_window, 272000);
+    });
+});
+
+test('delegated and scheduled calls may use vmp/ models', async () => {
+    await withRuntime(async (runtime, calls) => {
+        await runtime.host.extendCatalog(BASE_CATALOG, {}, new AbortController().signal);
+        await invoke(runtime, 'vmp/chatgpt-plan/gpt-6.3-astra', {}, { agentDelegation: true });
+        await invoke(runtime, 'vmp/chatgpt-plan/gpt-6.3-astra', {}, { occurrence: true });
+        assert.equal(calls.length, 2);
     });
 });
