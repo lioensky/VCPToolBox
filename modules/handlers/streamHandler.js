@@ -1370,6 +1370,7 @@ class StreamHandler {
         try {
           const result = await toolExecutor.execute(toolCall, clientIp, currentMessagesForLoop, {
             sourceServerName: this.context.sourceServerName,
+            conversation: this.context.conversation,
             vcpIntentContext: requestPreprocessorConfig?.vcpIntentContext || null
           });
           const isError = !result.success || (result.raw && this.context.isToolResultError(result.raw));
@@ -1507,6 +1508,7 @@ class StreamHandler {
       try {
         toolResults = await toolExecutor.executeAll(normalCalls, clientIp, currentMessagesForLoop, {
           sourceServerName: this.context.sourceServerName,
+          conversation: this.context.conversation,
           vcpIntentContext: requestPreprocessorConfig?.vcpIntentContext || null
         });
       } catch (toolExecErr) {

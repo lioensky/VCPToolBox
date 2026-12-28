@@ -18,7 +18,7 @@
 
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
-const { resultPath, writeJson } = require('../../modules/asyncResultStore');
+const { resultPath, writeJson, withOrigin } = require('../../modules/asyncResultStore');
 
 const PLUGIN_NAME = 'AsyncToolRunner';
 const RESULTS_DIR = path.join(__dirname, '..', '..', 'VCPAsyncResults');
@@ -101,7 +101,8 @@ function finishedPayload(taskId, { label, tool, status, seconds, text }) {
     };
 }
 
-async function publish(taskId, payload) {
+async function publish(taskId, payload, conversation) {
+    payload = withOrigin(payload, conversation);
     try {
         await deps.writeResult(taskId, payload);
     } catch (error) {
@@ -142,7 +143,8 @@ async function processToolCall(args = {}, directContext = {}) {
     const taskId = `atr-${Date.now()}-${randomUUID().slice(0, 8)}`;
     const label = toolArgs.command ? `${tool} · ${toolArgs.command}` : tool;
     const startedAt = Date.now();
-    running.set(taskId, { tool, label, startedAt });
+    const conversation = directContext.conversation || null;
+    running.set(taskId, { tool, label, startedAt, conversation });
 
     void (async () => {
         let status = 'Succeed';
@@ -160,7 +162,7 @@ async function processToolCall(args = {}, directContext = {}) {
         if (!running.delete(taskId)) return;
         const seconds = Math.round((Date.now() - startedAt) / 1000);
         if (config.debug) console.log(`[${PLUGIN_NAME}] ${taskId} ${label} ${status} after ${seconds}s`);
-        await publish(taskId, finishedPayload(taskId, { label, tool, status, seconds, text }));
+        await publish(taskId, finishedPayload(taskId, { label, tool, status, seconds, text }), conversation);
     })();
 
     return {
@@ -180,7 +182,7 @@ async function shutdown() {
     await Promise.all(tasks.map(([taskId, task]) => publish(taskId, finishedPayload(taskId, {
         ...task, status: 'Failed', seconds: Math.round((now - task.startedAt) / 1000),
         text: '任务运行中服务停止或插件重载，已中断。',
-    }))));
+    }), task.conversation)));
 }
 
 module.exports = {

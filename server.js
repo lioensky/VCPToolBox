@@ -18,7 +18,7 @@ dayjs.extend(timezone);
 const DEFAULT_TIMEZONE = process.env.DEFAULT_TIMEZONE || 'Asia/Shanghai';
 const fs = require('fs').promises; // fs.promises for async operations
 const path = require('path');
-const { taskPath, writeJson, createCallbackHandler } = require('./modules/asyncResultStore');
+const { taskPath, writeJson, createCallbackHandler, registerDeliveryRoutes } = require('./modules/asyncResultStore');
 const { Writable } = require('stream');
 const fsSync = require('fs'); // Renamed to fsSync for clarity with fs.promises
 
@@ -1377,6 +1377,8 @@ app.post('/plugin-callback/:pluginName/:taskId', createCallbackHandler({
     broadcast: (message, target) => webSocketServer.broadcast(message, target),
     debug: DEBUG_MODE
 }));
+// Results with a conversation that the client has not acknowledged yet (behind the Bearer authentication above).
+registerDeliveryRoutes(app, VCP_ASYNC_RESULTS_DIR);
 
 
 async function initialize() {

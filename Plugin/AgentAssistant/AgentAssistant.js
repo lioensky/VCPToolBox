@@ -691,7 +691,7 @@ function throwToolError(message) {
  * @param {object} args - The arguments for the tool call.
  * @returns {Promise<object>} A promise that resolves to the result of the tool call.
  */
-async function processToolCall(args) {
+async function processToolCall(args, directContext = {}) {
     if (!VCP_SERVER_PORT || !VCP_SERVER_ACCESS_KEY) {
         const errorMsg = "AgentAssistant Critical Error: VCP Server PORT or Access Key is not configured.";
         if (DEBUG_MODE) console.error(`[AgentAssistant Service] ${errorMsg}`);
@@ -829,7 +829,8 @@ async function processToolCall(args) {
             cancelReason: '',
             completionStatus: null,
             finalReportPreview: '',
-            archivePath: null
+            archivePath: null,
+            conversation: directContext.conversation || null
         });
 
         if (DEBUG_MODE) console.error(`[AgentAssistant Service] Starting async delegation ${delegationId} for ${agent_name}`);
@@ -1300,7 +1301,7 @@ async function executeDelegation(delegationId, agentConfig, taskPromptContent, t
         }
 
         try {
-            await sendDelegationCallback(delegationId, completionStatus, secureReport, agentConfig.baseName);
+            await sendDelegationCallback(delegationId, completionStatus, secureReport, agentConfig.baseName, { conversation: finalState?.conversation });
         } finally {
             activeDelegations.delete(delegationId);
         }
@@ -1345,7 +1346,7 @@ async function archiveDelegationReport(delegationId, agentName, status, report, 
  * Publishes the completed delegation result atomically in-process via asyncResultStore
  * (eliminating fragile loopback HTTP self-callbacks, proxy interference, and callback drops).
  */
-async function sendDelegationCallback(delegationId, status, report, agentName, { asyncResultsRoot = VCP_ASYNC_RESULTS_DIR } = {}) {
+async function sendDelegationCallback(delegationId, status, report, agentName, { asyncResultsRoot = VCP_ASYNC_RESULTS_DIR, conversation = null } = {}) {
     const payload = {
         requestId: delegationId,
         pluginName: 'AgentAssistant',
@@ -1363,6 +1364,7 @@ async function sendDelegationCallback(delegationId, status, report, agentName, {
             pluginName: 'AgentAssistant',
             taskId: delegationId,
             payload,
+            conversation,
             pluginManager: livePluginManager,
             broadcast: (message, target) => livePluginManager?.webSocketServer?.broadcast?.(message, target)
         });

@@ -44,13 +44,31 @@ async function writeJson(root, destination, data, { createOnly = false } = {}) {
     }
 }
 
-async function publishAsyncResult({ root, pluginName, taskId, payload, pluginManager = null, broadcast = null }) {
+// The conversation that started an async task: { agentId, topicId } from VCPChat's
+// vcpchatExtensions.requestContext. A delivery address only, never used for identity or authorization.
+const CONVERSATION_ID = /^[A-Za-z0-9_.:-]{1,128}$/;
+function readConversation(value) {
+    if (!value || typeof value !== 'object') return null;
+    const { agentId, topicId } = value;
+    return [agentId, topicId].every(id => typeof id === 'string' && CONVERSATION_ID.test(id)) ? { agentId, topicId } : null;
+}
+
+// A result with a conversation carries its delivery state in the result file itself:
+// publishedAt, and delivered until the client acknowledges it. Only the server sets these fields.
+function withOrigin(payload, conversation, now = Date.now()) {
+    const { conversation: _c, publishedAt: _p, delivered: _d, ...rest } = payload;
+    const origin = readConversation(conversation);
+    return origin ? { ...rest, conversation: origin, publishedAt: now, delivered: false } : rest;
+}
+
+async function publishAsyncResult({ root, pluginName, taskId, payload, conversation = null, pluginManager = null, broadcast = null }) {
     const destination = resultPath(root, pluginName, taskId);
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
         const err = new TypeError('Expected a JSON object');
         err.code = 'INVALID_ASYNC_PAYLOAD';
         throw err;
     }
+    payload = withOrigin(payload, conversation);
     const manifest = pluginManager?.getPlugin?.(pluginName) ?? null;
     await writeJson(root, destination, payload);
     if (manifest?.webSocketPush?.enabled && typeof broadcast === 'function') {
@@ -82,4 +100,67 @@ function createCallbackHandler({ root, pluginManager, broadcast, debug = false }
     };
 }
 
-module.exports = { validateResultId, resultPath, taskPath, writeJson, publishAsyncResult, createCallbackHandler };
+const DELIVERY_WINDOW_MS = 24 * 60 * 60 * 1000;
+const DELIVERY_LIMIT = 100;
+
+/** Results published in the last 24 hours with a conversation and not yet acknowledged, oldest first. */
+async function listUndelivered(root, now = Date.now()) {
+    let names;
+    try {
+        names = await fs.readdir(root);
+    } catch (error) {
+        if (error.code === 'ENOENT') return [];
+        throw error;
+    }
+    const found = await Promise.all(names.filter(name => name.endsWith('.json') && !name.startsWith('.')).map(async name => {
+        try {
+            const file = resolveSafePath(root, name, { singleSegment: true });
+            if (now - (await fs.stat(file)).mtimeMs > DELIVERY_WINDOW_MS) return null;
+            const data = JSON.parse(await fs.readFile(file, 'utf8'));
+            const conversation = readConversation(data?.conversation);
+            if (!conversation || data.delivered !== false || !(now - data.publishedAt <= DELIVERY_WINDOW_MS)) return null;
+            if (path.basename(resultPath(root, data.pluginName, data.requestId)) !== name) return null;
+            const status = typeof data.status === 'string' ? data.status : '';
+            return { pluginName: data.pluginName, taskId: data.requestId, status, conversation, publishedAt: data.publishedAt };
+        } catch { return null; }
+    }));
+    return found.filter(Boolean).sort((a, b) => a.publishedAt - b.publishedAt).slice(0, DELIVERY_LIMIT);
+}
+
+/** Marks a result delivered; false when there is no such result with a conversation. */
+async function acknowledgeAsyncResult(root, pluginName, taskId) {
+    const destination = resultPath(root, pluginName, taskId);
+    let data;
+    try {
+        data = JSON.parse(await fs.readFile(destination, 'utf8'));
+    } catch (error) {
+        if (error.code === 'ENOENT') return false;
+        throw error;
+    }
+    if (!readConversation(data?.conversation)) return false;
+    if (data.delivered !== true) await writeJson(root, destination, { ...data, delivered: true });
+    return true;
+}
+
+/** Register after the general Bearer authentication. */
+function registerDeliveryRoutes(app, root) {
+    app.get('/v1/async-results/undelivered', async (req, res) => {
+        try {
+            res.json({ results: await listUndelivered(root) });
+        } catch {
+            res.status(500).json({ error: 'Failed to list async results' });
+        }
+    });
+    app.post('/v1/async-results/ack', async (req, res) => {
+        try {
+            res.json({ acknowledged: await acknowledgeAsyncResult(root, req.body?.pluginName, req.body?.taskId) });
+        } catch (error) {
+            res.status(error.code === 'UNSAFE_PATH' ? 400 : 500).json({ error: 'Failed to acknowledge async result' });
+        }
+    });
+}
+
+module.exports = {
+    validateResultId, resultPath, taskPath, writeJson, publishAsyncResult, createCallbackHandler,
+    readConversation, withOrigin, listUndelivered, acknowledgeAsyncResult, registerDeliveryRoutes,
+};

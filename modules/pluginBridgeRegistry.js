@@ -313,6 +313,7 @@ function createDefaultExecutionBridgeRegistry() {
                 requestIp: context.requestIp,
                 sourceNode: context.sourceNode,
                 ...(context.executionOptions?.fromToolBridge === true ? { fromToolBridge: true } : {}),
+                ...(context.executionOptions?.conversation ? { conversation: context.executionOptions.conversation } : {}),
                 pluginName: context.toolName
             };
 

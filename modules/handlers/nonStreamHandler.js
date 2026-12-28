@@ -645,6 +645,7 @@ class NonStreamHandler {
           try {
             const result = await toolExecutor.execute(toolCall, clientIp, currentMessagesForNonStreamLoop, {
               sourceServerName: this.context.sourceServerName,
+              conversation: this.context.conversation,
               vcpIntentContext: requestPreprocessorConfig?.vcpIntentContext || null
             });
             const isError = !result.success || (result.raw && this.context.isToolResultError(result.raw));
@@ -774,6 +775,7 @@ class NonStreamHandler {
         try {
           toolResults = await toolExecutor.executeAll(normalCalls, clientIp, currentMessagesForNonStreamLoop, {
             sourceServerName: this.context.sourceServerName,
+            conversation: this.context.conversation,
             vcpIntentContext: requestPreprocessorConfig?.vcpIntentContext || null
           });
         } finally {
