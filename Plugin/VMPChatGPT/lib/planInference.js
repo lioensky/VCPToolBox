@@ -157,9 +157,9 @@ function createInferenceCollector({ collectReasoning = false } = {}) {
 
         // Unknown output items, native tool calls and failed or incomplete
         // responses are handled by the strict text protocol collector.
-        text.push(event);
-        if (event.type === 'response.output_text.delta' && event.delta) {
-            pending.push(event.delta);
+        const appended = text.push(event);
+        if (event.type === 'response.output_text.delta' && appended) {
+            pending.push(appended);
         }
     }
 

@@ -93,16 +93,22 @@ function classifyPlanFailure({ status, code } = {}) {
     });
 }
 
+// Separates consecutive assistant messages (e.g. commentary, then the final
+// answer) in both the streamed text and the completed text.
+const MESSAGE_SEPARATOR = '\n\n';
+
 /**
  * Text-only collector for already parsed, synthetic Responses events.
  * No partial text is released as a completed assistant turn.
  * The caller must invoke finish() after the event stream terminates.
+ * push() returns the text a delta event appended, separator included.
  */
 function createTextCollector() {
     let state = 'open';
     let eventCount = 0;
     let textLength = 0;
     let responseId = null;
+    let textItem;
     const pieces = [];
 
     function reject(code) {
@@ -136,14 +142,24 @@ function createTextCollector() {
         case 'response.in_progress':
             return;
 
-        case 'response.output_text.delta':
+        case 'response.output_text.delta': {
             if (typeof event.delta !== 'string') {
                 reject('INVALID_PLAN_TEXT_DELTA');
             }
-            textLength += event.delta.length;
+            if (!event.delta.length) return '';
+            let appended = event.delta;
+            const item = event.item_id ?? event.output_index;
+            if (item !== undefined) {
+                if (textItem !== undefined && textItem !== item && pieces.length) {
+                    appended = MESSAGE_SEPARATOR + appended;
+                }
+                textItem = item;
+            }
+            textLength += appended.length;
             if (textLength > MAX_TEXT_CHARS) reject('PLAN_TEXT_LIMIT');
-            pieces.push(event.delta);
-            return;
+            pieces.push(appended);
+            return appended;
+        }
 
         case 'response.output_text.done':
             if (typeof event.text === 'string' && event.text.length && !pieces.length) {
@@ -188,6 +204,11 @@ function createTextCollector() {
                 }
                 if (item?.type !== 'message' || item.role !== 'assistant') continue;
                 if (Array.isArray(item.content)) {
+                    const hasText = item.content.some(part =>
+                        part?.type === 'output_text' && typeof part.text === 'string' && part.text.length);
+                    if (hasText && completedParts.some(part => part.length)) {
+                        completedParts.push(MESSAGE_SEPARATOR);
+                    }
                     for (const part of item.content) {
                         if (part?.type === 'output_text' && typeof part.text === 'string') {
                             completedParts.push(part.text);

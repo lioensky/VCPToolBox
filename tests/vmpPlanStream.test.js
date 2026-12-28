@@ -139,3 +139,39 @@ test('the host stream receives SSE comment keepalives while the next event is pe
     await settle();
     assert.equal(chunks.join('').split(': vmp-keepalive').length - 1, 1);
 });
+
+test('commentary and final answer are separated by a blank line, identically when streaming and not', async () => {
+    const delta = (item, outputIndex, text) => frame({
+        type: 'response.output_text.delta', item_id: item, output_index: outputIndex, delta: text
+    });
+    const output = [message('Checking.', 'commentary'), message('Done.', 'final_answer')];
+    const variants = {
+        // Both messages streamed as deltas.
+        deltas: delta('msg_1', 0, 'Check') + delta('msg_1', 0, 'ing.') + delta('msg_2', 1, 'Done.') + completed(output),
+        // Only the first message streamed; the second arrives in the terminal frame.
+        tail: delta('msg_1', 0, 'Checking.') + completed(output),
+        // Nothing streamed.
+        terminal: completed(output)
+    };
+    for (const [name, body] of Object.entries(variants)) {
+        await withFetch(async () => sseResponse(body + 'data: [DONE]\n\n'), async () => {
+            const openText = signal => streamPlanText('tok', REQUEST, signal);
+            const signal = new AbortController().signal;
+
+            const json = await (await createVcpPlanResponse({ model: 'gpt-test', stream: false, signal, openText })).json();
+            assert.equal(json.choices[0].message.content, 'Checking.\n\nDone.', name);
+
+            const sse = await (await createVcpPlanResponse({ model: 'gpt-test', stream: true, signal, openText })).text();
+            const streamed = sse.split('\n\n')
+                .filter(line => line.startsWith('data: {'))
+                .map(line => JSON.parse(line.slice(6)).choices[0].delta.content ?? '')
+                .join('');
+            assert.equal(streamed, 'Checking.\n\nDone.', name);
+        });
+    }
+
+    // A single message is unchanged.
+    const one = createPlanEventStream();
+    one.push(Buffer.from(delta('msg_1', 0, 'A') + delta('msg_1', 0, 'B') + completed([message('AB')])));
+    assert.equal(one.finish().text, 'AB');
+});
