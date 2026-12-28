@@ -354,3 +354,134 @@ test('observe 模式不发请求', async () => {
     assert.equal(count, 0);
     assert.equal(rows.some(r => r.type === 'checkpoint'), false);
 });
+
+test('checkpoint model override: strings and text parts only; preserve main request and media', async t => {
+    for (const [content, expected] of [
+        ['plain', 'flash'],
+        [[{ type: 'text', text: 'text part' }], 'flash'],
+        [[{ type: 'text', text: 'caption' }, { type: 'image_url', image_url: { url: 'data:image/png;base64,AA==' } }], 'gpt-x'],
+        [[{ type: 'input_audio', input_audio: {} }], 'gpt-x'],
+    ]) {
+        const calls = [];
+        const { loop, rows, root } = setup({
+            env: { LoopCompactionModel: ' flash ' },
+            fetch: async (_, init) => { calls.push(JSON.parse(init.body)); return okStream(); },
+        });
+        t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+        const body = sentBody();
+        body.messages[1].content = content;
+        const original = structuredClone(body);
+        loop.noteRequestIn(body.messages);
+        loop.noteSent({ round: 1, sentCount: 2, loopCount: 2, body })('gpt-x', JSON.stringify(body));
+        loop.noteUsage({ prompt_tokens: 16000, completion_tokens: 100 });
+        loop.atBreakpoint({ kind: 'tool', gateBusy: false });
+        await settle(rows);
+        assert.equal(calls.length, 1);
+        assert.equal(calls[0].model, expected);
+        assert.deepEqual(calls[0].messages.slice(0, -1), original.messages);
+        assert.deepEqual(body, original);
+        const log = rows.find(row => row.type === 'checkpoint');
+        assert.equal(log.upstreamModel, expected);
+        assert.equal(log.model, 'gpt-x');
+        assert.equal(log.result, 'success');
+    }
+});
+
+const route = {
+    LoopCompactionModel: 'primary-test', LoopCompactionFallbackModel: 'backup-test',
+    LoopCompactionSwitchMs: '45', LoopCompactionFallbackTimeoutMs: '65',
+};
+for (const kind of ['ok', 'timeout', 'bad', 'bothTimeout', 'length', 'media', 'disabled', 'same', '403']) {
+    test('fallback: ' + kind, async t => {
+        const calls = [];
+        let aborted = 0;
+        const env = {...route};
+        if (kind === 'disabled') delete env.LoopCompactionFallbackModel;
+        if (kind === 'same') env.LoopCompactionFallbackModel = 'primary-test';
+        const { loop, rows, root } = setup({ env, fetch: async (_, init) => {
+            calls.push(JSON.parse(init.body));
+            if (kind === '403') return new Response('', {status: 403});
+            if (kind === 'bothTimeout' || (kind === 'timeout' && calls.length === 1)) {
+                return new Response(new ReadableStream({start(c) {
+                    const timer = setInterval(() => c.enqueue(Buffer.from(': PING\n\n')), 6);
+                    init.signal.addEventListener('abort', () => {
+                        clearInterval(timer);
+                        aborted++;
+                        c.error(init.signal.reason);
+                    }, {once: true});
+                }}));
+            }
+            if (kind === 'ok') return okStream();
+            if (calls.length === 1) return okStream('invalid');
+            if (kind === 'length') return sse([{choices: [{delta: {content: CHECKPOINT}, finish_reason: 'length'}]}]);
+            return okStream();
+        }});
+        t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+        const body = sentBody();
+        if (kind === 'media') body.messages[1].content = [{type: 'image_url', image_url: {url: 'data:image/png;base64,AA=='}}];
+        loop.noteRequestIn(body.messages);
+        loop.noteSent({round: 1, sentCount: 2, loopCount: 2, body})('gpt-x');
+        loop.noteUsage({prompt_tokens: 16000, completion_tokens: 100});
+        loop.atBreakpoint({kind: 'tool', gateBusy: false});
+        body.messages.push({role: 'user', content: 'late'});
+        await settle(rows);
+        const row = rows.find(r => r.type === 'checkpoint');
+        assert.equal(calls.length, ['ok', '403'].includes(kind) ? 1 : 2);
+        assert.equal(calls[0].model, kind === 'media' ? 'gpt-x' : 'primary-test');
+        assert.equal(calls[0].messages.at(-1).content, CHECKPOINT_PROMPT);
+        assert.equal(row.saved, !['bothTimeout', 'length', '403'].includes(kind));
+        if (kind === 'media') {
+            assert.deepEqual(row.attemptDetails.map(d => d.timeoutMs), [45, 65]);
+            assert.ok(row.attemptDetails.every(d => d.textOnly === false && !d.fallback));
+        }
+        if (['media', 'disabled', 'same'].includes(kind)) assert.deepEqual(calls[0], calls[1]);
+        else if (calls.length === 2) {
+            assert.equal(calls[1].model, 'backup-test');
+            assert.equal(calls[1].max_tokens, 4096);
+            assert.deepEqual(calls[0].messages.slice(0, -1), calls[1].messages.slice(0, -1));
+            const prompt = calls[1].messages.at(-1).content;
+            assert.deepEqual(prompt.match(/^### .+$/gm), CHECKPOINT_PROMPT.match(/^### .+$/gm));
+            assert.notEqual(prompt, CHECKPOINT_PROMPT);
+            assert.deepEqual(row.attemptDetails.map(x => x.timeoutMs), [45, 65]);
+            assert.equal(row.upstreamModel, 'backup-test');
+        }
+        assert.equal(aborted, kind === 'bothTimeout' ? 2 : kind === 'timeout' ? 1 : 0);
+    });
+}
+
+test('历史图片：持续心跳不能延长两次主模型压缩的总时限', { timeout: 5000 }, async t => {
+    let requests = 0;
+    let beats = 0;
+    const apiUrl = await localCheckpointServer(t, res => {
+        requests++;
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.write(': start\n\n');
+        const timer = setInterval(() => { beats++; res.write(': ping\n\n'); }, 10);
+        res.on('close', () => clearInterval(timer));
+    });
+    const { loop, rows, root, controller } = setup({ env: {
+        ...route, LoopCompactionSwitchMs: '300', LoopCompactionFallbackTimeoutMs: '200',
+    } });
+    t.after(() => { controller.abort(); fs.rmSync(root, { recursive: true, force: true }); });
+    loop.bindUpstream({ apiUrl, apiKey: 'local-only', signal: controller.signal });
+    const body = sentBody();
+    body.messages.splice(1, 0, { role: 'user', content: [
+        { type: 'image_url', image_url: { url: 'data:image/png;base64,AA==' } },
+    ] });
+    loop.noteRequestIn(body.messages);
+    loop.noteSent({ round: 1, sentCount: 3, loopCount: 3, body })('gpt-x', JSON.stringify(body));
+    loop.noteUsage({ prompt_tokens: 16000, completion_tokens: 100 });
+    loop.atBreakpoint({ kind: 'tool', gateBusy: false });
+    await settle(rows);
+    const row = rows.find(r => r.type === 'checkpoint');
+    assert.ok(row && beats > 2);
+    assert.equal(requests, 2);
+    assert.deepEqual(row.attemptResults, ['timeout', 'timeout']);
+    assert.ok(row.attemptDetails.every(d => d.model === 'gpt-x' && !d.fallback &&
+        d.textOnly === false && d.phase === 'read_stream'));
+    assert.equal(row.attemptDetails[0].timeoutMs, 300);
+    assert.ok(row.attemptDetails[1].timeoutMs <= 200 && row.attemptDetails[1].timeoutMs > 0);
+    assert.ok(row.elapsedMs >= 450 && row.elapsedMs < 850);
+    assert.equal(row.saved, false);
+    t.diagnostic(`heartbeat count=${beats}, elapsed=${row.elapsedMs}ms, limits=${row.attemptDetails.map(d => d.timeoutMs)}`);
+});
