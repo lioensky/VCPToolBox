@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
 const { estimateBodyTokens, isRealUserMessage, promptTokensFromUsage } = require('../contextBudget');
-const { CHECKPOINT_PROMPT, validateCheckpoint, continuationMessage } = require('./breakpointCompactionPrompt');
+const { CHECKPOINT_PROMPT, FALLBACK_PROMPT, validateCheckpoint, continuationMessage } = require('./breakpointCompactionPrompt');
 
 const { Agent } = require('undici');
 
@@ -585,9 +585,26 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
 
     async function startCheckpoint({ k, B, sent, upstream: target, observedModel, headFingerprints, job }) {
         const startedAt = now();
+        const budgetStart = performance.now();
         const body = sent.serializedBody === undefined ? sent.body : JSON.parse(sent.serializedBody);
+        // Only the checkpoint may change models. Never drop media to force a text route.
+        const requested = String(env.LoopCompactionModel ?? '').trim();
+        const textOnly = !body.audio &&
+            body.messages.every(m => !m.audio && (typeof m.content === 'string' ||
+                (Array.isArray(m.content) && m.content.every(p => p?.type === 'text' && typeof p.text === 'string'))));
+        const primary = textOnly && requested ? requested : body.model;
+        const backup = String(env.LoopCompactionFallbackModel ?? '').trim();
+        const canSwitch = Boolean(textOnly && requested && backup && primary !== backup);
+        // 非纯文本保留主模型和同一份快照，只借用两段时限，不切模型或提示词。
+        const limits = canSwitch || (!textOnly && requested) ? [
+            integer(env, 'LoopCompactionSwitchMs', 120000, 1, 2147483647),
+            integer(env, 'LoopCompactionFallbackTimeoutMs', 60000, 1, 2147483647),
+        ] : null;
+        const deadline = textOnly || !limits ? Infinity : budgetStart + limits[0] + limits[1];
+        let checkpointModel = primary;
         const serialized = JSON.stringify({
             ...body,
+            model: checkpointModel,
             messages: [...body.messages, { role: 'user', content: CHECKPOINT_PROMPT }],
             stream: true,
             max_tokens: config.maxOutputTokens,
@@ -599,7 +616,26 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
         const attemptDetails = [];
         for (let index = 0; index < 2; index++) {
             const attemptStartedAt = now();
-            output = await sendCheckpoint(target, serialized, config, fetchCheckpoint, now);
+            const fallback = canSwitch && index === 1;
+            checkpointModel = fallback ? backup : primary;
+            let payload = serialized;
+            if (fallback) {
+                // 只用首次出站快照，避免等待期间新增的工具结果混入旧锚点。
+                const retry = JSON.parse(serialized);
+                retry.model = backup;
+                retry.messages.at(-1).content = FALLBACK_PROMPT;
+                retry.max_tokens = Math.min(retry.max_tokens, 4096);
+                payload = JSON.stringify(retry);
+            }
+            const remaining = Math.floor(deadline - performance.now());
+            if (remaining <= 0) {
+                output = { result: 'timeout' };
+                break;
+            }
+            const timeoutMs = Math.min(config.timeoutMs, limits?.[index] ?? Infinity, remaining);
+            output = await sendCheckpoint(target, payload, { ...config, timeoutMs }, fetchCheckpoint, now);
+            if (performance.now() >= deadline) output.result = 'timeout';
+            if (fallback && output.finishReason === 'length') output.result = 'length';
             attemptResults.push(output.result);
             attemptChars.push(output.chars ?? 0);
             attemptDetails.push({
@@ -607,7 +643,8 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
                 result: output.result,
                 phase: output.phase,
                 elapsedMs: now() - attemptStartedAt,
-                timeoutMs: config.timeoutMs,
+                timeoutMs,
+                ...(limits ? { model: checkpointModel, fallback, textOnly } : {}),
                 idleMs: config.idleMs,
                 ...(output.errorName ? { errorName: output.errorName } : {}),
                 ...(output.errorCode ? { errorCode: output.errorCode } : {}),
@@ -649,7 +686,7 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
 
         if (!success) failures++;
         emit('checkpoint', {
-            k, B, model: observedModel, upstreamModel: body.model ?? null, elapsedMs, result, attemptResults, attemptChars, attemptDetails,
+            k, B, model: observedModel, upstreamModel: checkpointModel ?? null, elapsedMs, result, attemptResults, attemptChars, attemptDetails,
             firstByteMs: output.firstByteMs ?? null, saved,
             prompt, cached, completion,
             reasoning: tokens(usage?.completion_tokens_details?.reasoning_tokens)
