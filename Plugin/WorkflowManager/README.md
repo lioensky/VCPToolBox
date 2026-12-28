@@ -26,7 +26,7 @@
 | `SaveWorkflow` | 静态门禁校验通过后以临时文件原子落盘至 `Workflows/<id>.workflow.json` | `definition: object \| string`, `verifyPlugins?: boolean = true` |
 | `DeleteWorkflow` | 按 ID 删除磁盘上的工作流定义文件 | `workflowId: string` |
 | `RunWorkflow` | 执行工作流并返回 `runId`、`workflowStatus`、`steps` 账本与最终 `outputs` | `workflowId: string`, `inputs?: object \| string`, `pinnedSteps?: object \| string`, `maid?: string` |
-| `ListRecentRecords` | 自查 SQLite 近期成功的 `tcr-*` 工具调用轨迹（默认排除 `WorkflowManager` 与 `ToolCallRecordQuery` 元调用） | `caller?: string`（兼容 `callerMaid` / `maid`）, `allCallers?: boolean = false`, `limit?: integer = 10`（`1..50`）, `toolNames?: string[] \| string`, `includeMetaTools?: boolean = false` |
+| `ListRecentRecords` | 自查 SQLite 近期成功的 `tcr-*` 工具调用轨迹（默认排除 `WorkflowManager` 与 `ToolCallRecordQuery` 元调用） | `caller?: string`（省略时按 `caller \|\| callerMaid \|\| maid` 回退取调用者署名；均未传或 `allCallers=true` 时检索全局）, `allCallers?: boolean = false`, `limit?: integer = 10`（`1..50`）, `toolNames?: string[] \| string`, `includeMetaTools?: boolean = false` |
 | `DistillFromRecords` | 从显式 `recordIds` 或 `recentFilter` 逆向还原原生类型、提升首步入参至 `inputsSchema` 并缝合 `$steps` 引用（返回含 `scannedCount` / `partial` 扫描诊断） | `workflowId: string`, `name: string`, `recordIds?: string[] \| string`, `recentFilter?: { limit?: 1..25, callerMaid?, toolNames?, allCallers?, includeMetaTools? }`, `description?: string`, `save?: boolean = false` |
 
 ---
@@ -37,7 +37,7 @@
 
 ### 3.1 顶层结构（`WorkflowDefinition`）
 
-> 规范结构中 `steps` 为 `{ [stepId]: StepSpec }` 键值映射对象（`WorkflowManager` 的 `SaveWorkflow` / `ValidateWorkflow` 亦兼容传入 `[{ id, ... }]` 数组并确定性归一化为键值映射）。当省略顶层 `outputs` 时，引擎自动收集所有未被其他主节点依赖且未被剪枝的终端主节点输出。
+> 规范结构中 `steps` 为 `{ [stepId]: StepSpec }` 键值映射对象（`WorkflowManager` 的 `SaveWorkflow` / `ValidateWorkflow` 亦兼容传入 `[{ id, ... }]` 数组并确定性归一化为键值映射）。当省略顶层 `outputs` 时，引擎自动收集所有未被其他主节点依赖且未被剪枝的终端主节点输出（结构为 `{ [terminalStepId]: step.data ?? step.text }`）。
 
 ```json
 {
@@ -125,7 +125,7 @@
      - `jsonParse`：`{ kind: "jsonParse", fallback?: ... }`
      - `jsonStringify`：`{ kind: "jsonStringify", pretty?: boolean }`
      - `template`：`{ kind: "template", template: "...{{$value}}..." }`
-     - `regex`：`{ kind: "regex", pattern: "...", flags?: "g", mode?: "matchAll" | "match" | "test" | "replace" | "split", group?: integer, replacement?: "..." }`
+     - `regex`：`{ kind: "regex", pattern: "...", flags?: "g", mode?: "matchAll" | "match" | "test" | "replace" | "split", group?: integer, replacement?: "..." }`（`matchAll` 未显式指定 `group` 且正则含捕获组时默认提取第 1 捕获组 `m[1]`，否则提取完整匹配 `m[0]`）
      - `filterArray`：`{ kind: "filterArray", field?: "sub.path", op?: PredicateOp, value?: ... }`（默认 `op: "truthy"`）
      - `mapField`：`{ kind: "mapField", path: "sub.path" }`
      - `slice`：`{ kind: "slice", start?: integer, end?: integer }`
@@ -133,13 +133,13 @@
      - `join`：`{ kind: "join", separator?: "\n" }`
 3. **`map`（受控并发批处理，`iterator` 为受限 `AtomicOperator`）**
    - 字段：`items`（数组表达式）、`maxItems?: integer`（`1..200`，默认 `50`）、`concurrency?: integer`（`1..16`，默认 `3`，同时受全局 `config.maxConcurrency` 约束）、`itemErrorPolicy?: "stop" | "continue"`（默认 `"stop"`）、`iterator`（`op` 仅限 `"tool" | "transform" | "llm"`，在 `$item` / `$index` 作用域下求值）。
-   - **静态契约边界**：`iterator` 严禁声明 `when`、`joinMode`、`dependsOn`、`retry`、`fallbackStepId`、`onError`、`itemErrorPolicy` 七个调度级字段；逐项过滤请前置使用 `transform`（`filterArray`），重试/降级与单项容错策略统一声明在外层 `map` 节点上。执行完成后在 `meta.mapStats` 中输出 `totalInput`、`processed`、`truncated`、`succeededCount`、`failedCount` 与逐项 `items` 诊断。
+   - **静态契约边界**：`iterator` 严禁声明 `when`、`joinMode`、`dependsOn`、`retry`、`fallbackStepId`、`onError`、`itemErrorPolicy` 七个调度级字段；逐项过滤请前置使用 `transform`（`filterArray`），重试/降级与单项容错策略统一声明在外层 `map` 节点上。执行完成后在 `meta.mapStats` 中输出 `totalInput`、`processed`、`maxItems`、`truncated`、`truncatedCount`、`succeededCount`、`failedCount` 与逐项 `items` 诊断。
 4. **`switch`（结构化多路条件分支）**
    - 字段：`value`（待匹配主值）、`cases: Array<{ match, branch?, output? }>`（`branch` 兼容别名 `target`，默认 `"case_<i>"`）、`defaultBranch?: string`（兼容别名 `defaultTarget`，默认 `"default"`）。
    - `match` 既支持针对 `value` 的简写对象（如 `{ "contains": "foo" }`、`{ "==": "bar" }`），也支持完整条件规格（`{ left?, op, right }` 或 `all` / `any` / `not`）。
    - 输出：`text` 为命中的分支名字符串，`data` 为 `{ matched: boolean, branch: string, value: any }`（命中分支未声明 `output` 时 `value` 默认透传主值）。
 5. **`llm`（宿主原生模型回环推理）**
-   - 字段：`prompt: string`（必填，支持宿主 `{{VCPWeatherInfoNow}}` 等静态占位符展开）、`systemPrompt?: string`、`model?: string`（默认 `"auto"`）、`temperature?: number`（默认 `0.3`）、`parseJson?: boolean`（为 `true` 时自动剥离 ```` ```json ```` 代码围栏并解析 JSON 写入 `data`）。
+   - 字段：`prompt: string`（必填；在 `server.js` 宿主回环客户端下自动为 `systemPrompt` 前置 `[[VCPToolUse=Forbidden]]` 以阻断嵌套工具循环，同时完整复用本地 `/v1/chat/completions` 展开 `{{VCPWeatherInfoNow}}` 等静态/动态占位符、`SemanticModelRouter` 自动路由与 `ModelRedirect` 模型别名）、`systemPrompt?: string`、`model?: string`（默认 `"auto"`）、`temperature?: number`（默认 `0.3`）、`parseJson?: boolean`（为 `true` 时自动剥离 ```` ```json ```` 代码围栏并解析 JSON 写入 `data`）。
 
 ### 3.4 节点级通用控制与条件谓词集
 
