@@ -89,6 +89,7 @@ function publicModel(row, hiddenSet, reasoningDefaults, expandedSet) {
         supportedInput: choices(row.supportedInput, ['text', 'image', 'file', 'audio', 'video']),
         reasoningLevels: levels,
         reasoningEffort,
+        fast: row.fast === true,
         expandReasoningVariants: Boolean(expandedSet && expandedSet.has(row.id))
     };
 }
