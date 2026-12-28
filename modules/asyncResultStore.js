@@ -146,7 +146,9 @@ async function acknowledgeAsyncResult(root, pluginName, taskId) {
 function registerDeliveryRoutes(app, root) {
     app.get('/v1/async-results/undelivered', async (req, res) => {
         try {
-            res.json({ results: await listUndelivered(root) });
+            const now = Date.now();
+            // now lets the client measure age on the server's clock.
+            res.json({ now, results: await listUndelivered(root, now) });
         } catch {
             res.status(500).json({ error: 'Failed to list async results' });
         }

@@ -135,7 +135,9 @@ test('delivery routes over HTTP, registered behind the general Bearer authentica
     const ack = body => fetch(`${base}/ack`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     try {
         await store.publishAsyncResult({ root, pluginName: 'AsyncToolRunner', taskId: 'atr-1', payload: { requestId: 'atr-1', pluginName: 'AsyncToolRunner', status: 'Succeed' }, conversation: origin });
-        assert.deepEqual((await (await fetch(`${base}/undelivered`)).json()).results.map(r => r.taskId), ['atr-1']);
+        const listed = await (await fetch(`${base}/undelivered`)).json();
+        assert.deepEqual(listed.results.map(r => r.taskId), ['atr-1']);
+        assert.ok(listed.now >= listed.results[0].publishedAt);
         assert.deepEqual(await (await ack({ pluginName: 'AsyncToolRunner', taskId: 'atr-1' })).json(), { acknowledged: true });
         assert.deepEqual((await (await fetch(`${base}/undelivered`)).json()).results, []);
         assert.equal((await ack({})).status, 400);
