@@ -1,0 +1,11 @@
+{
+  "name": "StablePrefixAnchor",
+  "displayName": "缓存预填充",
+  "version": "0.1.0",
+  "author": "mxf & Kerr",
+  "description": "上次对话首次请求的实际缓存命中率低于目标时，下次发送前可额外请求一次模型预填充历史，会产生费用。默认目标 60%。",
+  "pluginType": "service",
+  "entryPoint": { "script": "index.js" },
+  "communication": { "protocol": "direct" },
+  "hasApiRoutes": true
+}

@@ -329,9 +329,18 @@ class StreamHandler {
             )
           };
         };
+        let initialUsage;
         const observePayload = (parsedData) => {
           // 首个上游调用的 usage 就是「最终上下文」快照那份请求体的真实计数。
           if (isInitialCall && parsedData?.usage) finalContextStore.recordUpstreamUsage(id, parsedData.usage);
+          if (isInitialCall && this.context.prefillUsage && parsedData?.usage) {
+            const u = parsedData.usage;
+            const cached = u.prompt_tokens_details?.cached_tokens;
+            if (Number.isSafeInteger(u.prompt_tokens) && u.prompt_tokens > 0 &&
+                (initialUsage == null || (Number.isSafeInteger(cached) && cached >= 0 && cached <= u.prompt_tokens))) {
+              initialUsage = u;
+            }
+          }
           // 每一轮的真实用量都用来校准下一轮的预算估算。
           if (parsedData?.usage) budgetGuard?.noteUsage(parsedData.usage, aiResponse?.vcpAttemptModel);
           // 断点压缩按每轮的实际用量判断有没有过线。
@@ -848,7 +857,14 @@ class StreamHandler {
             streamAborted = true;
           }
           if (abortController?.signal) abortController.signal.removeEventListener('abort', abortHandler);
-          resolve(result());
+          const finalTurn = result();
+          if (initialUsage && finalTurn.completed && !finalTurn.malformedFunctionCall &&
+              !finalTurn.hasPayloadError && !finalTurn.invalidOwnedNativeTurn && (finishReason || sawDone) &&
+              !abortController?.signal.aborted && !res.destroyed) {
+            try { this.context.prefillUsage?.(initialUsage, true); }
+            catch { /* Optional observer must not interrupt chat. */ }
+          }
+          resolve(finalTurn);
         });
 
         aiResponse.body.on('error', streamError => {

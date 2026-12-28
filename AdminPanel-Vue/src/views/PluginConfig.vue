@@ -27,7 +27,7 @@
           {{ showCustomPanel ? '插件配置' : '返回插件面板' }}
         </UiButton>
         <UiButton
-          v-if="pluginData && !showCustomPanel"
+          v-if="pluginData && !showCustomPanel && !inlineConfig"
           type="button"
           variant="secondary"
           @click="savePluginConfig"
@@ -44,7 +44,7 @@
 
     <component v-if="showCustomPanel" :is="customPanel" :key="pluginName" />
     <div v-else-if="pluginData" class="plugin-config-container">
-      <form @submit.prevent="savePluginConfig">
+      <form @submit.prevent="!inlineConfig && savePluginConfig()">
         <div class="plugin-metadata-section">
           <div class="plugin-metadata-heading">
             <h3>插件描述</h3>
@@ -69,6 +69,11 @@
 
         <PluginJevDeclaration :declaration="pluginData.manifest.jev" />
 
+        <template v-if="inlineConfig">
+          <component v-if="pluginData.enabled" :is="inlineConfig" :key="pluginName" />
+          <p v-else class="description">启用插件后可查看和修改设置。</p>
+        </template>
+        <template v-else>
         <div v-if="!hasEnvContent && !hasConfigSchema" class="config-warning">
           <div class="warning-content">
             <p class="warning-title">该插件暂无配置文件</p>
@@ -286,6 +291,7 @@
           </div>
         </div>
 
+        </template>
         <div v-if="invocationCommands.length > 0" class="invocation-commands-section">
           <h3>调用命令 AI 指令编辑</h3>
           <div
@@ -413,7 +419,7 @@
           </div>
         </div>
 
-        <div class="form-actions">
+        <div v-if="!inlineConfig" class="form-actions">
           <UiButton variant="outline" @click="addCustomField">添加自定义配置项</UiButton>
         </div>
       </form>
@@ -451,7 +457,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, ref, watch, type Component } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useRoute } from 'vue-router'
 import { localPluginPanel } from '@/pluginPanels'
@@ -496,6 +502,14 @@ const {
   invocationCommands
 } = storeToRefs(pluginConfigStore)
 const isDistributedPlugin = computed(() => Boolean(pluginData.value?.isDistributed))
+// config.vue replaces only the env editor; index.vue owns a standalone sidebar page.
+const editors = import.meta.glob<{ default: Component }>('../pluginPanels/*/config.vue')
+const inlineConfig = computed(() => {
+  const plugin = pluginData.value
+  if (!plugin || plugin.isDistributed || plugin.manifest.name !== pluginName.value) return undefined
+  const load = editors[`../pluginPanels/${plugin.manifest.name}/config.vue`]
+  return load ? defineAsyncComponent(async () => (await load()).default) : undefined
+})
 const customPanel = computed(() => {
   const plugin = pluginData.value
   if (!plugin || plugin.manifest.name !== pluginName.value) return undefined

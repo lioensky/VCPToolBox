@@ -506,7 +506,7 @@ async function fetchWithRetry(
   url,
   options,
   { retries = 3, delay = 1000, debugMode = false, onRetry = null, connectionTimeout = 900000, modelFallbackCandidates = null, timelineTrace,
-    noteLoopDispatch = null } = {},
+    noteLoopDispatch = null, beforeInitial = null } = {},
 ) {
   const { default: fetch } = await import('node-fetch');
   const maxAttempts = Math.max(
@@ -525,6 +525,10 @@ async function fetchWithRetry(
         applyModelFallbackForAttempt(options, modelFallbackCandidates, i, debugMode), model
       );
       previousModel = model;
+    }
+    if (i === 0 && beforeInitial) {
+      try { await beforeInitial(url, attemptOptions); }
+      catch { /* Optional prefill must not interrupt the actual chat. */ }
     }
     // 为每次尝试创建独立的中止控制器，用于超时保护
     const attemptController = new AbortController();
@@ -1651,6 +1655,19 @@ class ChatCompletionHandler {
         }
         : fetchUpstreamWithUsage;
       const sendUpstream = projectHome?.wrapFetch(sendBoundUpstream) || sendBoundUpstream;
+      const prefill = pluginManager.getServiceModule?.('StablePrefixAnchor');
+      let prefillUsage, checked = false;
+      const beforeInitial = prefill && !budgetCheck.over && !loopCompaction && !agentDelegation &&
+        !toolScope && !vmpReserved && !(semanticModelFallbackCandidates?.length > 1) && willStreamResponse &&
+        !oneRingResponseMeta?.retryOfTurnId && !oneRingResponseMeta?.responseMessageIdToUpdate
+        ? async (url, options) => {
+            if (checked) return;
+            checked = true;
+            prefillUsage = await prefill.beforeInitial({
+              ip: clientIp, context: vcpchatExtensions?.requestContext,
+              url, body: options.body, signal: options.signal,
+            });
+          } : null;
       let firstAiAPIResponse = await sendUpstream(
         `${apiUrl}/v1/chat/completions`,
         {
@@ -1665,6 +1682,7 @@ class ChatCompletionHandler {
           signal: abortController.signal,
         },
         {
+          beforeInitial,
           noteLoopDispatch: loopCompaction?.noteSent({
             round: 1, sentCount: finalUpstreamBody.messages?.length ?? 0, loopCount: originalBody.messages?.length ?? 0,
             body: finalUpstreamBody,
@@ -1805,6 +1823,7 @@ class ChatCompletionHandler {
         forceShowVCP,
         _refreshRagBlocksIfNeeded,
         fetchWithRetry: sendUpstream,
+        prefillUsage,
         timelineTrace,
         isToolResultError,
         formatToolResult,
