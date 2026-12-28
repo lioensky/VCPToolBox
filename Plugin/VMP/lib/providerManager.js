@@ -416,12 +416,14 @@ function createProviderManager({
                 let variantBudget = Math.max(0, 1000 - baseModels.length);
                 const expanded = [];
                 for (const entry of baseModels) {
-                    expanded.push(entry);
                     const id = entry?.id;
+                    const levels = typeof id === 'string' ? levelsByModel.get(id) : null;
+                    // Clients may offer a manual picker; the levels are the
+                    // ones this model accepts as reasoning_effort.
+                    expanded.push(levels?.length ? Object.freeze({ ...entry, reasoningLevels: levels }) : entry);
                     if (variantBudget <= 0 || typeof id !== 'string' || hidden.has(id) || !isReasoningExpanded(providerId, id)) {
                         continue;
                     }
-                    const levels = levelsByModel.get(id);
                     if (!levels?.length) continue;
                     // -fast (default level) and -<level>-fast only when the
                     // account catalog offers the priority tier for this model.
@@ -441,7 +443,8 @@ function createProviderManager({
                         const label = [level, fast ? 'fast' : null].filter(Boolean).join(', ');
                         expanded.push(Object.freeze({
                             id: variantId,
-                            displayName: `${entry.displayName || id} (${label})`
+                            displayName: `${entry.displayName || id} (${label})`,
+                            reasoningLevels: levels
                         }));
                     }
                 }

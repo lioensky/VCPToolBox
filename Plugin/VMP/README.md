@@ -32,6 +32,7 @@ flowchart TD
   - 支持在管理页「模型目录」为每个支持多档位的模型设置默认 `reasoning_effort`（持久化至 `state.json`）。
   - 勾选 **「展开后缀」** 后，`/v1/models` 额外暴露 `vmp/<providerId>/<modelId>-low` / `-medium` / `-high` / `-xhigh` / `-max` 变体（以供应商目录实际提供的档位为准），便于不同 Agent 在下拉列表中各自选档；隐藏基础模型时连带隐藏并拒绝其展开变体。
   - 供应商目录标明某模型支持快速档位（`service_tiers` 含 `priority`）时，展开后再额外暴露 `-fast`（默认档位）与 `-<档位>-fast` 变体，请求时附带 `service_tier: priority`；目录未标明的模型不出现快速变体。
+  - `/v1/models` 中有档位的 `vmp/` 模型行（含展开变体）附带 `reasoning_levels` 字段，列出该模型可接受的 `reasoning_effort`，客户端可据此提供手动选档；请求体显式携带的 `reasoning_effort` 优先于后缀档位。
 - **思考过程摘要开关与实时统计**：
   - 管理页提供 **「显示思考过程」** 实时开关（默认开启，持久化至 `state.json`），关闭后不再向支持推理的模型请求思考摘要，也不在聊天框展示思考折叠框。
   - 管理页统计卡片实时汇总本轮请求成功/总次数、累计 `Tokens` 与 `缓存命中`（`cachedTokens`），避免重复计数。

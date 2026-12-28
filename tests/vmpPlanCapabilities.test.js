@@ -12,6 +12,7 @@ const { getModelCatalog } = require('../Plugin/VMPChatGPT/lib/planHttp');
 const { streamPlanText } = require('../Plugin/VMPChatGPT/lib/planInference');
 const { createVmpRuntime } = require('../Plugin/VMP/lib/runtime');
 const { ProviderError } = require('../modules/modelProvider/providerRegistry');
+const { mergeModelCatalog } = require('../modules/modelProvider/modelCatalog');
 
 const LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'];
 
@@ -284,4 +285,40 @@ test('expanded variants add -fast only for models whose catalog offers the prior
             err => err?.code === 'PROVIDER_MODEL_UNAVAILABLE'
         );
     });
+});
+
+test('/v1/models rows for vmp/ models carry the reasoning levels the model accepts', async () => {
+    await withRuntime(async (runtime, calls) => {
+        const signal = new AbortController().signal;
+        const plain = await runtime.host.extendCatalog(BASE_CATALOG, {}, signal);
+        assert.deepEqual(plain.data, [
+            { id: 'gpt-4o-ordinary', object: 'model' },
+            { id: 'vmp/chatgpt-plan/gpt-6.3-astra', object: 'model', owned_by: 'vmp-chatgpt-plan', reasoning_levels: LEVELS },
+            { id: 'vmp/chatgpt-plan/gpt-5-mini', object: 'model', owned_by: 'vmp-chatgpt-plan', reasoning_levels: ['low', 'high'] }
+        ]);
+
+        // Variant rows list the same levels; an explicit reasoning_effort still wins over the suffix.
+        await runtime.management.setModelReasoningExpanded('chatgpt-plan', 'gpt-6.3-astra', true);
+        const expanded = await runtime.host.extendCatalog(BASE_CATALOG, {}, signal);
+        const row = expanded.data.find(x => x.id === 'vmp/chatgpt-plan/gpt-6.3-astra-low-fast');
+        assert.deepEqual(row.reasoning_levels, LEVELS);
+        await invoke(runtime, 'vmp/chatgpt-plan/gpt-6.3-astra-low', { reasoning_effort: 'max' });
+        assert.deepEqual(calls.at(-1), { model: 'gpt-6.3-astra', reasoning_effort: 'max', service_tier: undefined });
+    });
+});
+
+test('catalog merge keeps only well-formed reasoning_levels', () => {
+    const merged = mergeModelCatalog({ object: 'list', data: [] }, [{
+        providerId: 'p',
+        models: [
+            { id: 'vmp/p/a', reasoning_levels: ['low', 'low', 'HIGH', 42, 'x'.repeat(40), 'max'] },
+            { id: 'vmp/p/b', reasoning_levels: 'low' },
+            { id: 'vmp/p/c', reasoning_levels: [], secret: 'never copied' }
+        ]
+    }]);
+    assert.deepEqual(merged.catalog.data, [
+        { id: 'vmp/p/a', object: 'model', owned_by: 'vmp-p', reasoning_levels: ['low', 'max'] },
+        { id: 'vmp/p/b', object: 'model', owned_by: 'vmp-p' },
+        { id: 'vmp/p/c', object: 'model', owned_by: 'vmp-p' }
+    ]);
 });
