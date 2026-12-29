@@ -1,44 +1,42 @@
-# VCPLog 离线通知缓存补发(一期 — 支持 deviceName 设备名识别)实施完成
+# VCPLog 离线通知缓存补发与 `deviceName` 设备识别协议
 
-## 一、新增模块
+## 一、核心状态机模块
 
-**[`modules/vcpLogReplayManager.js`](modules/vcpLogReplayManager.js:1)**(单例)集中维护:
+**[`modules/vcpLogReplayManager.js`](../modules/vcpLogReplayManager.js#L1)**（单例）集中维护 VCPLog 通道的离线缓存与按设备差集补发状态机：
 
-- 全局缓存 `cache[]`:最多 **100 条**,每条最长保留 **24 小时**;`tool_approval_request` 类型的缓存条目额外以 `approvalTtlMs` 提前过期。
-- 设备表 `devices: Map<deviceKey, DeviceState>`:**断线不删,只标记离线**;优先使用前端上报的 `deviceName` 识别设备,未上报时回退到同一 IP 反复上下线视为同一设备。
-- 每个设备的 `deliveredIds: Set` 记录"该设备在本次缓存生命周期内已成功收到的条目",作为补发差集依据。
-- 上线后启动 **3 秒稳定窗口**(`onlineStabilityMs`),窗口结束时仍在线才触发补发。
-- 逐条补发,条间 `replayIntervalMs=80ms` 间隔,避免突发拥塞;补发包附加 `_vcpReplay: true / _vcpReplayOriginalAt` 元数据。
-- 周期性 `_sweep()`(每分钟一次):清理过期缓存、清理失效 deliveredIds 引用、回收长期不活动设备(默认 7 天 TTL)。
+- 全局缓存 `cache[]`：最多 **100 条**，每条最长保留 **24 小时**；`tool_approval_request` 类型的缓存条目额外以 `approvalTtlMs` 提前过期。
+- 设备表 `devices: Map<deviceKey, DeviceState>`：**断线保留状态并标记离线**；优先使用前端上报的 `deviceName` 识别设备，未上报时回退到同一 IP 归并。
+- 每个设备的 `deliveredIds: Set` 记录该设备在当前缓存生命周期内已成功收到的条目，作为补发差集依据。
+- 上线后启动 **3 秒稳定窗口**（`onlineStabilityMs`），窗口结束时仍在线才触发补发。
+- 逐条补发，条间保持 `replayIntervalMs=80ms` 节流间隔，补发包附加 `_vcpReplay: true` 与 `_vcpReplayOriginalAt` 元数据。
+- 周期性 `_sweep()`（每分钟一次）：清理过期缓存、回收失效 `deliveredIds` 引用、淘汰长期不活动设备（默认 7 天 TTL）。
 
-公开 API:
+公开 API：
 - `registerOnline({ deviceKey, clientIp, clientId, sendFn })`
 - `handleOffline({ deviceKey, clientId })`
 - `enqueue(payload)` / `recordDelivered(deviceKey, entryId)`
-- `cancelApprovalCache(requestId)`(供 PluginManager 在用户响应审核后调用)
+- `cancelApprovalCache(requestId)`（供 `PluginManager` 在用户响应或取消审核后调用）
 - `getStats()` / `reset()` / `shutdown()`
 
-## 二、WebSocketServer.js 接入点
+## 二、`WebSocketServer.js` 接入拓扑
 
-在 [`WebSocketServer.js`](WebSocketServer.js:1) 做了 5 处修改:
+[`WebSocketServer.js`](../WebSocketServer.js#L8) 在升级握手、连接关闭与消息广播三个生命周期节点挂载补发器：
 
-1. **顶部引入** [`vcpLogReplayManager`](modules/vcpLogReplayManager.js:1)。
-2. **通用设备名规范化**:新增 `normalizeDeviceName(value)`,用于清洗前端通过 WebSocket URL 查询参数上报的 `deviceName`。
-3. **handleUpgrade 中**([`WebSocketServer.js:215`](WebSocketServer.js:215)):提前从 `x-forwarded-for` / `socket.remoteAddress` 解析 `clientIp`(标准化掉 `::ffff:` 前缀),挂到 `ws.clientIp`;同时从 `parsedUrl.query.deviceName` / `device_name` / `devicename` 读取通用设备名,挂到 `ws.deviceName`。
-4. **VCPLog 设备键生成**:对 `clientType === 'VCPLog'` 的连接,优先使用 `deviceName:<name>` 作为 `deviceKey`;未上报设备名时再回退到 IP(或 `noip-<clientId>`),调用 `registerOnline` 注册并注入 `sendFn`。这样同一 IP 下的网页端、桌面端、酒馆端不会互相污染 `deliveredIds`。
-5. **ws.on('close') 中**([`WebSocketServer.js:489`](WebSocketServer.js:489)):VCPLog 连接关闭时调用 `handleOffline`,设备状态保留但置为离线、清掉稳定窗口计时器。
-6. **broadcast() 中**([`WebSocketServer.js:519`](WebSocketServer.js:519)):**仅当** `targetClientType === 'VCPLog'` 时调用 `enqueue` 入缓存;在线投递成功的客户端通过 `recordDelivered(deviceKey, entryId)` 记录已投递,防止该设备重连后重复补发。注意没有动 `broadcastVCPInfo` / `broadcastToAdminPanel` 等其它通道,符合"VCPInfo 即时消息,过期无意义"的设计。
-7. **module.exports** 暴露 `cancelVcpLogApprovalCache(requestId)` / `getVcpLogReplayStats()`,后者可用于今后接入监控面板。
+1. **模块引入**：顶部加载单例 [`vcpLogReplayManager`](../modules/vcpLogReplayManager.js#L1)。
+2. **通用设备名规范化**：通过 `normalizeDeviceName(value)` 清洗前端经 WebSocket URL 查询参数上报的 `deviceName`。
+3. **升级握手注册**（[`WebSocketServer.js#L370`](../WebSocketServer.js#L370)）：在 `handleUpgrade` 中从 `x-forwarded-for` / `socket.remoteAddress` 解析标准化 `clientIp`，并从 `parsedUrl.query`（兼容 `deviceName` / `device_name` / `devicename`）提取 `vcpLogDeviceName`；对 `clientType === 'VCPLog'` 的连接优先生成 `deviceName:<name>` 作为 `deviceKey`（未上报时回退到 IP 或 `noip-<clientId>`），调用 `registerOnline` 注册并注入 `sendFn`，保证同一 IP 下的网页端、桌面端与酒馆端各自独立维护 `deliveredIds`。
+4. **断线状态切换**（[`WebSocketServer.js#L614`](../WebSocketServer.js#L614)）：`ws.on('close')` 中对 VCPLog 连接调用 `handleOffline`，保留设备差集记录并清理稳定窗口计时器。
+5. **广播入队与投递记账**（[`WebSocketServer.js#L702`](../WebSocketServer.js#L702)）：`broadcast()` 在 `targetClientType === 'VCPLog'` 时调用 `enqueue` 入缓存；在线投递成功的客户端调用 `recordDelivered(deviceKey, entryId)` 记录已达状态（[`WebSocketServer.js#L725`](../WebSocketServer.js#L725)）。`VCPInfo` 与 `AdminPanel` 实时通道保持纯即时流式广播。
+6. **外部控制导出**（[`WebSocketServer.js#L1291`](../WebSocketServer.js#L1291)）：`module.exports` 暴露 `cancelVcpLogApprovalCache(requestId)` 与 `getVcpLogReplayStats()`。
 
-## 三、Plugin.js 接入点
+## 三、`Plugin.js` 审核生命周期联动
 
-[`Plugin.js`](Plugin.js:1) 两处改动:
+[`Plugin.js`](../Plugin.js#L1592) 将工具审核超时与响应消解同步至 VCPLog 补发队列：
 
-1. **审核请求广播**([`Plugin.js:989`](Plugin.js:989)附近):`approvalRequest.data` 中带上 `approvalTtlMs = toolApprovalManager.getTimeoutMs()`,模块据此为审核缓存条目设置短 TTL,确保超时后自动清除、不再补发。
-2. **handleApprovalResponse**([`Plugin.js:1459`](Plugin.js:1459)):用户审核响应到达时(approve / reject / silentReject 任一情况),先调用 `this.webSocketServer.cancelVcpLogApprovalCache(requestId)` 清除对应缓存条目,然后再 resolve / reject 业务 Promise。这样掉线后再上线的 VCPChat 不会收到"已经处理完"的过期审核请求。
+1. **审核请求广播注入短 TTL**（[`Plugin.js#L1592`](../Plugin.js#L1592)）：构造 `tool_approval_request` 时在 `approvalRequest.data` 中附带 `approvalTtlMs = this.toolApprovalManager.getTimeoutMs()`（[`Plugin.js#L1606`](../Plugin.js#L1606)），补发缓存据此为审核条目设置精确超时，过期后自动剔除。
+2. **审核消解主动撤回缓存**（[`Plugin.js#L870`](../Plugin.js#L870)、[`Plugin.js#L2233`](../Plugin.js#L2233)）：当审核请求被批量取消或用户通过 `handleApprovalResponse` 提交响应（批准 / 拒绝 / 静默拒绝）时，先调用 `this.webSocketServer.cancelVcpLogApprovalCache(requestId)` 清除对应缓存条目，再结算业务 Promise，确保重连客户端仅收到仍待处理的有效通知。
 
-## 四、关键设计决策回顾
-
+## 四、协议约束与缓存机制
 | 决策 | 选择 |
 |---|---|
 | 设备识别 | 优先使用前端上报的 `deviceName`;未上报时回退 IP-based;模块对外仍只感知抽象 `deviceKey` |
@@ -103,7 +101,7 @@ deviceName:<稳定设备名>
 
 ### 6.3 AdminPanel 已内置适配
 
-[`routes/admin/system.js`](routes/admin/system.js:295) 的 `/admin_api/notifications/connection` 已为 AdminPanel 通知抽屉生成专属设备名:
+[`routes/admin/system.js`](../routes/admin/system.js#L295) 的 `/admin_api/notifications/connection` 已为 AdminPanel 通知抽屉生成专属设备名:
 
 ```text
 AdminPanel-Vue-Notifications
@@ -115,7 +113,7 @@ AdminPanel-Vue-Notifications
 ws://<host>:<port>/VCPlog/VCP_Key=<key>?deviceName=AdminPanel-Vue-Notifications
 ```
 
-因此 [`AdminPanel-Vue/src/stores/notifications.ts`](AdminPanel-Vue/src/stores/notifications.ts:403) 直接使用后端返回的 `wsUrl` 即可,无需前端额外拼接。
+因此 [`AdminPanel-Vue/src/stores/notifications.ts`](../AdminPanel-Vue/src/stores/notifications.ts#L403) 直接使用后端返回的 `wsUrl` 即可,无需前端额外拼接。
 
 ### 6.4 第三方前端建议
 
