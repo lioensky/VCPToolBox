@@ -15,9 +15,9 @@ VCP 是一个以 Node.js 为核心、以插件生态为能力边界、以记忆�
 - **模型层**：接入 OpenAI / Anthropic / Gemini / 各类兼容 API，并通过语义模型路由自动选模。
 - **上下文层**：负责变量展开、记忆注入、工具折叠、环境感知、通知注入与上下文生命周期管理。
 - **插件层**：通过六类插件协议把文件、搜索、媒体、浏览器、系统控制、论坛、任务、通讯等能力交给 Agent。
-- **记忆层**：通过 TagMemo、DailyNote、冷知识库、元思考、OneRing 等机制维持长期记忆与跨端连续性。
+- **记忆层**：通过 RiverMemo V5/V6.1 双曲浪潮场、TagMemo、DailyNote、Vexus 原生冷知识库、MetaThinking V3 与 Memory Threads 维持长期记忆与跨端连续性。
 - **分布式层**：通过 WebSocket 网络注册远程节点，让插件、文件、GPU 任务、设备控制可以跨机器透明执行。
-- **前端层**：通过 VCPChat、管理面板、移动端和协议桥接，把 VCP 能力暴露给人类、Agent 和第三方客户端。
+- **三端口运行与前端接入层**：主进程 [`server.js`](../server.js)（`PORT`）承载对话与 WebSocket 总线，[`adminServer.js`](../adminServer.js)（`PORT + 1`）独立承载 [`AdminPanel-Vue/`](../AdminPanel-Vue/) 管理面板，[`modules/localHumanTool.js`](../modules/localHumanTool.js)（`PORT + 2`）提供受白名单保护的外部工具与 DAG 工作流接口，配合 VCPChat 与多协议桥接服务人类与各类客户端。
 
 完整架构见 [`docs/ARCHITECTURE.md`](./ARCHITECTURE.md)。
 
@@ -59,7 +59,7 @@ VCP 插件不是单一的 function call，而是围绕真实任务生命周期�
 | 消息预处理插件 | 记忆注入、上下文折叠、变量处理、通知栏、角色分流等请求前管线 |
 | 混合插件 | 同时具备多种生命周期的复杂系统插件 |
 
-插件目录统一位于 [`Plugin/`](../Plugin/)，插件契约由各插件的 [`plugin-manifest.json`](../Plugin/DailyNoteWrite/plugin-manifest.json) 声明。完整插件协议见 [`docs/PLUGIN_ECOSYSTEM.md`](./PLUGIN_ECOSYSTEM.md)。
+插件目录统一位于 [`Plugin/`](../Plugin/)，插件契约由各插件的 [`plugin-manifest.json`](../Plugin/DailyNote/plugin-manifest.json) 声明。完整插件协议见 [`docs/PLUGIN_ECOSYSTEM.md`](./PLUGIN_ECOSYSTEM.md)。
 
 插件能力不建议在 README 中逐项展开。VCP 插件生态覆盖的只是能力边界，真正重要的是：这些能力被放进同一条上下文与分布式语义管线中，Agent 不只是“调用工具”，而是在一个整体环境中使用自己的感官与肢体。
 
@@ -86,7 +86,7 @@ query:「始」需要处理的自然语言参数「末」
 - 同类插件可以共享指令风格，降低 Agent 认知负担。
 - 工具结果会被转成 AI 易读的 Markdown / 多模态数组，而不是裸 JSON 嵌套。
 
-相关实现可从 [`modules/vcpLoop/toolCallParser.js`](../modules/vcpLoop/toolCallParser.js)、[`modules/vcpLoop/toolExecutor.js`](../modules/vcpLoop/toolExecutor.js)、[`modules/manifestContractCompiler.js`](../modules/manifestContractCompiler.js) 与 [`Plugin.js`](../Plugin.js) 入手。关于如何以 `plugin-manifest.json` 为唯一真值源编译出紧凑 TypeScript 函数签名（`{{Inf<Plugin>}}`）、全域速查目录（`{{InfCatalog}}`）与 `ToolQuery(mode:"inf"|"list")` 渐进暴露体系，详见 [`docs/INF_MANIFEST_CONTRACT_SSOT.md`](./INF_MANIFEST_CONTRACT_SSOT.md)。
+相关实现可从 [`modules/vcpLoop/toolCallParser.js`](../modules/vcpLoop/toolCallParser.js)、[`modules/vcpLoop/toolExecutor.js`](../modules/vcpLoop/toolExecutor.js)、[`modules/nativeToolLoop.js`](../modules/nativeToolLoop.js)、[`modules/manifestContractCompiler.js`](../modules/manifestContractCompiler.js) 与 [`Plugin.js`](../Plugin.js) 入手。关于如何以 `plugin-manifest.json` 为唯一真值源编译出紧凑函数签名（`{{Inf<Plugin>}}`）、全域速查目录（`{{InfCatalog}}`）以及原生 Function Calling JSON Schema（[`docs/NATIVE_FUNCTION_CALLING.md`](./NATIVE_FUNCTION_CALLING.md)），详见 [`docs/INF_MANIFEST_CONTRACT_SSOT.md`](./INF_MANIFEST_CONTRACT_SSOT.md)。
 
 ---
 
@@ -121,23 +121,24 @@ VCP 的记忆系统不是传统“查相似文本”的单一路线，而是多�
 | 子系统 | 作用 |
 |--------|------|
 | DailyNote | Agent 生活记忆、日记、任务过程、关系与反思 |
-| TagMemo / 浪潮 | 基于标签共现、神经脉冲与语义动力学的联想式记忆 |
-| EPA / 残差金字塔 | 分析当前上下文的逻辑深度、语义宽度与潜在意图 |
-| 冷知识库 | 面向文档、手册、论文、百科资料的大规模知识检索 |
-| 元思考 | 存储可复用的推理路径、思维结构与抽象逻辑框架 |
-| OneRing | 面向多端、多入口的 Agent 统一事实时间线 |
-| 上下文折叠 | 把无关历史、工具列表、环境信息按语义相关性压缩或展开 |
+| RiverMemo V5/V6.1 双曲场 | 基于双曲召回几何、局部/迁移场共享预算、非负锥残差分解与动态虫洞跨文件见证的主记忆引擎 |
+| TagMemo V9 浪潮底座 | 基于标签共现、全上下文降噪与语义脉冲传播的联想底座 |
+| Vexus 原生冷知识库 | 面向文档、手册、论文、百科资料的大规模原生冷库检索 |
+| MetaThinking V3 | 存储可复用的纯张量推理路径、思维结构与星池簇向量 |
+| Memory Threads / 独立检索 | 面向多端与外部 Agent 的持久记忆线索及 `/v1/memory/search` 网络接口 |
+| 上下文折叠 | 把历史上下文、工具列表、环境信息按语义相关性动态折叠或展开 |
 
 关键入口：
 
 - [`KnowledgeBaseManager.js`](../KnowledgeBaseManager.js)
+- [`RiverMemoEngine.js`](../RiverMemoEngine.js)
 - [`TagMemoEngine.js`](../TagMemoEngine.js)
-- [Vexus 原生冷知识库管理器](../modules/nativeColdKnowledge.js)
+- [`rust-vexus-lite/`](../rust-vexus-lite/)
+- [`modules/nativeColdKnowledge.js`](../modules/nativeColdKnowledge.js)
 - [`docs/MEMORY_SYSTEM.md`](./MEMORY_SYSTEM.md)：源码级记忆系统架构索引
 - [`docs/VCP记忆管理系统.md`](./VCP记忆管理系统.md)：记忆系统上手、日记本管理与操作指南
-- [`docs/TagMemo_Wave_Algorithm_Deep_Dive.md`](./TagMemo_Wave_Algorithm_Deep_Dive.md)：TagMemo / 浪潮算法数学原理深潜
-- [`docs/TDB_COLD_KNOWLEDGE_BASE.md`](./TDB_COLD_KNOWLEDGE_BASE.md)：冷知识库与 TriviumDB 检索体系
-
+- [`docs/RIVERMEMO_TOPOLOGY_V3.md`](./RIVERMEMO_TOPOLOGY_V3.md) 与 [`docs/TagMemo_Wave_Algorithm_Deep_Dive.md`](./TagMemo_Wave_Algorithm_Deep_Dive.md)：拓扑泛函与浪潮算法数学原理
+- [`docs/TDB_COLD_KNOWLEDGE_BASE.md`](./TDB_COLD_KNOWLEDGE_BASE.md)：Vexus 原生冷知识库架构与迁移体系
 ---
 
 ## 7. 语义模型路由
@@ -196,13 +197,13 @@ VCP 不绑定单一前端。官方推荐前端是 VCPChat，同时也通过协�
 
 相关路径：
 
-- [`AdminPanel-Vue/`](../AdminPanel-Vue/)
+- [`adminServer.js`](../adminServer.js) 与 [`AdminPanel-Vue/`](../AdminPanel-Vue/)
+- [`modules/localHumanTool.js`](../modules/localHumanTool.js)
 - [`routes/adminPanelRoutes.js`](../routes/adminPanelRoutes.js)
 - [`routes/protocolBridge.js`](../routes/protocolBridge.js)
 - [`OpenWebUISub/`](../OpenWebUISub/)
 - [`SillyTavernSub/`](../SillyTavernSub/)
-- [`docs/FRONTEND_COMPONENTS.md`](./FRONTEND_COMPONENTS.md)
-
+- [`docs/FRONTEND_COMPONENTS.md`](./FRONTEND_COMPONENTS.md) 与 [`docs/ADMINPANEL_DEVELOPMENT.md`](./ADMINPANEL_DEVELOPMENT.md)
 ---
 
 ## 10. 插件能力概览
@@ -230,14 +231,12 @@ VCP 具备系统级、网络级、文件级和插件级能力，因此部署时�
 
 基本原则：
 
-- 不要使用非官方或反向代理 API。
-- 不要把真实密钥提交到仓库。
-- 不要公开暴露管理面板。
-- 高危插件应配置细粒度授权。
-- 分布式节点必须使用一致且安全的密钥。
-- 生产环境建议配合反向代理、防火墙、进程管理与备份策略。
-- 任何涉及 shell、文件删除、远程执行的插件都应谨慎开启。
-
+- 上游渠道坚持选用可信官方或企业受控 API 端点。
+- 核心管理与鉴权凭据统一托管于 `VCPSafe` 本地信任保险库，业务密钥写入本地 `config.env`。
+- 管理面板端口（`PORT + 1`）与外部工具端口（`PORT + 2`）部署于受控内网、TLS 反向代理或白名单门禁之下。
+- 涉及文件写入、命令执行或远程操作的插件配合 [`modules/toolApprovalManager.js`](../modules/toolApprovalManager.js) 开启细粒度授权审批。
+- 分布式节点与主服务器共享高强度 `VCP_Key`，并通过节点工具作用域隔离高权限工具。
+- 生产环境配合 PM2 双进程守护（[`ecosystem.config.js`](../ecosystem.config.js)）、防火墙与定期向量/日记备份策略运行。
 相关文档：
 
 - [`docs/OPERATIONS.md`](./OPERATIONS.md)
@@ -263,8 +262,8 @@ VCP 具备系统级、网络级、文件级和插件级能力，因此部署时�
 如果你想开发插件：
 
 1. 本文档的“插件生态”部分
-2. [`docs/PLUGIN_ECOSYSTEM.md`](./PLUGIN_ECOSYSTEM.md)
-3. [`Plugin/DailyNoteWrite/README.md`](../Plugin/DailyNoteWrite/README.md) 等已有插件样例
+2. [`docs/PLUGIN_ECOSYSTEM.md`](./PLUGIN_ECOSYSTEM.md) 与 [`docs/VCP同步异步插件开发手册.md`](./VCP同步异步插件开发手册.md)
+3. [`docs/INF_MANIFEST_CONTRACT_SSOT.md`](./INF_MANIFEST_CONTRACT_SSOT.md) 与 [`Plugin/AgentDream/README.md`](../Plugin/AgentDream/README.md) 等现役插件样例
 
 如果你想理解记忆系统：
 
@@ -284,9 +283,7 @@ VCP 具备系统级、网络级、文件级和插件级能力，因此部署时�
 
 ## 13. 和旧 README 的关系
 
-旧版 README 曾经承担了“解释一切”的职责：理念、功能、插件列表、安装、技术细节、示例、FAQ 都堆在同一份文件里。随着 VCP 进入 1.1 正式版，这种写法已经不适合作为项目门面。
-
-现在的文档分工更清晰：
+旧版 README 曾经承担了“解释一切”的职责：理念、功能、插件列表、安装、技术细节、示例、FAQ 都堆在同一份文件里。随着 VCP 演进至 2.0 架构，文档体系采取分层职责设计：
 
 - [`README.md`](../README.md)：理念门面，讲 VCP 为什么不是普通 Agent 框架。
 - [`docs/TECHNICAL_LITE.md`](./TECHNICAL_LITE.md)：轻量技术索引，保留旧 README 中最重要的技术地图。

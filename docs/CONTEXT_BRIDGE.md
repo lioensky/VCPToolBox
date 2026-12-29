@@ -1,516 +1,291 @@
-# ContextBridge — 上下文向量引力场公开接口
+# ContextBridge — 上下文向量引力场与结构化召回公开接口
 
-**版本：** 1.1
-**创建时间：** 2026-03-30  
-**所属模块：** [`Plugin/RAGDiaryPlugin/RAGDiaryPlugin.js`](../Plugin/RAGDiaryPlugin/RAGDiaryPlugin.js)  
-**注入入口：** [`Plugin.js`](../Plugin.js) `loadPlugins()` 依赖注入循环
+**当前版本：** `1.4`  
+**实现模块：** [`Plugin/RAGDiaryPlugin/ContextBridge.js`](../Plugin/RAGDiaryPlugin/ContextBridge.js)  
+**宿主与注入入口：** [`Plugin/RAGDiaryPlugin/RAGDiaryPlugin.js`](../Plugin/RAGDiaryPlugin/RAGDiaryPlugin.js) `getContextBridge()` $\rightarrow$ [`Plugin.js`](../Plugin.js) `loadPlugins()` 依赖注入循环
 
----
-
-## 概述
-
-ContextBridge 是 RAGDiaryPlugin 暴露给其他插件的**只读查询接口**，允许任意 VCP 插件访问 RAG 系统构建的上下文向量引力场，包括：
-
-- 会话历史的衰减聚合向量
-- 语义分段后的主题向量
-- EPA 指标计算（逻辑深度 L、语义宽度 S）
-- 带缓存的向量化工具
-- 普通 KNN 与结构化 TagMemo 浪潮检索
-- 文本净化器和向量数学工具
-
-**设计原则：**
-1. **只读** — `Object.freeze()` 冻结，外部无法修改内部状态
-2. **懒计算** — 聚合向量按需计算，不预先生成
-3. **零拷贝** — 返回 `Float32Array` 视图，不复制数据
-4. **安全** — 所有方法都有空值保护
+> **命名区分**：本文介绍的是 VCP 主进程内部由 `RAGDiaryPlugin` 暴露给其他后端插件与路由的只读 JavaScript 对象 `ContextBridge`（`dependencies.contextBridge`）。若外部分布式客户端需要在请求模型前通过 WebSocket 远程展开系统消息环境宏与记忆占位符，请参阅独立混合服务插件 [`Plugin/VCPContextBridge/README.md`](../Plugin/VCPContextBridge/README.md)（`ResolveContext`）。
 
 ---
 
-## 快速接入指南
+## 1. 概述与设计原则
 
-### Step 1：在 plugin-manifest.json 中声明依赖
+`ContextBridge` v1.4 是 `RAGDiaryPlugin` 向其他 VCP 插件及内部只读 HTTP 路由（如 `POST /v1/memory/search`）暴露的**冻结只读能力桥**，零重复维护即可安全共享：
+
+- 当前会话按楼层指数衰减的聚合上下文向量（`user` / `assistant`）与历史逐轮向量序列；
+- 基于相邻相似度阈值的连续对话主题分段（Topic Segmentation）；
+- 向量逻辑深度 $L$ 与语义宽度 $S$ 指标计算；
+- 与聊天主链路共享内存缓存与去重飞行锁的 Embedding 向量化及高阈值模糊缓存复用；
+- 基于 Rust 原生 **RiverMemo V5** 或纯双曲 **KNN** 的结构化日记检索（`retrieveDiary` / `searchDiary`）；
+- 与聊天完全同构的多轮投影 + RiverMemo V5 + 联想共现 + `[[VCP元思考V3]]` 共享观测召回（`recallMemory` / `resolveStarPoolDiaries`）；
+- 面向 `ContextFoldingV2` 动态上下文折叠的延迟绑定 `foldingStore` 访问器。
+
+**四大契约不变式**：
+1. **不可变封装**：顶层对象与 `foldingStore` 子视图均经 `Object.freeze()` 冻结，外部调用者无法篡改 `RAGDiaryPlugin` 内部状态。
+2. **零文档重嵌入**：所有日记检索接口直接消费 `KnowledgeBaseManager` 与 `NativeKnowledgeRuntime` 已维护的权威索引，绝不触发文档重切块或重向量化。
+3. **观测句柄自动回收**：`recallMemory` 在内部共享 `ownedMemoObservations`，并在 `finally` 块中确定性调用 `releaseMemoObservation` 释放原生观测载荷。
+4. **时序竞态免疫**：`foldingStore` 采用动态 `getter` 暴露，即使插件注入时刻 `FoldingStore` 尚未完成热重载初始化，后续运行期访问仍能透明取得最新有效实例。
+
+---
+
+## 2. 插件快速接入指南
+
+### Step 1：在 `plugin-manifest.json` 声明依赖
 
 ```json
 {
-    "name": "MyPlugin",
-    "pluginType": "hybridservice",
-    "requiresContextBridge": true,
-    "entryPoint": {
-        "script": "MyPlugin.js"
-    },
-    "communication": {
-        "protocol": "direct"
-    }
+  "name": "MyMemoryConsumerPlugin",
+  "pluginType": "hybridservice",
+  "requiresContextBridge": true,
+  "entryPoint": {
+    "script": "MyPlugin.js"
+  },
+  "communication": {
+    "protocol": "direct"
+  }
 }
 ```
 
-关键字段：`"requiresContextBridge": true`
-
-### Step 2：在 initialize 中接收 bridge
+### Step 2：在 `initialize(config, dependencies)` 接收实例
 
 ```javascript
-class MyPlugin {
-    constructor() {
-        this.contextBridge = null;
-    }
+class MyMemoryConsumerPlugin {
+  constructor() {
+    this.contextBridge = null;
+  }
 
-    initialize(config, dependencies) {
-        if (dependencies.contextBridge) {
-            this.contextBridge = dependencies.contextBridge;
-            console.log(`[MyPlugin] ContextBridge v${this.contextBridge.version} injected.`);
-        } else {
-            console.warn('[MyPlugin] ContextBridge not available. Some features will be disabled.');
-        }
+  initialize(config, dependencies) {
+    if (dependencies?.contextBridge) {
+      this.contextBridge = dependencies.contextBridge;
+      console.log(`[MyPlugin] ContextBridge v${this.contextBridge.version} injected.`);
     }
-}
-```
-
-### Step 3：使用接口
-
-```javascript
-async someMethod(userQuery) {
-    if (!this.contextBridge) return;
-
-    // 向量化用户查询
-    const queryVector = await this.contextBridge.embedText(userQuery);
-    
-    // 获取当前对话的"语义重心"
-    const contextVector = this.contextBridge.getAggregatedVector('assistant');
-    
-    // 计算与上下文的相关性
-    if (queryVector && contextVector) {
-        const relevance = this.contextBridge.cosineSimilarity(queryVector, contextVector);
-        console.log(`Query-Context relevance: ${relevance.toFixed(4)}`);
-    }
-    
-    // 获取 EPA 指标判断意图复杂度
-    if (queryVector) {
-        const depth = this.contextBridge.computeLogicDepth(queryVector);
-        const width = this.contextBridge.computeSemanticWidth(queryVector);
-        console.log(`Logic Depth: ${depth.toFixed(3)}, Semantic Width: ${width.toFixed(3)}`);
-    }
+  }
 }
 ```
 
 ---
 
-## 完整 API 参考
+## 3. 架构委托关系图
 
-### 属性
+```mermaid
+flowchart TB
+    PM["Plugin.js · loadPlugins()<br/>检测 requiresContextBridge: true"]
+    ROUTES["routes/memorySearch.js<br/>POST /v1/memory/search"]
+    CB["ContextBridge v1.4 (Object.freeze)<br/>Plugin/RAGDiaryPlugin/ContextBridge.js"]
 
-| 属性 | 类型 | 说明 |
-|------|------|------|
-| `version` | `string` | 接口版本号（当前 `'1.1'`），用于兼容性检查 |
+    subgraph RAG["RAGDiaryPlugin 内部组件"]
+        CVM["ContextVectorManager<br/>衰减聚合 · 主题分段 · L/S 指标"]
+        EMB["EmbeddingService &amp; CacheManager<br/>单飞缓存向量化 · embeddingTextIndex 模糊复用"]
+        META["MetaThinkingManager V3<br/>星池作用域解析 · 三体纯张量公式"]
+        FS["FoldingStore (SQLite)<br/>动态 getter · 摘要与折叠向量缓存"]
+    end
 
-### 上下文向量查询
+    subgraph KBM["KnowledgeBaseManager &amp; Rust Vexus-Lite"]
+        RIVER["executeNativeRiverQuery<br/>RiverMemo V5 · Topology V3"]
+        KNN["searchKnn<br/>全局双曲 Chunk 纯 ANN"]
+    end
+
+    PM --> CB
+    ROUTES --> CB
+    CB --> CVM
+    CB --> EMB
+    CB --> META
+    CB --> FS
+    CB --> RIVER
+    CB --> KNN
+```
+
+---
+
+## 4. 完整 API 契约参考（v1.4）
+
+### 4.1 元属性
+
+| 属性 | 类型 | 值 / 说明 |
+| :--- | :--- | :--- |
+| `version` | `string` | `'1.4'` — 接口语义版本号，供消费端做能力探测 |
+
+---
+
+### 4.2 会话上下文向量与 EPA 指标
 
 #### `getAggregatedVector(role?)`
+获取当前会话按楼层指数衰减聚合后的上下文语义重心向量（常用于获取当前会话的 `contextVector`）。
 
-获取当前会话的衰减聚合上下文向量。近期楼层权重更高，远期楼层指数衰减。
+- **参数**：`role?: 'assistant' | 'user'`（默认 `'assistant'`）
+- **返回**：`Float32Array | null`
 
-| 参数 | 类型 | 默认值 | 说明 |
-|------|------|--------|------|
-| `role` | `string` | `'assistant'` | `'assistant'` 或 `'user'` |
+#### `getHistoryAssistantVectors()` / `getHistoryUserVectors()`
+按时间顺序返回当前会话已缓存的全部历史 AI 回复向量或用户输入向量列表。
 
-**返回：** `Float32Array | null`
-
-**示例：**
-```javascript
-const aiContext = bridge.getAggregatedVector('assistant');
-const userContext = bridge.getAggregatedVector('user');
-```
-
----
-
-#### `getHistoryAssistantVectors()`
-
-获取所有历史 AI 输出的向量列表（按时间顺序排列）。
-
-**返回：** `Array<Float32Array>` — 可能为空数组
-
----
-
-#### `getHistoryUserVectors()`
-
-获取所有历史用户输入的向量列表（按时间顺序排列）。
-
-**返回：** `Array<Float32Array>` — 可能为空数组
-
----
+- **返回**：`Array<Float32Array>`（无历史时返回 `[]`）
 
 #### `getContextSegments(messages, similarityThreshold?)`
+将连续高相似度的聊天消息归并为语义主题段落（Segment）。
 
-将连续的、高相似度的消息归并为语义段落（Segment/Topic）。
+- **参数**：
+  - `messages: Array<{ role: string, content: string | Array }>` — OpenAI 格式消息数组
+  - `similarityThreshold?: number` — 分段余弦阈值，默认 `0.70`
+- **返回**：`Array<{ vector: Float32Array, text: string, roles: string[], range: [number, number], count: number }>`
 
-| 参数 | 类型 | 默认值 | 说明 |
-|------|------|--------|------|
-| `messages` | `Array` | — | 消息列表（OpenAI 格式） |
-| `similarityThreshold` | `number` | `0.70` | 分段阈值，低于此值则断开 |
-
-**返回：** `Array<{vector, text, roles, range, count}>`
-
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| `vector` | `Float32Array` | 段落的平均向量（L2 归一化） |
-| `text` | `string` | 段落内所有消息的拼接文本 |
-| `roles` | `string[]` | 段落涉及的角色（去重） |
-| `range` | `[number, number]` | 段落在消息数组中的起止索引 |
-| `count` | `number` | 段落包含的消息数量 |
+#### `computeLogicDepth(vector)` / `computeSemanticWidth(vector)`
+- `computeLogicDepth(vector: Array<number> | Float32Array): number` — 返回逻辑深度指数 $L \in [0, 1]$（越接近 `1` 表示能量越聚焦于少数核心语义轴）。
+- `computeSemanticWidth(vector: Array<number> | Float32Array): number` — 返回基于归一化熵的语义宽度指数 $S \in [0, 1]$（越接近 `1` 表示语义越宽泛发散）。
 
 ---
 
-### EPA 指标计算
+### 4.3 向量化与缓存复用工具
 
-#### `computeLogicDepth(vector)`
+#### `embedText(text, options?)` — `async`
+带内存缓存与并发去重的单文本向量化；缓存未命中时调用上游 Embedding API。
 
-计算向量的**逻辑深度指数 L**。
+- **参数**：`text: string`, `options?: { contextRole?: 'user' | 'assistant', signal?: AbortSignal }`
+- **返回**：`Promise<Array<number> | null>`
 
-- `L ≈ 1` → 能量集中在少数维度，逻辑聚焦（如精确的技术问题）
-- `L ≈ 0` → 能量分散，逻辑模糊（如闲聊）
+#### `embedBatch(texts)` — `async`
+带缓存的批量文本向量化。
 
-| 参数 | 类型 | 说明 |
-|------|------|------|
-| `vector` | `Array \| Float32Array` | 输入向量 |
+- **参数**：`texts: string[]`
+- **返回**：`Promise<Array<Array<number> | null>>`（与输入等长，单条失败处为 `null`）
 
-**返回：** `number` ∈ [0, 1]
+#### `getEmbeddingFromCache(text, contextRole?)`
+纯内存精确查表获取已缓存向量，**绝不触发外部 API**。
 
----
+- **参数**：`text: string`, `contextRole?: 'user' | 'assistant'`
+- **返回**：`Array<number> | null`
 
-#### `computeSemanticWidth(vector)`
+#### `getFuzzyEmbeddingFromCache(text, options?)`
+在 `RAGDiaryPlugin` 的 `embeddingTextIndex` 中对经 [`modules/contextEmbeddingInput.js`](../modules/contextEmbeddingInput.js) 投影后的文本执行高阈值近似匹配（**不触发外部 API**）。主要供 `ContextFoldingV2` 在 RAG 主链路完成后直接复用近似相同的最新楼层向量。
 
-计算向量的**语义宽度指数 S**。基于归一化熵衡量能量的分散程度。
-
-- `S ≈ 1` → 能量均匀分布，语义宽泛
-- `S ≈ 0` → 能量集中少数维度，语义精准
-
-| 参数 | 类型 | 说明 |
-|------|------|------|
-| `vector` | `Array \| Float32Array` | L2 归一化向量 |
-
-**返回：** `number` ∈ [0, 1]
+- **参数**：
+  - `text: string`
+  - `options?: { contextRole?: string, threshold?: number, minLength?: number, maxScan?: number, maxLengthDiffRatio?: number, maxLengthDiffAbs?: number }`
+- **返回**：`{ vector: Array<number>, similarity: number, textPreview: string, length: number } | null`
 
 ---
 
-### 向量化工具
-
-#### `embedText(text)` — async
-
-带缓存的单文本向量化。缓存未命中时会调用 Embedding API。
-
-| 参数 | 类型 | 说明 |
-|------|------|------|
-| `text` | `string` | 要向量化的文本 |
-
-**返回：** `Promise<Array<number> | null>`
-
-**注意：** 此方法可能触发外部 API 调用，请注意调用频率。高频场景建议先用 `getEmbeddingFromCache()` 检查缓存。
-
----
-
-#### `embedBatch(texts)` — async
-
-带缓存的批量向量化。
-
-| 参数 | 类型 | 说明 |
-|------|------|------|
-| `texts` | `string[]` | 要向量化的文本数组 |
-
-**返回：** `Promise<Array<Array<number> | null>>` — 长度与输入一致，失败位置为 `null`
-
----
-
-#### `getEmbeddingFromCache(text)`
-
-仅从内存缓存获取向量，**不触发 API**。适合高频调用场景。
-
-| 参数 | 类型 | 说明 |
-|------|------|------|
-| `text` | `string` | 要查询的文本 |
-
-**返回：** `Array<number> | null`
-
----
-
-### 结构化记忆检索
-
-#### `searchDiary(diaryNames, queryVector, k?)` — async
-
-在指定日记本索引中执行基础 KNN 检索。该接口保留用于向后兼容，不启用 TagMemo。
-
-#### `retrieveDiary(options)` — async
-
-在指定日记本索引中执行结构化检索，可选择启用 TagMemo 浪潮增强、查询级测地线重排和智能语义去重。接口返回候选对象，不生成展示 Markdown，也不会重新向量化日记文档。
-
-| 选项 | 类型 | 默认值 | 说明 |
-|------|------|--------|------|
-| `diaryNames` | `string \| string[]` | — | 日记本名称或虚拟联合索引成员 |
-| `queryVector` | `Array \| Float32Array` | — | 已生成的查询向量 |
-| `k` | `number` | `10` | 最大候选 chunk 数 |
-| `tagMemo` | `boolean` | `false` | 是否启用 TagMemo 浪潮增强 |
-| `tagWeight` | `number` | 动态计算 | 显式 Tag 权重 |
-| `geodesicRerank` | `boolean` | `false` | 是否启用查询级测地线重排 |
-| `deduplicate` | `boolean` | `false` | 是否执行智能语义去重 |
-| `userText` | `string` | `''` | 动态参数计算使用的用户文本 |
-| `aiText` | `string` | `''` | 动态参数计算使用的 AI 文本 |
-| `coreTags` | `Array` | `[]` | 显式核心 Tag 或幽灵节点 |
-
-**返回：**
-
-```javascript
-{
-    results: [],
-    meta: {
-        tagMemoUsed,
-        tagWeight,
-        geodesicRerankUsed,
-        deduplicated,
-        matchedTags,
-        metrics,
-        fallbackReason
-    }
-}
-```
-
-桥接层只运行一次 TagBoost，并通过 `preparedBoostResult` 将查询级增强向量和能量场传给 KnowledgeBaseManager，避免重复执行浪潮管线。TagMemo 不可用或执行失败时会自动退化为普通 KNN，并通过 `fallbackReason` 说明原因。
-
----
-
-### 文本处理工具
-
-#### `sanitize(content, role)`
-
-统一内容净化器。移除 HTML 标签、Emoji、工具调用标记（`<<<[TOOL_REQUEST]>>>`）、系统通知等噪音，确保向量化输入的一致性。
-
-| 参数 | 类型 | 说明 |
-|------|------|------|
-| `content` | `string` | 原始文本 |
-| `role` | `string` | `'user'` 或 `'assistant'`（影响净化策略） |
-
-**返回：** `string` — 净化后的文本
-
-**净化流程：**
-1. `user` 角色：移除 `[系统通知]...[系统通知结束]` 块
-2. `assistant` 角色：移除 `[@tag]` 锚点标记
-3. 通用：`stripHtml` → `stripEmoji` → `stripToolMarkers`
-
----
-
-### 向量数学工具
-
-#### `cosineSimilarity(vecA, vecB)`
-
-余弦相似度计算。
-
-| 参数 | 类型 | 说明 |
-|------|------|------|
-| `vecA` | `Array \| Float32Array` | 向量 A |
-| `vecB` | `Array \| Float32Array` | 向量 B |
-
-**返回：** `number` ∈ [-1, 1]，无效输入返回 `0`
-
----
-
-#### `weightedAverage(vectors, weights)`
-
-加权平均向量计算。权重会自动归一化。
-
-| 参数 | 类型 | 说明 |
-|------|------|------|
-| `vectors` | `Array<Array<number>>` | 向量数组 |
-| `weights` | `Array<number>` | 对应权重数组 |
-
-**返回：** `Array<number> | null`
-
----
-
-#### `averageVector(vectors)`
-
-多向量简单平均值计算。
-
-| 参数 | 类型 | 说明 |
-|------|------|------|
-| `vectors` | `Array<Array<number>>` | 向量数组 |
-
-**返回：** `Array<number> | null`
-
----
-
-## 架构图
-
-```
-┌─────────────────────────────────────────────────────────┐
-│                     Plugin.js                            │
-│                   (PluginManager)                         │
-│                                                          │
-│  loadPlugins() 初始化循环:                                │
-│    ┌──────────────────────────────────────────────┐      │
-│    │ if (manifest.requiresContextBridge) {        │      │
-│    │   const rag = preprocessors.get('RAGDiary'); │      │
-│    │   deps.contextBridge = rag.getContextBridge()│      │
-│    │ }                                            │      │
-│    └──────────────┬───────────────────────────────┘      │
-│                   │                                      │
-└───────────────────┼──────────────────────────────────────┘
-                    │ Object.freeze({...})
-                    ▼
-┌─────────────────────────────────────────────────────────┐
-│              ContextBridge (只读接口)                      │
-│                                                          │
-│  ┌─────────────┐  ┌──────────────┐  ┌────────────────┐  │
-│  │ 向量查询     │  │ EPA 指标     │  │ 向量化工具     │  │
-│  │             │  │              │  │                │  │
-│  │ aggregated  │  │ logicDepth   │  │ embedText      │  │
-│  │ history*    │  │ semanticWidth│  │ embedBatch     │  │
-│  │ segments    │  │              │  │ fromCache      │  │
-│  └──────┬──────┘  └──────┬───────┘  └───────┬────────┘  │
-│         │                │                   │           │
-│  ┌──────┴──────┐  ┌──────┴───────┐  ┌───────┴────────┐  │
-│  │ 文本处理     │  │ 向量数学     │  │ 元信息         │  │
-│  │             │  │              │  │                │  │
-│  │ sanitize    │  │ cosineSim    │  │ version: '1.0' │  │
-│  │             │  │ weightedAvg  │  │                │  │
-│  │             │  │ averageVec   │  │                │  │
-│  └─────────────┘  └──────────────┘  └────────────────┘  │
-└──────────────────────────┬──────────────────────────────┘
-                           │ 委托调用 (方法绑定到 self)
-                           ▼
-┌─────────────────────────────────────────────────────────┐
-│              RAGDiaryPlugin (内部实现)                     │
-│                                                          │
-│  ContextVectorManager    CacheManager    Embedding API   │
-│  ├─ vectorMap            ├─ query cache  ├─ getSingle    │
-│  ├─ historyVectors       ├─ embed cache  └─ getBatch     │
-│  ├─ aggregateContext()   └─ aimemo cache                 │
-│  ├─ segmentContext()                                     │
-│  ├─ computeLogicDepth()                                  │
-│  └─ computeSemanticWidth()                               │
-└─────────────────────────────────────────────────────────┘
-```
-
----
-
-## 使用场景示例
-
-### 场景 1：智能搜索插件 — 根据上下文自动调整搜索策略
-
-```javascript
-async adjustSearchStrategy(userQuery, messages) {
-    const bridge = this.contextBridge;
-    if (!bridge) return { k: 5, strategy: 'default' };
-
-    const queryVec = await bridge.embedText(bridge.sanitize(userQuery, 'user'));
-    if (!queryVec) return { k: 5, strategy: 'default' };
-
-    // 分析查询的逻辑深度和语义宽度
-    const L = bridge.computeLogicDepth(queryVec);
-    const S = bridge.computeSemanticWidth(queryVec);
-
-    // 获取上下文重心，判断是否与当前话题相关
-    const contextVec = bridge.getAggregatedVector('assistant');
-    const contextRelevance = contextVec ? bridge.cosineSimilarity(queryVec, contextVec) : 0;
-
-    // 决策逻辑
-    if (L > 0.7 && S < 0.3) {
-        // 高逻辑深度 + 低语义宽度 = 精确查询
-        return { k: 3, strategy: 'precise', contextRelevance };
-    } else if (S > 0.7) {
-        // 高语义宽度 = 发散查询，需要更多结果
-        return { k: 10, strategy: 'broad', contextRelevance };
-    } else {
-        return { k: 5, strategy: 'balanced', contextRelevance };
-    }
-}
-```
-
-### 场景 2：话题检测插件 — 检测对话中的话题转换
-
-```javascript
-async detectTopicShift(messages) {
-    const bridge = this.contextBridge;
-    if (!bridge) return null;
-
-    const segments = bridge.getContextSegments(messages);
-    if (segments.length < 2) return null;
-
-    const lastTwo = segments.slice(-2);
-    const similarity = bridge.cosineSimilarity(lastTwo[0].vector, lastTwo[1].vector);
-
-    return {
-        shifted: similarity < 0.5,
-        similarity: similarity,
-        previousTopic: lastTwo[0].text.substring(0, 100),
-        currentTopic: lastTwo[1].text.substring(0, 100)
-    };
-}
-```
-
-### 场景 3：记忆关联插件 — 找到与当前上下文最相关的历史片段
-
-```javascript
-async findMostRelevantHistory(currentQuery) {
-    const bridge = this.contextBridge;
-    if (!bridge) return [];
-
-    const queryVec = await bridge.embedText(currentQuery);
-    if (!queryVec) return [];
-
-    const historyVecs = bridge.getHistoryAssistantVectors();
-    
-    // 计算每个历史片段与当前查询的相关性
-    const scored = historyVecs.map((vec, idx) => ({
-        index: idx,
-        similarity: bridge.cosineSimilarity(queryVec, vec)
-    }));
-
-    // 返回最相关的 3 个
-    return scored
-        .sort((a, b) => b.similarity - a.similarity)
-        .slice(0, 3);
+### 4.4 结构化热日记检索接口
+
+#### `searchDiary(diaryNames, queryVector, k?)` — `async`
+在指定日记本上执行只读纯双曲近邻检索（底层委托 `KnowledgeBaseManager.searchKnn`，不运行 Tag 感应或拓扑重排）。
+
+- **参数**：
+  - `diaryNames: string | string[]` — 单个或多个日记本目录名
+  - `queryVector: Array<number> | Float32Array` — 已生成的查询向量
+  - `k?: number` — 返回上限，默认 `10`（自动夹逼至 `1..1000`）
+- **返回**：`Promise<Array<object>>`
+
+#### `retrieveDiary(options)` — `async`
+面向插件（如 `VCPTimeLine`）的原生结构化日记检索入口，默认优先运行 Rust 原生 **RiverMemo V5**（`executeNativeRiverQuery`），支持按策略显式报错或回退纯 KNN。
+
+| 参数字段 | 类型 | 默认值 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `diaryNames` | `string \| string[]` | 必填 | 目标日记本名称或联合检索列表 |
+| `queryVector` | `Array \| Float32Array` | 必填 | 查询向量 |
+| `k` | `number` | `10` | 返回候选切片上限（`1..1000`） |
+| `engine` | `'rivermemo' \| 'knn'` | `'rivermemo'` | 明确指定检索引擎；传其他值抛 `RangeError` |
+| `fallback` | `'none' \| 'knn'` | `'none'` | `'none'` 在原生引擎异常时直接上抛错误；`'knn'` 在异常或未就绪时降级至 `searchKnn`（正常空召回不触发回退） |
+| `candidateK` | `number` | 原生默认 | RiverMemo 原生候选超集容量覆盖值 |
+| `queryText` | `string` | `''` | 传给 RiverMemo 字面焦点与种差校准的查询原文 |
+| `userText` / `aiText` | `string` | `''` | 兼容上下文文本字段（`queryText` 为空时回退取 `userText`） |
+| `coreTags` | `Array` | `[]` | 显式核心 Tag 或带向量幽灵节点 |
+
+**返回值契约**：
+
+```typescript
+interface RetrieveDiaryResponse {
+  results: Array<object>;
+  meta: {
+    engine: 'rivermemo' | 'knn';
+    riverMemoUsed: boolean;
+    nativeJointQueryUsed?: boolean;
+    artifactSig?: string | null;
+    queryId?: string | null;
+    omega?: number;
+    regime?: string | null;
+    matchedTags?: string[];
+    fallbackReason?: string | null;
+  };
 }
 ```
 
 ---
 
-## 注意事项
+### 4.5 聊天同构只读召回接口（供 `/v1/memory/search` 等宿主调用）
 
-### 性能
+#### `resolveStarPoolDiaries(poolScope?)`
+将元思考 V3 星池作用域字符串（支持 `|`、`,`、`、` 分隔；留空解析默认星池）解析为实际对应的日记本目录名数组，供调用方在触发任何 Embedding 或检索之前完成权限白名单校验。
 
-- `embedText()` 和 `embedBatch()` 可能触发外部 API 调用，有网络延迟
-- `getEmbeddingFromCache()` 是纯内存操作，适合高频调用
-- `getAggregatedVector()` 每次调用都会重新计算衰减聚合，但计算量很小（O(n×d)，n=楼层数，d=向量维度）
-- `getContextSegments()` 需要遍历所有消息并查找向量映射，建议不要在循环中频繁调用
+- **参数**：`poolScope?: string`
+- **返回**：`string[]`
 
-### 生命周期
+#### `recallMemory(options)` — `async`
+复用与在线聊天完全一致的原生召回管线（多轮 `0.7:0.3` 加权投影、Shotgun 历史主题段补充检索、显式幽灵锚、RiverMemo V5、服务端精排修饰符、`::Associate` 跨种子共现、以及共享同一份原生观测句柄的 `[[VCP元思考V3]]` 公式求解），输出脱敏后的结构化 JSON，**不触发 VCPInfo 广播，也不暴露服务器绝对路径、原始向量或内部资产签名**。
 
-- ContextBridge 的生命周期跟随 RAGDiaryPlugin
-- 如果 RAGDiaryPlugin 未加载或初始化失败，`dependencies.contextBridge` 将为 `undefined`
-- 插件应始终检查 `this.contextBridge` 是否存在后再使用
+| 参数字段 | 类型 | 默认值 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `query` | `string` | **必填** | 当前用户消息原文 |
+| `diaries` | `string[]` | **必填** | 已通过权限校验的目标日记库列表 |
+| `k` | `number` | `10` | 主召回条数 |
+| `conversation` | `Array<{role, content}> \| null` | `null` | 多轮对话历史；提供时自动启用加权投影、历史分段召回与上下文已出现日记去重 |
+| `coreTags` | `string[]` | `[]` | 显式强引力幽灵锚名称（最多取前 16 个） |
+| `associate` | `boolean` | `false` | 是否开启跨种子联想共现（结果写入返回值的 `associated` 数组） |
+| `rankModifiers` | `string` | `''` | 服务端排名策略修饰符（`''`、`'::Jev'` 或 `'::Rerank'`） |
+| `metaThinking` | `{ pool?: string, group?: boolean } \| null` | `null` | 非空时同步复用本轮观测句柄求解 MetaThinking V3 动态公式 |
 
-### 线程安全
+**返回值契约**：
 
-- ContextBridge 的所有方法都是**只读**的，不会修改 RAGDiaryPlugin 的内部状态
-- `embedText()` / `embedBatch()` 内部使用了缓存，多个插件并发调用是安全的（CacheManager 使用 Map，Node.js 单线程保证原子性）
-
-### 向后兼容
-
-- LightMemo 仍然保留了原有的 `vectorDBManager` + `getSingleEmbedding` 注入方式
-- ContextBridge 是**额外**注入的，不影响现有插件的运行
-- 未来新插件建议优先使用 ContextBridge，而非直接依赖 RAGDiaryPlugin 的内部方法
-
-### 不适用 ContextBridge 的场景
-
-**[`modules/messageProcessor.js`](../modules/messageProcessor.js) 中的 `resolveDynamicFoldProtocol()` 不应使用 ContextBridge。**
-
-原因：
-1. **时序问题** — `messageProcessor` 的变量替换在所有预处理器（包括 RAGDiaryPlugin）执行**之前**运行。此时 ContextBridge 的 `contextVectorManager.updateContext()` 还没被调用，`getAggregatedVector()` 会返回 null 或上一轮的旧数据。
-2. **缓存命中策略** — 当前代码刻意"模仿"RAGDiaryPlugin 的向量化流程（净化 → 加权平均 → 向量化），目的是让后续 RAG 运行时能**命中同一份缓存**。这是一个有意为之的性能优化，如果改用 ContextBridge 的 `embedText()` 会破坏这个缓存对齐。
-3. **功能需求不同** — DynamicFold 只需要向量化和相似度计算来决定折叠级别，不需要历史聚合向量或 EPA 指标。它直接调用 RAGDiaryPlugin 实例的方法是正确的做法。
+```typescript
+interface RecallMemoryResponse {
+  direct: Array<{
+    rank: number;
+    diary: string;
+    file: string;        // 仅文件名 basename
+    text: string;
+    score: number;
+    scoreSource: 'retrieval' | 'rerank' | 'rrf';
+    chunkId?: number | string;
+  }>;
+  associated?: Array<{
+    rank: number;
+    diary: string;
+    file: string;
+    text: string;
+    score: number;
+    scoreSource: 'retrieval' | 'rerank' | 'rrf';
+    chunkId?: number | string;
+    seedCount: number;
+  }>;
+  metaFormula?: string | null;
+}
+```
 
 ---
 
-## 变更日志
+### 4.6 文本净化、向量数学与 `foldingStore` 动态访问器
 
-| 版本 | 日期 | 变更内容 |
-|------|------|---------|
-| 1.1 | 2026-07-11 | 新增 `retrieveDiary(options)`，公开结构化 TagMemo 浪潮检索、测地线重排与去重能力 |
-| 1.0 | 2026-03-30 | 初始版本：上下文向量查询、EPA 指标、向量化工具、文本净化、向量数学 |
+| 方法 / Getter | 签名 | 说明 |
+| :--- | :--- | :--- |
+| `sanitize` | `(content: string, role: 'user' \| 'assistant') => string` | 移除系统通知块、`[@tag]` 锚点、HTML、Emoji 与 `<<<[TOOL_REQUEST]>>>` 工具块 |
+| `cosineSimilarity` | `(vecA, vecB) => number` | 计算两向量余弦相似度 $\in [-1, 1]$，非法输入安全返回 `0` |
+| `weightedAverage` | `(vectors: number[][], weights: number[]) => number[] \| null` | 按权重归一化计算加权平均向量 |
+| `averageVector` | `(vectors: number[][]) => number[] \| null` | 计算多向量算术平均向量 |
+| `foldingStore` (getter) | `Readonly<FoldingStoreView> \| null` | 动态返回冻结的折叠存储视图：`getEntry(hash)`、`upsertVector(hash, data)`、`upsertSummary(hash, summary, status)`、`markPending(hash)`、`getStats()`、`hashContent(sanitizedContent)` |
+
+---
+
+## 5. 时序边界注意事项
+
+[`modules/messageProcessor.js`](../modules/messageProcessor.js) 中的 `resolveDynamicFoldProtocol()` 在所有 `messagePreprocessor`（含 `RAGDiaryPlugin`）运行**之前**执行变量展开，此时 `contextVectorManager.updateContext()` 尚未刷新本轮楼层向量，因此静态折叠协议直接调用 `RAGDiaryPlugin` 实例方法以对齐后续缓存键，而不经由 `ContextBridge.getAggregatedVector()`。所有在消息预处理之后或工具调用期运行的插件均可直接安全消费 `ContextBridge`。
+
+---
+
+## 6. 版本演进记录
+
+| 版本 | 核心变更内容 |
+| :--- | :--- |
+| **1.4** | 新增 `resolveStarPoolDiaries(poolScope)` 与 `recallMemory(options)`，支撑 `/v1/memory/search` 只读 HTTP 召回与同轮 MetaThinking V3 观测句柄共享 |
+| **1.3** | `retrieveDiary(options)` 切换为 Rust 原生 RiverMemo V5 主导契约（`engine: 'rivermemo' \| 'knn'`、`fallback: 'none' \| 'knn'`），返回 $\Omega$ 与工况诊断 |
+| **1.2** | 新增 `getFuzzyEmbeddingFromCache(text, options)` 与动态 `foldingStore` getter，支撑 `ContextFoldingV2` 零额外 API 向量复用与热重载竞态免疫 |
+| **1.1** | 新增 `searchDiary` 与初版结构化 `retrieveDiary` 接口，抽离为独立模块 `Plugin/RAGDiaryPlugin/ContextBridge.js` |
+| **1.0** | 初始发布：会话衰减聚合向量、主题分段、EPA $L/S$ 指标、缓存向量化、文本净化与基础向量数学工具 |

@@ -4,9 +4,11 @@
 （与聊天完全相同的原生召回管线）开放给任何能发 HTTP 的宿主——Claude Code、Codex CLI、
 自研 agent 或脚本——不需要 VCP 主 Key，也不需要直接访问向量索引。
 
-随附的 `scripts/vcp-memory-recall-hook.js` 是一个零依赖的 Node.js 钩子脚本，
+随附的 [`scripts/vcp-memory-recall-hook.js`](../scripts/vcp-memory-recall-hook.js) 是一个零依赖的 Node.js 钩子脚本，
 挂进 Claude Code / Codex CLI 的 `UserPromptSubmit` 事件后，每次提交 prompt 都会
 自动带上相关的记忆片段（被动召回）。
+
+> **关联手册**：底层检索引擎架构见 [`./MEMORY_SYSTEM.md`](./MEMORY_SYSTEM.md) 与 [`./RIVERMEMO_TOPOLOGY_V3.md`](./RIVERMEMO_TOPOLOGY_V3.md)；桥接编排契约见 [`./CONTEXT_BRIDGE.md`](./CONTEXT_BRIDGE.md)（`recallMemory`）；三体动态认知公式见 [`./META_THINKING_V3.md`](./META_THINKING_V3.md)。
 
 ---
 
@@ -86,7 +88,7 @@ Content-Type: application/json
   "associated": [
     {"rank": 1, "diary": "ExampleDiary", "file": "……", "text": "……", "score": 0.61, "scoreSource": "retrieval", "seedCount": 3}
   ],
-  "metaFormula": "$$声呐[…]_Ω ↦ …$$"
+  "metaFormula": "$$势陷[∂星1  ∧  ∇星2]_φ  ⊢  思奇 σ_∞(星3 ⊖ φ)  →_{τ,x} ?$$"
 }
 ```
 

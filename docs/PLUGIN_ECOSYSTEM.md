@@ -1,7 +1,7 @@
 # VCPToolBox 插件生态文档
 
-**版本：** 1.0.0  
-**最后更新：** 2026-02-13  
+**版本：** 2.0.0  
+**最后更新：** 2026-12-29  
 **适用版本：** VCPToolBox 6.4+
 
 ---
@@ -49,17 +49,35 @@ Plugin/
 │   └── src/                       # 源码目录（Rust/原生）
 ```
 
-### 1.3 插件统计
+### 1.3 插件规模与架构编排
 
-| 类型 | 数量 | 说明 |
-|------|------|------|
-| `synchronous` | ~45 | 同步工具执行 |
-| `static` | ~10 | 静态数据注入 |
-| `service` | ~8 | 常驻服务 |
-| `hybridservice` | ~8 | 混合服务 |
-| `messagePreprocessor` | ~5 | 消息预处理 |
-| `asynchronous` | ~3 | 异步任务 |
-| **总计** | **79** | 活跃插件 |
+当前仓库 `Plugin/` 目录内置 **112 个插件目录**，其中 **87 个默认启用**（携带 `plugin-manifest.json`）、**25 个按需启用**（携带 `plugin-manifest.json.block`），并支持分布式节点（如 `VCPDistributedServer`）通过 WebSocket 动态注册远程插件。
+
+| 类型 | 默认启用 (`plugin-manifest.json`) | 按需启用 (`.json.block`) | 合计 | 核心职责 |
+|------|----------------------------------:|-------------------------:|-----:|----------|
+| `synchronous` | 42 | 8 | 50 | 同步工具调用与确定性结果返回 |
+| `hybridservice` | 26 | 5 | 31 | 常驻内存服务 + 直接工具调用 + 动态占位符 / 预处理 |
+| `static` | 8 | 6 | 14 | 定时刷新系统提示词静态占位符 |
+| `service` | 4 | 5 | 9 | 常驻 HTTP 路由、模型供应商底座与后台连接池 |
+| `messagePreprocessor` | 4 | 1 | 5 | 对话入站多模态提取、记忆托盘与统一上下文编排 |
+| `asynchronous` | 3 | 0 | 3 | 长耗时音视频生成与签名回调投递 |
+| **总计** | **87** | **25** | **112** | 本地内置插件全集（不含分布式节点动态挂载项） |
+
+```mermaid
+flowchart TD
+    Manifest["Plugin/*/plugin-manifest.json\n(87 启用 · 25 .block 按需启用)"] --> PM["PluginManager\n(Plugin.js)"]
+    Dist["分布式节点 register_tools\n(WebSocketServer.js)"] --> PM
+    PM --> Compiler["同源四态契约编译器\n(modules/manifestContractCompiler.js)"]
+    PM --> DynReg["动态工具分类与按需注入\n(modules/dynamicToolRegistry.js)"]
+    PM --> DepBridge["依赖注入桥接表\n(PluginDependencyBridgeRegistry)"]
+    PM --> ExecBridge["执行派发桥接表\n(PluginExecutionBridgeRegistry)"]
+    ExecBridge --> Direct["local-direct-hybrid\n同进程超时受控调用"]
+    ExecBridge --> Stdio["local-stdio\n子进程 JSON 管道 + 回调令牌"]
+    ExecBridge --> Remote["executeDistributedTool\n跨节点透明转发 + 文件预取"]
+    Direct --> Norm["统一回执与脱敏归一器\n(modules/toolResultNormalizer.js)"]
+    Stdio --> Norm
+    Remote --> Norm
+```
 
 ---
 
@@ -72,35 +90,35 @@ Plugin/
 **执行特征**：
 - 通过 `cron` 表达式定时刷新
 - 输出存储在 `staticPlaceholderValues` Map 中
-- 不响应直接工具调用
+- 作为后台上下文数据源运行，不参与模型主动工具调用
 
-**Manifest 示例**：
+**Manifest 示例**（[`Plugin/WeatherReporter/plugin-manifest.json`](../Plugin/WeatherReporter/plugin-manifest.json)）：
 ```json
 {
   "manifestVersion": "1.0.0",
-  "name": "DailyNoteGet",
-  "version": "1.0.0",
-  "displayName": "日记内容获取器 (静态)",
-  "description": "定期读取所有角色的日记内容，并通过系统占位符提供给服务器。",
+  "name": "WeatherReporter",
+  "version": "1.1.0",
+  "displayName": "天气预报员",
+  "description": "提供天气、预报与空气质量，并将来源与更新时间集成到 {{VCPWeatherInfo}}。",
   "author": "System",
   "pluginType": "static",
   "entryPoint": {
     "type": "nodejs",
-    "command": "node daily-note-get.js"
+    "command": "node weather-reporter.js"
   },
   "communication": {
-    "protocol": "stdio",
-    "timeout": 10000
+    "protocol": "stdio"
   },
   "capabilities": {
     "systemPromptPlaceholders": [
       {
-        "placeholder": "{{AllCharacterDiariesData}}",
-        "description": "所有角色日记内容的JSON字符串"
+        "placeholder": "{{VCPWeatherInfo}}",
+        "description": "当前的实时天气信息。"
       }
-    ]
+    ],
+    "invocationCommands": []
   },
-  "refreshIntervalCron": "*/5 * * * *"
+  "refreshIntervalCron": "0 * * * *"
 }
 ```
 
@@ -214,6 +232,7 @@ Plugin/
 **回调请求格式**：
 ```json
 // POST /plugin-callback/VideoGenerator/unique_task_id_123
+// Header: Authorization: Bearer <VCP_PLUGIN_CALLBACK_TOKEN> (对已注册回调凭据白名单的插件自动签发 HMAC 令牌)
 {
   "requestId": "unique_task_id_123",
   "status": "Succeed",
@@ -223,30 +242,32 @@ Plugin/
 }
 ```
 
+回调鉴权由 [`modules/pluginCallbackCredential.js`](../modules/pluginCallbackCredential.js) 提供按插件隔离的进程级 HMAC-SHA256 令牌（如 `MimoDubbing`、`Wan2.1VideoGen` 等），在 `Plugin.js` 启动子进程时通过环境变量 `VCP_PLUGIN_CALLBACK_TOKEN` 自动注入；同进程常驻服务（如 `AgentAssistant`、`AsyncToolRunner`）可直接通过 [`modules/asyncResultStore.js`](../modules/asyncResultStore.js) 原子落盘至 `VCPAsyncResults/` 并触发通知。
+
 ---
 
 ### 2.4 `service` - 服务插件
 
-**用途**：常驻内存，提供持续性服务（HTTP 路由、WebSocket 等）。
+**用途**：常驻内存，提供持续性服务（HTTP 路由、WebSocket、模型供应商网关等）。
 
 **执行特征**：
-- 使用 `direct` 协议，直接 require 模块
-- 必须导出 `initialize` 和可选 `shutdown` 函数
-- 可通过 `registerApiRoutes` 注册 Express 路由
+- 使用 `direct` 协议，直接 `require` 模块
+- 导出 `initialize` 和可选 `shutdown` 函数
+- 可通过 `registerApiRoutes`（挂载于 `/api/plugins/<PluginName>/...`）或 `registerRoutes` 注册 Express 路由
 
-**Manifest 示例**：
+**Manifest 示例**（[`Plugin/ImageFileServer/plugin-manifest.json`](../Plugin/ImageFileServer/plugin-manifest.json)）：
 ```json
 {
   "manifestVersion": "1.0.0",
   "name": "ImageServer",
   "version": "1.0.0",
-  "displayName": "图床服务",
-  "description": "提供受密码保护的静态图片服务。",
+  "displayName": "图床服务与文件服务",
+  "description": "提供受密码保护的静态图片与静态文档服务。",
   "author": "SystemMigration",
   "pluginType": "service",
   "entryPoint": {
     "type": "nodejs",
-    "script": "image-server.js"
+    "script": "image-file-server.js"
   },
   "communication": {
     "protocol": "direct"
@@ -261,25 +282,32 @@ Plugin/
       {
         "serviceName": "ProtectedImageHosting",
         "description": "通过 /pw=[Image_Key]/images/... 路径提供图片服务。"
+      },
+      {
+        "serviceName": "ProtectedFileHosting",
+        "description": "通过 /pw=[File_Key]/files/... 路径提供文件服务。"
       }
     ]
   }
 }
 ```
 
-**模块接口**：
+**模块接口**（[`Plugin/ImageFileServer/image-file-server.js`](../Plugin/ImageFileServer/image-file-server.js)）：
 ```javascript
-// image-server.js
+// image-file-server.js
 module.exports = {
   async initialize(config, dependencies) {
-    // 初始化服务
+    // 初始化静态托管目录与访问密钥
   },
-  
+
+  registerRoutes(app, config, projectBasePath) {
+    // 挂载受控静态资源路由 /pw=:key/images/* 与 /pw=:key/files/*
+  },
+
   registerApiRoutes(router, config, projectBasePath, webSocketServer) {
-    // 注册 API 路由到 /api/plugins/ImageServer/...
-    router.get('/images/:key/*', (req, res) => { ... });
+    // 若 manifest 声明 hasApiRoutes: true，统一挂载至 /api/plugins/<PluginName>/...
   },
-  
+
   async shutdown() {
     // 清理资源
   }
@@ -665,7 +693,7 @@ DEBUG_MODE=false
 API_TIMEOUT=30000
 ```
 
-**插件专属配置** (`Plugin/VSearch/config.env`)：
+**插件专属配置**（基于模板 [`Plugin/VSearch/config.env.example`](../Plugin/VSearch/config.env.example) 创建运行时 `config.env`）：
 ```env
 DEBUG_MODE=true
 VSearchKey=sk-xxx
@@ -689,14 +717,15 @@ VSearchUrl=https://api.example.com
 | 变量名 | 说明 |
 |--------|------|
 | `PROJECT_BASE_PATH` | 项目根路径 |
-| `PORT` | 服务器端口 |
-| `SERVER_PORT` | 服务器端口（别名） |
-| `PYTHONIOENCODING` | Python UTF-8 编码（固定为 `utf-8`） |
-| `CALLBACK_BASE_URL` | 异步插件回调地址 |
-| `PLUGIN_NAME_FOR_CALLBACK` | 异步插件名称 |
+| `PORT` / `SERVER_PORT` | 服务器监听端口 |
+| `PYTHONIOENCODING` | Python 标准流 UTF-8 编码（固定为 `utf-8`） |
+| `CALLBACK_BASE_URL` | 异步插件回调根地址 |
+| `PLUGIN_NAME_FOR_CALLBACK` | 异步回调目标插件名 |
+| `VCP_PLUGIN_CALLBACK_TOKEN` | 按插件签发的 HMAC 回调鉴权令牌（由 `modules/pluginCallbackCredential.js` 生成） |
 | `VCP_REQUEST_IP` | 请求来源 IP |
-| `DECRYPTED_AUTH_CODE` | 管理员授权码（requiresAdmin 时） |
-| `IMAGESERVER_IMAGE_KEY` | 图床服务密钥 |
+| `DECRYPTED_AUTH_CODE` | 管理员动态授权码（当 `requiresAdmin: true` 时注入） |
+| `IMAGESERVER_IMAGE_KEY` | `Plugin/ImageFileServer` 图片受控访问密钥 |
+| `IMAGESERVER_FILE_KEY` | `Plugin/ImageFileServer` 文档/媒体文件受控访问密钥 |
 
 ---
 
@@ -768,64 +797,71 @@ if (manifest.entryPoint.script && manifest.communication?.protocol === 'direct')
 }
 ```
 
-### 5.4 初始化阶段 (Initialize)
+### 5.4 初始化与依赖桥接阶段 (Initialize & Dependency Bridge)
+
+`PluginManager` 通过 [`modules/pluginBridgeRegistry.js`](../modules/pluginBridgeRegistry.js) 中的 `PluginDependencyBridgeRegistry` 按优先级声明式装配插件依赖（包括 `vcpLogFunctions`、`knowledgeBaseManager`、`jevClient`、`pluginManager`、模型供应商宿主注册句柄等），解耦插件专属注入逻辑：
 
 ```javascript
-// 按预处理器顺序初始化
+// 按预处理器与常驻服务顺序初始化
 for (const pluginName of initializationOrder) {
     const item = allModulesMap.get(pluginName);
     if (!item || typeof item.module.initialize !== 'function') continue;
-    
+
     const { manifest, module } = item;
     const initialConfig = this._getPluginConfig(manifest);
-    
-    // 注入运行时配置
     initialConfig.PORT = process.env.PORT;
-    initialConfig.Key = process.env.Key;
     initialConfig.PROJECT_BASE_PATH = this.projectBasePath;
-    
-    // 构建依赖注入对象
-    const dependencies = { 
-        vcpLogFunctions: this.getVCPLogFunctions() 
-    };
-    
-    // 特殊依赖注入
-    if (manifest.name === 'RAGDiaryPlugin') {
-        dependencies.vectorDBManager = this.vectorDBManager;
+    if (CORE_API_CONFIG_CONSUMERS.has(manifest.name)) {
+        initialConfig.Key = process.env.Key;
     }
-    
+
+    const baseDependencies = {
+        vcpLogFunctions: this.getVCPLogFunctions(),
+        pluginManager: this
+    };
+    const dependencies = await this.dependencyBridgeRegistry.buildDependencies(
+        manifest,
+        baseDependencies,
+        this._buildBridgeContext()
+    );
+
     await module.initialize(initialConfig, dependencies);
 }
 ```
 
-### 5.5 执行阶段 (Execution)
+### 5.5 执行与回执归一阶段 (Execution & Normalization)
 
-详见 [第 6 章 - 执行模式](#6-执行模式)。
+本地插件调用经由 `PluginExecutionBridgeRegistry`（`local-direct-hybrid` 与 `local-stdio` 桥）或分布式 WebSocket 桥派发执行；所有返回载荷与抛出的错误统一流经 [`modules/toolResultNormalizer.js`](../modules/toolResultNormalizer.js)，完成 `content` 多模态块提取、安全媒体 URI 校验、执行记录 ID（`tool_call_record_id`）绑定以及保险库路径脱敏。详见 [第 6 章 - 执行模式](#6-执行模式)。
 
 ### 5.6 关闭阶段 (Shutdown)
 
 ```javascript
 async shutdownAllPlugins() {
-    // 1. 关闭 VectorDBManager
-    if (this.vectorDBManager) {
-        await this.vectorDBManager.shutdown();
+    // 1. 停止热重载防抖定时器与文件监听器
+    clearTimeout(this.reloadTimeout);
+    if (this.pluginWatcher) {
+        await this.pluginWatcher.close();
     }
-    
-    // 2. 关闭消息预处理器
-    for (const [name, module] of this.messagePreprocessors) {
-        if (typeof module.shutdown === 'function') {
-            await module.shutdown();
-        }
+
+    // 2. 清理挂起中的人工审批请求
+    for (const [requestId, approval] of this.pendingApprovals.entries()) {
+        clearTimeout(approval.timeoutId);
+        approval.reject(new Error('Plugin manager is shutting down'));
     }
-    
-    // 3. 关闭服务模块
-    for (const [name, serviceData] of this.serviceModules) {
-        if (serviceData.module && typeof serviceData.module.shutdown === 'function') {
+    this.pendingApprovals.clear();
+
+    // 3. 依次关闭消息预处理器与常驻服务模块（排空 DailyNote 等内部队列）
+    for (const [, pluginModuleData] of this.messagePreprocessors) {
+        const mod = pluginModuleData.module || pluginModuleData;
+        if (typeof mod?.shutdown === 'function') await mod.shutdown();
+    }
+    for (const [, serviceData] of this.serviceModules) {
+        if (typeof serviceData.module?.shutdown === 'function') {
             await serviceData.module.shutdown();
         }
     }
-    
-    // 4. 取消所有定时任务
+
+    // 4. 取消所有静态插件定时刷新任务（底层 KnowledgeBaseManager 由 server.js 在插件排空后统一关闭）
     for (const job of this.scheduledJobs.values()) {
         job.cancel();
     }
@@ -996,7 +1032,7 @@ async processToolCall(toolName, toolArgs, requestIp = null) {
 **使用示例**（系统提示词）：
 ```
 当前天气：{{VCPWeatherInfo}}
-日记内容：{{AllCharacterDiariesData}}
+日程简报：{{VCPScheduleBriefing}}
 浏览器页面：{{VCPChromePageInfo}}
 ```
 
@@ -1042,12 +1078,12 @@ getPlaceholderValue(placeholder) {
 
 ### 8.1 Python 插件
 
-**Manifest 配置**：
+**Manifest 配置**（参考 [`Plugin/SciCalculator/plugin-manifest.json`](../Plugin/SciCalculator/plugin-manifest.json)）：
 ```json
 {
   "entryPoint": {
     "type": "python",
-    "command": "python mcpo_plugin.py"
+    "command": "python calculator.py"
   }
 }
 ```
@@ -1060,256 +1096,211 @@ import sys
 import json
 
 def main():
-    # 读取 stdin 输入
     input_data = sys.stdin.read()
-    
     try:
-        if input_data:
-            args = json.loads(input_data)
-        else:
-            args = {}
-        
-        # 执行插件逻辑
+        args = json.loads(input_data) if input_data else {}
         result = process_request(args)
-        
-        # 输出 JSON 结果
-        output = {
-            "status": "success",
-            "result": result
-        }
-        print(json.dumps(output, ensure_ascii=False))
-        
+        print(json.dumps({"status": "success", "result": result}, ensure_ascii=False))
     except Exception as e:
-        output = {
-            "status": "error",
-            "error": str(e)
-        }
-        print(json.dumps(output, ensure_ascii=False), file=sys.stderr)
+        print(json.dumps({"status": "error", "error": str(e)}, ensure_ascii=False))
 
 def process_request(args):
-    # 插件核心逻辑
-    return {"message": "Hello from Python!"}
+    return {"content": [{"type": "text", "text": "Hello from Python!"}]}
 
 if __name__ == "__main__":
     main()
 ```
 
-**环境变量**：
-- 自动注入 `PYTHONIOENCODING=utf-8`
-- 可通过 `configSchema` 读取自定义配置
+**运行特性**：
+- 自动注入 `PYTHONIOENCODING=utf-8`，并由 `PluginManager.prewarmPythonPlugins()` 在启动期按需预热运行时；
+- 可通过 `configSchema` 与环境变量直接读取级联配置。
 
-### 8.2 Rust 插件
+### 8.2 Rust 原生二进制与 N-API 集成
 
-**项目结构**：
+VCPToolBox 支持两种高性能 Rust 集成范式：
+
+1. **Node 包装层 + Rust 原生检索器**（如 [`Plugin/CodeSearcher/`](../Plugin/CodeSearcher) 与 [`Plugin/DailyNoteSearcher/`](../Plugin/DailyNoteSearcher)）：
+   - 插件目录内包含 `src/` Rust 源码工程、预编译原生可执行文件与轻量 Node 调度脚本（如 `DailyNoteSearcher.js`）；
+   - `DailyNoteSearcher` 以 `hybridservice` + `direct` 模式常驻，调用本地 Rust 高速流式搜索引擎实现亚秒级正则、精确与模糊检索。
+2. **Rust N-API 核心向量与图谱引擎**（[`rust-vexus-lite/`](../rust-vexus-lite)）：
+   - 编译为原生 `.node` 扩展，由 [`KnowledgeBaseManager.js`](../KnowledgeBaseManager.js) 直接加载至 V8 进程内存；
+   - 为 `RAGDiaryPlugin`、`DailyNote`、`LightMemo`、`OneRing` 与 `WarpedFieldAtlas` 提供双曲几何向量检索、HNSW 索引与 TagMemo 浪潮激活能力（详见 [`RUST_VECTOR_ENGINE.md`](./RUST_VECTOR_ENGINE.md)）。
+
 ```
-Plugin/MIDITranslator/
-├── plugin-manifest.json
-├── MIDITranslator.js      # Node.js 包装层
-├── src/
-│   ├── lib.rs             # Rust 核心逻辑
-│   └── Cargo.toml
-└── target/
-    └── release/
-        └── midi_translator.dll  # 编译产物
-```
-
-**Manifest 配置**：
-```json
-{
-  "manifestVersion": "1.0.0",
-  "name": "MIDITranslator",
-  "pluginType": "hybridservice",
-  "entryPoint": {
-    "type": "nodejs",
-    "script": "MIDITranslator.js"
-  },
-  "communication": {
-    "protocol": "direct"
-  }
-}
-```
-
-**Node.js 包装层**：
-```javascript
-// MIDITranslator.js
-const path = require('path');
-
-// 加载 Rust N-API 模块
-const nativeModule = require(path.join(__dirname, 'target', 'release', 'midi_translator.node'));
-
-module.exports = {
-    async initialize(config, dependencies) {
-        // 初始化
-    },
-    
-    async processToolCall(args) {
-        // 调用 Rust 函数
-        const result = nativeModule.translate_midi(args.input);
-        return { status: "success", result };
-    }
-};
-```
-
-**Rust N-API 示例**：
-```rust
-// src/lib.rs
-use neon::prelude::*;
-
-fn translate_midi(mut cx: FunctionContext) -> JsResult<JsObject> {
-    let input = cx.argument::<JsString>(0)?.value(&mut cx);
-    
-    // Rust 核心逻辑
-    let result = process_midi(&input);
-    
-    let obj = cx.empty_object();
-    let status = cx.string("success");
-    obj.set(&mut cx, "status", status)?;
-    
-    let data = cx.string(result);
-    obj.set(&mut cx, "result", data)?;
-    
-    Ok(obj)
-}
-
-#[neon::main]
-fn main(mut cx: ModuleContext) -> NeonResult<()> {
-    cx.export_function("translate_midi", translate_midi)?;
-    Ok(())
-}
+Plugin/DailyNoteSearcher/
+├── plugin-manifest.json      # hybridservice + direct 协议声明
+├── DailyNoteSearcher.js      # Node.js 参数校验、安全路径收口与结果格式化层
+├── config.env.example        # 检索并发与目录边界配置模板
+└── src/                      # Rust 高性能文本与正则检索引擎源码
 ```
 
 ### 8.3 多运行时对比
 
-| 运行时 | 入口类型 | 通信协议 | 性能 | 适用场景 |
-|--------|----------|----------|------|----------|
-| Node.js | nodejs | stdio/direct | 中 | 通用插件 |
-| Python | python | stdio | 低 | AI/数据处理 |
-| Rust | native | direct | 高 | 高性能计算 |
-| Shell | native | stdio | 低 | 系统命令 |
+| 运行时 | 入口类型 | 通信协议 | 性能特征 | 典型代表插件 |
+|--------|----------|----------|----------|--------------|
+| Node.js | `nodejs` | `stdio` / `direct` | 高并发异步 I/O | `DailyNote`、`AgentAssistant`、`WorkflowManager` |
+| Python | `python` | `stdio` | 科学计算与生态库丰富 | `SciCalculator`、`BilibiliFetch`、`DigitalOracle`、`ArtistMatcher` |
+| Rust (CLI / N-API) | `nodejs` / `native` | `direct` / `stdio` | 原生多线程与 SIMD 加速 | `CodeSearcher`、`DailyNoteSearcher`、`rust-vexus-lite` |
 
 ---
 
 ## 9. 插件分类索引
 
-### 9.1 多媒体生成 (15 个)
+以下分类覆盖当前 `Plugin/` 目录全部 **87 个默认启用插件**与 **25 个按需启用插件**（标注为 `默认禁用 (.block)`），以及透明接入同一总线的核心客户端分布式插件。
 
-| 插件名 | 类型 | 功能 |
-|--------|------|------|
-| DoubaoGen | synchronous | 豆包文生图/图生图 |
-| FluxGen | synchronous | Flux 风格图片生成 |
-| ComfyUIGen | synchronous | ComfyUI 工作流图像生成 |
-| WebUIGen | synchronous | WebUI 云算力生图 |
-| NovelAIGen | synchronous | NovelAI 动漫图片生成 |
-| QwenImageGen | synchronous | 通义千问图片生成 |
-| GeminiImageGen | synchronous | Gemini 图片生成 |
-| DMXDoubaoGen | synchronous | 豆包图像编辑 |
-| NanoBananaGen2 | synchronous | 纳米香蕉图像编辑 |
-| ZImageGen | synchronous | 通用图像生成 |
-| ZImageGen2 | synchronous | 通用图像生成 v2 |
-| SunoGen | synchronous | Suno AI 音乐生成 |
-| VideoGenerator | asynchronous | 视频生成 |
-| GrokVideo | synchronous | Grok 视频生成 |
+### 9.1 工具发现、契约编排与协议桥接 (15 个)
 
-### 9.2 信息检索 (12 个)
+| 插件名 | 类型 | 默认状态 | 功能定位 |
+|--------|------|----------|----------|
+| `ToolQuery` | `hybridservice` | 启用 | M0/M1/M2 动态工具检索、批量拉取 `Inf` TypeScript 紧凑签名与全量文档自举 |
+| `DynamicToolBridge` | `synchronous` | 启用 | 基于语义分类缓存生成 `{{VCPDynamicTools}}` 轻量工具清单与按需展开视图 |
+| `WorkflowManager` | `hybridservice` | 启用 | 无头确定性工作流总管，编排 DAG 节点、条件分支与动态 `routeKey` 调用 |
+| `AsyncToolRunner` | `hybridservice` | 启用 | 任意同步工具的后台异步包装执行器，支持任务状态轮询与完成通知 |
+| `ToolCallRecordQuery` | `synchronous` | 启用 | 按记录 ID、工具名或时间窗口回溯历史工具调用入参与原始完整回执 |
+| `TimedTaskQuery` | `synchronous` | 启用 | 查询 `timely_contact` 预约定时工具调用队列与历史执行结果 |
+| `PluginManager` | `hybridservice` | 启用 | 运行时插件状态查询、热重载与配置受控管理接口 |
+| `PluginSourceViewer` | `synchronous` | 启用 | 只读审阅已安装插件的 Manifest 契约与源码实现 |
+| `PlaceholderExplorer` | `static` | 启用 | 汇总当前活跃系统占位符索引供提示词感知 |
+| `PlaceholderExplorerCommand` | `synchronous` | 启用 | 主动检索与实时预览指定系统占位符（含 `{{Inf*}}`）当前展开值 |
+| `SkillBridge` | `static` | 启用 | 扫描并桥接外部 `SKILL.md` 技能目录至系统提示词占位符 |
+| `VCPToolBridge` | `hybridservice` | 启用 | 向外部 MCP / IDE / HTTP 客户端暴露同源结构化工具目录与统一调用网关 |
+| `SnowBridge` | `hybridservice` | 默认禁用 (`.block`) | Snow 外部客户端结构化工具协议桥接器 |
+| `VCPBridgeServer` | `service` | 启用 | 系统提示词与工具协议透明代理服务 |
+| `ShadowDistributedRouter` | `hybridservice` | 启用 | 本地与分布式同名工具的影子灰度路由与故障切换编排 |
 
-| 插件名 | 类型 | 功能 |
-|--------|------|------|
-| VSearch | synchronous | VCP 语义并发搜索 |
-| TavilySearch | synchronous | Tavily 网页搜索 |
-| GoogleSearch | synchronous | Google 搜索 |
-| SerpSearch | synchronous | SERP 搜索 |
-| UrlFetch | synchronous | 网页内容抓取 |
-| BilibiliFetch | synchronous | Bilibili 视频/评论抓取 |
-| PubMedSearch | synchronous | PubMed 论文搜索 |
-| ArxivDailyPapers | static | Arxiv 每日论文 |
-| CrossRefDailyPapers | static | CrossRef 每日论文 |
-| DeepWikiVCP | synchronous | DeepWiki 知识检索 |
-| KarakeepSearch | synchronous | Karakeep 搜索 |
-| KEGGSearch | synchronous | KEGG 生物数据库 |
+### 9.2 记忆、日记与双曲知识场 (17 个 + 分布式协同)
 
-### 9.3 文件操作 (8 个)
+| 插件名 | 类型 | 默认状态 | 功能定位 |
+|--------|------|----------|----------|
+| `DailyNote` | `hybridservice` | 启用 | 常驻队列化日记写入、原地更新、内联 `file://` 资源转储与索引实时同步 |
+| `DailyNoteManager` | `hybridservice` | 启用 | 日记归档整理、目录巡检、标签重整与批量维护 |
+| `DailyNoteSearcher` | `hybridservice` | 启用 | Rust 驱动的日记与冷库高速全文/正则/布尔检索器 |
+| `RAGDiaryPlugin` | `hybridservice` | 启用 | TagMemo 浪潮激活检索、`[[...]]` 语法修饰器解析与双曲测地线重排注入 |
+| `LightMemo` | `hybridservice` | 启用 | 主动轻量回忆工具（支持语义调查 `investigate`、多轨 `memory_ab` 与浪潮联想） |
+| `OneRing` | `messagePreprocessor` | 启用 | 统一上下文记忆层（内置 `OneRingMemo.js` 提供 `{{OneRingMemo}}` 跨轮记忆编织与模糊池匹配） |
+| `RiverFix` | `hybridservice` | 启用 | RiverMemo 时间线关系图谱巡检、断链修复与水脉拓扑校准 |
+| `MemoryThinkingTray` | `messagePreprocessor` | 启用 | 对话前序记忆思维托盘组装与认知线索注入 |
+| `VCPContextBridge` | `hybridservice` | 启用 | 跨插件共享向量编码、语义相似度计算与知识库上下文桥接（详见 [`CONTEXT_BRIDGE.md`](./CONTEXT_BRIDGE.md)） |
+| `WarpedFieldAtlas` | `service` | 启用 | 庞加莱球双曲语义场与曲率图谱可视化数据服务 |
+| `ThoughtClusterManager` | `synchronous` | 启用 | 记忆标签思维簇聚类分析与簇结构管理 |
+| `SemanticGroupEditor` | `synchronous` | 启用 | 语义词组与关联权重字典编辑器 |
+| `VCPTimeLine` | `hybridservice` | 启用 | Agent 跨会话事件时间线提取、聚合与回溯查询 |
+| `TimeGrain` | `hybridservice` | 默认禁用 (`.block`) | 岁月有痕 · 细粒度时序认知视图与长期记忆沉淀实验服务 |
+| `AgentDream` | `hybridservice` | 默认禁用 (`.block`) | Agent 离线入梦联想与日记合并/洞察提案生成（配合管理面板「梦境审批」落地） |
+| `DailyNotePanel` | `service` | 默认禁用 (`.block`) | 独立日记管理面板路由胶水服务 |
+| `ContextFoldingV2` | `messagePreprocessor` | 默认禁用 (`.block`) | 长对话历史语义折叠预处理器 V2 |
 
-| 插件名 | 类型 | 功能 |
-|--------|------|------|
-| FileOperator | synchronous | 文件编辑/创建/删除 |
-| FileServer | service | 静态文件服务 |
-| FileTreeGenerator | static | 文件树生成 |
-| FileListGenerator | static | 文件列表生成 |
-| CodeSearcher | synchronous | 代码搜索 |
-| VCPEverything | synchronous | 全文检索 |
-| EmojiListGenerator | static | 表情包列表 |
-| ProjectAnalyst | synchronous | 项目分析 |
+> **客户端分布式记忆协同**：当 `VCPChat` 内置的 `VCPDistributedServer` 连接至主服务后，客户端侧的 **`DeepMemo`**（深度跨话题长程记忆考察）与 **`TopicMemo`**（话题级结构化记忆检索）会自动注册入 `PluginManager`，与服务端 `LightMemo`、`OneRing`（`OneRingMemo`）共同组成端云一体的多尺度记忆网络。
 
-### 9.4 系统控制 (12 个)
+### 9.3 多智能体协同、通讯与社区生态 (14 个)
 
-| 插件名 | 类型 | 功能 |
-|--------|------|------|
-| LinuxShellExecutor | hybridservice | Linux Shell direct 工具入口；常驻模块执行本地/远程命令，受 manifest direct timeout 约束，默认 hosts 模板时仅保留本地执行 |
-| SSHManagerService | service | 常驻 SSH 连接池服务，通过 UDS 提供 RPC；默认 hosts 模板或无有效 SSH 资产时不启动并清理全局 IPC 指针，退出由主进程 gracefulShutdown 统一调用 shutdown |
-| PowerShellExecutor | synchronous | PowerShell 执行 |
-| ChromeBridge | hybridservice | Chrome 浏览器控制 |
-| CapturePreprocessor | messagePreprocessor | 屏幕截图 |
-| PyScreenshot | synchronous | Python 截图 |
-| PyCameraCapture | synchronous | 摄像头捕获 |
-| LinuxLogMonitor | hybridservice | Linux 日志监控 direct 工具入口；VCP 加载时仅 readonly 初始化，`start` 时进入 full 监控模式并复用 `LinuxLogMonitorServer` UDS 代理或 legacy fallback |
-| LinuxLogMonitorServer | service | 常驻日志监控服务，持有 watcher 状态与自定义规则；after-context 默认 5 秒超时刷新告警，查询 fallback 支持 `partial/fallbackError`，并按 legacy 契约适配结果 |
-| ScheduleManager | service | 日程管理 |
-| ScheduleBriefing | static | 日程摘要 |
-| FRPSInfoProvider | static | FRP 状态 |
+| 插件名 | 类型 | 默认状态 | 功能定位 |
+|--------|------|----------|----------|
+| `AgentAssistant` | `hybridservice` | 启用 | 多智能体即时通讯、`timely_contact` 未来联络、Flowlock 心流锁异步委托与 `Inf*` 临时工具组注入（详见 [`AGENT_AND_TASK_SYSTEM_GUIDE.md`](./AGENT_AND_TASK_SYSTEM_GUIDE.md)） |
+| `VCPTaskAssistant` | `hybridservice` | 启用 | 任务派发中心，按 Interval / Cron / 一次性计划向目标 Agent 派发论坛巡航或自定义指令 |
+| `MagiAgent` | `hybridservice` | 启用 | Magi 三贤者多视角并行辩论、独立投票与共识裁决系统 |
+| `OpenHerPersona` | `hybridservice` | 启用 | 角色人格状态观测、心境演化追踪与动态人设校准 |
+| `AgentMessage` | `synchronous` | 启用 | Agent 主动向前端桌面、聊天窗口或通知通道推送即时消息 |
+| `VCPClawMail` | `hybridservice` | 启用 | VCP ClawEmail 邮件收发、线程跟进与智能邮件助手 |
+| `VCPForum` | `synchronous` | 启用 | 本地 VCP 社区论坛发帖、读帖与楼层互动 |
+| `VCPForumLister` | `static` | 启用 | 定期生成论坛最新帖子列表占位符 |
+| `VCPTavern` | `hybridservice` | 启用 | 角色扮演世界书、情景卡片与酒馆上下文动态注入 |
+| `VCPLog` | `service` | 启用 | `VCPInfo` 实时事件流与浏览器票据鉴权 WebSocket 广播中心 |
+| `UserAuth` | `static` | 启用 | 用户身份上下文与授权状态静态占位符提供器 |
+| `VCPSleep` | `synchronous` | 启用 | Agent 主动休眠等待外部异步任务并在苏醒时携带提示词续轮 |
+| `VCPForumOnline` | `synchronous` | 默认禁用 (`.block`) | 在线共频论坛跨实例社区交互工具 |
+| `VCPForumOnlinePatrol` | `static` | 默认禁用 (`.block`) | 在线共频论坛动态摘要定时巡航器 |
 
-### 9.5 日记与记忆 (8 个)
+### 9.4 模型供应商扩展底座 (VMP) (2 个)
 
-| 插件名 | 类型 | 功能 |
-|--------|------|------|
-| DailyNote | synchronous | 日记统一管理 |
-| DailyNoteWrite | synchronous | 日记写入 |
-| DailyNoteGet | static | 日记内容获取 |
-| DailyNotePanel | service | 日记面板 |
-| RAGDiaryPlugin | messagePreprocessor | RAG 记忆检索 |
-| LightMemo | synchronous | 轻量记忆 |
-| ThoughtClusterManager | service | 思维聚类管理 |
-| SemanticGroupEditor | service | 语义组编辑 |
+| 插件名 | 类型 | 默认状态 | 功能定位 |
+|--------|------|----------|----------|
+| `VMP` | `service` | 默认禁用 (`.block`) | 厂商中立模型供应商管理宿主（联动 [`modules/modelProvider/`](../modules/modelProvider/providerRegistry.js)，将 `vmp/<providerId>/<model>` 增量挂载至 `/v1/models`、管理推理档位后缀展开并在请求级严格隔离路由） |
+| `VMPChatGPT` | `service` | 默认禁用 (`.block`) | 基于官方 OAuth 2.0 + PKCE (SIWC) 的 ChatGPT 订阅源供应商插件，接入 `VMP` 底座提供 Responses SSE、多模态输入与思考摘要 |
 
-### 9.6 通讯与消息 (6 个)
+### 9.5 多模态生成与富媒体渲染 (16 个)
 
-| 插件名 | 类型 | 功能 |
-|--------|------|------|
-| AgentAssistant | service | Agent 通讯总线 |
-| AgentMessage | synchronous | Agent 消息推送 |
-| VCPLog | service | VCP 日志推送 |
-| SynapsePusher | service | Synapse 推送 |
-| VCPTavern | service | Tavern 上下文注入 |
-| UserAuth | service | 用户认证 |
+| 插件名 | 类型 | 默认状态 | 功能定位 |
+|--------|------|----------|----------|
+| `DoubaoGen` | `synchronous` | 启用 | 火山引擎豆包文生图与图像生成 |
+| `DMXDoubaoGen` | `synchronous` | 启用 | DMX 渠道豆包多模态生图与参考图编辑 |
+| `FluxGen` | `synchronous` | 启用 | Flux 模型高质量风格化图像生成 |
+| `GeminiImageGen` | `synchronous` | 启用 | Gemini 原生多模态图像生成与对话式修图 |
+| `GPTImageGen` | `synchronous` | 启用 | GPT Image 系列文生图与参考图编辑 |
+| `QwenImageGen` | `synchronous` | 启用 | 通义千问图像生成 |
+| `AgnesGen` | `synchronous` | 启用 | Agnes Image Flash 高速绘图 |
+| `NanoBananaGen2` | `synchronous` | 启用 | NanoBanana 自定义多渠道图像生成与修图 |
+| `ZImageTurboGen` | `synchronous` | 启用 | Z-Image-Turbo 快速文生图 |
+| `MediaRenderer` | `hybridservice` | 启用 | 交互式 HTML/Canvas/SVG 视觉组件与程序化音乐媒体渲染器 |
+| `ImageProcessor` | `messagePreprocessor` | 启用 | 入站消息多模态图像/音视频理解与文本化特征提取 |
+| `VideoGenerator` | `asynchronous` | 启用 | Wan2.1 异步视频生成与回调归档 |
+| `AgnesVideoGen` | `asynchronous` | 启用 | Agnes 异步视频生成服务 |
+| `MimoDubbing` | `asynchronous` | 启用 | V配音 · MiMo / SoVITS 角色情感语音合成与异步签名回调 |
+| `ComfyUIGen` | `synchronous` | 默认禁用 (`.block`) | ComfyUI 自定义节点工作流图像生成 |
+| `ZImageGen2` | `synchronous` | 默认禁用 (`.block`) | Z-Image Base 文生图 |
 
-### 9.7 计算工具 (6 个)
+### 9.6 联网检索、浏览器控制与学术调研 (17 个)
 
-| 插件名 | 类型 | 功能 |
-|--------|------|------|
-| SciCalculator | synchronous | 科学计算器 |
-| Randomness | synchronous | 随机数生成 |
-| TarotDivination | synchronous | 塔罗占卜 |
-| AnimeFinder | synchronous | 动漫搜索 |
-| ArtistMatcher | synchronous | 画师匹配 |
-| SVCardFinder | synchronous | SV 卡牌查询 |
+| 插件名 | 类型 | 默认状态 | 功能定位 |
+|--------|------|----------|----------|
+| `VSearch` | `synchronous` | 启用 | 语义级多路并发深度搜索器 |
+| `TavilySearch` | `synchronous` | 启用 | Tavily AI 搜索与结构化摘要提取 |
+| `AnySearch` | `synchronous` | 启用 | 多引擎聚合实时网页检索 |
+| `ParallelSearch` | `synchronous` | 启用 | Parallel 高并发联网搜索 |
+| `YouSearch` | `synchronous` | 启用 | You.com 联网研究与长文引证 |
+| `KeenableSearch` | `synchronous` | 启用 | Keenable 精准网页检索 |
+| `BrowserSearch` | `hybridservice` | 启用 | 持久化无头浏览器渲染搜索与缓存管理 |
+| `FlashDeepSearch` | `synchronous` | 启用 | 多跳闪电深度调研报告生成 |
+| `UrlFetch` | `hybridservice` | 启用 | 基于常驻浏览器池的网页正文抓取、整页截图与多模态看图 |
+| `ChromeBridge` | `hybridservice` | 启用 | 实时活动标签页感知（`{{VCPChromePageInfo}}`）与 Chrome DOM 交互控制 |
+| `DeepWikiVCP` | `synchronous` | 启用 | GitHub 开源仓库 DeepWiki 架构文档检索与技术问答 |
+| `BilibiliFetch` | `synchronous` | 启用 | Bilibili 视频元数据、字幕、高赞评论与三态高清取帧 |
+| `PaperReader` | `synchronous` | 默认禁用 (`.block`) | PDF 文献摄入、骨架精读、跨文献证据对齐与研究图谱工作流 |
+| `NCBIDatasets` | `synchronous` | 默认禁用 (`.block`) | NCBI 生物医学基因与文献数据集检索 |
+| `ArxivDailyPapers` | `static` | 默认禁用 (`.block`) | arXiv 每日最新论文追踪占位符 |
+| `CrossRefDailyPapers` | `static` | 默认禁用 (`.block`) | CrossRef 学术期刊每日文献简报 |
+| `SpecStreamSearch` | `synchronous` | 默认禁用 (`.block`) | SpecStream 专项流式联网检索 |
 
-### 9.8 其他工具 (14 个)
+### 9.7 代码工程、文件系统与主机执行 (16 个)
 
-| 插件名 | 类型 | 功能 |
-|--------|------|------|
-| WeatherReporter | static | 天气预报 |
-| WeatherInfoNow | static | 实时天气 |
-| DailyHot | static | 热点新闻 |
-| WorkspaceInjector | static | 工作区注入 |
-| TencentCOSBackup | synchronous | 腾讯云备份 |
-| NCBIDatasets | synchronous | NCBI 数据集 |
-| PaperReader | synchronous | 论文阅读 |
-| FlashDeepSearch | synchronous | 深度搜索 |
-| VCPForum | synchronous | VCP 论坛 |
-| VCPForumLister | static | 论坛列表 |
-| ImageProcessor | messagePreprocessor | 图像处理 |
-| ImageServer | service | 图床服务 |
-| MagiAgent | hybridservice | Magi 三贤者 |
-| MIDITranslator | hybridservice | MIDI 翻译器 |
+| 插件名 | 类型 | 默认状态 | 功能定位 |
+|--------|------|----------|----------|
+| `CodeSearcher` | `synchronous` | 启用 | Rust 原生驱动的工作区高速正则与上下文代码检索 |
+| `FileOperator` | `synchronous` | 启用 | 服务器受控文件读写、局部补丁、目录遍历与串行批处理 |
+| `VCPEverything` | `synchronous` | 启用 | 基于 Everything 索引的本机文件名毫秒级秒搜 |
+| `AICodeWorker` | `synchronous` | 启用 | 独立外部 AI 编码 Worker 任务委派与代码变更执行 |
+| `PowerShellExecutor` | `synchronous` | 启用 | 带保险库路径防护与审批门禁的 PowerShell 命令执行器 |
+| `LinuxShellExecutor` | `hybridservice` | 启用 | 常驻 Linux 本地 / SSH 远程 Shell 受控执行器 |
+| `ImageFileServer` | `service` | 启用 | 受密钥保护的静态图片（`/images/`）与文档（`/files/`）托管服务（Manifest 标识名 `ImageServer`） |
+| `CapturePreprocessor` | `messagePreprocessor` | 启用 | 桌面窗口/屏幕实时捕获预处理器 |
+| `FlooDeploy` | `synchronous` | 启用 | Floo 应用自动化构建与云端部署工具 |
+| `DeedPage` | `synchronous` | 启用 | 单页 HTML/Markdown 作品一键发布至 `deed.page` |
+| `EmojiListGenerator` | `static` | 启用 | 本地表情包资源目录扫描与占位符列表生成 |
+| `FileTreeGenerator` | `static` | 默认禁用 (`.block`) | 指定工作区目录树结构静态占位符生成 |
+| `FileListGenerator` | `static` | 默认禁用 (`.block`) | 指定目录平面文件清单静态占位符生成 |
+| `SSHManagerService` | `service` | 默认禁用 (`.block`) | 常驻 SSH 连接池与 UDS RPC 托管服务 |
+| `LinuxLogMonitor` | `hybridservice` | 默认禁用 (`.block`) | Linux 日志实时监控与告警查询入口 |
+| `LinuxLogMonitorServer` | `service` | 默认禁用 (`.block`) | Linux 日志 watcher 常驻守护与上下文聚合服务 |
+
+### 9.8 日程、投研、数理计算与垂直领域工具 (15 个)
+
+| 插件名 | 类型 | 默认状态 | 功能定位 |
+|--------|------|----------|----------|
+| `ScheduleManager` | `synchronous` | 启用 | 用户日程增删改查与提醒管理 |
+| `ScheduleBriefing` | `static` | 启用 | 每日待办与近期日程简报静态占位符 |
+| `SciCalculator` | `synchronous` | 启用 | 基于 SymPy / SciPy / NumPy 的科学计算、统计检验、误差传递与符号微积分 |
+| `TarotDivination` | `synchronous` | 启用 | 韦特塔罗牌阵随机抽取、正逆位排盘与牌义结构化解读 |
+| `DigitalOracle` | `synchronous` | 启用 | 全球宏观金融指数、汇率、大宗商品与加密资产实时行情监控 |
+| `VTrade` | `hybridservice` | 启用 | AI 多账户模拟交易撮合、持仓风控与净值追踪 |
+| `GuanLan` | `hybridservice` | 默认禁用 (`.block`) | 观澜 · A 股行情分析与智能投研平台 |
+| `WeatherReporter` | `static` | 启用 | 多日天气预报、逐小时预报与空气质量占位符（`{{VCPWeatherInfo}}`） |
+| `WeatherInfoNow` | `static` | 启用 | 轻量实时天气简报静态占位符 |
+| `ArtistMatcher` | `synchronous` | 启用 | 绘画风格与画师标签特征匹配查询器 |
+| `MartLLM` | `synchronous` | 启用 | MartLLM 外部垂直服务桥接工具 |
+| `HealthVietnam` | `synchronous` | 启用 | Health Vietnam 医疗健康信息查询服务 |
+| `AnimeFinder` | `synchronous` | 默认禁用 (`.block`) | 以图搜番（trace.moe 动漫截图溯源） |
+| `DailyHot` | `static` | 默认禁用 (`.block`) | 全网多平台每日热榜聚合占位符 |
+| `RiverTestPlugin` | `synchronous` | 默认禁用 (`.block`) | River 上下文附件协议联调测试插件 |
 
 ---
 
@@ -1460,14 +1451,14 @@ DynamicToolBridge 是插件生态的提示词注入层，不是新的工具执�
 3. `unregisterAllDistributedTools(serverId)` 先触发 `distributed_tools_offline`，再触发 `tools_changed`，registry 保留分类缓存但将离线工具排除出当前注入。
 4. `modules/messageProcessor.js` 处理 `{{VCPDynamicTools}}` 时，请求前生成轻量列表和相关工具完整说明。
 
-**缓存文件：**
+**配置与运行时缓存文件：**
 
-| 文件 | 用途 |
-|------|------|
-| `ToolConfigs/dynamic_tool_bridge.config.json` | 行为配置与非敏感小模型分类开关，不保存 API key 明文 |
-| `Plugin/DynamicToolBridge/config.env` | 动态工具桥接的私有小模型配置；默认复用主 `API_URL/API_Key` 时只填模型名，独立端点模式才填写 endpoint 和 API key |
-| `ToolConfigs/dynamic_tool_catalog.json` | 插件 originKey、状态、hash、快照编号 |
-| `ToolConfigs/dynamic_tool_categories.json` | 插件 brief、分类、关键词、sourceHash |
+| 文件路径 | 性质 | 用途 |
+|------|------|------|
+| [`ToolConfigs/dynamic_tool_bridge.config.json`](../ToolConfigs/dynamic_tool_bridge.config.json) | 仓库版本化配置 | 行为配置与非敏感小模型分类开关，不保存 API Key 明文 |
+| [`Plugin/DynamicToolBridge/config.env.example`](../Plugin/DynamicToolBridge/config.env.example) | 配置模板（运行时复制为 `config.env`） | 动态工具桥接的私有小模型配置；默认复用主 `API_URL/API_Key` 时仅填模型名，独立端点模式填写专用 endpoint 和 API Key |
+| `ToolConfigs/` 目录下的运行时缓存 `dynamic_tool_catalog.json` | 运行时自动生成 | 记录本地与分布式插件 `originKey`、在线状态、内容哈希与快照编号 |
+| `ToolConfigs/` 目录下的运行时缓存 `dynamic_tool_categories.json` | 运行时自动生成 | 缓存插件一句话摘要 `brief`、所属分类、触发关键词与 `sourceHash` |
 
 新增插件或工具说明变化会进入增量分类队列；插件禁用、重新启用、分布式离线和重连只同步状态并复用缓存。`{{VCPAllTools}}` 保持原行为，可作为回滚路径。
 
@@ -1519,16 +1510,24 @@ Agent 可在上下文中显式请求展开分类或工具：
 - `plugin-manifest.json.block` 文件变更
 - **例外**：`direct` 协议插件不触发热加载
 
-### D. 相关文件
+### D. 相关核心模块与专项文档
 
 | 文件 | 说明 |
 |------|------|
-| `Plugin.js` | 插件管理器核心 |
-| `preprocessor_order.json` | 预处理器顺序配置 |
-| `WebSocketServer.js` | 分布式通信 |
-| `FileFetcherServer.js` | 跨节点文件获取 |
+| [`Plugin.js`](../Plugin.js) | `PluginManager` 插件生命周期、热重载、审批拦截与执行总控 |
+| [`modules/pluginBridgeRegistry.js`](../modules/pluginBridgeRegistry.js) | 声明式依赖注入桥接表与本地 `direct` / `stdio` 执行桥 |
+| [`modules/manifestContractCompiler.js`](../modules/manifestContractCompiler.js) | `plugin-manifest.json` → `{{Inf*}}` / `{{InfCatalog}}` 同源四态契约纯函数编译器 |
+| [`modules/dynamicToolRegistry.js`](../modules/dynamicToolRegistry.js) | `{{VCPDynamicTools}}` 语义分类、增量缓存与按需展开注册表 |
+| [`modules/toolResultNormalizer.js`](../modules/toolResultNormalizer.js) | 工具回执多模态内容块归一化、媒体 URI 校验与脱敏解包器 |
+| [`modules/pluginCallbackCredential.js`](../modules/pluginCallbackCredential.js) | 异步插件 `/plugin-callback/:pluginName/:taskId` 进程级 HMAC 回调令牌签发与验签 |
+| [`modules/modelProvider/providerRegistry.js`](../modules/modelProvider/providerRegistry.js) | `VMP` 厂商中立模型供应商注册表与 `vmp/<providerId>/<model>` 严格路由绑定底座 |
+| [`preprocessor_order.json`](../preprocessor_order.json) | 消息预处理器与虚拟注入阶段顺序配置 |
+| [`WebSocketServer.js`](../WebSocketServer.js) | 分布式节点工具桥接、审批广播与 `VCPInfo` 推送 |
+| [`FileFetcherServer.js`](../FileFetcherServer.js) | 分布式工具调用的跨节点 `file://` 资源透明拉取 |
+| [`VCP同步异步插件开发手册.md`](./VCP同步异步插件开发手册.md) | 同步与异步插件实战开发、多模态回执与第三方 JEV 接入指南 |
+| [`INF_MANIFEST_CONTRACT_SSOT.md`](./INF_MANIFEST_CONTRACT_SSOT.md) | Inf 同源四态工具契约与正向提示词风尚规范 |
 
 ---
 
-**文档版本**：1.0.0  
+**文档版本**：2.0.0  
 **维护者**：VCP Team

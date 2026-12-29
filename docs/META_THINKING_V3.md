@@ -9,7 +9,7 @@ category: guide
 
 > 运行引擎：`MetaThinkingManager` V3.8+（`[[VCP元思考V3]]`）
 >
-> 上游依赖边界：只读复用 [RiverMemo V5.2](./RIVERMEMO_TOPOLOGY_V3.md)（零修改 `rust-vexus-lite/`、`KnowledgeBaseManager.js`、`RiverMemoEngine.js`）
+> 上游依赖边界：只读复用 [RiverMemo V5.2](./RIVERMEMO_TOPOLOGY_V3.md)（零修改 `rust-vexus-lite/`、`KnowledgeBaseManager.js`、`RiverMemoEngine.js`）；全局记忆拓扑见 [记忆系统架构概览](./MEMORY_SYSTEM.md)，HTTP 只读共享入口见 [ContextBridge v1.4](./CONTEXT_BRIDGE.md) 与 [记忆检索 Hook](./MEMORY_SEARCH_HOOK.md)
 >
 > 默认内置种子星池：`dailynote/希夷星池簇/`（716 星初版，支持按领域分簇与动态拼池）
 >

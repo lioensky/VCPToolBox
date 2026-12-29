@@ -1,12 +1,10 @@
 # TagMemo “浪潮”算法 V9.1 深度技术文档
 
-> 当前传播底座：V9.1
-> 当前曲线读出：V9.2 校准版
-> 对外版本标识：`v9`
-> 运行模式：单轨生产
-> 文档更新时间：2026-07-15
-> 当前测地线实现：查询诱导式候选有序 Tag 曲线评估与分级奖励
-> 正式发布结论见 [TagMemo V9.1 正式版更新说明](TAGMEMO_V9_1正式版更新说明_2026-07-14.md)
+> **架构定位说明（现行生产演进关系）**：
+> - **主生产引擎**：VCPToolBox 当前热记忆生产检索已统一演进至原生双曲拓扑管线 **`::RiverMemo` V5（Topology V3 / V6.1 路线态 $\Omega$）**，完整生产数学方程与双曲场规范请以 [`./RIVERMEMO_TOPOLOGY_V3.md`](./RIVERMEMO_TOPOLOGY_V3.md) 与 [`./MEMORY_SYSTEM.md`](./MEMORY_SYSTEM.md) 为准。
+> - **本篇技术价值与职责共存边界**：本文系统阐述的 **有界出流预算、对数证据压缩、入流枢纽幂律校正、软非回溯有限时域脉冲传播（FIR）、局部残差锚增益（AGS）以及候选有序 Tag 曲线读出**，构成了现行 Rust 原生 Memo 算子（`memo_geometry.rs`、`memo_artifact_builder.rs`、`memo_pipeline.rs`、`memo_sensing.rs`）的直接动力学基石。
+> - **运行时代码分工**：旧版 JavaScript 侧 `::TagMemo` / `::TagMemo+` 占位符后缀与 JS 内存图计算已正式退役（返回 `TAGMEMO_RETRIEVAL_RETIRED`）；现行 [`TagMemoEngine.js`](../TagMemoEngine.js) 与 [`TagMemoV10Engine.js`](../TagMemoV10Engine.js) 作为后台 `1%` Tag 阈值/手动全量派生训练调度器与原生 `MemoRuntime` 资产句柄管理层持续服役。
+> - 历史发布结论归档见：[TagMemo V9.1 正式版更新说明](./施工图/记忆与双曲几何/TAGMEMO_V9_1正式版更新说明_2026-07-14.md)。
 
 ---
 
@@ -100,135 +98,74 @@ V9.1 的基本纪律是：
 
 ---
 
-## 3. 当前模块架构
+## 3. 当前模块架构与代码落位
 
 ### 3.1 KnowledgeBaseManager
 
-[`KnowledgeBaseManager.js`](../KnowledgeBaseManager.js) 是知识库总控，负责：
+[`KnowledgeBaseManager.js`](../KnowledgeBaseManager.js) 是热记忆总控，负责：
 
-- SQLite schema 与附加式迁移；
-- 文件、chunk、Tag 和关系写入；
-- Vexus 多日记本索引生命周期；
-- TagMemo 引擎初始化；
-- 请求级增强向量和能量场传递；
-- 单日记本与虚拟联合索引搜索；
-- Rust SQLite 写租约；
-- DailyNote 外部写入协调；
-- 数据库健康检查与恢复；
-- 派生任务和主写入之间的时序隔离。
+- 启动阶段与 `NativeKnowledgeRuntime` 执行 ABI v2 能力握手并托管中央 SQLite 存储；
+- 协调增量摄取管线（[`modules/knowledgeBase/ingestionPipeline.js`](../modules/knowledgeBase/ingestionPipeline.js)）与删除批次；
+- 管理 Vexus 多日记本代际索引生命周期（[`modules/knowledgeBase/indexRepository.js`](../modules/knowledgeBase/indexRepository.js)）；
+- 初始化 `TagMemoEngine`、`TagMemoV10Engine` 与 `RiverMemoEngine` 控制面；
+- 通过 `AsyncLocalStorage` 维护请求级共享观测作用域（`memoObservationScope`）；
+- 通过 [`modules/knowledgeBase/databaseCoordinator.js`](../modules/knowledgeBase/databaseCoordinator.js) 串行协调外部 `DailyNote` 写入；
+- 调度派生重训与原生存储健康自检（`healthCheck()`）。
 
-它不直接实现传播数学，而是保证传播资产、查询和数据库处于一致状态。
+### 3.2 TagMemoEngine 与 TagMemoV10Engine（控制面与训练调度）
 
-### 3.2 TagMemoEngine
+[`TagMemoEngine.js`](../TagMemoEngine.js) 与 [`TagMemoV10Engine.js`](../TagMemoV10Engine.js) 构成现行派生训练与原生资产句柄控制面：
 
-[`TagMemoEngine.js`](../TagMemoEngine.js) 是 V9.1 运行时核心，负责：
+- 轮询 SQLite `kbm_memo_changed_tags` 的唯一变更 Tag 累计值，达到基线 `1%` 阈值（经静默防抖）或收到管理端 `requestActiveFullTraining` 请求时排队触发重训；
+- 依次编排 `geometry -> artifact -> publishing -> warped-tags -> warped-chunks` 五阶段原生构建；
+- 发布不可变的 `storageMode: 'rust-memo-runtime'` 资产控制句柄，所有高维图结构与 CSR 矩阵均常驻 Rust `MemoRuntime`（`Arc<NativeArtifact>`），不在 V8 堆内存复制图结构。
 
-- EPA 与 Residual Pyramid 编排；
-- 有序双向事实矩阵构建；
-- V9.1 有界传播核构建；
-- 入流枢纽校正；
-- 软非回溯有限时域传播；
-- Core Tag 与 Ghost Tag 注入；
-- 标签级语义去重；
-- 查询向量融合；
-- 查询诱导式连续势场插值；
-- 候选有序 Tag 曲线测地重排；
-- 候选级与批次级低可信守卫；
-- V9.1 ArtifactBundle 原子发布；
-- Pairwise 与 Intrinsic Residual 派生任务调度。
+### 3.3 Rust Vexus-Lite（原生数值与存储内核）
 
-### 3.3 Rust Vexus-Lite
+[`rust-vexus-lite/src/lib.rs`](../rust-vexus-lite/src/lib.rs) 与静态链接子 Crate [`rust-vexus-lite/crates/vcp-tdb-index/`](../rust-vexus-lite/crates/vcp-tdb-index/Cargo.toml) 提供（完整模块表见 [`./RUST_VECTOR_ENGINE.md`](./RUST_VECTOR_ENGINE.md)）：
 
-[`rust-vexus-lite/src/lib.rs`](../rust-vexus-lite/src/lib.rs) 提供：
+- 单写者 SQLite 存储引擎与有界只读连接池（[`storage.rs`](../rust-vexus-lite/src/storage.rs)、[`schema.rs`](../rust-vexus-lite/src/schema.rs)）；
+- TDB 0.8.9 QuIVer 双槽代际 `.vec` 索引与双曲扭曲场 `.vcpwc` / `.vcpwi` / `.vcpwf`（[`index_lifecycle.rs`](../rust-vexus-lite/src/index_lifecycle.rs)、[`warped_chunks.rs`](../rust-vexus-lite/src/warped_chunks.rs)、[`warped_tag_field.rs`](../rust-vexus-lite/src/warped_tag_field.rs)）；
+- 双尺度统一几何 AGS 与 QR/SVD 主动集 NNLS（[`memo_geometry.rs`](../rust-vexus-lite/src/memo_geometry.rs)、[`memo_nnls.rs`](../rust-vexus-lite/src/memo_nnls.rs)）；
+- 有序共现双账本传输图构建（[`memo_artifact_builder.rs`](../rust-vexus-lite/src/memo_artifact_builder.rs)）；
+- EPA、双曲 Tag 残差金字塔、脉冲传播与双场流域投影（[`memo_pipeline.rs`](../rust-vexus-lite/src/memo_pipeline.rs)、[`memo_sensing.rs`](../rust-vexus-lite/src/memo_sensing.rs)、[`memo_projection.rs`](../rust-vexus-lite/src/memo_projection.rs)）；
+- RiverMemo Topology V3 / V6.1 路线态 $\Omega$ 并行读出（[`rivermemo_topology_v3.rs`](../rust-vexus-lite/src/rivermemo_topology_v3.rs)）及原生稳定文件监听器。
 
-- USearch 向量索引；
-- SQLite 向量恢复；
-- Pairwise cosine 预计算；
-- Intrinsic Residual 预计算；
-- EPA 密度残差采样与 SVD；
-- 原生稳定文件 watcher；
-- N-API 异步任务接口。
+### 3.4 EPA（全局语义子空间投影分析）
 
-Rust 负责重型数值计算和原生索引，JS 负责配置快照、资产发布与数据库协调。
+EPA（Embedding Projection Analysis）用于度量查询在全局语义主题面上的域内解释率与集中度：
 
-### 3.4 EPA
+- `inDomainGate`：中心化查询在前缀主题面上的解释率相对各向同性随机基线的门控值；
+- `entropy`：语义前缀内的归一化投影熵；
+- `logicDepth`：逻辑深度 $(1 - H_Q)g_Q$。
 
-EPA（Embedding Projection Analysis）用于描述查询当前所处的全局语义状态：
+现行全局 EPA 主题面由 [`memo_geometry.rs`](../rust-vexus-lite/src/memo_geometry.rs) 的全局 Span 星团混合算子统一计算并发布至 SQLite `kv_store.epa_basis_cache`，查询期由 [`memo_pipeline.rs`](../rust-vexus-lite/src/memo_pipeline.rs) 直接读取，用于引导双曲 Tag 场的起始径向位置与种子门控。
 
-- `logicDepth`：投影能量是否集中；
-- `entropy`：语义是否分散；
-- `dominantAxes`：主要语义轴；
-- `resonance`：是否同时触及多个语义域。
+### 3.5 残差金字塔（Residual Pyramid）
 
-EPA 不直接决定最终结果，而是调节 TagMemo 激活强度和核心标签权重。
+残差金字塔在 [`rust-vexus-lite/src/memo_pipeline.rs`](../rust-vexus-lite/src/memo_pipeline.rs) 中原生实现多层非负锥残差分解：
 
-当前 EPA 基底训练采用 Rust density-residual-sampling：
-
-```text
-加载 Tag 向量
-→ 全局均值
-→ 随机投影密度桶
-→ 桶质心与高残差代表
-→ 密度/残差联合评分
-→ 多样性衰减选锚
-→ 小矩阵 Weighted SVD
-→ Rust 内存暂存
-→ 短租约发布到 SQLite
-```
-
-长计算只读，最终发布短写，这是当前派生任务的重要工程原则。
-
-### 3.5 Residual Pyramid
-
-[`ResidualPyramid.js`](../ResidualPyramid.js) 对查询进行多层残差分解。
-
-每一层尝试用已召回 Tag 解释当前向量，并继续搜索未解释残差。其作用是避免宏观主题吞没弱信号。
-
-输出包括：
-
-- 多层 Tag 候选；
-- coverage；
-- novelty；
-- depth；
-- TagMemo activation。
-
-Residual Pyramid 处理的是查询级语义分解；Intrinsic Residual 处理的是标签节点相对于局部图邻域的不可解释性。两者不能混为一谈。
+每一层在当前未解释残差上通过双曲 Tag 场（`.vcpwf`）检索图内候选标签，在原始单位 Tag 列空间求解主动集 NNLS 剥离已解释分量，再将剩余残差送往更外层半径继续感应（最多三层），从而防止宏观高频主题吞没深层弱信号，并为后续动态虫洞提供深层路由残差。
 
 ### 3.6 ResultDeduplicator
 
-[`ResultDeduplicator.js`](../ResultDeduplicator.js) 位于候选结果阶段，使用 SVD 与残差选择减少重复信息。
+[`ResultDeduplicator.js`](../ResultDeduplicator.js)（及联合查询内部的 [`rust-vexus-lite/src/result_deduplicator.rs`](../rust-vexus-lite/src/result_deduplicator.rs)）位于多路候选合并与输出阶段，结合精确身份硬去重与余弦近重复抑制消除冗余切片：
 
-它与 TagMemo 内部的标签去重不同：
+- 标签门控去重避免多个共线近义 Tag 重复占据查询种子权重；
+- 结果去重避免高度相似的多个文本切片重复占据模型上下文窗口。
 
-- 标签去重避免多个同义 Tag 重复塑造查询向量；
-- 结果去重避免多个 chunk 重复占据最终上下文。
+### 3.7 LightMemo 多轨对照实验（`command=memory_ab`）
 
-### 3.7 LightMemo 固定三路 A/B 测绘
+[`Plugin/LightMemo/LightMemo.js`](../Plugin/LightMemo/LightMemo.js) 现已将历史三路对照升级为原生**六轨 `memory_ab` 实验室**（详见 [`./VCP记忆管理系统.md`](./VCP记忆管理系统.md)），在同一次请求内对比：
 
-[`Plugin/LightMemo/LightMemo.js`](../Plugin/LightMemo/LightMemo.js) 的 V9.1 对照模式固定在同一次请求内生成三条本地轨道：
+1. 原生 TDB-SM 召回 + 原始查询余弦排序；
+2. 外部 HTTP Reranker 重排；
+3. JEV 叙事相关性重排；
+4. TDB 候选池上的 RiverMemo V3/4 拓扑读出；
+5. 全局双曲 Chunk 纯 ANN（负精确双曲距离排序）；
+6. 生产双曲 RiverMemo V5（双曲 Chunk 候选 + 双曲 Tag 观测 + Topology V3/V6.1 读出）。
 
-1. 原始查询向量 KNN；
-2. V9.1 增强向量，不开启测地线；
-3. 同一 V9.1 增强向量与同一查询能量场，开启测地线。
-
-可选的 BM25 与外部 Rerank 只作为横向基线。测地线不再由 A/B 参数二选一；唯一实验变量是是否调用 [`TagMemoEngine.geodesicRerank()`](../TagMemoEngine.js)。
-
-模式 A 使用固定对称候选超集，展示：
-
-- 三路排名与分数；
-- 测地线相对无测地线 V9.1 的排名变化；
-- 曲线分和候选置信度；
-- 精确接触与连续场接触 Tag；
-- 候选级守卫原因；
-- 可选外部 Rerank 排名。
-
-接触诊断约定：
-
-- `=Tag:势能`：候选 Tag ID 与查询能量场精确接触；
-- `~Tag:势能`：候选 Tag 通过局部向量核接触查询连续势场；
-- `@core` / `@seed` / `@emergent:n`：场节点来自核心锚、查询种子或第 \(n\) 跳传播；
-- `direct` / `structural` / `thematic`：直接锚点、结构走廊或主题共振证据；
-- `守卫/0`：候选没有可信曲线证据，保留无测地线 V9.1 分数。
+开启 `ab_details=true` 时可完整审查各候选的有序 Tag 链、属门证据、路线态 $\Omega_e$ 与拓扑预算分解。
 
 ### 3.8 TagMemo 与 Rerank：记忆寻址和知识判别的不同目标
 
@@ -485,28 +422,18 @@ PSR 的目标已经迁移到动态提示词工程。
 
 这一矩阵仍是累计事实层，不直接作为最终传播概率。
 
-### 5.2 Pairwise cosine
+### 5.2 共现对余弦（Pairwise Cosine）与内存即算复用
 
-系统只计算实际共现的 Tag pair，避免全量 \(N^2\) 爆炸。
+系统只评估实际在文件中共现过的无序 Tag 对，避免全量 \(N^2\) 复杂度爆炸。
 
-正值写入 `tag_pair_similarity`，处理状态写入 `tag_pair_similarity_status`。
+早期 V8/V9 曾将共现余弦持久化在独立 SQLite 表中；现行 Rust 原生构建器（[`rust-vexus-lite/src/memo_artifact_builder.rs`](../rust-vexus-lite/src/memo_artifact_builder.rs)）与 Schema v2（[`rust-vexus-lite/src/schema.rs`](../rust-vexus-lite/src/schema.rs)）已裁撤冗余的共现余弦持久化表，改为在构建期从原始 Tag 向量工作区按无序 Tag 对即算并内存复用钟形语义增益（同时支持 `identityOnly` 模式将语义增益仅用于虫洞资格判定而不直接乘入基础传导率）。
 
-状态包括：
+构建出的图资产严格绑定：
 
-- `computed`；
-- `below_threshold`；
-- `missing_vector`。
-
-低于阈值的 pair 不进入正值表，但会形成负缓存，避免每次增量训练重复计算同一噪声边。
-
-Pairwise artifact 绑定：
-
-- embedding 模型签名；
-- 向量维度；
-- 图代际；
-- 算法版本；
-- 最小相似度；
-- 实际配置哈希。
+- embedding 模型语义签名与向量维度；
+- 数据库事实代际与图代际；
+- 统一几何 `artifact_sig`；
+- 算法版本与实际配置哈希。
 
 ### 5.3 累计证据压缩
 
@@ -1164,7 +1091,7 @@ Bonus_{\text{base}}+Bonus_{\text{aux}}
 \right)
 \]
 
-这意味着辅助轨不会替换原有曲线分、不会绕过 `direct/structural/thematic` 等级上限，也不会让节点场守卫候选因 KNN 闭合度较高而获奖。它的作用仅是保护“图结构、方向和闭合均成立，但旧标量曲线分偏保守”的候选，避免通过直接放大 Tag 权重制造表面收益。实现位于 [`TagMemoEngine.geodesicRerank()`](../TagMemoEngine.js:1157)，诊断字段由 [`KnowledgeBaseManager.geodesicRerank()`](../KnowledgeBaseManager.js:1846) 向外透传。
+这意味着辅助轨不会替换原有曲线分、不会绕过 `direct/structural/thematic` 等级上限，也不会让节点场守卫候选因 KNN 闭合度较高而获奖。它的作用仅是保护“图结构、方向和闭合均成立，但旧标量曲线分偏保守”的候选，避免通过直接放大 Tag 权重制造表面收益。在现行生产架构中，有序 Tag 曲线读出与有界拓扑预算结算已进一步统一收敛至 [`rust-vexus-lite/src/rivermemo_topology_v3.rs`](../rust-vexus-lite/src/rivermemo_topology_v3.rs) 并由 [`KnowledgeBaseManager.js`](../KnowledgeBaseManager.js) 与 [`RiverMemoEngine.js`](../RiverMemoEngine.js) 向外透传（详见 [`./RIVERMEMO_TOPOLOGY_V3.md`](./RIVERMEMO_TOPOLOGY_V3.md)）。
 
 ### 9.10 低可信守卫
 
@@ -1306,71 +1233,41 @@ V9.1 重建时创建全新 Map 和配置快照，完成校验后一次性替换�
 
 ## 12. 派生训练与数据库协调
 
-### 12.1 派生链
+### 12.1 原生五阶段派生训练链
 
-完整训练顺序为：
-
-```text
-获取 Rust 写租约
-→ Pairwise cosine 预计算
-→ JS checkpoint 与数据库健康屏障
-→ 加载 Pairwise artifact
-→ Intrinsic Residual 预计算
-→ JS checkpoint 与数据库健康屏障
-→ 加载 Residual artifact
-→ 构建事实矩阵
-→ 构建 V9.1 kernel
-→ 原子发布 bundle
-→ 清理退休 V8.3 派生资产
-→ 释放租约
-```
-
-任一阶段失败，不继续发布不完整资产。
-
-### 12.2 增量触发
-
-矩阵重建使用“唯一新增 Tag ID”累计，而不是 `file_tags` 关系写入次数。
-
-阈值约为当前 Tag 总量的 1%，并夹逼在安全范围内。达到阈值后进入静默期，避免批量写入期间反复训练。
-
-管理端也可主动发起完整训练。主动训练会：
-
-- 清空旧阈值累计；
-- 强制完整 Pairwise 重建；
-- 强制 IR 重建；
-- 发布最新 V9.1 bundle；
-- 清理退休状态。
-
-### 12.3 Rust 写租约
-
-Rust 派生任务写 SQLite 前必须向 KnowledgeBaseManager 申请租约。
-
-租约不会在以下状态授予：
-
-- JS 文件批处理；
-- JS 删除批处理；
-- 外部 DailyNote mutation；
-- 待处理文件或删除超过阈值；
-- 索引恢复；
-- 数据库 suspect/recovering/corrupt；
-- 上一次 JS 或 Rust 写入仍处于冷却期。
-
-### 12.4 二阶段健康检查
-
-跨 `better-sqlite3` 与 `rusqlite` 连接交接后，单次 malformed 可能是瞬态 WAL/SHM 视图。
-
-系统先标记 suspect：
+现行 [`TagMemoEngine.doMatrixRebuild()`](../TagMemoEngine.js) 的完整训练顺序为：
 
 ```text
-第一次 quick_check/checkpoint 失败
-→ 关闭旧连接
-→ 重开 SQLite
-→ 再次 checkpoint + quick_check
-→ 通过：恢复 healthy
-→ 失败：确认 corrupt
+Rust Read Pool / memmap2 工作区计算双尺度统一几何 (computeMemoGeometry: Cone-AGS + Global Span)
+→ Rust Write Actor 同事务发布 tag_intrinsic_residuals、memo_local_cone_diagnostics 与 epa_basis_cache
+→ NativeKnowledgeRuntime.healthCheck() 存储健康核验
+→ Rust rebuildMemoArtifact 构建有序共现传输图 CSR 并持久化至 rivermemo_artifacts
+→ 原子替换 MemoRuntime 常驻 Arc<NativeArtifact> 并更新 JS 控制句柄
+→ 重建并持久化 .vcpwf 双曲 Tag 扭曲场快照 (warmupWarpedTagField)
+→ 重建并持久化 .vcpwc 全局双曲 Chunk 扭曲场快照 (prepareGlobalWarpedChunkIndex)
 ```
 
-只有二阶段失败才升级为真正损坏。
+任一阶段失败均立即中止，不发布残缺代际；线上进行中的查询继续安全持有上一代 `Arc` 快照。
+
+### 12.2 增量触发与主动全训
+
+矩阵与双曲场换代使用 SQLite `kbm_memo_changed_tags` 持久统计的“唯一变更 Tag ID”数量（覆盖新增、删除与关系变动），而非 `file_tags` 写入次数。
+
+阈值默认为当前基线 Tag 总量的 `1%`（至少 1 个）。达到阈值后进入默认 `300s` 的固定截止时间静默窗口，防止批量写入期间反复重训。
+
+管理面板亦可通过 `POST /api/admin/rag-active-full-training` 主动触发全量重训（同步冻结最新 `RiverFix` 关系清单并强制刷新全部几何、传输图与双曲场快照）。
+
+### 12.3 单写者 SQLite Actor 取代双驱动写租约
+
+历史版本曾通过 JS 侧写租约协调 Node.js SQLite 连接与 Rust `rusqlite` 连接交接。现行架构已将中央 `knowledge_base.sqlite` 的所有权 100% 收归 Rust [`SqliteStorageEngine`](../rust-vexus-lite/src/storage.rs)：
+
+- Node.js 进程不再持有任何中央库直连句柄；
+- 所有摄取提交、删除墓碑、Tag 一致性修正、双槽索引背书与派生几何发布均进入同一个 Rust Write Actor 队列串行提交；
+- 派生计算长耗时阶段仅借用 Read Pool 只读事务与 `memmap2` 临时工作区，仅在最终成果落盘瞬间提交短写事务，从根源上消除了跨语言 WAL/SHM 视图冲突。
+
+### 12.4 运行时健康检查
+
+每次统一几何与原生资产发布完成后，控制面调用 `NativeKnowledgeRuntime.healthCheck()` 验证 Write Actor 与 Read Pool 连接状态；若检测到不可恢复的 SQLite 损坏错误，系统立即置位 `databaseCorruptionDetected` 拒绝后续破坏性写入，保护现场待运维恢复。
 
 ### 12.5 统一 DailyNote 写入
 

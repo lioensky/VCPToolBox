@@ -2,6 +2,9 @@
 
 ## 导航
 
+- [记忆系统全局架构](./MEMORY_SYSTEM.md)
+- [RiverMemo V5 / Topology V3 生产方程](./RIVERMEMO_TOPOLOGY_V3.md)
+- [Rust Vexus-Lite 原生引擎手册](./RUST_VECTOR_ENGINE.md)
 - [预算选点与双场投影](../rust-vexus-lite/src/memo_pipeline.rs)
 - [请求级向量差集加载](../rust-vexus-lite/src/storage.rs)
 - [候选阶段与观测内存统计](../rust-vexus-lite/src/rivermemo_topology_v3.rs)

@@ -155,8 +155,8 @@ ws.send(JSON.stringify({
 
 ## 当前后端实现位置
 
-- WebSocket 审核响应解析：`WebSocketServer.js`
-- 审核决策处理：`Plugin.js`
+- WebSocket 审核响应解析：[`WebSocketServer.js`](../WebSocketServer.js)
+- 审核决策与规则匹配：[`Plugin.js`](../Plugin.js)、[`modules/toolApprovalManager.js`](../modules/toolApprovalManager.js)（完整审批规则与 JEV 审查见 [`./审核系统开发文档和适配说明.md`](./审核系统开发文档和适配说明.md)）
 
 ## 最小适配结论
 

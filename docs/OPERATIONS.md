@@ -89,23 +89,24 @@ apt-get install -y \
   libfreetype6-dev
 ```
 
-#### Rust 环境 (可选 - 用于向量组件)
+#### Rust 环境（构建 `rust-vexus-lite` 原生记忆与向量内核必需）
 
 ```bash
-# 安装 Rust
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustupp.rs | sh
+# 安装 Rust（仓库内 rust-toolchain.toml 指定稳定工具链）
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 
-# 验证安装
-rustc --version
-cargo --version
+# 构建 Rust N-API 原生引擎并确保 AdminPanel-Vue 构建产物就绪
+cd rust-vexus-lite && npm run build && cd ..
+npm run ensure:admin
 ```
 
-### 1.3 网络要求
+### 1.3 三端口网络拓扑
 
-| 端口 | 用途 | 说明 |
-|------|------|------|
-| 6005 | HTTP API | 主服务端口 (可配置) |
-| 8088 | WebSocket | 分布式节点通信 (可配置) |
+| 端口配置 | 默认值 | 承载进程 / 模块 | 用途说明 |
+|------|------|------|----------|
+| `PORT` | `6005` | `server.js` (`vcp-main`) | 主业务 HTTP/SSE 接口（`/v1/*`）与 **同端口 WebSocket Upgrade**（`/VCPlog/*`、`/vcp-distributed-server/*`、`/vcpinfo/*` 等） |
+| `ADMIN_PORT` (`PORT + 1`) | `6006` | `adminServer.js` (`vcp-admin`) | `AdminPanel-Vue` 管理前端 SPA 静态托管与 `/admin_api/*` 反向代理（访问主端口 `/AdminPanel` 自动 302 跳转至此） |
+| `HUMAN_TOOL_PORT` (`PORT + 2`) | `6007` | `modules/localHumanTool.js` | 本地人类工具与工作流引擎独立信任边界（`/v1/human/*`，默认仅绑定本机回环或保险库白名单） |
 
 ---
 
@@ -149,7 +150,6 @@ pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
 **核心 Python 依赖：**
 - sympy, scipy, numpy - 科学计算器
 - requests, Pillow - 图像处理
-- mcpo - MCP 协议兼容
 - skyfield - 天文计算
 
 ### 2.4 安装插件依赖
@@ -205,62 +205,41 @@ mkdir -p VCPTimedContacts \
 ### 3.1 直接启动 (开发/测试)
 
 ```bash
-# 前台启动
-node server.js
+# 仅启动主业务服务 (PORT)
+npm start            # 等价于 node server.js
 
-# 指定配置文件
-node server.js --config ./config.env
+# 单独启动管理面板服务 (PORT + 1)
+npm run start:admin  # 等价于 node adminServer.js
 ```
 
-### 3.2 PM2 进程管理 (推荐生产环境)
+> **Windows 托管浏览器辅助脚本**：需要为网页抓取/B站等插件预先在有头浏览器中完成人工登录态保持时，可运行根目录 `人工设置托管浏览器_有头模式.bat`（由 [`modules/browserRuntimeManager.js`](../modules/browserRuntimeManager.js) 管理持久化 Profile）；异常断电后清理残留浏览器进程可运行 `清理托管浏览器残留进程.bat`。
+
+### 3.2 PM2 双进程生产管理（推荐生产环境）
+
+生产部署通过根目录 [`ecosystem.config.js`](../ecosystem.config.js) 同时编排 **`vcp-main`（`server.js`）** 与 **`vcp-admin`（`adminServer.js`）** 两个独立进程：
 
 ```bash
-# 安装 PM2 (如未安装)
-npm install -g pm2
+# 启动双进程生产集群 (vcp-main + vcp-admin)
+pm2 start ecosystem.config.js
 
-# 启动服务
-pm2 start server.js --name vcptoolbox
-
-# 查看状态
+# 查看状态与实时日志
 pm2 status
+pm2 logs vcp-main
+pm2 logs vcp-admin
 
-# 查看日志
-pm2 logs vcptoolbox
+# 重启或停止全部服务
+pm2 restart ecosystem.config.js
+pm2 stop ecosystem.config.js
 
-# 重启服务
-pm2 restart vcptoolbox
-
-# 停止服务
-pm2 stop vcptoolbox
-
-# 开机自启
+# 保存进程列表并配置开机自启
 pm2 startup
 pm2 save
 ```
 
-**PM2 生态系统配置 (ecosystem.config.js)：**
-
-```javascript
-module.exports = {
-  apps: [{
-    name: 'vcptoolbox',
-    script: 'server.js',
-    instances: 1,
-    autorestart: true,
-    watch: false,
-    max_memory_restart: '2G',
-    env: {
-      NODE_ENV: 'production',
-      TZ: 'Asia/Shanghai'
-    }
-  }]
-};
-```
-
-```bash
-# 使用配置文件启动
-pm2 start ecosystem.config.js
-```
+**`ecosystem.config.js` 核心机制说明：**
+- 显式绑定 `interpreter: process.env.VCP_NODE_INTERPRETER || process.execPath`，防止多版本 Node 环境下 PM2 解析到与 `better-sqlite3` / `rust-vexus-lite` ABI 不匹配的解释器；
+- 默认**不设 `max_memory_restart`**：避免首次迁移或大知识库统一 AGS 几何计算期间的短时 RSS 峰值触发 PM2 反复强杀重启；
+- 配置 `stop_exit_codes: [78]`（端口持续冲突 `EADDRINUSE` 时直接停止，避免风暴式无限拉起），`vcp-main` 配备 `kill_timeout: 65000` 保障优雅停机排空。
 
 ### 3.3 Systemd 服务 (Linux)
 
@@ -823,13 +802,14 @@ Rust keepalive 建立后，进程存活期间禁止对同一路径执行在线
 
 | 目录/文件 | 说明 | 优先级 |
 |-----------|------|--------|
+| `VCPSafe/` | 本地信任金库（含 6 项核心密钥与 `humanTool` 令牌，严禁丢失） | **最高** |
 | `config.env` | 主配置文件 | 高 |
-| `dailynote/` | 知识库/日记数据 | 高 |
-| `VectorStore/` | 向量索引 | 高 |
-| `Agent/` | Agent 配置 | 中 |
-| `TVStxt/` | 自定义变量文件 | 中 |
-| `image/` | 媒体资源 | 中 |
-| `Plugin/*/config.env` | 插件配置 | 中 |
+| `dailynote/` | 热记忆日记与论坛原件数据 | 高 |
+| `VectorStore/` | `knowledge_base.sqlite` 及双曲场/代际向量索引（停服一致性备份） | 高 |
+| `VectorStoreTDB/` | Vexus 原生冷知识库分库 SQLite 与代际指针 | 高 |
+| `Agent/` & `TVStxt/` | Agent 角色模板与 TVS 模块化提示词 | 中 |
+| `image/` & `ToolConfigs/` | 媒体资源与工具/JEV/动态桥策略配置 | 中 |
+| `Plugin/*/config.env` & `Plugin/*/config.json` | 各插件私有配置与助手/任务定义 | 中 |
 
 ### 8.2 备份脚本
 
@@ -1047,8 +1027,8 @@ curl -H "Authorization: Bearer YOUR_KEY" \
 ls -la dailynote/
 ls -la VectorStore/
 
-# 检查插件加载
-curl http://localhost:6005/AdminPanel/api/plugins
+# 检查管理面插件加载（需携带管理面认证）
+curl -u admin:YOUR_ADMIN_PASSWORD http://localhost:6006/admin_api/plugins
 ```
 
 ---
@@ -1096,5 +1076,5 @@ curl http://localhost:6005/health
 
 ---
 
-**最后更新**: 2026-02-13  
-**版本**: VCP 6.4
+**最后更新**: 2026-12-29  
+**版本**: VCPToolBox 6.5+

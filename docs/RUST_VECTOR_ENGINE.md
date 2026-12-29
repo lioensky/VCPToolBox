@@ -1,938 +1,325 @@
-# VCPToolBox Rust 向量引擎技术文档
+# VCPToolBox Rust 向量与双曲拓扑引擎技术手册 (`rust-vexus-lite`)
 
-## 2026-10-19 换芯更新（当前契约）
-
-热检索已改为 TDB 0.8.9 同源 QuIVer 内核，旧 USearch 依赖移除。检索子 crate 静态链接进同一个 N-API 原生模块，不是额外数据库动态库。
-
-- SQLite 保存唯一事实与原始 f32；派生资产使用 mmap 原件镜像、图和持久化 SM 导航状态。
-- 小作用域精确扫描，大作用域紧凑导航后读取候选原件精排；返回余弦，范围为负一至正一。
-- 数学管线通过 SQL 批量取原件，不从量化导航状态重建向量参与计算。
-- 公开资产使用双槽及 SQL 背书；旧资产只隔离、不解析，从 SQL 恢复，不重新请求 embedding。
-- 输入向量使用 Float32Array；当前导出和统计字段以[生成声明](../rust-vexus-lite/index.d.ts)为准。
-- Rust 子项目固定工具链 1.89.0；主 crate 保持 edition 2021，检索子 crate 使用 edition 2024。
-- 源码及隔离产物回归已执行，生产切换和真实查询质量验收尚未完成。
-
-详细实现、测试证据及未测项见[换芯施工与验收记录](TDB089换芯施工与验收记录-2026-10-19.md)。
-
-**以下正文是旧版历史快照，不是当前完整 API 或部署依据。** 其中旧索引格式、Buffer 参数示例、独立数学导出、内存模型与预计性能不可直接用于当前版本。
-
-> **版本**: 0.1.0  
-> **提交**: bg_761825e7  
-> **目录**: `rust-vexus-lite/`
+> **定位**：本文档完整刻画 `rust-vexus-lite/` 原生 N-API 子项目的双 Crate 架构、46 个核心模块职责、TypeScript/N-API ABI v2 导出契约、SQLite 单写者存储引擎、TDB 0.8.9 QuIVer 双槽代际索引、双曲扭曲场（`.vcpwc` / `.vcpwi` / `.vcpwf`）、AGS 统一几何、RiverMemo V5/V6.1 原生读出与跨平台构建规范。
+>
+> **关联手册**：
+> - 记忆系统全局架构：[`./MEMORY_SYSTEM.md`](./MEMORY_SYSTEM.md)
+> - RiverMemo V5 / Topology V3 与 V6.1 路线态 $\Omega$ 数学规范：[`./RIVERMEMO_TOPOLOGY_V3.md`](./RIVERMEMO_TOPOLOGY_V3.md)
+> - 请求级动态虫洞与双场投影预算：[`./MEMO_DYNAMIC_WORMHOLES.md`](./MEMO_DYNAMIC_WORMHOLES.md)、[`./MEMO_FIELD_PROJECTION_BUDGET.md`](./MEMO_FIELD_PROJECTION_BUDGET.md)
+> - Vexus 原生冷知识库手册：[`./TDB_COLD_KNOWLEDGE_BASE.md`](./TDB_COLD_KNOWLEDGE_BASE.md)
+> - TypeScript 权威生成声明：[`../rust-vexus-lite/index.d.ts`](../rust-vexus-lite/index.d.ts)
 
 ---
 
-## 目录
+## 1. 架构总览与双 Crate 拓扑
 
-1. [概述](#1-概述)
-2. [项目结构](#2-项目结构)
-3. [Cargo 配置与依赖](#3-cargo-配置与依赖)
-4. [VexusIndex 类完整 API](#4-vexusindex-类完整-api)
-5. [N-API 接口规范](#5-n-api-接口规范)
-6. [高级数学运算](#6-高级数学运算)
-7. [异步 SQLite 恢复](#7-异步-sqlite-恢复)
-8. [跨平台构建](#8-跨平台构建)
-9. [性能特性](#9-性能特性)
-10. [与 KnowledgeBaseManager 集成](#10-与-knowledgebasemanager-集成)
+`rust-vexus-lite` 编译为单一跨平台 Node.js N-API 动态库（`.node`），在编译期将主运行时 Crate `vexus-lite`（Edition 2021）与内部隔离检索内核 Crate `vcp-tdb-index`（Edition 2024，移植自 TriviumDB 0.8.9 QuIVer 与双曲扭曲场算子）静态链接为一体，无需外部动态库依赖。
+
+```mermaid
+flowchart TB
+    subgraph NodeJS["Node.js 控制面 (V8 主线程零重型 I/O)"]
+        KBM["KnowledgeBaseManager.js<br/>RiverMemoEngine / TagMemoEngine"]
+        NCK["modules/nativeColdKnowledge.js"]
+    end
+
+    subgraph NAPI["rust-vexus-lite (N-API v2.16 · Rust 1.89.0)"]
+        Exports["四大导出类<br/>NativeKnowledgeRuntime · VexusIndex<br/>VexusColdKnowledge · VexusWatcher"]
+        TL["TaskLifecycle &amp; TrackedTask<br/>compute 结束即释放 RAII 准入计数"]
+
+        subgraph Store["中央 SQLite 存储与摄取面"]
+            SE["SqliteStorageEngine (storage.rs)<br/>1 Write Actor + 2..8 Read Pool (bundled rusqlite)"]
+            SC["schema.rs · ingestion.rs<br/>tag_consistency.rs · text.rs (cl100k_base)"]
+        end
+
+        subgraph Memo["AGS 几何 · 双曲观测 · RiverMemo V5/V6.1"]
+            GEO["memo_geometry.rs · memo_nnls.rs<br/>memo_workspace.rs · memo_local_reuse.rs"]
+            ART["memo_artifact_builder.rs<br/>CSR 传输图 &amp; MemoRuntime (Arc 常驻)"]
+            PIPE["memo_pipeline.rs · memo_sensing.rs<br/>memo_projection.rs · warped_tag_field.rs (.vcpwf)"]
+            TOPO["rivermemo_topology_v3.rs (Rayon)<br/>route_omega · chart_rotation · wormhole"]
+            RFIX["src/riverfix/*<br/>有符号局部归属见证编译与发布"]
+        end
+
+        subgraph IndexLayer["代际索引与全局双曲块场"]
+            IL["index_lifecycle.rs · publication_gate.rs<br/>双槽 _a.vec / _b.vec + SQL 背书"]
+            GC["global_chunks.rs · warped_chunks.rs<br/>.vcpwc 主快照 + .vcpwi 增量转换侧车"]
+            CK["cold_knowledge.rs<br/>每冷库独立 SQLite + 2-bit 双曲度量"]
+        end
+    end
+
+    subgraph TDB["crates/vcp-tdb-index (Edition 2024 静态链接内核)"]
+        QV["QuIVer &amp; Corrected-SM<br/>2-bit Asymmetric BQ · Flat/Dynamic Navigation"]
+        HYP["hyperbolic/WarpedFieldIndex<br/>64-Knot 分位径向映射 · Shell Landmarks · Beam Search"]
+        ASSET["asset.rs · engine.rs · metric_math.rs<br/>mmap VectorAsset &amp; AVX/SIMD 距离核"]
+    end
+
+    KBM --> Exports
+    NCK --> Exports
+    Exports --> TL
+    TL --> Store
+    TL --> Memo
+    TL --> IndexLayer
+    Memo --> TDB
+    IndexLayer --> TDB
+```
+
+### 1.1 核心依赖栈（[`rust-vexus-lite/Cargo.toml`](../rust-vexus-lite/Cargo.toml)）
+
+| 依赖 Crate | 版本与特性 | 用途 |
+| :--- | :--- | :--- |
+| `napi` / `napi-derive` | `2.16` (`napi4`, `tokio_rt`) | Node.js N-API 绑定、后台 `AsyncTask` 与 Tokio 异步运行时桥接 |
+| `vcp-tdb-index` | `0.8.9` (`path = "crates/vcp-tdb-index"`) | TDB QuIVer 2-bit 非对称量化、Corrected-SM 路由图与 `WarpedFieldIndex` 双曲图导航内核 |
+| `rusqlite` | `0.29` (`bundled`) | 内置编译 SQLite 驱动，支撑中央单写者存储引擎与原生冷知识库 |
+| `rayon` | `1.10` | AGS 局部锥几何构建与 RiverMemo Topology V3 候选级并行评分 |
+| `nalgebra` | `0.32` | QR 分解、SVD 奇异值分解与主动集非负最小二乘（NNLS）求解 |
+| `reqwest` | `0.12` (`json`, `rustls-tls`) | `native_rerank.rs` 原生并行外部 HTTP Reranker 调用（纯 Rust TLS，调用期零 SQL 持锁） |
+| `tiktoken-rs` | `0.12.1` | 与 JS `TextChunker.js` 完全对齐的 `cl100k_base` BPE 分词与切块预算计算 |
+| `memmap2` / `bytemuck` | `0.9` / `1` | 向量资产只读内存映射与 AGS 几何构建期零精度损失临时工作区 |
+| `flate2` / `sha2` / `md5` | `1.0` / `0.10` / `0.7` | RiverMemo 图资产 Gzip 编解码、CRC32/SHA-256 快照完整性校验与文件摘要 |
+| `notify` | `6.1` | 跨平台原生文件系统事件监听与后台对账 |
 
 ---
 
-## 1. 概述
+## 2. 模块全量清单
 
-`rust-vexus-lite` 是 VCPToolBox 的高性能 Rust N-API 向量引擎，为主 Node.js 运行时提供性能敏感路径（向量检索与相关数学计算）的原生能力。该组件是 VCP 记忆系统（TagMemo "浪潮"算法）的核心数学引擎。
+### 2.1 主 Crate 模块（`rust-vexus-lite/src/`，共 46 个源码文件）
 
-### 核心特性
+| 领域分组 | 模块文件 | 核心职责 |
+| :--- | :--- | :--- |
+| **入口与任务门禁** | `lib.rs` | 模块装配、`VexusIndex` 与 `VexusWatcher` N-API 导出、跨平台原子文件发布（含 Windows 句柄冲突有界重试与回滚 `publish_index_file`） |
+| | `knowledge_runtime.rs` | `NativeKnowledgeRuntime` N-API 方法总控、ABI v2 能力握手、日记索引注册表与联合检索编排 |
+| | `task_lifecycle.rs` | `TaskLifecycle` 与 `TrackedTask<T>` 包装器，确保后台计算结束或 panic 展开时立即归还准入计数 |
+| | `publication_gate.rs` | 进程内按数据库与索引作用域隔离的读写发布门禁，串行化双槽 checkpoint 与恢复 |
+| **SQLite 存储与摄取** | `storage.rs` | `SqliteStorageEngine` 全局路径注册表、单写者 Actor 线程、有界 Read Pool、请求级向量差集批量加载 |
+| | `schema.rs` | 中央库 Schema v2 建表、增量列迁移、旧 `tag_pair_similarity` 表清理及 `vector_version` / `global_chunk_facts` 触发器 |
+| | `ingestion.rs` | 文件/Tag 事实探测（`probeIngestionFiles` / `probeIngestionTags`）、迁移墓碑向量复用探测、批次写入与删除事务提交、孤儿清理 |
+| | `text.rs` | 原生文本净化、末尾 `Tag:` 提取、`cl100k_base` 分词计数与句子切块（`prepareText`） |
+| | `tag_consistency.rs` | 全库磁盘文件与 SQLite `file_tags` 差异扫描、SHA-256 预览 `token` 签发与快照事务提交 |
+| **QuIVer 代际索引** | `retrieval_index.rs` | 基于 `vcp-tdb-index::engine::TdbIndex` 的可变内存向量索引封装（支持实时 upsert、墓碑删除与余弦精确重排） |
+| | `index_handle.rs` | 带 `RwLock`、排他维护锁、惰性 Tag 路由开关与原子统计缓存的 `IndexHandle` |
+| | `index_source.rs` | 从 SQLite 只读事务流式构建 `TdbIndex` 私有恢复映射文件（Windows 安全先解映射后删临时文件） |
+| | `index_lifecycle.rs` | 日记索引与全局 Tag 索引的后台恢复、差异回放及 `_a.vec` / `_b.vec` 双槽代际 checkpoint |
+| | `index_maintenance.rs` | SQL 权威驱动的内存索引碎片整理与墓碑压缩（不触碰磁盘已发布基线） |
+| **双曲扭曲场与检索** | `chunk_metric.rs` | 双曲 `WarpedFieldConfig` 标准参数、单位向量对齐度、64 点经验分位结（knots）与径向映射公式 |
+| | `global_chunks.rs` | 无图依赖的全局 Chunk 检索表管理，按需挂载旧轨 `CorrectedSmIndex`（仅 AB）与生产双曲场 |
+| | `warped_chunks.rs` | 全局 Chunk 双曲场 `.vcpwc` 快照构建/校验/恢复、实时范围过滤、小范围精确扫描及 `.vcpwi` 增量转换侧车 |
+| | `warped_tag_field.rs` | 绑定 Memo 资产与 EPA 均值的双曲 Tag 场（`locked_0` / `locked_2` 预设、EPA 引导与残差能量半径路由） |
+| | `warped_field_snapshot.rs` | `.vcpwf` 双曲 Tag 快照的 `VCPWF001` 二进制编码、CRC32 校验、原子持久化与过期快照清理 |
+| | `warped_lifecycle_tests.rs` | 双曲 Tag / Chunk 场跨代恢复、增量侧车转换与失效边界单元测试 |
+| | `light_memo.rs` | `executeLightMemoQuery` 原生数据面：统一调度生产 V5、纯双曲 KNN 与六轨 `memory_ab` 实验对比 |
+| **AGS 几何与观测管线** | `memo_geometry.rs` | 双尺度统一几何主控：局部 Cone-AGS 贪心选列与全局 Span 星团混合主题轴（严格按 ID 序归约浮点，消除 Rayon 线程非确定性） |
+| | `memo_nnls.rs` | QR 降维 + 主动集 SVD 非负最小二乘（FP64 累积），内置非负性、对偶可行性、互补松弛与能量闭合复核 |
+| | `memo_workspace.rs` | 构建期从 SQLite 流式导出的 `memmap2` 临时原始向量工作区，避免大库全量向量常驻堆内存 |
+| | `memo_local_reuse.rs` | 阈值增量重训时的局部 Cone-AGS 追加式缓存复用校验 |
+| | `memo_workspace_build_tests.rs` / `memo_local_reuse_tests.rs` | 几何工作区构建与局部复用一致性回归测试 |
+| | `memo_artifact_builder.rs` | 有序共现双账本（资格账 $I$ 与传导账 $D$）、入流枢纽幂律校正、CSR 邻接预排序与 `rivermemo_artifacts` Gzip 发布 |
+| | `memo_pipeline.rs` | 统一查询观测管线（`runMemoPipeline`）：EPA 门控、双曲 Tag 残差金字塔、字面/别名/显式核心种子门控与标量双场迭代求解 |
+| | `memo_sensing.rs` | 软非回溯有限时域脉冲传播（FIR $\gamma=0.6$）与深层残差共鸣驱动的请求级动态虫洞选边 |
+| | `memo_projection.rs` | 种子流域多源最短路森林与共享去重预算（默认 $K=256$）下的双场高维向量投影 |
+| | `memo_thinking.rs` | 基于已有观测句柄的方法模块思维规划与 `readMetaStarPool` 星池指纹快照读取 |
+| **RiverMemo 读出与精排** | `rivermemo_topology_v3.rs` | `MemoRuntime` 资产与观测句柄池、七源候选超集收缩、Span-1/2 路径几何、一对一拓扑对齐、属门种差混合、场共振、$\Omega$ 门控与 Rayon 并行终排 |
+| | `rivermemo_route_omega.rs` | 首跳虫洞捷径性 $J$、局部对照支撑度 $K$ 与路线态 $\Omega_e$ 计算 |
+| | `rivermemo_chart_rotation.rs` | 固定显式焦点子空间后，在正交补源—目标平面内执行半角数值稳定的单次查询旋转运输 |
+| | `rivermemo_wormhole.rs` | 普通 Hop-1 代理边证据提取与共享拓扑预算 $C_T$ 下的幂等互补结算 |
+| | `result_deduplicator.rs` | 原生联合查询管线内部的确定性候选向量余弦近重复抑制 |
+| | `native_rerank.rs` | `executeExternalRerank` 与 `executeParallelRerank`：原生并发发起外部 `/v1/rerank` HTTP 请求并与 RiverMemo 执行 RRF 融合 |
+| **RiverFix 见证子系统** | `riverfix/mod.rs` | `RiverFix` 关系文档语法解析器（`Title` / `Reason` / `Link: 源 → 目标 [权重]`）与 `WitnessIndex` 一跳最佳亲和度查询 |
+| | `riverfix/catalog.rs` | SQLite `fix_files` / `fix_releases` 目录版本追踪与增量暂存同步（`syncRiverFix` / `stageRiverFix`） |
+| | `riverfix/compile.rs` | 关系边编译、源标签活跃度休眠判定、负边真实 Tag 强制约束（`RF_NEGATIVE_REQUIRES_TAG`）与缺失目标向量检查 |
+| | `riverfix/memory.rs` | 见证目标向量的维度/范数校验与代内不可变 `Arc<Payload>` 驻留池 |
+| | `riverfix/candidate.rs` | 冻结清单构建待审候选快照（`riverFixCandidate`）与同池基线对照探针（`probeRiverFix`） |
+| | `riverfix/release.rs` | 乐观代次校验下的发布/撤销事务提交（`commitRiverFixRelease`）与读出快照绑定 |
+| | `riverfix/maintenance.rs` | `auditRiverFix` 全目录一致性审计、漂移统计与修复辅助 |
+| **原生冷知识库** | `cold_knowledge.rs` | `VexusColdKnowledge` N-API 类：单冷库独立 SQLite WAL 存储、2-bit 双曲度量自动训练、增量精确补查与阈值重训 |
 
-- **USearch HNSW 索引**: 业界最快的向量搜索引擎之一
-- **SVD 奇异值分解**: 用于 EPA（Embedding Projection Analysis）基底构建
-- **Gram-Schmidt 正交化**: 残差金字塔算法的数学核心
-- **异步 SQLite 恢复**: 非阻塞的索引重建能力
-- **跨平台原生模块**: 支持 Windows/Linux/macOS 多架构
+### 2.2 检索内核子 Crate（`rust-vexus-lite/crates/vcp-tdb-index/src/`）
 
----
-
-## 2. 项目结构
-
-```
-rust-vexus-lite/
-├── Cargo.toml              # Rust 包配置与依赖
-├── Cargo.lock              # 依赖锁定文件
-├── build.rs                # NAPI 构建脚本
-├── package.json            # npm 包配置与构建命令
-├── index.js                # Node.js 加载入口（平台检测）
-├── index.d.ts              # TypeScript 类型声明
-├── src/
-│   └── lib.rs              # Rust 核心实现（642行）
-├── target/
-│   └── release/            # 编译产物
-│       └── vexus_lite.dll  # Windows 动态库
-├── vexus-lite.win32-x64-msvc.node   # Windows x64
-├── vexus-lite.linux-x64-gnu.node    # Linux x64 (glibc)
-├── vexus-lite.linux-x64-musl.node   # Linux x64 (musl)
-├── vexus-lite.linux-arm64-musl.node # Linux ARM64 (musl)
-└── vexus-lite.darwin-arm64.node     # macOS ARM64
-```
-
----
-
-## 3. Cargo 配置与依赖
-
-### 3.1 包元数据 (`Cargo.toml`)
-
-```toml
-[package]
-name = "vexus-lite"
-version = "0.1.0"
-edition = "2021"
-
-[lib]
-crate-type = ["cdylib"]  # 动态库输出
-
-[profile.release]
-lto = true           # 链接时优化
-codegen-units = 1    # 最大优化
-opt-level = 3        # 最高优化级别
-strip = true         # 移除符号信息
-```
-
-### 3.2 核心依赖
-
-| 依赖 | 版本 | 用途 |
-|------|------|------|
-| `napi` | 2.16 | N-API-RS 核心绑定 |
-| `napi-derive` | 2.16 | N-API 过程宏 |
-| `tokio` | 1.x (full) | 异步运行时 |
-| `bincode` | 1.3 | 高效二进制序列化 |
-| `serde` | 1.0 | 序列化框架 |
-| `usearch` | 2.8 | HNSW 向量索引引擎 |
-| `hashbrown` | 0.14 | 高性能哈希 Map |
-| `nalgebra` | 0.32 | 线性代数库（SVD） |
-| `rusqlite` | 0.29 (bundled) | SQLite 数据库驱动 |
-
-### 3.3 构建依赖
-
-```toml
-[build-dependencies]
-napi-build = "2.1"
-```
+| 模块路径 | 核心职责 |
+| :--- | :--- |
+| `lib.rs` / `engine.rs` | 暴露 `TdbIndex`、`QuIVer`、`VectorType`；封装无 WAL、无外部查询语言的纯粹派生检索状态机 |
+| `asset.rs` / `vector.rs` / `metric_math.rs` | 双槽 `.vec` 磁盘资产格式（`AssetIdentity` + CRC32 + `memmap2` 零拷贝原件映射）与 SIMD 加速余弦/L2 距离核 |
+| `index/bq.rs` / `index/sm_counts.rs` | 二值/2-bit 非对称量化编码（BQ2 SoA 冲程表）与子流形统计计数 |
+| `index/quiver.rs` / `index/quiver/asymmetric.rs` / `sketch.rs` | QuIVer 分层图索引主体、非对称查询核（`AsymKernel`）与紧凑草图过滤 |
+| `index/quiver/corrected_sm/*` | Corrected-SM 扁平与动态图构建（`build.rs`、`dynamic.rs`、`dynamic_search.rs`、`flat.rs`、`production.rs`、`routing_snapshot.rs`） |
+| `index/quiver/hyperbolic/*` | 变曲率双曲扭曲场几何（`warped_geometry.rs`）、紧凑图构建（`warped_graph.rs`）、壳层地标与径向界束搜索（`beam.rs`、`search.rs`、`routing.rs`）、快照编解码（`warped_snapshot.rs`） |
 
 ---
 
-## 4. VexusIndex 类完整 API
+## 3. N-API 导出契约与 TypeScript 签名
 
-### 4.1 数据结构
-
-#### SearchResult - 搜索结果
-```typescript
-interface SearchResult {
-  id: number;      // SQLite 中的 chunks.id 或 tags.id
-  score: number;   // 相似度分数 (0-1)
-}
-```
-
-#### SvdResult - SVD 分解结果
-```typescript
-interface SvdResult {
-  u: number[];     // 扁平化正交基底向量集 (k * dim)
-  s: number[];     // 特征值（奇异值）
-  k: number;       // 保留的主成分数量
-  dim: number;     // 向量维度
-}
-```
-
-#### OrthogonalProjectionResult - 正交投影结果
-```typescript
-interface OrthogonalProjectionResult {
-  projection: number[];       // 投影向量
-  residual: number[];         // 残差向量
-  basisCoefficients: number[]; // 基底系数
-}
-```
-
-#### HandshakeResult - 握手分析结果
-```typescript
-interface HandshakeResult {
-  magnitudes: number[];   // 各方向的幅值
-  directions: number[];   // 扁平化方向向量 (n * dim)
-}
-```
-
-#### ProjectResult - EPA 投影结果
-```typescript
-interface ProjectResult {
-  projections: number[];    // 各主成分投影值
-  probabilities: number[];  // 能量分布概率
-  entropy: number;          // 投影熵
-  totalEnergy: number;      // 总能量
-}
-```
-
-#### VexusStats - 索引统计信息
-```typescript
-interface VexusStats {
-  totalVectors: number;  // 向量总数
-  dimensions: number;    // 向量维度
-  capacity: number;      // 容量
-  memoryUsage: number;   // 内存使用量（字节）
-}
-```
-
-### 4.2 构造函数
-
-#### `new(dim, capacity)` - 创建空索引
-```javascript
-const { VexusIndex } = require('./rust-vexus-lite');
-
-// 创建 3072 维、容量 10000 的索引
-const index = new VexusIndex(3072, 10000);
-```
-
-**参数**:
-- `dim: number` - 向量维度（如 3072 用于 text-embedding-3-large）
-- `capacity: number` - 初始容量
-
-**索引配置**:
-- 度量: L2sq（对于归一化向量等价于余弦相似度）
-- 量化: F32
-- 连接度: 16
-- 添加扩展: 128
-- 搜索扩展: 64
-
-#### `VexusIndex.load(indexPath, unusedMapPath, dim, capacity)` - 从磁盘加载
-```javascript
-const index = VexusIndex.load(
-  './data/vectors.usearch',  // 索引文件路径
-  null,                       // 废弃参数（保持兼容）
-  3072,                       // 维度
-  10000                       // 容量（用于扩容）
-);
-```
-
-**注意**: 映射关系现在由 SQLite 管理，`unusedMapPath` 参数仅保持签名兼容。
-
-### 4.3 索引操作方法
-
-#### `save(indexPath)` - 保存索引
-```javascript
-index.save('./data/vectors.usearch');
-```
-
-**特性**: 原子写入（先写临时文件，再重命名）
-
-#### `add(id, vector)` - 单向量添加
-```javascript
-// 向量需为 Float32 ArrayBuffer
-const vector = new Float32Array([0.1, 0.2, ...]); // 3072 维
-const buffer = Buffer.from(vector.buffer);
-
-index.add(42, buffer);  // id=42
-```
-
-**自动扩容**: 当 `size + 1 >= capacity` 时自动扩容 1.5 倍
-
-#### `addBatch(ids, vectors)` - 批量添加
-```javascript
-const ids = [1, 2, 3];
-const vectors = new Float32Array([
-  ...vec1, // 3072 个元素
-  ...vec2, // 3072 个元素
-  ...vec3  // 3072 个元素
-]);
-const buffer = Buffer.from(vectors.buffer);
-
-index.addBatch(ids, buffer);
-```
-
-**性能**: 比 JS 循环调用 `add()` 更高效
-
-#### `addBatch(ids, vectors)` - 批量添加
-
-```javascript
-const ids = [1, 2, 3];
-const vectors = new Float32Array([
-  ...vec1, // 3072 个元素
-  ...vec2, // 3072 个元素
-  ...vec3  // 3072 个元素
-]);
-const buffer = Buffer.from(vectors.buffer);
-
-index.addBatch(ids, buffer);
-```
-
-**性能**: 比 JS 循环调用 `add()` 更高效，适合批量导入场景
-
-**自动扩容**: 当批量添加导致容量不足时，自动扩容 1.5 倍
-
-#### `search(query, k)` - 向量搜索
-```javascript
-const query = new Float32Array([...]); // 3072 维
-const results = index.search(Buffer.from(query.buffer), 10);
-
-// results: [{ id: 42, score: 0.95 }, ...]
-```
-
-**返回**: 按相似度降序排列的 `SearchResult[]`
-
-#### `remove(id)` - 删除向量
-```javascript
-index.remove(42);
-```
-
-#### `stats()` - 获取统计信息
-```javascript
-const stats = index.stats();
-// { totalVectors: 1000, dimensions: 3072, capacity: 10000, memoryUsage: 49152000 }
-```
-
----
-
-## 5. N-API 接口规范
-
-### 5.1 函数签名总览
-
-| 方法 | 签名 | 同步/异步 |
-|------|------|----------|
-| `new` | `(dim: u32, capacity: u32) -> VexusIndex` | 同步 |
-| `load` | `(path: String, _: Option<String>, dim: u32, capacity: u32) -> VexusIndex` | 同步 |
-| `save` | `(path: String) -> void` | 同步 |
-| `add` | `(id: u32, vector: Buffer) -> void` | 同步 |
-| `add_batch` | `(ids: Vec<u32>, vectors: Buffer) -> void` | 同步 |
-| `search` | `(query: Buffer, k: u32) -> Vec<SearchResult>` | 同步 |
-| `remove` | `(id: u32) -> void` | 同步 |
-| `stats` | `() -> VexusStats` | 同步 |
-| `recover_from_sqlite` | `(db_path: String, table_type: String, filter: Option<String>) -> Promise<u32>` | **异步** |
-| `compute_svd` | `(vectors: Buffer, n: u32, max_k: u32) -> SvdResult` | 同步 |
-| `compute_orthogonal_projection` | `(vector: Buffer, tags: Buffer, n_tags: u32) -> OrthogonalProjectionResult` | 同步 |
-| `compute_handshakes` | `(query: Buffer, tags: Buffer, n_tags: u32) -> HandshakeResult` | 同步 |
-| `project` | `(vector: Buffer, basis: Buffer, mean: Buffer, k: u32) -> ProjectResult` | 同步 |
-
-### 5.2 参数类型映射
-
-| Rust 类型 | N-API 类型 | JavaScript 类型 |
-|-----------|-----------|-----------------|
-| `u32` | `u32` | `number` |
-| `String` | `String` | `string` |
-| `Option<String>` | `Option<String>` | `string \| null \| undefined` |
-| `Buffer` | `Buffer` | `Buffer` (Node.js) |
-| `Vec<T>` | `Vec<T>` | `Array<T>` |
-| `struct` with `#[napi(object)]` | Object | Plain Object |
-
-### 5.3 错误处理
-
-所有方法返回 `Result<T, napi::Error>`，错误通过 `Error::from_reason()` 构造：
-
-```rust
-// 维度不匹配示例
-if vec_slice.len() != self.dimensions as usize {
-    return Err(Error::from_reason(format!(
-        "Dimension mismatch: expected {}, got {}",
-        self.dimensions,
-        vec_slice.len()
-    )));
-}
-```
-
----
-
-## 6. 高级数学运算
-
-### 6.1 SVD 奇异值分解 (`compute_svd`)
-
-**用途**: EPA（Embedding Projection Analysis）基底构建，提取主成分用于语义空间降维。
-
-```javascript
-// 假设有 100 个标签向量，每个 3072 维
-const tagVectors = new Float32Array(100 * 3072); // 扁平化存储
-// ... 填充数据 ...
-
-const result = index.computeSvd(
-  Buffer.from(tagVectors.buffer),
-  100,   // 向量数量 n
-  10     // 最多保留 10 个主成分
-);
-
-// result.u: 10 * 3072 的正交基底（扁平化）
-// result.s: 10 个奇异值
-// result.k: 实际保留数量
-// result.dim: 3072
-```
-
-**算法**: 使用 `nalgebra::DMatrix::svd(false, true)` 计算
-
-**返回**: `V^T` 的前 k 行作为主成分基底
-
-### 6.2 Gram-Schmidt 正交投影 (`compute_orthogonal_projection`)
-
-**用途**: 残差金字塔算法核心，将查询向量分解为"已解释能量"和"残差能量"。
-
-```javascript
-const queryVector = new Float32Array([...]); // 3072 维
-const tagVectors = new Float32Array([...]);  // n * 3072 维
-
-const result = index.computeOrthogonalProjection(
-  Buffer.from(queryVector.buffer),
-  Buffer.from(tagVectors.buffer),
-  50  // 标签数量
-);
-
-// result.projection: 查询在标签基底上的投影
-// result.residual: 残差向量（未被解释的部分）
-// result.basisCoefficients: 各标签的贡献系数
-```
-
-**算法流程**:
-1. 对标签向量依次进行 Gram-Schmidt 正交化
-2. 计算查询向量在正交基底上的投影
-3. 计算残差向量（未被标签解释的部分）
-4. 返回投影、残差和各标签的贡献系数
-
-### 6.3 握手分析 (`compute_handshakes`)
-
-**用途**: 计算查询向量与多个标签向量之间的"握手"关系，用于分析语义方向和强度。
-
-```javascript
-const queryVector = new Float32Array([...]); // 3072 维
-const tagVectors = new Float32Array([...]);  // n * 3072 维
-
-const result = index.computeHandshakes(
-  Buffer.from(queryVector.buffer),
-  Buffer.from(tagVectors.buffer),
-  50  // 标签数量
-);
-
-// result.magnitudes: 各标签与查询的相似度幅值
-// result.directions: 扁平化的方向向量 (n * 3072)
-```
-
-**用途场景**:
-- 分析查询向量在多个语义方向上的分布
-- 计算标签之间的方向一致性
-- 用于残差金字塔的握手分析步骤
-
-### 6.4 EPA 投影 (`project`)
-2. 计算查询向量在每个正交基底上的投影系数
-3. 汇总所有投影得到 `projection`
-4. 计算残差 `residual = query - projection`
-
-### 6.3 握手分析 (`compute_handshakes`)
-
-**用途**: 计算查询向量与多个标签向量之间的"握手"关系，用于分析语义方向和强度。
-
-```javascript
-const queryVector = new Float32Array([...]); // 3072 维
-const tagVectors = new Float32Array([...]);  // n * 3072 维
-
-const result = index.computeHandshakes(
-  Buffer.from(queryVector.buffer),
-  Buffer.from(tagVectors.buffer),
-  50  // 标签数量
-);
-
-// result.magnitudes: 各标签与查询的相似度幅值
-// result.directions: 扁平化的方向向量 (n * 3072)
-```
-
-**用途场景**:
-- 分析查询向量在多个语义方向上的分布
-- 计算标签之间的方向一致性
-- 用于残差金字塔的握手分析步骤（ResidualPyramid.js:279-320）
-
-**算法实现** (lib.rs:433-478):
-1. 计算每个标签向量到查询向量的欧氏距离作为幅值
-2. 计算归一化的方向向量（从标签指向查询）
-3. 返回幅值数组和扁平化的方向向量数组
-
-### 6.4 EPA 投影 (`project`)
-
-**用途**: 将向量投影到预计算的 SVD 基底上，计算能量分布和熵。
-
-```javascript
-// 需要预计算:
-// - basis: SVD 主成分基底 (k * dim)
-// - mean: 标签向量的均值 (dim)
-
-const result = index.project(
-  Buffer.from(vector.buffer),
-  Buffer.from(basis.buffer),
-  Buffer.from(mean.buffer),
-  10  // k
-);
-
-// result.projections: 各主成分上的投影值
-// result.probabilities: 能量分布概率（归一化）
-// result.entropy: 投影熵（衡量意图聚焦程度）
-// result.totalEnergy: 总能量
-```
-
-**熵的解释**:
-- 低熵 → 意图高度聚焦
-- 高熵 → 意图分散/模糊
-
----
-
-## 7. 异步 SQLite 恢复
-
-### 7.1 概述
-
-`recover_from_sqlite` 是一个异步方法，用于从 SQLite 数据库恢复向量索引，不会阻塞 Node.js 主线程。
-
-### 7.2 使用方法
-
-```javascript
-// 恢复标签索引
-const tagCount = await index.recoverFromSqlite(
-  './data/vcp_memory.db',
-  'tags',
-  null  // 不过滤
-);
-
-// 恢复特定日记本的 chunks 索引
-const chunkCount = await index.recoverFromSqlite(
-  './data/vcp_memory.db',
-  'chunks',
-  'Nova日记本'  // 只恢复该日记本的向量
-);
-```
-
-### 7.3 SQL 查询
-
-**tags 表**:
-```sql
-SELECT id, vector FROM tags WHERE vector IS NOT NULL
-```
-
-**chunks 表** (带过滤):
-```sql
-SELECT c.id, c.vector 
-FROM chunks c 
-JOIN files f ON c.file_id = f.id 
-WHERE f.diary_name = ? AND c.vector IS NOT NULL
-```
-
-### 7.4 内部实现
-
-```rust
-pub struct RecoverTask {
-    index: Arc<RwLock<Index>>,
-    db_path: String,
-    table_type: String,
-    filter_diary_name: Option<String>,
-    dimensions: u32,
-}
-
-impl Task for RecoverTask {
-    type Output = u32;
-    type JsValue = u32;
-
-    fn compute(&mut self) -> Result<Self::Output> {
-        // 在线程池中执行，不阻塞主线程
-        let conn = Connection::open(&self.db_path)?;
-        // ... 执行查询并添加向量到索引 ...
-        Ok(count)
-    }
-}
-```
-
-**特性**:
-- 使用 `napi::AsyncTask` 在 libuv 线程池中执行
-- 自动维度检查，跳过不匹配的向量
-- 自动扩容
-
----
-
-## 8. 跨平台构建
-
-### 8.1 支持的平台
-
-| 平台 | 架构 | 产物名称 |
-|------|------|----------|
-| Windows | x64 | `vexus-lite.win32-x64-msvc.node` |
-| Windows | ia32 | `vexus-lite.win32-ia32-msvc.node` |
-| Windows | arm64 | `vexus-lite.win32-arm64-msvc.node` |
-| Linux | x64 (glibc) | `vexus-lite.linux-x64-gnu.node` |
-| Linux | x64 (musl) | `vexus-lite.linux-x64-musl.node` |
-| Linux | arm64 (glibc) | `vexus-lite.linux-arm64-gnu.node` |
-| Linux | arm64 (musl) | `vexus-lite.linux-arm64-musl.node` |
-| Linux | arm | `vexus-lite.linux-arm-gnueabihf.node` |
-| macOS | x64 | `vexus-lite.darwin-x64.node` |
-| macOS | arm64 (M1/M2) | `vexus-lite.darwin-arm64.node` |
-| FreeBSD | x64 | `vexus-lite.freebsd-x64.node` |
-| Android | arm64 | `vexus-lite.android-arm64.node` |
-
-### 8.2 构建命令
-
-```bash
-# 开发构建
-cd rust-vexus-lite
-npm run build:debug
-
-# 发布构建（当前平台）
-npm run build
-
-# 生成多平台产物
-npm run artifacts
-```
-
-Debug 构建的原生模块与类型声明写入独立的调试输出目录，不会覆盖服务从包根目录加载的 Release 模块。调试时需显式加载调试产物；部署和性能测试使用 [`package.json`](../rust-vexus-lite/package.json:7) 中的 Release 构建。尤其不要将 Cargo 的 Debug 动态库手动复制到包根目录：双曲索引冷建会因此显著变慢。
-
-### 8.3 package.json 配置
-
-```json
-{
-  "napi": {
-    "name": "vexus-lite",
-    "triples": {
-      "defaults": true,
-      "additional": [
-        "x86_64-pc-windows-msvc",
-        "x86_64-unknown-linux-gnu",
-        "aarch64-apple-darwin"
-      ]
-    }
-  }
-}
-```
-
-### 8.4 加载逻辑 (index.js)
-
-```javascript
-// 自动检测平台和架构
-switch (platform) {
-  case 'win32':
-    nativeBinding = require('./vexus-lite.win32-x64-msvc.node');
-    break;
-  case 'linux':
-    if (isMusl()) {
-      nativeBinding = require('./vexus-lite.linux-x64-musl.node');
-    } else {
-      nativeBinding = require('./vexus-lite.linux-x64-gnu.node');
-    }
-    break;
-  case 'darwin':
-    nativeBinding = require('./vexus-lite.darwin-arm64.node');
-    break;
-}
-```
-
----
-
-## 9. 性能特性
-
-### 9.1 编译优化
-
-```toml
-[profile.release]
-lto = true           # 链接时优化（跨 crate 优化）
-codegen-units = 1    # 单代码生成单元（最大优化机会）
-opt-level = 3        # 最高优化级别
-strip = true         # 移除符号信息（减小体积）
-```
-
-### 9.2 USearch 性能特性
-
-| 特性 | 配置 | 说明 |
-|------|------|------|
-| 度量 | L2sq | 对归一化向量等价余弦相似度 |
-| 量化 | F32 | 32位浮点（精度优先） |
-| 连接度 | 16 | HNSW 图连接数 |
-| 添加扩展 | 128 | 添加时的候选扩展因子 |
-| 搜索扩展 | 64 | 搜索时的候选扩展因子 |
-
-### 9.3 内存管理
-
-- **自动扩容**: 当索引满时自动扩容 1.5 倍
-- **预分配**: 建议在创建时指定足够容量避免频繁扩容
-- **mmap 支持**: USearch 支持磁盘映射模式（当前未启用）
-
-### 9.4 线程安全
-
-```rust
-pub struct VexusIndex {
-    index: Arc<RwLock<Index>>,  // 读写锁保护
-    dimensions: u32,
-}
-```
-
-- **读操作** (`search`, `stats`): 共享读锁
-- **写操作** (`add`, `remove`, `save`): 独占写锁
-- **异步恢复**: 在独立线程池执行
-
-### 9.5 预期性能基准
-
-| 操作 | 10K 向量 | 100K 向量 | 1M 向量 |
-|------|----------|-----------|---------|
-| 添加 (单向量) | < 1ms | < 1ms | < 1ms |
-| 搜索 (k=10) | < 1ms | < 2ms | < 5ms |
-| 批量添加 (1000) | < 100ms | < 150ms | < 200ms |
-| SQLite 恢复 | ~500ms | ~5s | ~50s |
-
-*注: 实际性能取决于硬件配置和向量维度*
-
----
-
-## 10. 与 KnowledgeBaseManager 集成
-
-### 10.1 集成架构
-
-```
-KnowledgeBaseManager.js
-        │
-        ├── TagVectorManager (标签向量管理)
-        │       │
-        │       └── VexusIndex (Rust N-API)
-        │               │
-        │               ├── 标签索引 (tags.usearch)
-        │               └── 搜索/投影/分析
-        │
-        └── ChunkVectorManager (知识块向量管理)
-                │
-                └── VexusIndex (Rust N-API)
-                        │
-                        ├── 知识块索引 (chunks-{diary}.usearch)
-                        └── 语义搜索
-```
-
-### 10.2 典型调用流程
-
-```javascript
-// KnowledgeBaseManager.js 中的使用示例
-
-const { VexusIndex } = require('./rust-vexus-lite');
-
-class TagVectorManager {
-  constructor() {
-    this.index = new VexusIndex(3072, 50000);
-  }
-
-  // 添加标签向量
-  async addTag(id, embedding) {
-    const buffer = Buffer.from(new Float32Array(embedding).buffer);
-    this.index.add(id, buffer);
-  }
-
-  // TagMemo "浪潮"算法 - 语义搜索
-  async searchTags(queryEmbedding, k = 20) {
-    const buffer = Buffer.from(new Float32Array(queryEmbedding).buffer);
-    return this.index.search(buffer, k);
-  }
-
-  // EPA 投影分析
-  async analyzeProjection(queryEmbedding, basisData) {
-    const { basis, mean, k } = basisData;
-    return this.index.project(
-      Buffer.from(new Float32Array(queryEmbedding).buffer),
-      Buffer.from(new Float32Array(basis).buffer),
-      Buffer.from(new Float32Array(mean).buffer),
-      k
-    );
-  }
-
-  // 残差金字塔 - Gram-Schmidt
-  async computeResidual(queryEmbedding, tagEmbeddings) {
-    return this.index.computeOrthogonalProjection(
-      Buffer.from(new Float32Array(queryEmbedding).buffer),
-      Buffer.from(new Float32Array(tagEmbeddings.flat()).buffer),
-      tagEmbeddings.length
-    );
-  }
-
-  // 启动时从 SQLite 恢复
-  async restoreFromDatabase(dbPath) {
-    const count = await this.index.recoverFromSqlite(dbPath, 'tags', null);
-    console.log(`[TagVectorManager] Restored ${count} tag vectors`);
-    return count;
-  }
-
-  // 持久化
-  async save(indexPath) {
-    this.index.save(indexPath);
-  }
-}
-```
-
-### 10.3 TagMemo "浪潮"算法 V5 集成点
-
-| 算法组件 | Rust 方法 | 用途 |
-|----------|-----------|------|
-| EPA 投影分析 | `project()` | 计算逻辑深度、世界观门控 |
-| 残差金字塔 | `compute_orthogonal_projection()` | 递归搜索微弱信号 |
-| SVD 主题提取 | `compute_svd()` | 相控阵去重主成分分析 |
-| 握手分析 | `compute_handshakes()` | 语义方向检测 |
-| 向量搜索 | `search()` | 核心召回能力 |
-
-### 10.4 错误处理约定
-
-```javascript
-// JS 侧包装
-try {
-  const results = index.search(queryBuffer, k);
-} catch (error) {
-  // 维度不匹配、索引损坏等错误
-  console.error('[VexusIndex] Search failed:', error.message);
-  // 降级处理...
-}
-```
-
----
-
-## 附录 A: 完整 TypeScript 类型定义
+[`rust-vexus-lite/index.js`](../rust-vexus-lite/index.js) 按运行平台与 CPU 架构自动加载对应 `.node` 二进制，并导出四个顶层原生类（完整声明见 [`../rust-vexus-lite/index.d.ts`](../rust-vexus-lite/index.d.ts)）：
 
 ```typescript
-// index.d.ts
+export declare class NativeKnowledgeRuntime {
+  constructor(tagIndex: VexusIndex)
+  capabilities(): NativeRuntimeCapabilities
+  openAndInitStore(dbPath: string, optionsJson?: string | null): NativeStoreState
+  storeState(): NativeStoreState | null
+  healthCheck(): Promise<unknown>
+  databaseGeneration(): number
+  shutdown(): void
+  stats(): NativeKnowledgeRuntimeStats
 
-export interface SearchResult {
-  id: number;
-  score: number;
-}
+  // 摄取、删除、文本准备与 Tag 一致性
+  prepareText(requestJson: string): Promise<unknown>
+  probeIngestionFiles(dbPath: string, filePaths: Array<string>): Promise<unknown>
+  probeIngestionTags(dbPath: string, tagNames: Array<string>): Promise<unknown>
+  probeMigrationReuse(dbPath: string, requestsJson: string): Promise<unknown>
+  refreshFileMetadata(dbPath: string, requestJson: string): Promise<unknown>
+  commitIngestionBatch(dbPath: string, planJson: string, chunkVectors: Float32Array, tagVectors: Float32Array): Promise<unknown>
+  commitDeleteBatch(dbPath: string, filePaths: Array<string>, ttlMs: number, rootPath?: string | null): Promise<unknown>
+  cleanupDatabaseOrphans(dbPath: string, rootPath: string, storePath?: string | null): Promise<unknown>
+  prepareTagConsistency(requestJson: string): Promise<unknown>
+  getTagConsistencySnapshot(dbPath: string): Promise<unknown>
+  commitTagConsistency(dbPath: string, planJson: string, tagVectors: Float32Array): Promise<unknown>
+  cancelPreparedPlan(token: string): Promise<unknown>
 
-export interface SvdResult {
-  u: number[];
-  s: number[];
-  k: number;
-  dim: number;
-}
+  // 代际索引恢复、双槽 Checkpoint 与双曲全局块场
+  registerDiaryIndex(diaryName: string, diaryIndex: VexusIndex): RegisteredDiaryIndexState
+  unregisterDiaryIndex(diaryName: string, expectedGeneration: number): boolean
+  restoreDiaryIndex(dbPath: string, diaryName: string, indexPath: string, modelSig: string, capacity: number, diaryIndex: VexusIndex): Promise<unknown>
+  restoreGlobalTagIndex(dbPath: string, indexPath: string, modelSig: string, capacity: number, lazyRouting?: boolean | null): Promise<unknown>
+  checkpointDiaryIndex(dbPath: string, diaryName: string, indexPath: string, modelSig: string, threshold: number, force?: boolean | null, allowInitial?: boolean | null): Promise<unknown>
+  checkpointGlobalTagIndex(dbPath: string, indexPath: string, modelSig: string, threshold: number, force?: boolean | null, allowInitial?: boolean | null): Promise<unknown>
+  checkpointGlobalChunkIndex(modelSig: string, threshold: number, allowInitial?: boolean | null): Promise<unknown>
+  prepareGlobalWarpedChunkIndex(modelSig: string, force?: boolean | null): Promise<unknown>
 
-export interface OrthogonalProjectionResult {
-  projection: number[];
-  residual: number[];
-  basisCoefficients: number[];
-}
+  // 联合检索、RiverMemo V5、并行精排与补水
+  executeRiverQuery(dbPath: string, artifactSig: string, riverInputJson: string, diaryNames: Array<string>, query: Float32Array, perIndexK: number, candidateK: number, semanticThreshold: number): Promise<unknown>
+  executeRiverQueryHybrid(dbPath: string, artifactSig: string, riverInputJson: string, diaryNames: Array<string>, query: Float32Array, supplementalVectors: Float32Array, hybridPlanJson: string, perIndexK: number, candidateK: number, semanticThreshold: number): Promise<unknown>
+  executeLightMemoQuery(planJson: string, query: Float32Array): Promise<unknown>
+  executeExternalRerank(requestJson: string, query: Float32Array): Promise<string>
+  executeParallelRerank(requestJson: string, query: Float32Array, ghosts: Float32Array): Promise<string>
+  searchGlobalTags(query: Float32Array, limit: number): Promise<unknown>
+  hydrateChunksByIds(dbPath: string, chunkIds: Array<number>): Promise<unknown>
+  hydrateChunksByFilePaths(dbPath: string, filePaths: Array<string>): Promise<unknown>
+  hydrateTagNamesByIds(dbPath: string, tagIds: Array<number>): Promise<unknown>
+  readMetaStarPool(dbPath: string, diaries: Array<string>, knownFingerprint?: string | null): Promise<unknown>
 
-export interface HandshakeResult {
-  magnitudes: number[];
-  directions: number[];
-}
+  // RiverFix 关系见证维护与发布
+  previewRiverFix(text: string): string
+  syncRiverFix(dbPath: string, changes?: string | null): Promise<unknown>
+  stageRiverFix(dbPath: string, path: string, expected: number, deleted: boolean, text: string): Promise<unknown>
+  checkRiverFix(dbPath: string, manifest: string, model?: string | null): Promise<unknown>
+  cacheRiverFix(dbPath: string, manifest: string, model: string, names: Array<string>, vectors: Float32Array): Promise<unknown>
+  riverFixCandidate(dbPath: string, input: string, inspect: boolean): Promise<unknown>
+  probeRiverFix(base: string, id: string, input: string): Promise<unknown>
+  auditRiverFix(base: string, model: string): Promise<unknown>
+  commitRiverFixRelease(actor: string, decision: string): Promise<unknown>
 
-export interface ProjectResult {
-  projections: number[];
-  probabilities: number[];
-  entropy: number;
-  totalEnergy: number;
-}
-
-export interface VexusStats {
-  totalVectors: number;
-  dimensions: number;
-  capacity: number;
-  memoryUsage: number;
+  // 运行时托管文件监听
+  startWatch(config: WatcherConfig): void
+  drainWatchEvents(maxEvents?: number | null): Array<WatchEvent>
+  reconcileWatch(): void
+  reconcileWatchWithPaths(paths: Array<string>): void
+  stopWatch(): void
 }
 
 export declare class VexusIndex {
-  constructor(dim: number, capacity: number);
-  
-  static load(
-    indexPath: string, 
-    unusedMapPath: string | undefined | null, 
-    dim: number, 
-    capacity: number
-  ): VexusIndex;
-  
-  save(indexPath: string): void;
-  add(id: number, vector: Buffer): void;
-  addBatch(ids: number[], vectors: Buffer): void;
-  search(query: Buffer, k: number): SearchResult[];
-  remove(id: number): void;
-  stats(): VexusStats;
-  
-  recoverFromSqlite(
-    dbPath: string, 
-    tableType: string, 
-    filterDiaryName?: string | null
-  ): Promise<number>;
-  
-  computeSvd(
-    flattenedVectors: Buffer, 
-    n: number, 
-    maxK: number
-  ): SvdResult;
-  
-  computeOrthogonalProjection(
-    vector: Buffer, 
-    flattenedTags: Buffer, 
-    nTags: number
-  ): OrthogonalProjectionResult;
-  
-  computeHandshakes(
-    query: Buffer, 
-    flattenedTags: Buffer, 
-    nTags: number
-  ): HandshakeResult;
-  
-  project(
-    vector: Buffer, 
-    flattenedBasis: Buffer, 
-    meanVector: Buffer, 
-    k: number
-  ): ProjectResult;
+  constructor(dim: number, capacity: number)
+  static load(indexPath: string, unusedMapPath: string | null | undefined, dim: number, capacity: number): VexusIndex
+  save(indexPath: string): void
+  saveAsync(indexPath: string): Promise<unknown>
+  applyChunkDelta(removeIds: Array<number>, upsertIds: Array<number>, upsertVectors: Float32Array): Promise<unknown>
+  applyTagDelta(removeIds: Array<number>, upsertIds: Array<number>, upsertVectors: Float32Array): Promise<unknown>
+  search(query: Float32Array, k: number): Array<SearchResult>
+  searchWithOptions(query: Float32Array, k: number, optionsJson: string): Array<SearchResult>
+  computeMemoGeometry(dbPath: string, modelSig: string, configJson: string): Promise<unknown>
+  rebuildMemoArtifact(dbPath: string, inputJson: string): Promise<unknown>
+  warmupWarpedTagField(dbPath: string, artifactSig: string, preset?: string | null, force?: boolean | null): Promise<unknown>
+  runMemoPipeline(dbPath: string, artifactSig: string, inputJson: string, queryVector: Float32Array, ghostVectors: Float32Array): Promise<unknown>
+  rerankRivermemoTopologyV3(dbPath: string, artifactSig: string, inputJson: string): Promise<unknown>
+  planMemoThinking(dbPath: string, artifactSig: string, inputJson: string): Promise<unknown>
+  releaseMemoObservation(handle: string): boolean
+  memoObservationMemoryStats(): string
+  memoRuntimeStats(): MemoRuntimeStats
+  warpedRuntimeStats(): string
+  clearMemoRuntime(): void
+  stats(): VexusStats
+  get revision(): number
+}
+
+export declare class VexusColdKnowledge {
+  constructor(database: string, dimension: number, model: string)
+  fileChecksum(path: string): Promise<unknown>
+  listPaths(): Promise<unknown>
+  replaceFile(path: string, checksum: string, chunks: Array<ColdChunkInput>): Promise<unknown>
+  removeFile(path: string): Promise<unknown>
+  search(vector: Buffer, topK: number): Promise<unknown>
+}
+
+export declare class VexusWatcher {
+  constructor()
+  startWatch(config: WatcherConfig): void
+  reconcileWatch(): void
+  stopWatch(): void
+  drainEvents(maxEvents: number): Array<WatchEvent>
 }
 ```
 
 ---
 
-## 附录 B: 常见问题
+## 4. SQLite 单写者运行时与代际资产机制
 
-### Q1: 为什么使用 L2sq 而不是 Cosine？
+### 4.1 `SqliteStorageEngine` 与 `TrackedTask` 优雅停机保障
 
-对于归一化向量，L2 平方距离与余弦相似度有单调关系。USearch 的 L2sq 实现性能更优，且大多数嵌入模型输出已归一化。
+- **单写者串行队列**：`openAndInitStore()` 启动专属 `writer_thread`，打开带 `WAL` 模式与 `busy_timeout` 的主写连接，并在同一写事务中完成 Schema v2 建表、Windows 旧反斜杠路径规范化及触发器挂载。后续所有摄取、删除、Tag 一致性提交、基线背书和图资产发布均作为闭包送入写队列，每次更改中央事实表时递增原子 `database_generation`。
+- **只读连接池**：并发检索、观测构建和批量向量补水从 `read_pool` 借用只读连接并在 `DEFERRED` 只读事务内完成快照一致读取，读写互不阻塞。
+- **独立于 V8 微任务的准入释放**：`TrackedTask<T>` 在 libuv 后台线程执行 `Task::compute()` 时把 `TaskAdmission` 绑定为栈局部变量。无论是正常返回、`Err` 还是线程 panic 展开，准入计数都在 `compute()` 退出瞬间归零，无需等待 Node.js 事件循环执行 Promise `resolve/finally`，保证 `shutdown()` 调用 `close_and_wait()` 永不因 JS 主线程繁忙而死锁。
 
-### Q2: 如何选择 capacity？
+### 4.2 双槽代际 `.vec` 基线（`index_lifecycle.rs`）
 
-建议根据预期数据量的 1.2-1.5 倍设置初始容量。过小会导致频繁扩容，过大浪费内存。
+全局 Tag 索引与分日记本索引均采用 **`_a.vec` / `_b.vec` 双槽乒乓持久化**：
 
-### Q3: 批量添加和单个添加的区别？
+1. **恢复（Restore）**：读取 SQLite `tag_index_baselines` 或 `chunk_index_baselines` 中状态为 `ready` 且 `model_sig`、`dimension` 匹配的最新代次，映射对应槽位 `.vec` 文件，再与当前 SQLite 事实表比对 `vector_version` / `chunk_vector_sig`，仅对差集条目在内存中回放增删；无可用基线时直接从 SQLite 全量流式构建。
+2. **检查点（Checkpoint）**：当变更比率 `delta / max(current, baseline) >= threshold` 时，向另一空闲槽写入 `.vec.tmp`，调用 `sync_all()` 刷盘并原子重命名为目标槽文件，最后通过 Write Actor 写入新 `generation` 背书记录（`factsCommitted: false`，不推进事实代际）。任何崩溃留下的无 SQL 背书 `.tmp` 或旧槽文件都不会污染启动恢复。
 
-`add_batch` 减少了 JS-Rust 边界穿越次数，对于大量数据性能提升明显。建议批量操作时使用。
+### 4.3 双曲扭曲场快照（`.vcpwc` / `.vcpwi` / `.vcpwf`）
 
-### Q4: 异步恢复会阻塞主线程吗？
+`vcp-tdb-index` 中的 `WarpedFieldIndex` 将高维球面嵌入向量通过公共均值轴去中心化与分位径向赋值映射到变曲率双曲流形，结合 2-bit 紧凑导航图与壳层地标（Shell Landmarks）执行径向有界束搜索（Beam Search）：
 
-不会。`recover_from_sqlite` 使用 `napi::AsyncTask` 在 libuv 线程池中执行，完全异步。
+- **全局 Chunk 场（`warped_chunks.rs`）**：同库同模型共享一张全局双曲图（`.vcpwc`，魔数 `VCPWC001`）。查询时将日记本、时间、文件允许/拒绝集合下推为原生范围谓词；范围有效块数 $\le 128$ 时直接精确计算双曲距离，更大范围先走双曲图导航再从 SQLite 读取候选原始 FP32 向量精排（预算 `clamp(2*topK, 64, 256)`）。两次全训之间的日常新增或改版向量若在范围内累计超过 `32` 条，查询顺带将其按冻结均值轴与分位结批量转入 `.vcpwi`（魔数 `VCPWI001`）侧车，兼顾零重训实时可见性与稳定查询延迟。
+- **双曲 Tag 场（`warped_tag_field.rs`）**：快照 `.vcpwf`（魔数 `VCPWF001`，附 CRC32）绑定当前 `rivermemo_artifacts.artifact_sig` 与 `epa_basis_cache`。残差金字塔 L0 层由 EPA 域内门控 $g$、熵 $H$ 与逻辑深度 $D$ 定位内层半径，后续层随剩余残差能量比 $\rho_\ell = \|r_\ell\|^2 / \|q\|^2$ 向外缘壳推进，每层召回图内有效 Tag 送入原空间 NNLS 分解。
 
 ---
 
-## 查询排除谓词下推
+## 5. 原生冷知识库内核（`cold_knowledge.rs`）
 
-原有查询入口和默认参数保持兼容：默认搜索宽度为 `max(128, k)`，精排预算为 `max(64, k)`。新增入口支持按外部 ID 排除候选，并可显式指定搜索宽度：
+`VexusColdKnowledge` 为每个冷知识库维护独立的单文件 SQLite 数据库（格式标识 `cold-chunk-metric-v1`），内部包含 `cold_meta`、`cold_files`、`cold_chunks` 与 `cold_metric` 四张表：
 
-```js
-const options = JSON.stringify({ excludeIds: [12, 34] });
-index.searchWithOptions(query, 10, options);
-await runtime.searchGlobalTagsWithOptions(query, 10, options);
-await runtime.searchDiaryIndicesWithOptions(diaryNames, query, 64, 100, options);
+- `replaceFile` 与 `removeFile` 在 `IMMEDIATE` 事务内按文件 SHA-256 校验和幂等替换切片与 FP32 向量，并递增 `cold_meta.revision`。
+- `search` 自动校验内存度量视图与 `revision`：小库（$\le 128$ 块）直接精确扫描；大库在已训练的 `WarpedFieldIndex` 上过滤已删 ID，并对新增 `delta` ID 执行精确双曲距离补查合并。当新增与退役块之和超过 `clamp(N / 8, 32, 128)` 时，自动触发重训并将新快照连同 SHA-256 摘要回写至 `cold_metric` 表。详见 [`./TDB_COLD_KNOWLEDGE_BASE.md`](./TDB_COLD_KNOWLEDGE_BASE.md)。
+
+---
+
+## 6. 跨平台构建与部署规范
+
+### 6.1 工具链要求
+
+- **Rust 工具链**：[`rust-vexus-lite/rust-toolchain.toml`](../rust-vexus-lite/rust-toolchain.toml) 固定使用 **`1.89.0`**（`vcp-tdb-index` 使用 Edition 2024 及稳定版 SIMD 内建指令，要求 `rustc >= 1.89`）。
+- **Node.js 与 CLI**：Node.js `>= 18`（包引擎最低声明 `>= 14`），构建脚本使用 `@napi-rs/cli`（`^2.16.0`）。
+- **编译平台依赖**：Windows 需安装 Visual Studio C++ Build Tools（MSVC x64/arm64）；Linux 需具备标准 GCC/Clang 工具链（`rusqlite` 启用 `bundled`，无需系统预装 `libsqlite3-dev`）。
+
+### 6.2 标准构建与测试命令
+
+```bash
+cd rust-vexus-lite
+
+# 安装 @napi-rs/cli 开发依赖
+npm install
+
+# 生产 Release 构建（开启 LTO、codegen-units=1、opt-level=3、strip）
+npm run build
+
+# 调试构建
+npm run build:debug
+
+# 运行主 Crate 与 vcp-tdb-index 内核全部 Rust 单元测试
+cargo test --workspace
 ```
 
-`excludeIds` 使用当前索引的外部 ID。被排除的节点仍可作为图导航跳板，但不会占据结果候选池。通用 SM、768 维 SM 和旧 BQ 路径执行同样的过滤规则。SQL 查询继续使用原有读事务和发布门禁；不以原始向量读取失败代替候选池过滤。显式校正模式的锚点仍可用于评分校准，但不会作为结果返回。
+构建完成后会在 `rust-vexus-lite/` 目录下生成对应平台产物（例如 Windows x64 生成 `vexus-lite.win32-x64-msvc.node`，Linux glibc x64 生成 `vexus-lite.linux-x64-gnu.node`，macOS Apple Silicon 生成 `vexus-lite.darwin-arm64.node`）。
 
-当前查询与历史补充查询使用同一组选项。文件和时间候选在消耗配额前执行排除，融合后再次过滤。外部 rerank 通道的稀疏追加及最终候选选择也检查排除集，避免已排除 ID 经其他通道回流。
+### 6.3 生产替换与二进制热更注意事项
 
-`KnowledgeBaseManager.executeExternalRerank` 和 `executeParallelRerank` 通过 `options.annSearch` 透传调用者显式提供的选项；插件不会自行从文本前缀推导排除 ID。显式传入选项时要求原生模块声明 `index.query-options.v1`，不支持时返回重编译错误，避免旧模块静默忽略排除。
-
-外部 rerank 的稀疏补充仍只检查输入前 255 个文件候选，先归并规范化后的重复路径并保留最高分，再在同一读事务内按文件元数据核对日记作用域，避免无关或重复文件占用补找预算。每条保留候选最多追加 512 个未被 ID 排除的记录。无排除集时沿原正文查询；有排除集时先在同一查询中有限补找，最多额外查看 64 条。需要更深补找时才读取 ID 索引，再批量获取选中记录的正文。索引补找每条文件候选最多查看 4,608 个 ID，整个查询共享 16,384 个 ID 的预算；预算耗尽后，后续文件仍执行基础窗口。
-
-`diagnostics.nativeRerank.sparseScan` 提供元数据、窗口、索引、批量正文的行数，以及正文解码数、重复候选数、预算值和 `filesStoppedAtScanLimit`。最后一项表示触及预算且未补满，文件恰好在边界结束时也可能计数，因此只说明可能还有未检查记录。诊断会保留到插件广播，但不会自动重试。合法早到文件可能耗尽共享预算；极端排除集不保证补满候选，也不会无上限扫描整个大文件。正文前缀过滤和去重仍在最终选择阶段执行，512 不是最终结果数量保证。行数是 SQL 返回/处理计数，不是物理磁盘读取量或固定耗时保证。
-
-混合查询计划可通过 `annSearch` 字段传入同一组选项，例如 `{"annSearch":{"excludeIds":[12,34]}}`。可选 `efSearch` 用于显式控制导航宽度；更宽搜索会增加计算，不能把其召回收益归因于排除下推。本次没有修改默认值或推荐加宽。
-
-### SQL 读取对照
-
-`rust-vexus-lite/benchmarks/sm-search` 是独立 Cargo 基准，直接编译生产 `index_source.rs` 和 `retrieval_index.rs`，不会复制搜索循环。它使用磁盘 SQLite 和显式读事务，通过 SQL trace 统计完整向量查询次数，包含宿主返回前的向量复读。
-
-输入由 `BENCH_LIB`（前 97,464 行库向量）、`BENCH_QUERIES`（500 行查询）、`BENCH_REAL_TRUTH`（每查询 300 个 uint64 ID）提供。向量为无头的 3,072 维 little-endian float32；ID 从 1 开始。`BENCH_DB` 必须指向不存在的新文件，`BENCH_OUT` 指定 JSON 输出。
-
-```sh
-RAYON_NUM_THREADS=1 cargo run --release --offline --manifest-path rust-vexus-lite/benchmarks/sm-search/Cargo.toml
-```
-
-对照采用排除真实前 M 个近邻的压力场景。后置过滤会先请求 64 或 `64+M` 条结果，再过滤并取十条；下推方案直接请求十条，保留原精排预算。两种搜索宽度分别报告，256 仅作为额外计算对照。聚合数据与输入 SHA-256 见 `results-summary.json`，运行输出提供逐题排名、真值和完整 SQL 读取计数。即使宽度不变，过滤后也可能增加图遍历量，读取减少不代表总 CPU 或延迟降低。该基准不作生产端到端延迟或全库精确 Top-K 保证。
-
----
-
-## 更新日志
-
-| 版本 | 日期 | 变更 |
-|------|------|------|
-| 0.1.0 | 2026-02 | 初始版本，包含完整 N-API 接口 |
-
----
-
-*文档生成时间: 2026-02-13*  
-*提交: bg_761825e7*
+1. **停机替换**：Windows 下正在运行的 Node.js 进程会锁定已加载的 `.node` 动态库句柄。升级原生模块时，应先停止 VCPToolBox 服务进程，备份旧 `.node` 文件，拷入新编译产物并核对 SHA-256，再启动服务。
+2. **ABI 强校验保护**：服务启动时 `KnowledgeBaseManager` 会立即调用 `capabilities()` 校验 `abiVersion`、向量维度与 17 项能力标识；若 `.node` 版本与当前 JS 代码不匹配，启动阶段即明确报错中止，不会静默运行在半兼容状态。

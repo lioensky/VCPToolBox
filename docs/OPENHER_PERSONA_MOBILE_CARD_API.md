@@ -25,9 +25,9 @@
 
 ## 现有后端 API
 
-当前可直接使用 [`GET /admin_api/openher-persona/status`](../routes/admin/openHerPersona.js:48)。
+当前可直接使用 [`GET /admin_api/openher-persona/status`](../routes/admin/openHerPersona.js#L48)。
 
-后端聚合逻辑在 [`routes/admin/openHerPersona.js`](../routes/admin/openHerPersona.js:48)，会返回：
+后端聚合逻辑在 [`routes/admin/openHerPersona.js`](../routes/admin/openHerPersona.js#L48)，会返回：
 
 | 字段 | 用途 |
 | --- | --- |
@@ -36,7 +36,7 @@
 | `overview` | 插件总览 |
 | `agents` | Agent 状态数组 |
 
-每个 `agents[]` 条目结构由 [`OpenHerPersonaAdminAgent`](../AdminPanel-Vue/src/api/openHerPersona.ts:217) 表示，核心字段是：
+每个 `agents[]` 条目结构由 [`OpenHerPersonaAdminAgent`](../AdminPanel-Vue/src/api/openHerPersona.ts#L217) 表示，核心字段是：
 
 | 字段 | 用途 |
 | --- | --- |
@@ -49,25 +49,25 @@
 
 ## 当前状态结构重点
 
-完整状态由 [`OpenHerPersonaState`](../AdminPanel-Vue/src/api/openHerPersona.ts:167) 表示。
+完整状态由 [`OpenHerPersonaState`](../AdminPanel-Vue/src/api/openHerPersona.ts#L167) 表示。
 
 新版核心字段：
 
 | 字段 | 类型 | 用途 |
 | --- | --- | --- |
-| `state.gender` | [`OpenHerPersonaAxisLayer`](../AdminPanel-Vue/src/api/openHerPersona.ts:21) | 性别轴体八轴二极结构 |
-| `state.cognitive` | [`OpenHerPersonaAxisLayer`](../AdminPanel-Vue/src/api/openHerPersona.ts:21) | 知性轴 |
-| `state.affective` | [`OpenHerPersonaAxisLayer`](../AdminPanel-Vue/src/api/openHerPersona.ts:21) | 感性轴 |
-| `state.drive` | [`OpenHerPersonaAxisLayer`](../AdminPanel-Vue/src/api/openHerPersona.ts:21) | 驱力轴与对冲轴 |
-| `state.baseline` | [`OpenHerPersonaBaseline`](../AdminPanel-Vue/src/api/openHerPersona.ts:144) | Agent 动态常态 |
-| `state.coupling.lastCounterbalance` | [`OpenHerPersonaDriveCounterbalance`](../AdminPanel-Vue/src/api/openHerPersona.ts:126) | 最近对冲压力 |
-| `state.mood` | [`OpenHerPersonaMood`](../AdminPanel-Vue/src/api/openHerPersona.ts:108) | 心境与表达系统 |
+| `state.gender` | [`OpenHerPersonaAxisLayer`](../AdminPanel-Vue/src/api/openHerPersona.ts#L21) | 性别轴体八轴二极结构 |
+| `state.cognitive` | [`OpenHerPersonaAxisLayer`](../AdminPanel-Vue/src/api/openHerPersona.ts#L21) | 知性轴 |
+| `state.affective` | [`OpenHerPersonaAxisLayer`](../AdminPanel-Vue/src/api/openHerPersona.ts#L21) | 感性轴 |
+| `state.drive` | [`OpenHerPersonaAxisLayer`](../AdminPanel-Vue/src/api/openHerPersona.ts#L21) | 驱力轴与对冲轴 |
+| `state.baseline` | [`OpenHerPersonaBaseline`](../AdminPanel-Vue/src/api/openHerPersona.ts#L144) | Agent 动态常态 |
+| `state.coupling.lastCounterbalance` | [`OpenHerPersonaDriveCounterbalance`](../AdminPanel-Vue/src/api/openHerPersona.ts#L126) | 最近对冲压力 |
+| `state.mood` | [`OpenHerPersonaMood`](../AdminPanel-Vue/src/api/openHerPersona.ts#L108) | 心境与表达系统 |
 
 ## 移动端是否需要新 API
 
 ### 推荐方案：先不新增 API
 
-移动端可以复用 [`openHerPersonaApi.getStatus()`](../AdminPanel-Vue/src/api/openHerPersona.ts:261)，在前端本地从 `agents[]` 中按 `agentKey` 找到目标 Agent，然后组装小卡片。
+移动端可以复用 [`openHerPersonaApi.getStatus()`](../AdminPanel-Vue/src/api/openHerPersona.ts#L261)，在前端本地从 `agents[]` 中按 `agentKey` 找到目标 Agent，然后组装小卡片。
 
 适合场景：
 
@@ -86,7 +86,7 @@
 GET /admin_api/openher-persona/:agentKey/card
 ```
 
-这个接口可以在 [`routes/admin/openHerPersona.js`](../routes/admin/openHerPersona.js:154) 附近新增，内部调用插件 `status` 命令并返回小卡片 ViewModel。
+这个接口可以在 [`routes/admin/openHerPersona.js`](../routes/admin/openHerPersona.js#L154) 附近新增，内部调用插件 `status` 命令并返回小卡片 ViewModel。
 
 适合场景：
 
@@ -120,31 +120,31 @@ GET /admin_api/openher-persona/:agentKey/card
 
 相关类型：
 
-- [`OpenHerPersonaState`](../AdminPanel-Vue/src/api/openHerPersona.ts:167)
-- [`OpenHerPersonaMood`](../AdminPanel-Vue/src/api/openHerPersona.ts:108)
-- [`OpenHerPersonaExpression`](../AdminPanel-Vue/src/api/openHerPersona.ts:99)
-- [`OpenHerPersonaMoodArchetypes`](../AdminPanel-Vue/src/api/openHerPersona.ts:38)
-- [`OpenHerPersonaAxisLayer`](../AdminPanel-Vue/src/api/openHerPersona.ts:21)
-- [`OpenHerPersonaAxisState`](../AdminPanel-Vue/src/api/openHerPersona.ts:14)
+- [`OpenHerPersonaState`](../AdminPanel-Vue/src/api/openHerPersona.ts#L167)
+- [`OpenHerPersonaMood`](../AdminPanel-Vue/src/api/openHerPersona.ts#L108)
+- [`OpenHerPersonaExpression`](../AdminPanel-Vue/src/api/openHerPersona.ts#L99)
+- [`OpenHerPersonaMoodArchetypes`](../AdminPanel-Vue/src/api/openHerPersona.ts#L38)
+- [`OpenHerPersonaAxisLayer`](../AdminPanel-Vue/src/api/openHerPersona.ts#L21)
+- [`OpenHerPersonaAxisState`](../AdminPanel-Vue/src/api/openHerPersona.ts#L14)
 
 ## 当前 Vue 面板已有可复用逻辑
 
-[`AgentEmotionManager.vue`](../AdminPanel-Vue/src/views/AgentEmotionManager.vue:83) 中已经有完整卡片区域，可拆分为移动端复用组件。
+[`AgentEmotionManager.vue`](../AdminPanel-Vue/src/views/AgentEmotionManager.vue#L83) 中已经有完整卡片区域，可拆分为移动端复用组件。
 
 可复用字段：
 
 | UI 内容 | 当前来源 |
 | --- | --- |
-| `纯异步观察 · ${shortLabel}` | [`expressionShortLabel`](../AdminPanel-Vue/src/views/AgentEmotionManager.vue:572) |
-| Agent 名称 | [`state.agentLabel`](../AdminPanel-Vue/src/views/AgentEmotionManager.vue:90) |
-| 心境描述 | [`moodDescription`](../AdminPanel-Vue/src/views/AgentEmotionManager.vue:605) |
-| 正性 | [`state.mood.positive`](../AdminPanel-Vue/src/views/AgentEmotionManager.vue:98) |
-| 负性 | [`state.mood.negative`](../AdminPanel-Vue/src/views/AgentEmotionManager.vue:99) |
-| 唤醒 | [`state.mood.arousal`](../AdminPanel-Vue/src/views/AgentEmotionManager.vue:100) |
-| 心境颜色 | [`moodColor()`](../AdminPanel-Vue/src/views/AgentEmotionManager.vue:824) |
-| 原型候选 | [`archetypeItems`](../AdminPanel-Vue/src/views/AgentEmotionManager.vue:574) |
-| 对冲压力 | [`strongestCounterPressure`](../AdminPanel-Vue/src/views/AgentEmotionManager.vue:582) |
-| baseline 相对变化 | [`formatBaselineDelta()`](../AdminPanel-Vue/src/views/AgentEmotionManager.vue:810) |
+| `纯异步观察 · ${shortLabel}` | [`expressionShortLabel`](../AdminPanel-Vue/src/views/AgentEmotionManager.vue#L572) |
+| Agent 名称 | [`state.agentLabel`](../AdminPanel-Vue/src/views/AgentEmotionManager.vue#L90) |
+| 心境描述 | [`moodDescription`](../AdminPanel-Vue/src/views/AgentEmotionManager.vue#L605) |
+| 正性 | [`state.mood.positive`](../AdminPanel-Vue/src/views/AgentEmotionManager.vue#L98) |
+| 负性 | [`state.mood.negative`](../AdminPanel-Vue/src/views/AgentEmotionManager.vue#L99) |
+| 唤醒 | [`state.mood.arousal`](../AdminPanel-Vue/src/views/AgentEmotionManager.vue#L100) |
+| 心境颜色 | [`moodColor()`](../AdminPanel-Vue/src/views/AgentEmotionManager.vue#L824) |
+| 原型候选 | [`archetypeItems`](../AdminPanel-Vue/src/views/AgentEmotionManager.vue#L574) |
+| 对冲压力 | [`strongestCounterPressure`](../AdminPanel-Vue/src/views/AgentEmotionManager.vue#L582) |
+| baseline 相对变化 | [`formatBaselineDelta()`](../AdminPanel-Vue/src/views/AgentEmotionManager.vue#L810) |
 
 建议把这些逻辑抽成一个组件，例如：
 
@@ -156,7 +156,7 @@ GET /admin_api/openher-persona/:agentKey/card
 
 1. 移动端头像触摸事件触发。
 2. 根据当前聊天对象拿到 `agentKey` 或 `agentLabel`。
-3. 调用 [`openHerPersonaApi.getStatus()`](../AdminPanel-Vue/src/api/openHerPersona.ts:261)。
+3. 调用 [`openHerPersonaApi.getStatus()`](../AdminPanel-Vue/src/api/openHerPersona.ts#L261)。
 4. 在返回的 `agents[]` 中匹配 `summary.agentKey === agentKey`。
 5. 读取 `agent.status.state`。
 6. 优先读取 `state.mood.expression.shortLabel` 作为标题。
@@ -234,16 +234,16 @@ GET /admin_api/openher-persona/:agentKey/card
 
 如果只是要在现有 AdminPanel 移动端中触摸 Agent 头像显示关键卡片，最小改动是：
 
-1. 保持 [`routes/admin/openHerPersona.js`](../routes/admin/openHerPersona.js:48) 不变。
-2. 保持 [`openHerPersonaApi.getStatus()`](../AdminPanel-Vue/src/api/openHerPersona.ts:261) 不变。
-3. 从 [`AgentEmotionManager.vue`](../AdminPanel-Vue/src/views/AgentEmotionManager.vue:83) 抽出迷你卡片组件。
+1. 保持 [`routes/admin/openHerPersona.js`](../routes/admin/openHerPersona.js#L48) 不变。
+2. 保持 [`openHerPersonaApi.getStatus()`](../AdminPanel-Vue/src/api/openHerPersona.ts#L261) 不变。
+3. 从 [`AgentEmotionManager.vue`](../AdminPanel-Vue/src/views/AgentEmotionManager.vue#L83) 抽出迷你卡片组件。
 4. 在 Agent 列表头像处绑定长按或点击事件。
 5. 将当前 `agent.status.state` 传给迷你卡片组件。
-6. 使用 [`expressionShortLabel`](../AdminPanel-Vue/src/views/AgentEmotionManager.vue:572)、[`moodDescription`](../AdminPanel-Vue/src/views/AgentEmotionManager.vue:605)、[`moodColor()`](../AdminPanel-Vue/src/views/AgentEmotionManager.vue:824)。
+6. 使用 [`expressionShortLabel`](../AdminPanel-Vue/src/views/AgentEmotionManager.vue#L572)、[`moodDescription`](../AdminPanel-Vue/src/views/AgentEmotionManager.vue#L605)、[`moodColor()`](../AdminPanel-Vue/src/views/AgentEmotionManager.vue#L824)。
 
 ## 结论
 
-当前不需要立刻改后端 API。移动端关键心境小卡片可以直接基于 [`GET /admin_api/openher-persona/status`](../routes/admin/openHerPersona.js:48) 适配。
+当前不需要立刻改后端 API。移动端关键心境小卡片可以直接基于 [`GET /admin_api/openher-persona/status`](../routes/admin/openHerPersona.js#L48) 适配。
 
 但文档必须以新版字段为准：
 
@@ -258,7 +258,7 @@ GET /admin_api/openher-persona/:agentKey/card
 
 ## 附录：其他可选参数的获取方式
 
-移动端关键小卡片可以只展示核心心境，也可以扩展展示“最近二级残差”“轴体详情”“观测快照”“队列状态”等信息。以下参数都可以从现有 [`GET /admin_api/openher-persona/status`](../routes/admin/openHerPersona.js:48) 返回结构中获取，不一定需要新增接口。
+移动端关键小卡片可以只展示核心心境，也可以扩展展示“最近二级残差”“轴体详情”“观测快照”“队列状态”等信息。以下参数都可以从现有 [`GET /admin_api/openher-persona/status`](../routes/admin/openHerPersona.js#L48) 返回结构中获取，不一定需要新增接口。
 
 ### 1. 最近二级残差
 
@@ -275,8 +275,8 @@ GET /admin_api/openher-persona/:agentKey/card
 
 相关类型：
 
-- [`OpenHerPersonaAxisState.subAxes`](../AdminPanel-Vue/src/api/openHerPersona.ts:18)
-- [`OpenHerPersonaAxisSubScore`](../AdminPanel-Vue/src/api/openHerPersona.ts:9)
+- [`OpenHerPersonaAxisState.subAxes`](../AdminPanel-Vue/src/api/openHerPersona.ts#L18)
+- [`OpenHerPersonaAxisSubScore`](../AdminPanel-Vue/src/api/openHerPersona.ts#L9)
 
 单个二级残差项通常包含：
 
@@ -285,7 +285,7 @@ GET /admin_api/openher-persona/:agentKey/card
 | `similarity` | 当前输入向量与该二级锚点的余弦相似度 |
 | `weight` | softmax 后的残差权重 |
 
-当前 Vue 面板中，“最近二级残差”的组装逻辑位于 [`subAxisItems`](../AdminPanel-Vue/src/views/AgentEmotionManager.vue:589)。
+当前 Vue 面板中，“最近二级残差”的组装逻辑位于 [`subAxisItems`](../AdminPanel-Vue/src/views/AgentEmotionManager.vue#L589)。
 
 移动端推荐只取前 3 到 5 个，避免头像弹窗过大。
 
@@ -309,7 +309,7 @@ GET /admin_api/openher-persona/:agentKey/card
 | `sharpness` | 二级残差分布锐度 |
 | `subAxes` | 二级残差分布 |
 
-相关类型是 [`OpenHerPersonaAxisState`](../AdminPanel-Vue/src/api/openHerPersona.ts:14)。
+相关类型是 [`OpenHerPersonaAxisState`](../AdminPanel-Vue/src/api/openHerPersona.ts#L14)。
 
 ### 3. 心境数值
 
@@ -326,7 +326,7 @@ GET /admin_api/openher-persona/:agentKey/card
 | 张力 | `state.mood.tension` | 正负并存程度 |
 | 优势差 | `state.mood.dominance` | 正负差值，不建议直接展示给普通用户 |
 
-相关类型是 [`OpenHerPersonaMood`](../AdminPanel-Vue/src/api/openHerPersona.ts:108)。
+相关类型是 [`OpenHerPersonaMood`](../AdminPanel-Vue/src/api/openHerPersona.ts#L108)。
 
 移动端关键小卡推荐固定展示：
 
@@ -350,7 +350,7 @@ state.gender
 state.mood.expression.gender
 ```
 
-相关字段定义在 [`OpenHerPersonaState.gender`](../AdminPanel-Vue/src/api/openHerPersona.ts:171)。
+相关字段定义在 [`OpenHerPersonaState.gender`](../AdminPanel-Vue/src/api/openHerPersona.ts#L171)。
 
 移动端可选展示：
 
@@ -368,7 +368,7 @@ state.mood.expression.gender
 state.baseline
 ```
 
-相关类型是 [`OpenHerPersonaBaseline`](../AdminPanel-Vue/src/api/openHerPersona.ts:144)。
+相关类型是 [`OpenHerPersonaBaseline`](../AdminPanel-Vue/src/api/openHerPersona.ts#L144)。
 
 移动端通常不需要直接展示 baseline 数字，但可以展示相对变化：
 
@@ -377,7 +377,7 @@ state.baseline
 冷漠 ↑5% vs 常态
 ```
 
-管理面板中的相对常态逻辑位于 [`formatBaselineDelta()`](../AdminPanel-Vue/src/views/AgentEmotionManager.vue:810)。
+管理面板中的相对常态逻辑位于 [`formatBaselineDelta()`](../AdminPanel-Vue/src/views/AgentEmotionManager.vue#L810)。
 
 ### 6. 对冲压力
 
@@ -393,7 +393,7 @@ state.coupling.lastCounterbalance
 state.mood.expression.drive.counterPressure
 ```
 
-相关类型是 [`OpenHerPersonaDriveCounterbalance`](../AdminPanel-Vue/src/api/openHerPersona.ts:126)。
+相关类型是 [`OpenHerPersonaDriveCounterbalance`](../AdminPanel-Vue/src/api/openHerPersona.ts#L126)。
 
 移动端建议只展示最高一项：
 
@@ -411,7 +411,7 @@ state.mood.expression.drive.counterPressure
 state.lastObservation
 ```
 
-相关类型是 [`OpenHerPersonaLastObservation`](../AdminPanel-Vue/src/api/openHerPersona.ts:149)。
+相关类型是 [`OpenHerPersonaLastObservation`](../AdminPanel-Vue/src/api/openHerPersona.ts#L149)。
 
 字段说明：
 
@@ -437,7 +437,7 @@ const lastObservedAt = state.lastObservation?.at || state.lastObservedAt;
 agent.status.queue
 ```
 
-相关类型在 [`OpenHerPersonaPluginStatus.queue`](../AdminPanel-Vue/src/api/openHerPersona.ts:206)。
+相关类型在 [`OpenHerPersonaPluginStatus.queue`](../AdminPanel-Vue/src/api/openHerPersona.ts#L206)。
 
 字段说明：
 

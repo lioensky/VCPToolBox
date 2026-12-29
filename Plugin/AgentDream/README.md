@@ -1,6 +1,6 @@
 # AgentDream - 梦系统插件
 
-VCP Agent 梦境系统。让 AI Agent 在"入梦"状态下回顾自己的记忆，进行联想式的沉浸梦境，并整理自己的记忆。
+VCP Agent 梦境系统（随仓库默认处于 `plugin-manifest.json.block` 禁用态，按需重命名为 `plugin-manifest.json` 启用）。让 AI Agent 在“入梦”状态下回顾自己的记忆，进行联想式的沉浸梦境，并整理自己的记忆。
 
 ## 插件类型
 
@@ -90,7 +90,7 @@ agent_name:「始」Nova「末」
 
 ## 管理面板 API
 
-审批功能已实现，位于管理面板侧栏 **🌙 梦境审批**：
+审批功能已实现，位于 `AdminPanel-Vue` 管理面板侧栏 **🌙 梦境审批**（后端路由 [`routes/admin/dream.js`](../../routes/admin/dream.js)）：
 
 | API | 方法 | 说明 |
 |-----|------|------|
@@ -98,7 +98,7 @@ agent_name:「始」Nova「末」
 | `/admin_api/dream-logs/:filename` | GET | 获取单个梦日志完整内容 |
 | `/admin_api/dream-logs/:filename/operations/:opId` | POST | 审批/拒绝操作 `{ action: "approve" \| "reject" }` |
 
-批准操作通过 `DailyNoteWrite` 插件执行，保持日记文件格式和 Tag 生成一致性。
+批准操作通过 `DailyNote` / 日记管理系统执行，保持日记文件格式和 Tag 生成一致性。
 
 ## 内部 API
 

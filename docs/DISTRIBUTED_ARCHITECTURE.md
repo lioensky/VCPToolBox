@@ -46,9 +46,11 @@ VCP 分布式架构采用**星型网络拓扑**，由一个**主服务器 (VCPTo
 
 | 组件 | 文件 | 职责 |
 |------|------|------|
-| WebSocket 服务器 | `WebSocketServer.js` | 连接管理、消息路由、工具调度 |
-| 文件获取服务 | `FileFetcherServer.js` | 跨节点文件传输、缓存管理 |
-| 插件管理器 | `Plugin.js` | 本地/远程插件注册与执行 |
+| WebSocket 服务器 | [`WebSocketServer.js`](../WebSocketServer.js) | 多通道升级鉴权、消息路由、工具调度与离线补发 |
+| 文件获取服务 | [`FileFetcherServer.js`](../FileFetcherServer.js) | 执行前 `file://` 透明预拉取、Singleflight 合并与隧道哈希消歧 |
+| 插件管理器 | [`Plugin.js`](../Plugin.js) | 本地/远程插件注册、Inf 契约刷新与执行编排 |
+| 节点工具作用域 | [`modules/nodeToolScope.js`](../modules/nodeToolScope.js) | 多分布式节点并发请求下的工具表与 `InfCatalog` 原型隔离 |
+| 回调凭据与离线补发 | [`modules/pluginCallbackCredential.js`](../modules/pluginCallbackCredential.js) · [`modules/vcpLogReplayManager.js`](../modules/vcpLogReplayManager.js) | 分布式异步回调 HMAC 令牌转发与设备级离线通知重放 |
 
 ---
 
@@ -56,11 +58,13 @@ VCP 分布式架构采用**星型网络拓扑**，由一个**主服务器 (VCPTo
 
 VCP 支持 **6 种客户端类型**，通过 WebSocket URL 路径区分：
 
-### 2.1 VCPLog
+### 2.1 VCPLog（含浏览器 HMAC 票据子通道与 `deviceName` 离线补发）
 
-**路径格式**: `/VCPlog/VCP_Key=<key>`
+**路径格式**:
+- 标准密钥通道：`/VCPlog/VCP_Key=<key>?deviceName=<稳定设备名>`
+- 管理面板票据通道：`/VCPlog/browser-notifications?ticket=<60s_HMAC_Ticket>`（由 [`modules/browserNotificationTicket.js`](../modules/browserNotificationTicket.js) 签发，自动绑定设备名 `AdminPanel-Vue-Notifications`，无需在浏览器前端暴露原始 `VCP_Key`）
 
-**用途**: 普通日志客户端，用于接收服务器广播的日志消息。
+**用途**: 通知与工具审核实时推送通道。配合 [`modules/vcpLogReplayManager.js`](../modules/vcpLogReplayManager.js) 按 `deviceName`（回退客户端 IP）维护 3 秒稳定重连补发窗口（完整协议见 [`./VCPLog 离线通知缓存补发.md`](./VCPLog%20离线通知缓存补发.md)）。
 
 **存储位置**: `clients` Map
 
@@ -456,9 +460,14 @@ case 'tool_result':
 
 ## 6. 文件传输机制
 
-### 6.1 FileFetcherServer 概述
+### 6.1 FileFetcherServer 透明预解析与超栈缓存
 
-`FileFetcherServer.js` 提供跨节点文件获取能力，实现**透明远程文件访问**。
+[`FileFetcherServer.js`](../FileFetcherServer.js) 在插件工具执行前通过 **`resolveFileUrl(fileUrl, requestIp)`** 对所有 `file://` 参数执行透明本地化，消除早期的报错重试往返：
+
+1. **主服本机直通探测**：先尝试在主服务器本机解析并检查文件可访问性；若跨操作系统路径格式不兼容（如 Windows 主服收到 Linux/macOS/Android 节点的 `file:///Users/...`）或本机不存在，平滑转入远程缓存与拉取管线。
+2. **Singleflight 并发合并与原子落盘**：`.file_cache/<sha256(fileUrl)>.<ext>` 命中时直接返回本地缓存 `file://` URL；未命中时以 `inFlightFetches` 合并同一来源与 URL 的并发拉取，并经临时文件原子改名写入缓存，防止并发读到半截文件。
+3. **共享隧道/NAT 内容寻址消歧（`extractAttachmentSha256`）**：单节点直连时由 `findServerByIp(requestIp)` 直接锁定目标节点；当多台分布式节点共用同一隧道或公网 NAT IP 时，自动提取 `VCPChat` 64 位十六进制 SHA-256 附件哈希遍历候选节点拉取，并严格校验返回字节的 SHA-256 摘要一致后才予以放行。
+4. **补充分布式协同消息**：除 `execute_tool` / `tool_result` / `cancel_tool` 外，`DistributedServer` 通道还承载 `plugin_callback_forward`（结合 `X-VCP-Node-Callback` 与 [`modules/pluginCallbackCredential.js`](../modules/pluginCallbackCredential.js) 转发远程异步插件回调）以及 `music_playlist_update`（由 [`modules/distributedMusicDiarySync.js`](../modules/distributedMusicDiarySync.js) 同步分布式音乐歌单至日记库）。
 
 ### 6.2 工作流程
 
@@ -870,9 +879,9 @@ module.exports = {
 
 ---
 
-**文档版本**: 1.0  
-**最后更新**: 2026-02-13  
-**相关文件**: `WebSocketServer.js`, `FileFetcherServer.js`, `Plugin.js`
+**文档版本**: 2.0  
+**最后更新**: 2026-12-29  
+**相关文件**: [`WebSocketServer.js`](../WebSocketServer.js), [`FileFetcherServer.js`](../FileFetcherServer.js), [`Plugin.js`](../Plugin.js), [`modules/nodeToolScope.js`](../modules/nodeToolScope.js)
 
 ## 分布式工具取消与节点生命周期
 

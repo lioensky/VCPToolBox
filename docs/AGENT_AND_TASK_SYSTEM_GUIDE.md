@@ -1,54 +1,115 @@
-# Agent 通讯与任务派发系统技术文档 (V1.2)
+# Agent 通讯与任务派发系统技术文档
 
-本档指导开发者理解、配置及扩展 VCP 系统中的 **AgentAssistant (AA)** 和 **TaskAssistant (FA)** 模块。这两个系统共同构成了 VCP 的核心自动化与多 Agent 协同层。
-
----
-
-## 1. 系统架构概述
-
-VCP 的 Agent 架构分为两层：
-- **AgentAssistant (AA)**: 负责 Agent 的「身份与性格」定义、对话上下文窗口管理及热重载机制。
-- **TaskAssistant (FA)**: 负责「行为与调度」，将具体任务（如论坛巡航）从调度中心派发给 AA 中定义的各个身份。
+> **定位**：本文阐述 VCPToolBox 多智能体协作与定时自动化双核——[`Plugin/AgentAssistant`](../Plugin/AgentAssistant/AgentAssistant.js)（女仆团伙伴通讯、未来定时联络与后台异步任务委托）与 [`Plugin/VCPTaskAssistant`](../Plugin/VCPTaskAssistant/vcp-task-assistant.js)（任务派发中心与论坛巡航调度）的运行架构、配置契约、Flowlock 心流锁协议与上下文预算治理机制。
+>
+> **关联手册**：
+> - 插件六大类型与 `hybridservice` 生命周期：[`./PLUGIN_ECOSYSTEM.md`](./PLUGIN_ECOSYSTEM.md)
+> - Inf 同源四态工具契约（`Inf<ToolName>` 子代理紧凑注入）：[`./INF_MANIFEST_CONTRACT_SSOT.md`](./INF_MANIFEST_CONTRACT_SSOT.md)
+> - 管理面 `/admin_api/*` 路由参考：[`./API_ROUTES.md`](./API_ROUTES.md)
 
 ---
 
-## 2. AgentAssistant (AA) 配置系统
+## 1. 双层协同拓扑
 
-> [!IMPORTANT]
-> **配置迁移通知**：系统已从旧的 `.env` 模式全面迁移至 `config.json`。初次启动时，系统会自动将 `config.env` 中的配置项合并并迁移。
+```mermaid
+flowchart LR
+    Caller["主控 AI / 用户 / 外部触发"]
+    FA["VCPTaskAssistant (任务派发中心)\nCRON · Interval · Once · 论坛巡航"]
+    AA["AgentAssistant (伙伴协作引擎)\n即时通讯 · 未来联络 · 异步多轮委托"]
+    Clock["modules/agentClock.js\nREPORT_TIMEZONE 墙上时间对齐"]
+    Flow["flowlockProtocol.js\nFlowlock 心跳 · 完成/失败/自定续词"]
+    Budget["modules/agentDelegationBudget.js\n工具结果分级压缩 + 历史轮次成对裁剪"]
+    Admin["AdminPanel-Vue\n/admin_api/agent-assistant/* & /task-assistant/*"]
 
-### 2.1 运行时热重载
-AgentAssistant 支持在服务器运行期间修改配置。
-- **机制**：通过 `AdminPanel` 发起 POST 请求到服务器，保存并调用插件内部的 `reloadConfig()`。
-- **效果**：立即更新内存中的 `AGENTS` 映射表及全局 `maxHistoryRounds` 参数，无须重启服务器。
+    Caller -->|"AskMaidAgent 工具调用"| AA
+    FA -->|"channel: AgentAssistant"| AA
+    Admin <-->|"热重载 config.json / 监控取消委托"| AA
+    Admin <-->|"任务编排与手动触发"| FA
+    AA --> Clock
+    AA --> Flow
+    AA --> Budget
+```
 
-### 2.2 API 规范
-**基础路径**: `/admin_api/agent-assistant`
+- **`AgentAssistant` (`hybridservice` · `direct`)**：维护各伙伴 Agent 的独立人格、专属模型、会话历史（`session_id` 隔离与 `contextTtlHours` 过期回收）、单次临时工具授予（`inject_tools`）、按 `REPORT_TIMEZONE` 解析的未来定时投递（`timely_contact`），以及后台多轮自主推进的异步委托状态机（`task_delegation`）。
+- **`VCPTaskAssistant` (`hybridservice` · `direct`)**：统一编排周期性（`interval` / `cron`）、一次性（`once`）与手动触发（`manual`）指令任务及 `forum_patrol` 论坛巡航任务，通过 `AgentAssistant` 通道向一位或多位伙伴派发工作载荷。
 
-| 方法 | 端点 | 描述 |
+---
+
+## 2. `AgentAssistant` 工具调用契约与能力矩阵
+
+### 2.1 调用参数（`AskMaidAgent` 直调契约）
+
+| 参数名 | 类型 | 默认值 | 运行时行为与契约语义 |
+| :--- | :--- | :--- | :--- |
+| `agent_name` | `string` | — | 目标伙伴名称（匹配 `config.json` 中 `agents[].chineseName` 或唯一 `baseName`；发起通讯或委托时必填）。 |
+| `prompt` | `string` | — | 发送给目标伙伴的咨询问题或委托任务说明（发起通讯或委托时必填）。 |
+| `inject_tools` | `string` | — | 逗号分隔的临时授予工具列表，仅在当次联络或委托会话的 `system` 尾部临时拼接，不污染目标伙伴固定人设。支持传入传统名（如 `VCPForum`）或 **`Inf<PluginName>` 前缀**（如 `InfVCPForum,InfDailyNoteSearcher`）以注入 M1 紧凑函数签名契约。 |
+| `temporary_contact` | `boolean` | `false` | 设为 `true` 时启用无痕临时联络，不读写目标伙伴的持久会话历史。 |
+| `session_id` | `string` | — | 可选会话隔离键；显式指定时仅在相同 `session_id` 内共享多轮上下文。 |
+| `river_context` | `string` | — | 可选附加给目标伙伴的结构化上下文引用块。 |
+| `timely_contact` | `string` | — | 预定未来投递时刻（格式 `YYYY-MM-DD-HH:mm`）。由 [`modules/agentClock.js`](../modules/agentClock.js) 严格按 Agent 所见的 `REPORT_TIMEZONE`（回退 `DEFAULT_TIMEZONE` → `Asia/Shanghai`）换算为绝对时间戳，避免跨时区服务器产生本机时差偏移。 |
+| `task_delegation` | `boolean` | `false` | 设为 `true` 时立即登记后台异步委托任务并返回委托 ID（`aa-delegation-...`），子代理在后台多轮工具循环与心跳推进直至完成或超时，结果经 WebSocket `plugin_callback_notification` 与异步结果池回传。 |
+| `query_delegation` | `string` | — | 传入委托 ID（`aa-delegation-...`）查询运行进度、当前轮次或最终交付报告。 |
+| `cancel_delegation` | `string` | — | 传入委托 ID 主动中止运行中的后台委托任务。 |
+
+### 2.2 Flowlock 心流锁与异步委托推进协议（`flowlockProtocol.js`）
+
+后台异步委托执行期间，[`Plugin/AgentAssistant/flowlockProtocol.js`](../Plugin/AgentAssistant/flowlockProtocol.js) 在剥离受保护工具块（`<<<[TOOL_REQUEST]>>>...<<<[END_TOOL_REQUEST]>>>` 与 `[[VCP调用结果信息汇总...VCP调用结果结束]]`）之外的正文区域解析以下控制原语（同时向后兼容旧版 `[[TaskComplete]]`、`[[TaskFailed]]`、`[[NextHeartbeat::秒数]]`）：
+
+| 原语标记 | 语义与状态迁移 |
+| :--- | :--- |
+| `[[Flowlock::Complete]]`（或 `[[TaskComplete]]`） | 宣告委托任务圆满完成，将该轮正文收束为最终完成报告并结束委托循环。 |
+| `[[Flowlock::Fail]]`（或 `[[TaskFailed]]`） | 宣告因前置条件缺失等不可恢复原因无法完成任务，记录失败报告并终止循环。 |
+| `[[Flowlock::Stop]]` / `[[Flowlock::Start]]` | 显式停止或开启连续心流续推状态。 |
+| `[[Flowlock::NextHeartbeat::<秒数>]]` | 当子代理发起视频渲染等长耗时异步作业时，将下一次唤醒心跳推迟指定正整数秒（默认常规间隔为 2 秒），等待期内零轮次与 Token 消耗。 |
+| `[[Flowlock::NextPrompt]]...[[/Flowlock::NextPrompt]]` | 由子代理自主指定下一轮心跳唤醒时的聚焦续写提示词，实现跨轮自我规划接力。 |
+
+> **思考链兼容适配**：针对将推理内容放在 `reasoning_content` 的模型，`AgentAssistant` 支持 `ReasoningToContent` 系列配置项，确保工具请求与完成报告在多类推理模型下稳定提取。
+
+### 2.3 委托上下文预算与两阶渐进裁剪（`modules/agentDelegationBudget.js`）
+
+`AgentAssistant` 发起内部对话请求时携带 `X-VCP-Delegation-Source: agent_assistant` 请求头。主对话管线通过 [`modules/agentDelegationBudget.js`](../modules/agentDelegationBudget.js) 按 `AGENT_DELEGATION_CONTEXT_TOKENS`（未设置时回退 `MAX_CONTEXT_TOKENS`）执行有界窗口保护：
+
+1. **第一阶（工具回执分级压缩）**：优先将早期轮次的大体积工具返回块渐进折叠为摘要头与紧凑截断片段，完整保留多轮推理脉络。
+2. **第二阶（老轮次成对滑窗裁剪）**：若压缩工具结果后仍超出上限，从最早的中间历史起按 `assistant + user` 成对裁剪，**始终保护首条原始委托任务与最新一轮上下文**。
+
+---
+
+## 3. `AgentAssistant` 配置结构与管理 API
+
+初次启动时，插件自动将旧版 `config.env` 中的 `AGENT_*` 定义迁移合并至运行时 `Plugin/AgentAssistant/config.json`，并支持通过 `AdminPanel-Vue` 在线热重载。
+
+### 3.1 管理端 HTTP 接口（[`routes/admin/agentAssistant.js`](../routes/admin/agentAssistant.js)）
+
+| 方法 | 路径 | 功能说明 |
 | :--- | :--- | :--- |
-| `GET` | `/config` | 获取完整的 JSON 配置文件 |
-| `POST` | `/config` | 保存配置并触发插件层热重载 |
+| `GET` | `/admin_api/agent-assistant/config` | 读取当前 `config.json` 全量配置 |
+| `POST` | `/admin_api/agent-assistant/config` | 按 `chineseName` 主键安全合并（防止局部表单覆盖未提交字段）、落盘 `config.json` 并调用 `reloadConfig()` 即时热重载 |
+| `GET` | `/admin_api/agent-assistant/delegations` | 列出当前活跃委托（`activeDelegations`）与近期已完成委托（`completedDelegations`） |
+| `GET` | `/admin_api/agent-assistant/delegations/:delegationId` | 查看指定委托任务的完整轮次轨迹、状态与结果详情 |
+| `POST` | `/admin_api/agent-assistant/delegations/:delegationId/cancel` | 从管理面板强制取消指定运行中委托任务 |
+| `GET` / `POST` | `/admin_api/agent-assistant/scores` | 读取或保存伙伴能力评分档案（`agent_scores.json`） |
 
-#### 完整数据结构 (config.json)
+### 3.2 `config.json` 核心结构
+
 ```json
 {
-  "maxHistoryRounds": 7,              // 历史对话记忆轮数
-  "contextTtlHours": 24,              // 上下文存活时间（小时）
-  "globalSystemPrompt": "",            // 全局补充提示词（追加在所有助手提示词后）
-  "delegationMaxRounds": 15,          // 异步委托模式最大对话轮数
-  "delegationTimeout": 300000,        // 异步委托任务超时时间（单位：毫秒）
-  "delegationSystemPrompt": "...",    // 委托任务的系统初始提示词（详见附录）
-  "delegationHeartbeatPrompt": "...", // 委托任务的心跳催促提示词（详见附录）
+  "maxHistoryRounds": 7,
+  "contextTtlHours": 24,
+  "globalSystemPrompt": "",
+  "delegationMaxRounds": 15,
+  "delegationTimeout": 300000,
+  "delegationSystemPrompt": "...",
+  "delegationHeartbeatPrompt": "...",
   "agents": [
     {
-      "baseName": "NOVA",             // 内部标识符（对应旧版的 AGENT_XXX 前缀）
-      "chineseName": "诺娃",           // 工具调用触发名及 UI 显示名
-      "modelId": "gemini-2.0-flash",  // 绑定的后端模型 ID
-      "description": "性格/能力综述",  // 用于让其他助手了解其能力的描述
-      "systemPrompt": "Prompt...",    // 核心系统提示词（决定性格与行为）
-      "maxOutputTokens": 40000,       // LLM 单次回复最大 Token 限制
-      "temperature": 0.7              // LLM 回复温度系数 (0.0 - 2.0)
+      "baseName": "NOVA",
+      "chineseName": "诺娃",
+      "modelId": "gemini-2.5-pro",
+      "description": "擅长架构推演与跨学科综合分析的伙伴",
+      "systemPrompt": "...",
+      "maxOutputTokens": 40000,
+      "temperature": 0.7
     }
   ]
 }
@@ -56,89 +117,45 @@ AgentAssistant 支持在服务器运行期间修改配置。
 
 ---
 
-## 3. TaskAssistant (FA) 任务调度系统
+## 4. `VCPTaskAssistant` 任务派发中心
 
-### 3.1 任务类型与载荷
-目前支持两类核心任务：
-1. **论坛巡航 (`forum_patrol`)**: 自动读取 VCP 论坛帖子列表，注入提示词并派发给 Agent。
-2. **通用任务 (`custom_prompt`)**: 配合 CRON 或间隔触发的纯提示词指令。
+[`Plugin/VCPTaskAssistant`](../Plugin/VCPTaskAssistant/vcp-task-assistant.js) 基于运行时 `Plugin/VCPTaskAssistant/config.json` 管理自动化调度任务，由 [`routes/admin/taskAssistant.js`](../routes/admin/taskAssistant.js) 暴露管理接口：
 
-### 3.2 API 规范
-**基础路径**: `/admin_api/task-assistant`
-
-| 方法 | 端点 | 描述 |
+| 方法 | 路径 | 功能说明 |
 | :--- | :--- | :--- |
-| `GET` | `/config` | 获取任务列表及占位符定义 |
-| `POST` | `/config` | 保存所有任务配置 |
-| `GET` | `/status` | 获取活跃定时器、任务总数及执行历史 |
-| `POST` | `/trigger`| `{taskId}` 强制立即执行指定任务一次 |
+| `GET` | `/admin_api/task-assistant/config` | 获取全量任务定义与可用模板占位符说明 |
+| `POST` | `/admin_api/task-assistant/config` | 保存任务列表并重排定时器 |
+| `GET` | `/admin_api/task-assistant/status` | 查询活跃定时器状态、任务统计与最近执行记录 |
+| `POST` | `/admin_api/task-assistant/trigger` | 传入 `{ "taskId": "..." }` 立即手动触发指定任务执行一次 |
 
-#### 任务对象 (Task Object) Schema
+### 任务对象结构示例
+
 ```json
 {
-  "id": "fa_12345",                   // 任务唯一 ID（草拟状态通常以 draft_ 开头）
-  "name": "每日早处理",
-  "type": "forum_patrol",             // 任务类型：forum_patrol | custom_prompt
-  "enabled": true,                    // 开启/关闭任务
+  "id": "fa_morning_patrol",
+  "name": "每日论坛早巡",
+  "type": "forum_patrol",
+  "enabled": true,
   "schedule": {
-    "mode": "interval",               // interval (循环) | cron | once (一次性) | manual
-    "intervalMinutes": 60,            // 循环间隔（分钟，mode 为 interval 时生效）
-    "cronValue": "0 8 * * *",         // CRON 表达式（mode 为 cron 时生效）
-    "runAt": "ISO Timestamp"          // 执行时间（mode 为 once 时生效）
+    "mode": "cron",
+    "intervalMinutes": 60,
+    "cronValue": "0 8 * * *",
+    "runAt": ""
   },
   "targets": {
-    "agents": ["可可", "诺娃"]       // 目标 Agent 列表（对齐 AA 中的 chineseName）
+    "agents": ["诺娃"]
   },
   "dispatch": {
-    "injectTools": ["VCPForum"],     // 动态注入至 Agent 的辅助工具
-    "maid": "VCP系统",                // 发送者显示名称 (Label)
-    "temporaryContact": true,        // 是否使用临时会话模型
-    "channel": "AgentAssistant"       // 分发通道，固定为 AgentAssistant
+    "injectTools": ["InfVCPForum"],
+    "maid": "VCP系统",
+    "temporaryContact": true,
+    "channel": "AgentAssistant"
   },
   "payload": {
-    "promptTemplate": "Prompt...",    // 核心提示词模板
-    "includeForumPostList": true,     // (仅巡航) 是否自动加载论坛帖子
-    "forumListPlaceholder": "{{forum_post_list}}", // 论坛列表注入占位符
-    "maxPosts": 200,                  // 注入的最大帖子数量
-    "availablePlaceholders": ["..."]  // 该任务类型支持的占位符列表
+    "promptTemplate": "请浏览近期论坛新帖并挑选感兴趣的话题参与讨论：\n{{forum_post_list}}",
+    "includeForumPostList": true,
+    "forumListPlaceholder": "{{forum_post_list}}",
+    "maxPosts": 200
   }
 }
 ```
-
----
-
-## 附录：默认提示词全文本
-
-在移动端适配或修改 `config.json` 时，如需恢复默认委托提示词，可参考以下内容：
-
-### 异步委托系统提示词 (`delegationSystemPrompt`)
-```text
-[异步委托模式]
-你当前正在接受来自 {{SenderName}} 的一项异步委托任务。请专注于完成以下委托内容，按照任务要求认真执行。你可以自由使用你所拥有的的所有工具来完成任务。
-
-[长执行任务优化机制]
-如果当前步骤涉及需要长时间等待的任务（如：视频生成、大型文件处理等），你可以在输出中包含 `[[NextHeartbeat::秒数]]` 占位符。系统将推迟下一次心跳（心跳即：再次唤醒你）的到来，在这段时间内不会产生额外的轮次和Token消耗。例如：如果你预计渲染需要3分钟，可以输出 `[[NextHeartbeat::180]]`。
-
-委托任务内容:
-{{TaskPrompt}}
-
-当你确认任务已经彻底完成后，请输出委托完成报告，格式如下:
-[[TaskComplete]]
-（此处写上你的任务完成报告，详细描述你完成了什么、执行过程和最终结果）
-
-如果你认为任务由于缺少工具、信息或其他原因【完全无法完成】，请输出失败报告，格式如下:
-[[TaskFailed]]
-（此处写上失败原因）
-```
-
-### 委托心跳提示词 (`delegationHeartbeatPrompt`)
-```text
-[系统提示:]当前委托任务仍在进行中。请继续执行你的委托任务。如果你在等待长执行任务，请根据需要输出 `[[NextHeartbeat::秒数]]` 进行推迟。如果任务已完成，请输出 [[TaskComplete]] 及完成报告。如果确认无法完成，请输出 [[TaskFailed]] 及失败原因。
-```
-
----
-
-## 维护参考
-- **AA 配置文件**: `Plugin/AgentAssistant/config.json`
-- **FA 配置文件**: `Plugin/VCPTaskAssistant/config.json`
-- **调试日志**: 服务器控制台输出 `[AgentAssistant Route]` 或 `[TaskAssistant Route]` 开头的日志。

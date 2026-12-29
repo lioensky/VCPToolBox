@@ -1,555 +1,120 @@
-# VCP日记批量Tag处理工具使用指南
+# VCP 日记批量 Tag 处理工具使用指南
 
-## 概述
-
-`diary-tag-batch-processor.js` 是一个独立的命令行工具，用于批量处理日记文件的Tag标签。它可以：
-
-- ✅ **检查Tag格式** - 验证Tag是否符合VCP RAG系统规范
-- 🔧 **自动修复格式** - 修复中文标点、首行缩进等格式问题
-- 🤖 **AI自动生成Tag** - 为缺失Tag的日记调用AI模型生成高质量标签
-- 📊 **详细统计报告** - 显示处理结果和统计信息
-
-## 功能特性
-
-### 1. 智能Tag检测
-
-自动检测日记文件最后一行是否包含Tag，并验证格式：
-
-```
-✅ 合规格式: Tag: 关键词1, 关键词2, 关键词3
-❌ 需修复:    Tag：关键词1，关键词2，关键词3  (中文标点)
-❌ 需修复:      Tag: 关键词1,关键词2          (首行缩进、缺少空格)
-```
-
-### 2. 格式自动修复
-
-- 移除首行缩进
-- 中文冒号 `：` → 移除
-- 中文逗号 `，` → `, `
-- 全角逗号 → `, `
-- 顿号 `、` → `, `
-- 规范化空格（逗号后有且仅有一个空格）
-
-### 3. AI智能生成
-
-- 使用专业的TagMaster提示词
-- 3次退避重试机制（应对API 500/503错误）
-- 自动提取和规范化AI生成的Tag
-
-### 4. 批量处理
-
-- 递归扫描目录（包括所有子文件夹）
-- 支持 `.txt` 和 `.md` 文件
-- 自动跳过已合规的文件
-- 防API限流延迟
-
-## 安装要求
-
-### 方式1：在VCP项目中使用（推荐）
-
-工具使用VCP主项目的依赖，确保已安装：
-
-```bash
-npm install
-```
-
-### 方式2：独立部署使用
-
-如果想在其他项目或单独使用，可以创建独立部署：
-
-#### 步骤1：复制文件
-
-将以下文件复制到新目录：
-
-```
-your-diary-tool/
-├── diary-tag-batch-processor.js    # 主程序
-├── package.json                     # 依赖配置（见下文）
-├── config.env                       # API配置
-├── TagMaster.txt                    # Tag生成提示词
-└── Plugin/                          # 可选，仅用于引用TagMaster.txt
-    └── DailyNoteWrite/
-        └── TagMaster.txt
-```
-
-#### 步骤2：创建package.json
-
-```json
-{
-  "name": "vcp-diary-tag-processor",
-  "version": "1.0.0",
-  "description": "VCP日记批量Tag处理工具",
-  "main": "diary-tag-batch-processor.js",
-  "scripts": {
-    "start": "node diary-tag-batch-processor.js"
-  },
-  "dependencies": {
-    "dotenv": "^16.4.5",
-    "node-fetch": "^3.3.2"
-  },
-  "engines": {
-    "node": ">=14.0.0"
-  }
-}
-```
-
-或直接使用根目录的 [`diary-tag-processor-package.json`](diary-tag-processor-package.json:1)：
-
-```bash
-cp diary-tag-processor-package.json your-diary-tool/package.json
-```
-
-#### 步骤3：安装依赖
-
-```bash
-cd your-diary-tool
-npm install
-```
-
-#### 步骤4：配置
-
-在脚本同目录创建 `config.env`（参考 [`tag-processor-config.env.example`](../tag-processor-config.env.example)）：
-
-```env
-API_Key=your_api_key_here
-API_URL=https://api.openai.com
-TagModel=claude-sonnet-4-20250514
-TagModelMaxTokens=40000
-TagModelMaxOutPutTokens=30000
-TagModelPrompt=TagMaster.txt
-```
-
-#### 步骤5：运行
-
-```bash
-node diary-tag-batch-processor.js /path/to/your/diaries
-```
-
-### 主要依赖
-
-- `dotenv` (^16.4.5) - 环境变量加载
-- `node-fetch` (^3.3.2) - HTTP请求（ESM动态导入）
-
-### 配置文件
-
-在 VCP 仓库中运行时，脚本读取仓库根目录的 `config.env`，不读取 `scripts/config.env`。独立部署时读取脚本同目录的 `config.env`。已设置的进程环境变量优先于文件中的值。
-
-```env
-# API配置（必需）
-API_Key=your_api_key_here
-API_URL=http://127.0.0.1:3000
-
-# 可选：在同一份 config.env 中配置 Tag 模型
-TagModel=gemini-2.5-flash-preview-09-2025-thinking
-TagModelMaxTokens=40000
-TagModelPrompt=TagMaster.txt
-```
-
-## 使用方法
-
-### 基本语法
-
-```bash
-node diary-tag-batch-processor.js [目标文件夹路径]
-```
-
-### 示例
-
-#### 1. 处理dailynote目录
-
-```bash
-node diary-tag-batch-processor.js ./dailynote
-```
-
-#### 2. 处理指定路径的旧日记
-
-```bash
-# Windows
-node diary-tag-batch-processor.js "C:\Users\Admin\Documents\旧日记"
-
-# Linux/Mac
-node diary-tag-batch-processor.js "/home/user/old-diaries"
-```
-
-#### 3. 处理相对路径
-
-```bash
-node diary-tag-batch-processor.js ../my-diaries
-```
-
-## 运行示例
-
-```
-╔════════════════════════════════════════════════════════════╗
-║        VCP日记批量Tag处理工具 v1.0                         ║
-╚════════════════════════════════════════════════════════════╝
-
-[TagProcessor] Target directory: ./dailynote
-[TagProcessor] API URL: http://127.0.0.1:3000
-[TagProcessor] Model: gemini-2.5-flash-preview-09-2025-thinking
-
-[TagProcessor] Scanning files...
-[TagProcessor] Found 15 files to process
-
-[TagProcessor] Starting processing...
-
-[TagProcessor] [1/15]
-[TagProcessor] Processing: ./dailynote/小吉/2025-11-14-10_30_00.txt
-[TagProcessor]   ⚠ Tag format needs fixing
-[TagProcessor]   ✓ Fixed tag: Tag: 消费降级, 鸭货三巨头, 商业模式分析
-[TagProcessor]   ✓ File updated
-
-[TagProcessor] [2/15]
-[TagProcessor] Processing: ./dailynote/小吉/2025-11-13-15_20_00.txt
-[TagProcessor]   ⚠ No tag found, generating...
-[TagProcessor]   ✓ Generated tag: Tag: VCP, 日记系统, RAG优化
-[TagProcessor]   ✓ File updated
-
-[TagProcessor] [3/15]
-[TagProcessor] Processing: ./dailynote/莱恩/2025-11-12-09_00_00.txt
-[TagProcessor]   ✓ Tag format is valid
-
-...
-
-╔════════════════════════════════════════════════════════════╗
-║                      处理完成统计                           ║
-╠════════════════════════════════════════════════════════════╣
-║  总文件数:       15 个                                 ║
-║  处理成功:       10 个 (修改了文件)                  ║
-║  格式修复:        7 个                                 ║
-║  AI生成Tag:       3 个                                 ║
-║  跳过(已合规):    5 个                                 ║
-║  错误:            0 个                                 ║
-╚════════════════════════════════════════════════════════════╝
-
-[TagProcessor] 所有文件处理完成！
-```
-
-## 处理逻辑
-
-```
-对于每个文件：
-  ↓
-检测最后一行是否有Tag
-  ↓
-┌─────────────┬─────────────┐
-│   有Tag     │   无Tag     │
-└─────────────┴─────────────┘
-      ↓              ↓
-  格式检查      调用AI生成
-      ↓              ↓
-  ┌───────┐     ┌────────┐
-  │ 合规  │     │ 成功？ │
-  │ 跳过  │     └────────┘
-  └───────┘          ↓
-      ↓         格式修复
-  需修复             ↓
-      ↓         附加到内容
-  格式修复           ↓
-      ↓         写入文件
-  写入文件           ↓
-      ↓         统计++
-  统计++
-```
-
-## 文件处理规则
-
-### 扫描规则
-
-- ✅ 递归扫描所有子目录
-- ✅ 处理 `.txt` 文件
-- ✅ 处理 `.md` 文件
-- ❌ 忽略其他文件类型
-- ❌ 忽略隐藏文件
-
-### 修改规则
-
-- ✅ Tag格式不合规 → 修复并写入
-- ✅ 缺失Tag → AI生成并写入
-- ⏭️ Tag已合规 → 跳过（不修改）
-- ⚠️ API失败 → 记录错误，继续下一个
-
-## 错误处理
-
-### API错误重试
-
-针对临时性错误（500/503），工具会自动重试：
-
-- 第1次重试：等待 1秒
-- 第2次重试：等待 2秒
-- 第3次重试：等待 4秒
-- 3次后仍失败：记录错误，继续处理下一个文件
-
-### 常见错误
-
-| 错误信息 | 原因 | 解决方法 |
-|---------|------|---------|
-| `API configuration missing` | config.env缺少API配置 | 配置 `API_Key` 和 `API_URL` |
-| `路径不存在` | 目标路径不存在 | 检查路径是否正确 |
-| `Failed to read TagMaster prompt file` | TagMaster.txt文件缺失 | 检查 `Plugin/DailyNoteWrite/TagMaster.txt` |
-| `API returned 401` | API密钥错误 | 检查 `API_Key` 配置 |
-| `API returned 429` | API限流 | 等待后重试，或减少并发 |
-
-## 性能优化
-
-### 处理速度
-
-- 本地文件读写：非常快
-- AI生成Tag：2-5秒/文件
-- 防限流延迟：500ms/文件
-
-### 建议
-
-对于大量文件（>100个）：
-
-1. **分批处理** - 先处理一个子目录测试
-2. **检查配额** - 确保API有足够配额
-3. **离峰处理** - 避开API高峰时段
-4. **备份数据** - 处理前备份重要文件
-
-## 安全性
-
-### 文件保护
-
-- ✅ 仅修改Tag行，不改变日记内容
-- ✅ 原子写入（写入完成才覆盖）
-- ✅ UTF-8编码保护
-- ⚠️ **建议处理前备份文件**
-
-### 数据隐私
-
-- ✅ 日记内容发送到配置的API端点
-- ⚠️ 确保API端点安全可信
-- ⚠️ 注意API日志策略
-
-## 高级用法
-
-### 自定义配置
-
-在 `Plugin/DailyNoteWrite/config.env` 中调整：
-
-```env
-# 使用不同的模型
-TagModel=gpt-4
-
-# 调整Token限制
-TagModelMaxTokens=50000
-
-# 使用自定义提示词
-TagModelPrompt=MyCustomTagPrompt.txt
-```
-
-### 编程集成
-
-也可以在代码中导入使用：
-
-```javascript
-const processor = require('./diary-tag-batch-processor.js');
-// 自定义使用...
-```
-
-## 故障排查
-
-### 检查清单
-
-1. ✅ Node.js版本 >= 14
-2. ✅ 已运行 `npm install`
-3. ✅ `config.env` 存在且配置正确
-4. ✅ API端点可访问
-5. ✅ TagMaster.txt 文件存在
-6. ✅ 目标目录有读写权限
-
-### 调试模式
-
-在 `config.env` 中启用：
-
-```env
-DebugMode=true
-```
-
-将输出详细的调试信息。
-
-## 最佳实践
-
-### 处理前
-
-1. **备份数据** - 使用 `cp -r` 或其他工具备份
-2. **小范围测试** - 先处理1-2个文件验证
-3. **检查配额** - 确认API剩余额度
-
-### 处理中
-
-1. **监控日志** - 注意错误信息
-2. **保持连接** - 确保网络稳定
-3. **避免中断** - 不要强制终止进程
-
-### 处理后
-
-1. **检查统计** - 确认处理结果
-2. **抽查文件** - 随机检查几个文件
-3. **验证Tag** - 确认Tag质量和格式
-
-## 更新日志
-
-### v1.0 (2025-11-15)
-
-- ✨ 初始版本发布
-- ✨ Tag格式检测与修复
-- ✨ AI自动生成Tag
-- ✨ 退避重试机制
-- ✨ 详细统计报告
-- ✨ 递归目录扫描
-
-## 支持与反馈
-
-遇到问题？
-
-1. 检查本文档的"故障排查"部分
-2. 查看 `Plugin/DailyNoteWrite/README.md`
-3. 提交Issue到项目仓库
-
-## 相关工具
-
-- `Plugin/DailyNoteWrite/` - 实时Tag处理（写入时）
-- `RAGDiaryPlugin/` - Tag检索和RAG系统
-- `diary-tag-batch-processor.js` - 批量Tag处理（本工具）
+> **源码位置**：[`scripts/diary-tag-batch-processor.js`](../scripts/diary-tag-batch-processor.js)  
+> **配套模板**：[`tag-processor-config.env.example`](../tag-processor-config.env.example)、[`diary-tag-processor-package.json`](../diary-tag-processor-package.json)、[`Plugin/DailyNote/TagMaster.txt`](../Plugin/DailyNote/TagMaster.txt)
 
 ---
 
-## 附录：独立配置文件模板
+## 1. 概述与核心功能
 
-### 说明
+`scripts/diary-tag-batch-processor.js` 是面向存量 `.txt` 与 `.md` 日记文件的批量末尾标签（`Tag:`）巡检、格式规范化与 AI 自动补标命令行工具：
 
-本工具可以通过独立的配置文件在其他项目中使用。以下提供完整的配置模板，可直接复制使用。
+1. **合规性检测**：递归扫描目标目录，检查每篇日记最后一行是否包含严格以 `Tag: ` 开头的标签元数据行。
+2. **标点与空白自动修复**：清除首行缩进，将中文冒号 `：`、全角逗号 `，` 与顿号 `、` 统一规范化为英文半角逗号加单空格（`, `），不改动日记正文。
+3. **缺失 Tag 智能生成**：对无 `Tag:` 行的日记读取 `TagMaster` 系统提示词，调用 OpenAI 兼容 `/v1/chat/completions` 接口提取 `[[Tag: ...]]` 并规范化落盘，内置 429 限流 `Retry-After` 感知与 500/503 指数退避重试（`1s -> 2s -> 4s`）。
+4. **双模式凭证解析**：在 VCPToolBox 仓库内运行时自动接入 **`VCPSafe` 本地信任保险库**（[`modules/trustRuntime.js`](../modules/trustRuntime.js) / [`modules/localTrustVault.js`](../modules/localTrustVault.js)）获取上游 API 密钥；独立拷出部署时自动回退读取脚本同目录的 `config.env`。
 
-### 配置文件模板：保存为 `config.env`
+---
 
-```env
-# ============================================================
-# VCP Tag处理器独立配置文件
-# ============================================================
-#
-# 用途：为日记批量打Tag工具提供配置
-# 位置：仓库根目录，或独立部署时的脚本同目录
-# 文件名：config.env
-#
-# ============================================================
+## 2. 两种运行模式与凭证解析机制
 
-# ------------------------------------------------------------
-# [必需] API配置
-# ------------------------------------------------------------
-# 用于调用AI模型生成Tag的API配置
-# 支持OpenAI兼容API（如OpenRouter、One-API等中转服务）
+脚本通过检测自身是否位于仓库 `scripts/` 目录且上级目录存在 [`diary-tag-processor-package.json`](../diary-tag-processor-package.json) 自动判定运行模式：
 
-# API密钥
-API_Key=sk-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+| 运行模式 | 触发条件 | `API_Key` 与 `API_URL` 来源 | 模型与提示词配置来源 |
+| :--- | :--- | :--- | :--- |
+| **仓库内维护模式**（推荐） | 直接运行 `node scripts/diary-tag-batch-processor.js ...` | 调用 `trustRuntime.loadTrustForMaintenance(vcpRoot)`，从 **`VCPSafe` 本地信任保险库**（由根目录 `config.env` 中 `VCP_LOCAL_TRUST_DIR` 指向或默认保险库位置）安全读取 `upstream()` | 读取根目录 `config.env` 中的普通非敏感配置（`TagModel`、`TagModelMaxTokens`、`TagModelPrompt`）及当前进程环境变量 |
+| **独立目录部署模式** | 将脚本单独复制到外部文件夹运行 | 通过 `dotenv` 读取**脚本同目录**下的 `config.env`（`API_Key`、`API_URL`）或进程环境变量 | 读取脚本同目录 `config.env` 中的 `TagModel`、`TagModelMaxTokens`、`TagModelPrompt` |
 
-# API地址（不要包含/v1/chat/completions，工具会自动添加）
-API_URL=https://api.openai.com
-# 或使用本地转发
-# API_URL=http://127.0.0.1:3000
+### 2.1 `TagMaster.txt` 提示词路径约定
 
+脚本以 `path.join(__dirname, TAG_MODEL_PROMPT_FILE)` 解析提示词文件（`TagModelPrompt` 默认值为 `TagMaster.txt`）：
 
-# ------------------------------------------------------------
-# [推荐] Tag生成模型配置
-# ------------------------------------------------------------
-# 用于生成高质量Tag的AI模型
+- **在 VCPToolBox 仓库内运行时**：`__dirname` 为 `scripts/`，因此可在运行前设置环境变量（或在根目录 `config.env` 写入）：
+  ```env
+  TagModelPrompt=../Plugin/DailyNote/TagMaster.txt
+  ```
+  或将 [`Plugin/DailyNote/TagMaster.txt`](../Plugin/DailyNote/TagMaster.txt) 复制一份到 `scripts/` 目录下的 `TagMaster.txt`。
+- **在独立部署目录运行时**：直接将 [`Plugin/DailyNote/TagMaster.txt`](../Plugin/DailyNote/TagMaster.txt) 复制到脚本同目录即可。
 
-# 模型名称
-# 推荐：claude-sonnet-4-20250514（最佳质量）
-# 备选：gpt-4o（速度快）、gpt-4o-mini（成本低）
-TagModel=claude-sonnet-4-20250514
+---
 
-# 模型最大Token限制（输入+输出）
-TagModelMaxTokens=40000
+## 3. 快速上手
 
-# 模型最大输出Token限制
-TagModelMaxOutPutTokens=30000
+### 3.1 方式一：在 VCPToolBox 仓库中直接运行（推荐）
 
-# Tag生成提示词文件路径（相对于工具所在目录）
-# 默认使用 Plugin/DailyNoteWrite/TagMaster.txt
-TagModelPrompt=TagMaster.txt
-
-
-# ------------------------------------------------------------
-# [可选] 调试选项
-# ------------------------------------------------------------
-# 启用详细日志输出（true/false）
-DebugMode=false
-
-
-# ------------------------------------------------------------
-# [可选] 日记文件扩展名
-# ------------------------------------------------------------
-# 工具会自动处理的文件类型（硬编码为 .txt 和 .md）
-# 此配置项仅用于DailyNoteWrite插件
-DAILY_NOTE_EXTENSION=txt
-
-
-# ============================================================
-# 模型选择指南
-# ============================================================
-#
-# 【最佳质量】Claude Sonnet 4/4.5
-# TagModel=claude-sonnet-4-20250514
-# TagModel=claude-sonnet-4.5-20250929
-# - 最强的结构化输出能力
-# - 最好的中文理解
-# - 最准确的关键词提取
-# - 推荐用于知识图谱构建
-#
-# 【速度优先】GPT-4o
-# TagModel=gpt-4o
-# - 响应速度快
-# - 质量稳定
-# - 成本适中
-#
-# 【成本优先】GPT-4o-mini
-# TagModel=gpt-4o-mini
-# - 最低成本
-# - 速度最快
-# - 质量略逊但可接受
-#
-# 【不推荐】Gemini Flash
-# TagModel=gemini-2.5-flash-preview-09-2025-thinking
-# - 便宜但格式控制较弱
-# - 可能偏离Tag格式要求
-#
-# ============================================================
-```
-
-### 如何使用独立配置
-
-在仓库中运行时，请将所需配置项加入现有根目录 `config.env`，不要用模板覆盖服务器配置。独立部署时，将模板复制为脚本同目录的 `config.env`。脚本不提供 `--config` 参数。
-
-### 最小配置示例
-
-如果只想快速测试，最少需要配置：
-
-```env
-# 最小配置
-API_Key=your_api_key_here
-API_URL=https://api.openai.com
-TagModel=claude-sonnet-4-20250514
-```
-
-其他参数会使用默认值。
-
-### 配置验证
-
-运行工具前，可以通过以下方式验证配置：
+确保主项目已完成 `npm install` 且本地信任库已初始化（日常能正常启动 `node server.js` 即代表就绪）：
 
 ```bash
-node -e "require('dotenv').config(); console.log('API_Key:', process.env.API_Key ? '✓ 已配置' : '✗ 缺失'); console.log('API_URL:', process.env.API_URL || '✗ 缺失'); console.log('TagModel:', process.env.TagModel || 'gemini-2.5-flash-preview-09-2025-thinking (默认)');"
+# 1. 在根目录 config.env（或当前终端会话）指定 Tag 模型与提示词相对路径
+#    TagModel=claude-sonnet-4-20250514
+#    TagModelPrompt=../Plugin/DailyNote/TagMaster.txt
+
+# 2. 扫描并修复整个 dailynote 目录或指定子日记本
+node scripts/diary-tag-batch-processor.js ./dailynote/小克的知识
+
+# 3. 处理外部归档目录
+node scripts/diary-tag-batch-processor.js ./dailynote
 ```
 
-预期输出：
-```
-API_Key: ✓ 已配置
-API_URL: https://api.openai.com
-TagModel: claude-sonnet-4-20250514
+### 3.2 方式二：独立目录部署运行
+
+如需在未部署完整 VCPToolBox 的机器上单独整理日记文本：
+
+```bash
+mkdir my-tag-tool
+cp scripts/diary-tag-batch-processor.js my-tag-tool/
+cp diary-tag-processor-package.json my-tag-tool/package.json
+cp tag-processor-config.env.example my-tag-tool/config.env
+cp Plugin/DailyNote/TagMaster.txt my-tag-tool/TagMaster.txt
+
+cd my-tag-tool
+npm install
+# 编辑 my-tag-tool/config.env 填入 API_Key、API_URL 与 TagModel
+node diary-tag-batch-processor.js /data/my-diaries
 ```
 
 ---
 
-**注意：** 本工具会修改文件内容，使用前请务必备份重要数据！
+## 4. 配置参数说明
+
+| 配置项 | 默认值 | 说明 |
+| :--- | :--- | :--- |
+| `API_URL` | 仓库模式取自 `VCPSafe` 保险库 | OpenAI 兼容服务根地址（无需附带 `/v1/chat/completions`，若已包含完整路径亦自动兼容） |
+| `API_Key` | 仓库模式取自 `VCPSafe` 保险库 | 上游模型访问密钥 |
+| `TagModel` | `gemini-2.5-flash-preview-09-2025-thinking` | 用于为无标签日记生成 `[[Tag: ...]]` 的聊天模型 ID（推荐 `claude-sonnet-4-20250514` 或 `gpt-4o` 等格式遵从度高的模型） |
+| `TagModelMaxTokens` | `40000` | 请求 `max_tokens` 上限 |
+| `TagModelPrompt` | `TagMaster.txt` | 相对于 `scripts/`（仓库模式）或脚本所在目录（独立模式）的提示词文件路径 |
+
+---
+
+## 5. 处理流程与判定规范
+
+```mermaid
+flowchart TD
+    A["扫描目标目录下全部 .txt / .md 文件"] --> B{"末行匹配 ^Tag:\\s*.+ ?"}
+    B -->|"是"| C{"严格以 'Tag: ' 开头、无中文标点<br/>且每个逗号后恰有 1 个空格?"}
+    C -->|"合规"| D["跳过文件 (skipped++)"]
+    C -->|"需修复"| E["本地规范化标点与空格并写回 (fixed++)<br/>零 API 调用、零限流等待"]
+    B -->|"否"| F["读取 TagMaster 提示词请求模型<br/>解析 [[Tag: ...]] (含 3 次退避重试)"]
+    F -->|"提取成功"| G["规范化格式并追加至文件末尾 (generated++)<br/>间隔 1000ms 防触发上游限流"]
+    F -->|"重试耗尽或未匹配"| H["记录错误并继续下一文件 (errors++)"]
+```
+
+格式转换对照：
+
+```text
+✅ 合规跳过: Tag: RiverMemo, 双曲几何, 增量侧车
+🔧 自动修复: Tag：RiverMemo，双曲几何、增量侧车   --> Tag: RiverMemo, 双曲几何, 增量侧车
+🔧 自动修复:   tag: RiverMemo,双曲几何,  增量侧车 --> Tag: RiverMemo, 双曲几何, 增量侧车
+```
+
+---
+
+## 6. 运维建议与常见排障
+
+1. **先备份后批跑**：批量改写大量历史日记前，建议先通过 Git 快照或文件备份保存原目录，并先在单个子文件夹上试跑核验模型产出的 Tag 颗粒度。
+2. **与在线热记忆联动**：若 VCPToolBox 主服务正在运行并监听 `dailynote/`，批量修改完成后，`KnowledgeBaseManager` 的原生监听器会自动分批捕获变更并更新 SQLite `file_tags`；大批量补标结束后，可在管理面板手动触发一次 **Tag 一致性对账** 或 **主动全量重训** 以立即刷新全局共现传输图。
+3. **常见错误速查**：
+   - `缺少 API 配置`：仓库内运行时检查 `VCPSafe` 信任库是否已通过 `node scripts/init-local-trust.js` 或主服务初始化；独立运行时检查同目录 `config.env`。
+   - `Failed to read TagMaster prompt file`：确认根目录 `config.env` 已设置 `TagModelPrompt=../Plugin/DailyNote/TagMaster.txt`，或已将 [`Plugin/DailyNote/TagMaster.txt`](../Plugin/DailyNote/TagMaster.txt) 复制至 `scripts/` 目录下的 `TagMaster.txt`。
+   - `API returned 429`：脚本会自动读取响应头 `retry-after`（无该头时按 `10s / 20s` 指数等待）；大库补标建议选择配额充裕的时段执行。

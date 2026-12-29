@@ -1,315 +1,205 @@
-# TDB 冷知识库系统开发文档
+# Vexus 原生冷知识库指南
 
-> **现行后端**：Vexus 原生冷库不加载官方 TriviumDB SDK。历史段落中的 TriviumDB 图查询、稀疏混搜和 SDK 格式升级，不是现行接口或部署步骤。
+> **定位**：本文档说明 VCPToolBox 现行 **Vexus 原生冷知识库**（[`modules/nativeColdKnowledge.js`](../modules/nativeColdKnowledge.js) + [`rust-vexus-lite/src/cold_knowledge.rs`](../rust-vexus-lite/src/cold_knowledge.rs)）的架构设计、磁盘代际布局、2-bit 双曲度量检索原理、占位符与 `LightMemo` 查询语法、开机自动无 SDK 迁移、CLI 迁移归档工具以及管理 API。
+>
+> **关联手册**：
+> - 记忆系统三层全局架构：[`./MEMORY_SYSTEM.md`](./MEMORY_SYSTEM.md)
+> - 使用者记忆配置大全：[`./VCP记忆管理系统.md`](./VCP记忆管理系统.md)
+> - Rust Vexus-Lite 原生向量引擎：[`./RUST_VECTOR_ENGINE.md`](./RUST_VECTOR_ENGINE.md)
+> - 全局环境变量参考：[`./CONFIGURATION.md`](./CONFIGURATION.md)
 
-## 原生冷库启用与迁移
+---
 
-- 每个库在冷库存储目录的活动代下使用独立 SQLite 文件，保存规范化相对路径、完整 chunk、FP32 原向量与 2-bit 双曲 metric 快照。索引不经过 Tag、RiverMemo 或热库；小批增删先通过精确补查与删除过滤生效，累计变更后重训当前库。原生 notify 驱动更新，启动和 overflow 时对账。
-- 安装包含新冷库接口的 [Vexus 原生模块](../rust-vexus-lite/package.json)。备份旧库，确认实际源目录、存储目录，并停止其他共用目录的旧库写入者。
-- **开机自动迁移**：启用 `TDB_KNOWLEDGE_ENABLED` 后，若没有原生活动代但发现旧库，主服务在子进程中自检，不等待迁移才启动。冷、热库默认共用模型签名，无需单独填写旧签名；仅使用独立冷模型的部署才需核对并配置 `TDB_KNOWLEDGE_LEGACY_MODEL_SIG`。可验证的库可独立上线：确认源文件不存在的条目不进入新索引；旧库主文件缺失、整库源文件缺失或现存条目需补向量时，该库暂缓，不影响其他库。暂停的库不会被启动扫描重建。不自动补向量，也不改写或删除旧数据；迁移存在排除项时不允许直接归档旧库。
-- **迁移标记**：已发布的原生活动指针阻止再次迁移。预检阻塞时，冷库存储目录的 `vexus-cold-migration-status.json` 保存原因，下次开机复用同配置的结果。可用 `TDB_KNOWLEDGE_MIGRATION_ALIASES`（JSON 对象）配置迁址；仅修复源文件或挂载时，改一次 `TDB_KNOWLEDGE_MIGRATION_RETRY` 再重启即可复查。
-- 对需要人工确认缺失项或补向量的库，仍可用 [迁移脚本](../scripts/migrate-vexus-cold.js) 只读预检。若旧向量曾使用不同的模型或配置，不应按共享签名复用；仅维度相同不够。
+## 1. 架构定位：冷热双轨平行体系
+
+VCPToolBox 将**高频演化的个体热记忆**与**大规模稳定的事实型冷资料**彻底解耦为两条互不污染的平行管线，不再加载外部 TriviumDB npm SDK：
+
+| 维度 | 活跃热记忆 (`dailynote/`) | Vexus 原生冷知识库 (`knowledge/`) |
+| :--- | :--- | :--- |
+| **管理入口** | [`KnowledgeBaseManager.js`](../KnowledgeBaseManager.js) | [`modules/nativeColdKnowledge.js`](../modules/nativeColdKnowledge.js) |
+| **原生内核** | `NativeKnowledgeRuntime` + `VexusIndex` | `VexusColdKnowledge`（`cold-chunk-metric-v1`） |
+| **目标数据** | 经历、对话反思、项目进展、关系演化、星池簇 | 技术手册、API 规范、百科全书、论文集、静态档案 |
+| **存储粒度** | 单一中央 `knowledge_base.sqlite` + 双槽 `.vec` + 双曲快照 | 活动代目录下**每个知识库独立一个 SQLite 文件** |
+| **检索机制** | Tag 共现传输图 + AGS 统一几何 + RiverMemo V5 拓扑读出 | 无 Tag 图开销；**2-bit 双曲扭曲场导航 + SQLite FP32 原件精排** |
+| **访问入口** | `{{}}` / `<<>>` / `[[]]` / `《《》》` 日记本占位符、`LightMemo` | `[[xx知识库]]` / `《《xx知识库》》`、`LightMemo` `[知识库]`、`DailyNoteSearcher` |
+
+```mermaid
+flowchart LR
+    subgraph Source["knowledge/ 源目录"]
+        KB1["knowledge/VCP知识/*.md"]
+        KB2["knowledge/运维手册/*.html"]
+    end
+
+    subgraph Runtime["NativeColdKnowledge (Node.js + Rust)"]
+        WATCH["VexusWatcher 原生监听<br/>+ 5 分钟周期对账"]
+        CHUNK["SHA-256 校验 &amp; TextChunker<br/>+ EmbeddingUtils 批向量化"]
+        VCK["VexusColdKnowledge (Rust)<br/>cold_files / cold_chunks / cold_metric"]
+    end
+
+    subgraph Store["VectorStoreTDB/ 活动代存储"]
+        PTR["vexus-cold-active.json<br/>硬链接活动代指针"]
+        DB1[("native-uuid/564350e79fa5e8af86.sqlite")]
+        DB2[("native-uuid/e8bf90e7bbb4e6898be5868c.sqlite")]
+    end
+
+    subgraph Query["检索消费面"]
+        TDBP["RAGDiaryPlugin<br/>TDBPlaceholderProcessor"]
+        LM["LightMemo<br/>[知识库:库名] 路由"]
+    end
+
+    Source --> WATCH --> CHUNK --> VCK
+    PTR --> DB1
+    PTR --> DB2
+    VCK --> DB1
+    VCK --> DB2
+    TDBP -->|"searchWithVector (同签名零重算)"| VCK
+    LM -->|"search / Rerank / RRF"| VCK
+```
+
+---
+
+## 2. 存储布局与原生双曲度量内核
+
+### 2.1 活动代目录与文件名编码（[`modules/coldKnowledgeStore.js`](../modules/coldKnowledgeStore.js)）
+
+`knowledge/` 下的每个一级子目录对应一个同名冷知识库（根目录直属文件归入 `Root` 库）。存储目录 `VectorStoreTDB/`（由 `TDB_KNOWLEDGE_STORE_PATH` 指定）采用**不可变代际目录 + 排他硬链接指针**布局：
 
 ```text
-node scripts/migrate-vexus-cold.js
+VectorStoreTDB/
+├── vexus-cold-active.json                  # 当前已发布活动代指针（与 publication.json 硬链接同源）
+├── vexus-cold-migration-status.json        # 仅在开机自动迁移受阻时记录预检诊断与配置指纹
+├── native-<uuid>/                          # 原生活动代目录
+│   ├── publication.json                    # 代际发布元数据（modelSig、dimension、deferred、迁移报告）
+│   ├── <utf8-hex-library-name>.sqlite      # 单库独立 SQLite（库名 UTF-8 十六进制编码，跨平台免大小写冲突）
+│   └── <utf8-hex-library-name>.sqlite-wal
+└── legacy-archive-native-<uuid>/           # 执行 --archive-legacy 后安全封存的旧版 .tdb 备份（可选）
 ```
 
-- `--details` 列出缺失文件；在确认根目录、挂载和合法迁址正确前，不应视为真实删除。已改名的源文件使用 `--aliases` 提供 JSON 对象（旧相对路径 → 新相对路径），目标文件必须通过当前冷目录过滤。
-- 确认预检后使用 `--apply`。确认缺失项不应迁入时加 `--confirm-missing`；接受仅为未匹配 chunk 调用向量接口时加 `--allow-embed`。不支持的格式、非预期 WAL 或缺少文件清单的库不会默默重建；可用重复的 `--defer` 暂缓指定库，原文件保留，运行时不扫描这些库。当前无 SDK 读取器只接受已识别的磁盘布局 5、7、15，不以 npm 版本号推断兼容性。
-- 脚本逐条验证落盘文本与 FP32 字节，重开检索并再次复核源文件，然后才发布活动指针。迁移完成后设 `TDB_KNOWLEDGE_ENABLED=true` 并启动服务。默认不自动删除旧文件。
-- 新库验收后，先用 `--archive-legacy` 查看归档计划。确认服务及旧库写入者都已停机，再添加 `--apply --confirm-server-stopped`。只有不含延期或阻塞库、且旧文件与迁移时指纹一致，才允许把旧数据移入可回退的归档。
-- Docker Desktop 可选用 [Compose](../docker-compose.yml) 中的冷存储命名卷；先离线复制完整旧库或已发布的原生代，再启用，不能用空卷盖住旧数据。全目录 bind mount 启动时使用镜像的 Vexus 匿名卷，镜像升级时需更新匿名卷。源文件目录与数据库目录都应持久挂载。
+安全与挂载不变式：
 
-> **2026-10-19 热层换芯说明：** 热记忆检索已移植 TDB 0.8.9 同源 QuIVer 内核，静态链接进现有 Rust 原生模块；热层仍以 SQLite 为唯一事实源，使用自定派生资产与双槽背书，并未改成冷知识库的完整数据库格式。本轮不修改冷知识库管理器及其 JS 入口，后续下沉另行实施。热层源码与隔离产物验证范围见[换芯验收记录](TDB089换芯施工与验收记录-2026-10-19.md)；本文原有测试结论属于原冷库版本，不代表本轮生产切换验收。
+- **源目录身份锁**：`NativeColdKnowledge.initialize()` 记录 `realpath:dev:ino` 指纹；运行期每次对账、更新与删除前均调用 `checkRoot()`，一旦挂载卷漂移或目录被替换立即拒绝操作，防止误删已入库数据。
+- **拒绝符号链接越界**：`resolveSource()` 逐级调用 `fs.lstatSync` 检查路径分量，遇到任何符号链接或目录联接点（Junction）立即拒绝读取。
+- **删除双重确认**：`reconcile()` 发现缺失路径后仅排入 `unlink` 候选；`updateFile()` 必须在同一可读源根下再次捕获真实 `ENOENT` 才调用 `removeFile()`。
 
-**开发日期：** 2026-06-01
-**状态：** 全量测试通过（Rust release 编译通过 + 全部 JS 语法检查通过 + 300 文档建库 + LightMemo 检索接入）
-**作者：** VCP
+### 2.2 单库 SQLite 表结构与 2-bit 双曲度量自愈（[`rust-vexus-lite/src/cold_knowledge.rs`](../rust-vexus-lite/src/cold_knowledge.rs)）
 
----
+每个 `<hex>.sqlite` 以 `WAL` + `synchronous=FULL` 模式打开，包含四张核心表：
 
-## 1. 背景与动机
+| 表名 | 核心字段 | 职责 |
+| :--- | :--- | :--- |
+| `cold_meta` | `singleton=1, format, dimension, model, revision` | 强校验 `cold-chunk-metric-v1` 格式、向量维度与嵌入模型语义签名；每次文件增删改事务递增 `revision` |
+| `cold_files` | `path PRIMARY KEY, checksum` | 保存库内规范化正斜杠相对路径与全文 SHA-256 校验和（校验和未变时幂等跳过切片与向量化） |
+| `cold_chunks` | `id, path, ordinal, text, vector` | 外键级联绑定 `cold_files(path)`，完整保存切片原文与小端序原始 FP32 向量字节 |
+| `cold_metric` | `singleton=1, revision, geometry, bytes, digest` | 持久化当前库拟合的全局均值轴、64 点对齐度分位结、`WarpedFieldIndex` 2-bit 双曲图快照与 SHA-256 摘要 |
 
-VCPToolBox 现有的浪潮记忆系统（[`KnowledgeBaseManager.js`](../KnowledgeBaseManager.js) + [`TagMemoEngine.js`](../TagMemoEngine.js)）专为 Agent 的**热记忆**设计：记忆、经验、反思、思想、日常行为、协作记录、工作日程。它的 TagMemo 算法擅长直觉、联想、逻辑推理，依赖标签共现矩阵、EPA 模块、测地线重排等重型语义机制。
+**查询期自适应增量与重训逻辑**：
 
-但对于动辄百万级的**冷知识库**（百科全书、技术手册、私有数据），这套机制过重：
-
-- 每个 chunk 都要抽 Tag、维护 Tag 向量、参与共现矩阵。
-- 频繁的小写入优化与冷知识库的批量导入需求不匹配。
-- TagMemo 的联想增强对“事实召回”类查询是噪声而非增益。
-
-因此引入全新的**冷知识库通道**，与热记忆系统**平行**运行，互不干扰。
+1. 当库内有效切片数 `live.len() <= 128` 时，不走近似图导航，直接读取 SQLite 原始 FP32 向量在冻结双曲坐标下执行**全量精确距离扫描**。
+2. 当 `live.len() > 128` 时，使用 `cold_metric` 中的 `WarpedFieldIndex` 执行径向有界束搜索（自动过滤已删除 ID），同时对尚未编入图快照的新增切片（`delta`）执行**精确双曲距离补查**并统一排序截断，确保小批写入立即可搜。
+3. 当新增块与已删除块之和超过动态预算 `clamp(N / 8, 32, 128)`（或旧快照成员全部退役）时，检索事务自动在后台从 `cold_chunks` 全量重训当前库的均值轴、64 点分位结与壳层地标，并将新快照持久化回 `cold_metric`。
+4. Node 层将非负双曲距离平滑映射为单调相关性得分：`score = 1 / (1 + Math.max(0, distance))`。当冷库与热记忆共享同一 `modelSig` 与维度时，`searchWithVector()` 直接复用聊天上下文已算好的查询向量，免除二次 Embedding 请求。
 
 ---
 
-## 2. 三层架构定位
+## 3. 检索入口与修饰符语法
+
+### 3.1 被动提示词占位符（[`Plugin/RAGDiaryPlugin/TDBPlaceholderProcessor.js`](../Plugin/RAGDiaryPlugin/TDBPlaceholderProcessor.js)）
+
+在 Agent 系统提示词中支持无门控直查 `[[]]` 与主题相似度门控 `《《》》` 两类知识库占位符（冷知识库不提供 `{{}}` 或 `<<>>` 全文倾倒入口）：
 
 ```text
-热记忆层   KnowledgeBaseManager.js  ->  dailynote/   ->  TagMemo / 联想 / 反思 / Agent 内心
-冷知识层   TDBKnowledge.js          ->  knowledge/   ->  TriviumDB / 百科 / 手册 / 私有资料
-检索路由层 LightMemo 插件指令集      ->  常驻进程     ->  按意图分流到对应通道
+[[VCP知识知识库]]
+[[VCP知识知识库:8::Rerank+0.7::Truncate0.35]]
+《《产品规范|运维手册知识库:6::BM25::Rerank+::Expand》》
 ```
 
-设计哲学：
+| 语法组件 | 作用说明 |
+| :--- | :--- |
+| `[[库A\|库B知识库]]` | 无条件并行检索指定的一个或多个冷知识库，按统一相关性得分合并取全局 Top-K |
+| `《《库A知识库》》` | 先将当前查询与库名/增强描述向量比对余弦相似度（可在 `Plugin/RAGDiaryPlugin/` 目录下的 `tdb_tags.json` 配置每库 `threshold`、`tags` 与 `description`，缺省阈值 `0.30`），过门控后才执行检索 |
+| `:K` | 指定返回切片条数（如 `:8`）；未写时继承默认动态 K |
+| `::BM25` / `::BM25+` | 启用 `BM25QueryOptimizer` 对传给精排层的查询词做实体词提取与去噪（冷库无底部 Tag 行，两者均面向切片正文） |
+| `::Rerank` / `::Rerank+0.7` | 调用外部 Reranker 重排候选（预取倍率默认 `2.0×`）；带 `+` 时启用原双曲排名与精排排名的 RRF 融合（默认 $\alpha=0.5$） |
+| `::TruncateX` | 按最终得分执行硬阈值裁剪（在 `《《》》` 模式下同时抬高前置门控下限） |
+| `::Expand` | 命中切片后回源读取对应 `knowledge/` 源文件全文并按路径去重（源文件瞬时不可读时保留 SQLite 已存切片文本） |
 
-> **TagMemo 是 Agent 的“脑内联想皮层”，TDBKnowledge 是 Agent 的“外部冷知识资料馆”，LightMemo 是“最后检索路由”。**
+> **歧义保护与防循环注入**：若占位符形如 `[[vcp知识库日记本]]`（紧随 `知识库` 后出现 `日记本`），`isDiaryPlaceholderAmbiguity` 会自动避让并交还热记忆读取 `dailynote/vcp知识库`。所有冷库召回文本在注入上下文前均自动清洗嵌套的日记本、知识库与元思考占位符，杜绝跨系统递归展开。
 
-职责边界明确，互不污染：
+### 3.2 `LightMemo` 主动冷库检索与 `DailyNoteSearcher` 精确搜索
 
-| 维度 | 热记忆（TagMemo） | 冷知识（TDB） |
-|------|-------------------|---------------|
-| 数据 | 记忆/反思/日程/协作 | 百科/手册/论文/私有文档 |
-| 规模 | 中小规模、高关联 | 几十万~百万级 chunk |
-| 写入特征 | 频繁小写入 | 批量导入、低频变更 |
-| 检索诉求 | 直觉联想、逻辑推理 | 事实召回、精确检索、文档溯源 |
-| 结果解释 | 为什么联想到 | 来自哪个文档/章节/片段 |
-| 引擎 | SQLite + Vexus + TagMemo | TriviumDB（向量×图谱×文档三位一体） |
+1. **`LightMemo` 向量语义检索**：在 `query` 开头书写 `[知识库]`（检索全部可用冷库）或 `[知识库:库名1,库名2]`（支持半角/全角冒号），或显式传入 `knowledge_base` 参数：
 
----
-
-## 3. 核心组件
-
-### 3.1 TDBKnowledge.js（冷知识库管理器）
-
-历史实现：旧 TriviumDB 管理器已退役。现行入口为 [Vexus 冷知识库管理器](../modules/nativeColdKnowledge.js)；本节仅记录旧实现。
-
-职责：面向 `knowledge/` 下的多个一级目录，每个目录构建一个独立的 TriviumDB 知识库（`.tdb` 单文件），负责扫描、入库、更新、删除、检索。
-
-关键设计：
-
-- **单例 + 多库句柄**：`TDBKnowledgeManager` 为服务内单例（TriviumDB 是独占文件锁，绝不能多进程/多实例打开同一库）；内部用 `this.libs = Map<libraryName, handle>` 管理多个库句柄。
-- **轻量 manifest（better-sqlite3）**：`VectorStoreTDB/tdb_knowledge_meta.sqlite` 维护 `files` / `chunks` 两张表，记录文件 hash、mtime、size、doc_node_id、chunk node_id。TriviumDB 自身不是文件索引器，文件更新时需要靠此 manifest 精准删除旧 chunk 节点。
-- **节点模型**：一个 chunk 一个节点（type=chunk），一个文件一个文档节点（type=document）。
-  - Payload 精简原则：只存 `source_path`、`chunk_index`、`hash`、`text_preview`（前 500 字），不塞全文（TriviumDB 的 Payload 与图关系全量常驻内存）。
-  - 图关系：`document -[contains]-> chunk`、`chunk[i] -[next]-> chunk[i+1]`、`chunk[i+1] -[prev]-> chunk[i]`，使图扩散检索有意义。
-- **混合检索**：优先调用 TriviumDB 的 `search_hybrid`（BM25 稀疏 + 向量稠密 + 图扩散），不可用时回退到 `search`。
-- **绑定兼容**：通过 `_callDb()` 在多种方法命名（驼峰/下划线）和多种构造签名间做容错，避免 TriviumDB Node 绑定 API 命名差异导致崩溃。
-- **空闲安全**：`indexText` / `buildTextIndex` 等可选能力用 try-catch 包裹，缺失时自动退化为纯向量检索。
-
-核心方法：
-
-| 方法 | 职责 |
-|------|------|
-| `initialize()` | 打开 meta DB、建表、启动监听、按需全量扫描 |
-| `getOrOpenLibrary(name)` | 打开/复用某个库句柄 |
-| `upsertFile(filePath)` | 切片→embedding→建节点→建边→写 manifest |
-| `deleteFile(filePath)` | 删除该文件的全部节点并清理 manifest |
-| `search(query, options)` | 多库合并检索，按 score 排序取 topK |
-| `searchLibrary(name, query, vec, options)` | 单库混合检索 |
-| `shutdown()` | flush 所有库、关闭 meta DB |
-
-### 3.2 Rust 监听器泛化
-
-文件：[`rust-vexus-lite/src/lib.rs`](../rust-vexus-lite/src/lib.rs)
-
-原 `VexusWatcher` 硬编码只监听 `.md` / `.txt`（为热记忆系统设计）。本次将其泛化：
-
-- `WatcherConfig` 新增可选字段 `extensions: Option<Vec<String>>`。
-- 监听回调中的后缀过滤改为读取 `allowed_extensions` 集合；为空时保持旧默认（`md`/`txt`），向后兼容。
-
-这样同一个 Rust 原生 watcher 既能服务热记忆（md/txt），也能服务冷知识库（md/txt/json/html/pdf 等可配置）。TDBKnowledge 优先用 Rust watcher，失败时回退 chokidar。
-
-### 3.3 LightMemo 冷知识库检索指令
-
-文件：[`Plugin/LightMemo/LightMemo.js`](../Plugin/LightMemo/LightMemo.js)、[`Plugin/LightMemo/plugin-manifest.json`](../Plugin/LightMemo/plugin-manifest.json)
-
-LightMemo 是常驻进程的 hybridservice 插件，内置 jieba 分词、BM25、Rerank（含 RRF 融合），非常适合做企业级知识库检索的“最后一公里”。本次为其新增冷知识库检索分流，复用其 Rerank 能力，无需新建插件。
-
----
-
-## 4. 检索指令语法
-
-### 4.1 触发方式（任选其一）
-
-**方式一：query 内嵌 `[知识库]` 语法（推荐）**
-
-```
-[知识库] <查询>                    # 搜全部冷知识库
-[知识库:库名1,库名2] <查询>        # 指定知识库（半角冒号）
-[知识库：库名] <查询>              # 指定知识库（全角冒号）
-```
-
-**方式二：显式 `knowledge_base` 参数**
-
-```
-knowledge_base:「始」库名1,库名2「末」
-```
-
-库名 = `knowledge/` 下的一级目录名（如 `VCP知识`、`TDBdocs`）。
-
-### 4.2 调用示例
-
-搜全部冷知识库：
-
-```
+```text
 <<<[TOOL_REQUEST]>>>
 tool_name:「始」LightMemo「末」,
-query:「始」[知识库] VCP的元思考系统是如何工作的「末」,
-k:「始」5「末」
-<<<[END_TOOL_REQUEST]>>>
-```
-
-指定单库 + RRF 融合精排：
-
-```
-<<<[TOOL_REQUEST]>>>
-tool_name:「始」LightMemo「末」,
-query:「始」[知识库:VCP知识] 分布式星型网络架构「末」,
+query:「始」[知识库:VCP知识] ContextBridge 如何共享检索能力「末」,
 k:「始」5「末」,
 rerank:「始」rrf0.7「末」
 <<<[END_TOOL_REQUEST]>>>
 ```
 
-### 4.3 参数适用性
-
-| 参数 | 冷知识库是否生效 | 说明 |
-|------|------------------|------|
-| `query` | ✅ 必需 | 去除 `[知识库...]` 语法后作为检索词 |
-| `k` | ✅ | 返回条数，默认 5 |
-| `rerank` | ✅ | 复用 LightMemo 现有语法（`true`/`rrf`/`rrf0.7`/0~1 数字） |
-| `knowledge_base` | ✅ | 显式指定库，逗号分隔 |
-| `tag_boost` | ❌ 忽略 | TagMemo 专用，对冷知识库无意义 |
-| `maid` / `folder` | ❌ 忽略 | 日记本作用域，对冷知识库无意义 |
-| 时间范围 `[2026-02-14]` | ❌ 忽略 | 日记时间约束，对冷知识库无意义 |
-
-不带 `[知识库]` 也不带 `knowledge_base` 时，LightMemo 行为完全不变，仍走原日记/TagMemo 检索。
-
-### 4.4 返回格式
-
-```
-[--- TDB 冷知识库检索 ---]
-[查询内容: "..."]
-[知识库范围: VCP知识]
-[找到 N 条相关知识片段:]
---- (来源: VCP知识, 相关性: 87.3%(混合))
-    [路径: VCP知识/03_VCP元思考系统.txt]
-<片段正文>
-[--- 知识库检索结束 ---]
-```
+2. **`DailyNoteSearcher` 字面/正则/BM25 搜索**：需要精确匹配代码标识符、错误码或正则表达式时，调用 `DailyNoteSearcher` 并传入 `root_path: "knowledge"`（支持 `allowed_extensions: "md,txt,json,html"`）。
 
 ---
 
-## 5. 数据流
+## 4. 环境变量配置（`config.env`）
 
-### 5.1 写入链路（建库）
-
-```
-文件变更 → Rust VexusWatcher / chokidar
-        → TDBKnowledge._queueStableFile (稳定性检查)
-        → 批处理 _flushBatch
-        → upsertFile: chunkText 切片 → getEmbeddingsBatch 向量化
-        → TriviumDB insert(chunk/document 节点) + link(图关系)
-        → indexText + buildTextIndex (BM25 稀疏索引)
-        → flush 落盘
-        → 写入 meta.sqlite (files/chunks)
-```
-
-### 5.2 查询链路（检索）
-
-```
-AI 调用 LightMemo (query 含 [知识库])
-   → handleSearch 检测冷知识库路由 _detectColdKnowledgeRoute
-   → _handleColdKnowledgeSearch
-   → TDBKnowledge.search (embedding → 多库 search_hybrid → 合并排序)
-   → 可选 LightMemo Rerank 精排 (复用 _rerankDocuments)
-   → _formatColdKnowledgeResults 格式化返回
-```
+| 变量名 | 默认值 | 说明 |
+| :--- | :--- | :--- |
+| `TDB_KNOWLEDGE_ENABLED` | `false` | 设为 `true` 启用 Vexus 原生冷知识库及首次开机旧库无阻塞自检 |
+| `TDB_KNOWLEDGE_ROOT_PATH` | `./knowledge` | 冷知识库源文件根目录（一级子目录名即知识库名） |
+| `TDB_KNOWLEDGE_STORE_PATH` | `./VectorStoreTDB` | 原生活动代 SQLite 与迁移状态存储目录 |
+| `TDB_KNOWLEDGE_MODEL` | 继承 `WhitelistEmbeddingModel` | 冷知识库 Embedding 模型名称；未单独覆盖时与热记忆共用模型 |
+| `TDB_KNOWLEDGE_MODEL_SIG` | 继承 `EmbeddingModelSig` | 冷库向量语义空间签名；与热记忆签名一致时自动开启查询向量零重算复用 |
+| `TDB_KNOWLEDGE_DIMENSION` | 继承 `VECTORDB_DIMENSION` (`3072`) | 向量维度（整数 `2..=16384`），须与实际模型输出严格一致 |
+| `TDB_KNOWLEDGE_EXTENSIONS` | `.md,.txt,.json,.html` | 原生监听器与目录对账接纳的源文件扩展名集合 |
+| `TDB_KNOWLEDGE_EXCLUDE_FOLDERS` | `TDBdocs` | 跳过扫描的一级目录列表（逗号分隔） |
+| `TDB_KNOWLEDGE_IGNORE_PREFIXES` | 空 | 忽略的文件名或库名前缀列表（逗号分隔） |
+| `TDB_KNOWLEDGE_IGNORE_SUFFIXES` | 空 | 忽略的文件名或库名后缀列表（逗号分隔） |
+| `TDB_KNOWLEDGE_LEGACY_MODEL_SIG` | 自动继承共享签名 | 仅在旧 `.tdb` 冷库曾使用独立于热记忆的模型时显式声明，用于授权向量复用 |
+| `TDB_KNOWLEDGE_MIGRATION_ALIASES` | 空 | JSON 对象字符串（`{"旧相对路径":"新相对路径"}`），供开机迁移识别已改名源文件 |
+| `TDB_KNOWLEDGE_MIGRATION_RETRY` | 空 | 修复源文件或挂载后更改此值并重启，使开机迁移跳过上次缓存的 `blocked` 状态重新核查 |
 
 ---
 
-## 6. 配置项（config.env）
+## 5. 旧版 `.tdb` 自动迁移、CLI 预检与归档
 
-新增于 [`config.env.example`](../config.env.example)：
+### 5.1 开机后台无 SDK 自动迁移
 
-| 变量 | 默认值 | 说明 |
-|------|--------|------|
-| `TDB_KNOWLEDGE_ENABLED` | `false` | 启用 Vexus 冷知识库和首次开机旧库自检 |
-| `TDB_KNOWLEDGE_ROOT_PATH` | `./knowledge` | 冷知识库根目录 |
-| `TDB_KNOWLEDGE_STORE_PATH` | `./VectorStoreTDB` | TriviumDB 库与 meta 存储目录 |
-| `TDB_KNOWLEDGE_FULL_SCAN_ON_STARTUP` | `true` | 启动全量扫描 |
-| `TDB_KNOWLEDGE_EXTENSIONS` | `.md,.txt,.json,.html,.pdf` | 监听的文件扩展名 |
-| `TDB_KNOWLEDGE_EXCLUDE_FOLDERS` | `TDBdocs` | 忽略的一级目录 |
-| `TDB_KNOWLEDGE_DIMENSION` | `3072` | 向量维度，须与 embedding 模型一致 |
-| `TDB_KNOWLEDGE_MODEL` | `gemini-embedding-2-preview` | embedding 模型 |
+启用 `TDB_KNOWLEDGE_ENABLED=true` 后，若 `VectorStoreTDB/` 下尚无 `vexus-cold-active.json` 但存在旧版 `.tdb`、`tdb_knowledge_meta.sqlite` 或 `.tdb-generations`，`NativeColdKnowledge` 会在后台 fork `scripts/migrate-vexus-cold.js --startup-worker`，**不阻塞主 HTTP 服务启动**：
+
+- **零 SDK 离线解析（[`modules/coldLegacyReader.js`](../modules/coldLegacyReader.js)）**：内置二进制读取器直接校验并解析已提交的旧版 TriviumDB 磁盘布局 **v5、v7 与 v15**，按正文 SHA-256 摘要配对复用已存 FP32 向量，**不调用外部 Embedding API，也不修改或删除任何旧文件**。
+- **逐库安全隔离**：可完整验证的库直接迁入新原生代并上线监听；源文件整库未挂载、缺少文件清单或存在未匹配切片需补向量的库会被自动列入 `deferred`（暂缓），既不影响其他冷库上线，也不会被后台监听器误当作空库静默重算。
+- **逐字节核验发布**：每个迁入文件在落盘后均通过只读 SQLite 二次核对切片序号、全文与 FP32 字节完全一致，并重开 `VexusColdKnowledge` 验证双曲检索与快照恢复结果一致后，才创建 `vexus-cold-active.json`。
+
+### 5.2 CLI 交互式预检、补向量迁移与旧库归档（[`scripts/migrate-vexus-cold.js`](../scripts/migrate-vexus-cold.js)）
+
+对于开机自动迁移标记为 `blocked` 或 `deferred` 的库，管理员可使用 CLI 工具执行细粒度预检与受控迁移：
+
+```bash
+# 1. 只读预检（输出复用块数、缺失源文件统计与阻塞原因；加 --details 查看逐文件路径）
+node scripts/migrate-vexus-cold.js --details
+
+# 2. 执行迁移：确认已删除源文件无需迁入，并授权仅为改版新增切片调用 Embedding API
+node scripts/migrate-vexus-cold.js --apply --confirm-missing --allow-embed
+
+# 3. 使用路径别名映射或显式暂缓特定旧库
+node scripts/migrate-vexus-cold.js --apply --aliases ./cold-aliases.json --defer LegacyArchiveLib
+
+# 4. 新原生代验收稳定后，预览旧版 .tdb 文件归档计划
+node scripts/migrate-vexus-cold.js --archive-legacy
+
+# 5. 停止 VCP 服务后，校验全部旧制品 SHA-256 指纹未变并移入 legacy-archive-native-<uuid>/
+node scripts/migrate-vexus-cold.js --archive-legacy --apply --confirm-server-stopped
+```
+
+> **早期中间格式（v6 / v8–v14）离线转换辅助**：`coldLegacyReader.js` 直接支持 v5、v7、v15。若历史部署遗留了稀有的中间磁盘版本，可在停机备份后，在隔离环境编译上游 `v0.9.3` 原生迁移执行器并通过 [`scripts/migrate-tdb-formats.js`](../scripts/migrate-tdb-formats.js)（`npm run tdb:migrate -- --store ./VectorStoreTDB --out ./TDBMigrationStage --tool <triviumdb-migrate可执行文件> --execute`）将其离线暂存转换为 v15，再交由 `scripts/migrate-vexus-cold.js` 迁入 Vexus 原生冷库。
 
 ---
 
-## 7. 依赖注入链路
+## 6. 管理面板 API 与容器化部署
 
-```
-server.js initialize()
-  → tdbKnowledgeManager.initialize()
-  → pluginManager.setTdbKnowledgeManager(tdbKnowledgeManager)
-
-Plugin.js loadPlugins() (LightMemo 初始化时)
-  → dependencies.tdbKnowledgeManager = this.tdbKnowledgeManager
-  → LightMemo.initialize() 接收并启用冷知识库检索
-```
-
-关闭顺序（[`server.js`](../server.js) gracefulShutdown Phase 9）：先 `tdbKnowledgeManager.shutdown()`，再 `knowledgeBaseManager.shutdown()`。
-
----
-
-## 8. 改动文件清单
-
-| 文件 | 改动 |
-|------|------|
-| 旧 TriviumDB 冷知识库管理器（已退役） | 历史版本曾新增该管理器 |
-| [`server.js`](../server.js) | 引入并初始化 TDB；注入 PluginManager；关闭钩子 |
-| [`Plugin.js`](../Plugin.js) | 新增 `setTdbKnowledgeManager()`；向 LightMemo 注入 |
-| [`Plugin/LightMemo/LightMemo.js`](../Plugin/LightMemo/LightMemo.js) | 新增冷知识库分流、检索、格式化 |
-| [`Plugin/LightMemo/plugin-manifest.json`](../Plugin/LightMemo/plugin-manifest.json) | 新增指令文档与示例 |
-| [`rust-vexus-lite/src/lib.rs`](../rust-vexus-lite/src/lib.rs) | WatcherConfig 新增 extensions 白名单 |
-| [`config.env.example`](../config.env.example) | 新增 TDB 冷知识库配置项 |
-
----
-
-## 9. 风险与注意事项
-
-1. **TriviumDB 独占锁**：同一 `.tdb` 同一时刻只能一个进程打开。TDBKnowledge 必须是服务内单例，插件侧只能通过依赖注入复用，绝不能各自 new。
-2. **Payload 内存**：百万 chunk 时 Payload 不能放全文（全量常驻内存），只放摘要/路径/hash，正文回源读取。
-3. **库名一致性**：检索时库名必须与 `knowledge/` 一级目录名完全一致。
-4. **TDBdocs 默认排除**：`TDB_KNOWLEDGE_EXCLUDE_FOLDERS=TDBdocs` 默认排除文档源目录；如需检索它，先从排除项移除并重启建库。
-5. **批量导入速度**：大库初始导入建议结合 TriviumDB 的低同步模式与分批 flush（如 Node 绑定暴露 syncMode）。
-6. **绑定 API 验证**：TriviumDB Node 包的实际导出类名/方法名需以安装后实测为准；`_callDb()` 已做多命名容错。
-
----
-
-## 10. 测试结论
-
-- ✅ Rust 模块 `npm run build`（release）编译通过
-- ✅ `node -c` 语法检查全部通过：TDBKnowledge.js / server.js / Plugin.js / LightMemo.js
-- ✅ manifest JSON 解析通过
-- ✅ 启动顺利，300 文档光速建库
-- ✅ LightMemo 冷知识库检索指令接入完成
-
-**全量测试通过。**
-
-## 冷库离线迁移（`TDB_MIGRATION_REQUIRED`）
-
-`scripts/migrate.py` 在 **TriviumDB 上游源码**中，不随 VCPToolBox 或 npm SDK 发货。使用与实际安装 SDK 一致的源码版本；例如 `0.9.3` 用[上游 v0.9.3 迁移指南](https://github.com/Astrmira/TriviumDB/blob/v0.9.3/docs/migration.md)，支持主格式 5–15 转为格式 15。VCP 的 `scripts/migrate_tdb_legacy16.js` 仅处理特定 v5 布局，`scripts/migrate-musicdiary-to-tdb.js` 是热转冷发布器，两者不是通用格式转换器。
-
-停止所有打开源库的进程并暂停同步后，备份整套 `.tdb` 和配套文件以及 `tdb_knowledge_meta.sqlite` 文件组。在上游源码中构建 `crates/triviumdb-migrate`，先对副本执行 `scripts/migrate.py --check`，再向新的暂存目录执行 `--execute`。官方工具输出 `database.tdb` 及配套文件，不直接更新 VCP 的元数据或安装目录。替换生产库前，核对库名、完整制品集合、VCP 元数据引用的节点 ID 及检索结果；不要只替换主文件或把新旧配套文件混放。
-
-### VCP 启动自动升级（TriviumDB 0.9.3）
-
-旧迁移脚本只保留供离线使用，依赖的匹配版本 SDK 和迁移器须在隔离环境准备；不要把 SDK 装回生产环境。离线操作应使用数据库副本，并避免与其他部署、离线客户端或同步任务并行写同一冷库目录。
-
-TDB 在 watcher 与入库 worker 启动前检查主文件格式。旧库冻结后交给官方执行器迁到 `.tdb-generations/`，再用当前 SDK 重开，并核对 SQLite 中已有节点引用。通过后以 SQLite 事务记录发布路径，随后解冻；原文件组保留，不能用旧版本 VCP 自动回退，否则会读到过时的旧库。迁移失败时只冻结相关库，保留入库任务并在冷库诊断中报告原因；修复原因后重启重试。从旧格式迁移或手工回滚前，应备份完整冷库目录（含隐藏代际目录与 SQLite 文件组）。
-
-### VCP 离线批量入口（可选）
-
-从上游 `v0.9.3`（提交 `9ff59031dfc4cd71e7ba5d4b56df05e2bbbc90c4`）构建原生工具：
-
-```powershell
-# 在上游 TriviumDB 源码目录运行。
-cargo build --locked --manifest-path crates/triviumdb-migrate/Cargo.toml --target-dir target/migration
-```
-
-回到 VCPToolBox，停止服务和同步、备份库文件组后运行：
-
-```powershell
-npm run tdb:migrate -- --store .\VectorStoreTDB --out .\TDBMigrationStage --tool C:\path\to\TriviumDB\target\migration\debug\triviumdb-migrate.exe --library MusicDiary
-```
-
-省略 `--library` 扫描指定目录下全部 `.tdb`，主格式已是 15 的跳过。默认只检查；加 `--execute` 会先完整检查本批次，再逐库写入新暂存目录。`--out` 必须不存在，父目录须已存在，并放在冷库目录之外。若转换中断，已完成的暂存库仍保留，生产文件与 VCP 元数据不会被替换。离线入口直接调用经协议校验的原生执行器，不依赖 Python；正常启动另走上面的自动升级流程。
+- **门控标签与阈值配置（[`routes/admin/rag.js`](../routes/admin/rag.js)）**：`GET /api/admin/tdb-tags` 与 `POST /api/admin/tdb-tags` 原子读写 `Plugin/RAGDiaryPlugin/` 目录下的 `tdb_tags.json`，配置各冷知识库在 `《《xx知识库》》` 门控下的相似度阈值、主题标签与描述。
+- **冷库源文件管理（[`routes/admin/dailyNotes.js`](../routes/admin/dailyNotes.js)）**：挂载于 `/api/admin/knowledge/*`，独立管理 `knowledge/` 目录树与文档增删改，不经过热记忆 `DatabaseCoordinator`，修改后由 `NativeColdKnowledge` 原生监听器在 `250ms` 节拍内自动捕获并增量更新对应冷库 SQLite。
+- **运行状态与内存遥测（[`routes/admin/system.js`](../routes/admin/system.js)）**：系统监控端点调用 `tdbKnowledgeManager.getMemoryProfile()`，实时返回 `enabled`、`initialized`、`migration` 状态、`libraries.openedCount` 与 `libraries.deferred` 列表。
+- **Docker 持久化挂载**：容器化部署时须将 `knowledge/`（源文档目录）与 `VectorStoreTDB/`（原生 SQLite 与 `vexus-cold-active.json` 活动代目录）同时挂载为持久卷；升级镜像前切勿用空白命名卷覆盖已有 `VectorStoreTDB/`。

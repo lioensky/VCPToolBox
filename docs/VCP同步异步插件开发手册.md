@@ -1,14 +1,14 @@
-# VCP 同步插件开发手册
+# VCP 同步与异步插件开发手册
 
 欢迎来到 VCP 同步插件开发的世界！本手册将指导你完成从构思到实现一个功能完备的同步插件的全过程。
 
 ## 1. 什么是VCP同步插件
 
-VCP (Virtual Cherry-Var Protocol) 同步插件是一种外部可执行程序或脚本，它被主服务（[`server.js`](server.js)）按需调用以执行特定任务。它被称为“同步”是因为主服务会启动插件进程，向其发送数据，然后等待其执行完成并返回结果，整个过程是阻塞式的。
+VCP (Virtual Cherry-Var Protocol) 同步插件是一种外部可执行程序或脚本，它被主服务（[`server.js`](../server.js)）按需调用以执行特定任务。它被称为“同步”是因为主服务会启动插件进程，向其发送数据，然后等待其执行完成并返回结果，整个过程是阻塞式的。
 
 **核心交互机制:**
 
-1.  **启动 (Spawn)**: 当AI需要调用某个工具时，[`Plugin.js`](Plugin.js) 中的插件管理器会根据 [`plugin-manifest.json`](Plugin/FileOperator/plugin-manifest.json) 的配置，启动一个对应的子进程。
+1.  **启动 (Spawn)**: 当AI需要调用某个工具时，[`Plugin.js`](../Plugin.js) 中的插件管理器会根据 [`plugin-manifest.json`](../Plugin/FileOperator/plugin-manifest.json) 的配置，启动一个对应的子进程。
 2.  **输入 (stdin)**: 主服务将AI请求的参数（一个JSON字符串）通过标准输入（`stdin`）传递给插件进程。
 3.  **执行 (Execute)**: 插件进程读取 `stdin` 的数据，执行其核心逻辑。这可能包括计算、调用外部API、文件操作等。
 4.  **输出 (stdout)**: 插件执行完毕后，必须将其结果（一个特定格式的JSON字符串）打印到标准输出（`stdout`）。
@@ -16,8 +16,8 @@ VCP (Virtual Cherry-Var Protocol) 同步插件是一种外部可执行程序或�
 
 **技术选型:**
 你可以使用任何能够处理标准输入输出的编程语言或脚本来编写插件，例如：
-*   **Python**: 如 [`SciCalculator`](Plugin/SciCalculator) 插件。
-*   **Node.js**: 如 [`DMXDoubaoGen`](Plugin/DMXDoubaoGen) 和 [`FileOperator`](Plugin/FileOperator) 插件。
+*   **Python**: 如 [`SciCalculator`](../Plugin/SciCalculator) 插件。
+*   **Node.js**: 如 [`DMXDoubaoGen`](../Plugin/DMXDoubaoGen) 和 [`FileOperator`](../Plugin/FileOperator) 插件。
 *   **Go, Rust, C++, C#** 等编译型语言。
 
 ---
@@ -76,7 +76,7 @@ VCP (Virtual Cherry-Var Protocol) 同步插件是一种外部可执行程序或�
 *   `"pluginType"`: **(必需)** 对于同步插件，此值必须是 `"synchronous"`。
 *   `"entryPoint"`: **(必需)** 定义了插件的入口。
     *   `"type"`: 脚本类型，如 `"python"` 或 `"nodejs"`。
-    *   `"command"`: 启动插件的完整命令。例如：`"python echo.py"`, [`"node DoubaoGen.js"`](Plugin/DMXDoubaoGen/plugin-manifest.json:11)。
+    *   `"command"`: 启动插件的完整命令。例如：`"python echo.py"`, [`"node DoubaoGen.js"`](../Plugin/DMXDoubaoGen/plugin-manifest.json#L11)。
 *   `"communication"`: **(必需)**
     *   `"protocol"`: 对于同步插件，此值必须是 `"stdio"`。
     *   `"timeout"`: （可选）插件执行的超时时间（毫秒）。
@@ -84,16 +84,16 @@ VCP (Virtual Cherry-Var Protocol) 同步插件是一种外部可执行程序或�
 *   `"capabilities.invocationCommands"`: **(必需)** 这是最重要的部分，它定义了AI可以如何调用你的插件。它是一个数组，可以包含一个或多个命令对象。
 
     **`description` 字段的重要性:**
-    此字段的内容至关重要，因为它会组合成一个占位符（如 `{{VCPEchoPlugin}}`），并被插入到AI的系统提示词（System Prompt）中。AI完全依赖此处的描述来理解你的工具能做什么、如何调用、参数是什么。因此，一个清晰、准确、详尽的 `description` 是插件能否被AI成功调用的关键。[`Plugin.js`](Plugin.js) 中的 [`buildVCPDescription()`](Plugin.js:402) 函数负责处理这个逻辑。
+    此字段的内容至关重要，因为它会组合成一个占位符（如 `{{VCPEchoPlugin}}`），并被插入到AI的系统提示词（System Prompt）中。AI完全依赖此处的描述来理解你的工具能做什么、如何调用、参数是什么。因此，一个清晰、准确、详尽的 `description` 是插件能否被AI成功调用的关键。[`Plugin.js`](../Plugin.js) 中的 [`buildVCPDescription()`](../Plugin.js#L402) 函数负责处理这个逻辑。
 
     **情况一：单个指令的插件**
     如果你的插件只提供一个核心功能，`invocationCommands` 数组中就只有一个对象。
-    *   **示例**: [`SciCalculator/plugin-manifest.json`](Plugin/SciCalculator/plugin-manifest.json:19)
+    *   **示例**: [`SciCalculator/plugin-manifest.json`](../Plugin/SciCalculator/plugin-manifest.json#L19)
         它详细描述了计算器的所有功能、函数和调用格式，AI会根据这份“说明书”来构建数学表达式。
 
     **情况二：多个指令的插件**
     如果你的插件提供多种不同的操作，`invocationCommands` 数组中可以有多个对象，每个对象代表一个指令。
-    *   **示例**: [`FileOperator/plugin-manifest.json`](Plugin/FileOperator/plugin-manifest.json:43)
+    *   **示例**: [`FileOperator/plugin-manifest.json`](../Plugin/FileOperator/plugin-manifest.json#L43)
         它为 `ReadFile`, `WriteFile`, `ListDirectory` 等每个功能都定义了一个独立的命令对象。每个对象都有自己的 `command` 字段和 `description`。当AI调用时，它会指定要执行的 `command`，你的插件脚本需要根据这个 `command` 值来执行相应的操作。
 
 #### 2.1.1 结构化契约（`Inf` 四态投影）与正向风尚推荐写法
@@ -134,15 +134,15 @@ VCP (Virtual Cherry-Var Protocol) 同步插件是一种外部可执行程序或�
 
 这是一个简单的文本文件，用于存放敏感信息（如API密钥）或可配置的参数，避免硬编码在代码中。
 
-*   **位置**: 放在插件的根目录下，例如 [`Plugin/DMXDoubaoGen/config.env`](Plugin/DMXDoubaoGen/config.env)。
+*   **位置**: 放在插件的根目录下，例如 [`Plugin/DMXDoubaoGen/config.env`](../Plugin/DMXDoubaoGen/config.env.example)。
 *   **格式**: 纯文本，每行一个键值对，格式为 `KEY=VALUE`。
-*   **加载**: [`Plugin.js`](Plugin.js) 在启动插件进程时，会自动读取这个文件，并将其中的键值对设置为该进程的环境变量。你的插件代码可以通过 `process.env.KEY` (Node.js) 或 `os.environ['KEY']` (Python) 来获取这些值。
+*   **加载**: [`Plugin.js`](../Plugin.js) 在启动插件进程时，会自动读取这个文件，并将其中的键值对设置为该进程的环境变量。你的插件代码可以通过 `process.env.KEY` (Node.js) 或 `os.environ['KEY']` (Python) 来获取这些值。
 *   **示例**:
     ```env
     # DMXDoubaoGen/config.env
     VOLCENGINE_API_KEY=sk-yourkey
     ```
-    在 [`DoubaoGen.js`](Plugin/DMXDoubaoGen/DoubaoGen.js:10) 中，通过 `process.env.VOLCENGINE_API_KEY` 来获取它。
+    在 [`DoubaoGen.js`](../Plugin/DMXDoubaoGen/DoubaoGen.js#L10) 中，通过 `process.env.VOLCENGINE_API_KEY` 来获取它。
 
 ---
 
@@ -163,7 +163,7 @@ VCP (Virtual Cherry-Var Protocol) 同步插件是一种外部可执行程序或�
 这是最简单的插件类型，其结果是纯文本字符串。
 
 *   **适用场景**: 计算器、查询、简单的文本处理等。
-*   **示例**: [`SciCalculator/calculator.py`](Plugin/SciCalculator/calculator.py)
+*   **示例**: [`SciCalculator/calculator.py`](../Plugin/SciCalculator/calculator.py)
     该插件的 `main` 函数展示了完整的流程：
     ```python
     # calculator.py 简化逻辑
@@ -195,7 +195,7 @@ VCP (Virtual Cherry-Var Protocol) 同步插件是一种外部可执行程序或�
 
 *   **适用场景**: 图像生成、文件读取（返回图片内容）、音频处理等。
 *   **核心结构**: `result` 字段是一个对象，其 `content` 属性是一个数组，数组中的每个元素都是一个带 `type` 的对象。
-*   **示例**: [`DMXDoubaoGen/DoubaoGen.js`](Plugin/DMXDoubaoGen/DoubaoGen.js)
+*   **示例**: [`DMXDoubaoGen/DoubaoGen.js`](../Plugin/DMXDoubaoGen/DoubaoGen.js)
     该插件生成图片后，返回一个包含文本描述和图片数据的结构：
     ```javascript
     // DoubaoGen.js 简化逻辑
@@ -290,7 +290,7 @@ console.log(JSON.stringify({
 
 #### 3.3.4 实战示例 1：纯文本检索结果（VSearch 风格）
 
-参考 [`Plugin/VSearch/VSearch.js`](Plugin/VSearch/VSearch.js)，搜索类插件返回的报告往往包含大量 URL、Markdown 标题、引用源，使用 content 数组可避免长文本被转义破坏：
+参考 [`Plugin/VSearch/VSearch.js`](../Plugin/VSearch/VSearch.js)，搜索类插件返回的报告往往包含大量 URL、Markdown 标题、引用源，使用 content 数组可避免长文本被转义破坏：
 
 ```javascript
 // VSearch.js 中的真实实现：先抽出工厂函数，再统一应用到所有搜索模式
@@ -312,7 +312,7 @@ sendResponse({
 
 #### 3.3.5 实战示例 2：文本 + 图片混排（DoubaoGen 风格）
 
-参考 [`Plugin/DMXDoubaoGen/DoubaoGen.js`](Plugin/DMXDoubaoGen/DoubaoGen.js:466) 的实现，图像生成插件用 content 数组同时返回文本说明 + 图片 base64：
+参考 [`Plugin/DMXDoubaoGen/DoubaoGen.js`](../Plugin/DMXDoubaoGen/DoubaoGen.js#L466) 的实现，图像生成插件用 content 数组同时返回文本说明 + 图片 base64：
 
 ```javascript
 // 来自 DoubaoGen.js 的真实实现
@@ -360,7 +360,7 @@ console.log(JSON.stringify({ status: "success", result: result }));
 1.  将生成结果保存到 VCP 的公开资源目录：
     *   图片类资源保存到 `PROJECT_BASE_PATH/image/<插件子目录>/...`
     *   普通文件类资源保存到 `PROJECT_BASE_PATH/file/<插件子目录>/...`
-2.  通过 [`ImageFileServer`](Plugin/ImageFileServer/image-file-server.js:433) 暴露的安全路由，把本地文件路径转换为带访问密钥的内网 URL：
+2.  通过 [`ImageFileServer`](../Plugin/ImageFileServer/image-file-server.js#L433) 暴露的安全路由，把本地文件路径转换为带访问密钥的内网 URL：
     *   图片 URL：`{VarHttpUrl}:{SERVER_PORT}/pw={IMAGESERVER_IMAGE_KEY}/images/<相对路径>`
     *   文件 URL：`{VarHttpUrl}:{SERVER_PORT}/pw={IMAGESERVER_FILE_KEY}/files/<相对路径>`
 3.  在 `result.content` 的 `text` 段里明确给出可访问 URL，并在 `details` 中额外保留 `imageUrl` / `fileUrl`、`serverPath`、`fileName` 等结构化字段。
@@ -369,18 +369,18 @@ console.log(JSON.stringify({ status: "success", result: result }));
 
 **ImageFileServer 路由规则**
 
-[`Plugin/ImageFileServer/image-file-server.js`](Plugin/ImageFileServer/image-file-server.js:473) 会将以下目录暴露为带密钥访问的静态资源服务：
+[`Plugin/ImageFileServer/image-file-server.js`](../Plugin/ImageFileServer/image-file-server.js#L473) 会将以下目录暴露为带密钥访问的静态资源服务：
 
 | 资源类型 | 本地根目录 | URL 路径 | 鉴权环境变量 | 插件侧注入变量 |
 |----------|------------|----------|--------------|----------------|
 | 图片 | `PROJECT_BASE_PATH/image` | `/pw=<Image_Key>/images/...` | `Image_Key` | `IMAGESERVER_IMAGE_KEY` |
 | 文件 | `PROJECT_BASE_PATH/file` | `/pw=<File_Key>/files/...` | `File_Key` | `IMAGESERVER_FILE_KEY` |
 
-插件通常不直接读取 `Image_Key` / `File_Key`，而是读取由 [`Plugin.js`](Plugin.js:1221) 注入到插件进程环境变量中的 `IMAGESERVER_IMAGE_KEY` / `IMAGESERVER_FILE_KEY`。主机、端口和项目根目录则来自 `VarHttpUrl`、`SERVER_PORT`、`PROJECT_BASE_PATH`。
+插件通常不直接读取 `Image_Key` / `File_Key`，而是读取由 [`Plugin.js`](../Plugin.js#L1221) 注入到插件进程环境变量中的 `IMAGESERVER_IMAGE_KEY` / `IMAGESERVER_FILE_KEY`。主机、端口和项目根目录则来自 `VarHttpUrl`、`SERVER_PORT`、`PROJECT_BASE_PATH`。
 
 **图像生成插件示例（imageUrl）**
 
-参考 [`Plugin/DMXDoubaoGen/DoubaoGen.js`](Plugin/DMXDoubaoGen/DoubaoGen.js:434) 的核心流程：先把外部 API 返回的图片下载或解码为 Buffer，写入 `image/doubaogen`，再拼出可访问的 `imageUrl`。
+参考 [`Plugin/DMXDoubaoGen/DoubaoGen.js`](../Plugin/DMXDoubaoGen/DoubaoGen.js#L434) 的核心流程：先把外部 API 返回的图片下载或解码为 Buffer，写入 `image/doubaogen`，再拼出可访问的 `imageUrl`。
 
 ```javascript
 const generatedFileName = `${uuidv4()}.${imageExtension}`;
@@ -442,20 +442,20 @@ const result = {
 
 **从内容中的 `file://` 转换为 URL**
 
-有些插件不是自己生成二进制文件，而是接收或生成 Markdown 内容，其中包含本地 `file://` 链接。这种情况下可参考 [`DailyNote`](Plugin/DailyNote/dailynote.js:327) 的做法：
+有些插件不是自己生成二进制文件，而是接收或生成 Markdown 内容，其中包含本地 `file://` 链接。这种情况下可参考 [`DailyNote`](../Plugin/DailyNote/dailynote.js#L327) 的做法：
 
-*   `![alt](file://...)`：读取本地图片，复制到 `PROJECT_BASE_PATH/image/dailynote`，替换为 `![alt](http://.../images/dailynote/...)`。
-*   `[text](file://...)`：读取本地普通文件，复制到 `PROJECT_BASE_PATH/file/dailynote`，替换为 `[text](http://.../files/dailynote/...)`。
+*   `![alt](../file)`：读取本地图片，复制到 `PROJECT_BASE_PATH/image/dailynote`，替换为 `![alt](http://.../images/dailynote/...)`。
+*   `[text](../file)`：读取本地普通文件，复制到 `PROJECT_BASE_PATH/file/dailynote`，替换为 `[text](http://.../files/dailynote/...)`。
 
 这种转换让最终保存的 Markdown / 日记内容不再依赖本机绝对路径，而是通过 VCP 内网 URL 可被前端或其他客户端访问。
 
 **实践建议**
 
-*   **生成物优先返回 URL，Base64 只作为可选项**：图片可像 [`DoubaoGen.js`](Plugin/DMXDoubaoGen/DoubaoGen.js:473) 一样通过 `showbase64` 参数控制是否额外返回 Data URI。
+*   **生成物优先返回 URL，Base64 只作为可选项**：图片可像 [`DoubaoGen.js`](../Plugin/DMXDoubaoGen/DoubaoGen.js#L473) 一样通过 `showbase64` 参数控制是否额外返回 Data URI。
 *   **URL 放在 `content.text`，元数据放在 `details`**：AI 能直接看到链接，程序也能稳定读取 `details.imageUrl` / `details.fileUrl`。
 *   **按资源类型选择目录和路由**：图片走 `image/...` + `/images/...`；普通文件走 `file/...` + `/files/...`。
 *   **不要暴露裸本地路径给用户**：`H:\...`、`/home/...`、`file://...` 对远端客户端通常不可访问，也可能泄露服务器目录结构。
-*   **注意文件类型白名单**：[`ImageFileServer`](Plugin/ImageFileServer/image-file-server.js:12) 对图片和普通文件都有扩展名白名单；新增文件类型时要确认服务端允许访问。
+*   **注意文件类型白名单**：[`ImageFileServer`](../Plugin/ImageFileServer/image-file-server.js#L12) 对图片和普通文件都有扩展名白名单；新增文件类型时要确认服务端允许访问。
 *   **注意访问密钥**：URL 中的 `/pw=...` 是访问控制的一部分，日志和公开回复中应按业务场景谨慎暴露。
 
 #### 3.3.7 实施建议
@@ -467,12 +467,12 @@ const result = {
 
 ### 3.4 处理多个指令
 
-对于像 [`FileOperator`](Plugin/FileOperator) 这样的多功能插件，你需要在代码中实现一个分发逻辑。
+对于像 [`FileOperator`](../Plugin/FileOperator) 这样的多功能插件，你需要在代码中实现一个分发逻辑。
 
 *   **实现方式**:
     1.  从 `stdin` 解析出的JSON对象中，读取 `command` 字段的值。
     2.  使用 `switch` 语句或 `if-else` 结构，根据 `command` 的值调用不同的处理函数。
-*   **示例**: [`FileOperator/FileOperator.js`](Plugin/FileOperator/FileOperator.js:786)
+*   **示例**: [`FileOperator/FileOperator.js`](../Plugin/FileOperator/FileOperator.js#L786)
     ```javascript
     // FileOperator.js 简化逻辑
     async function processRequest(request) {
@@ -510,7 +510,7 @@ timely_contact:「始」(可选) 设置一个未来时间点定时调用工具�
 <<<[END_TOOL_REQUEST]>>>
 ```
 
-**重点**: 作为插件开发者，你 **不需要** 解析这个块。[`server.js`](server.js) 会为你完成解析，并只将干净的参数（例如 `tool_name` 对应的 `arg`）作为JSON对象通过 `stdin` 发送给你的插件。
+**重点**: 作为插件开发者，你 **不需要** 解析这个块。[`server.js`](../server.js) 会为你完成解析，并只将干净的参数（例如 `tool_name` 对应的 `arg`）作为JSON对象通过 `stdin` 发送给你的插件。
 
 ### 4.2 构建串行调用的语法
 
@@ -547,7 +547,7 @@ timely_contact:「始」(可选) 设置一个未来时间点定时调用工具�
 **对插件开发者的提示:**
 
 *   你的插件脚本需要能够解析这种带数字后缀的JSON格式。
-*   [`FileOperator.js`](Plugin/FileOperator/FileOperator.js:855) 是一个很好的参考实现。它通过检查请求中是否存在 `command1`, `command2` 等键来识别批量请求，然后循环处理每个指令，并最终返回一个包含所有操作结果的汇总报告。
+*   [`FileOperator.js`](../Plugin/FileOperator/FileOperator.js#L855) 是一个很好的参考实现。它通过检查请求中是否存在 `command1`, `command2` 等键来识别批量请求，然后循环处理每个指令，并最终返回一个包含所有操作结果的汇总报告。
 *   在你的 `plugin-manifest.json` 的 `description` 中，应明确告知AI你的插件支持这种批量调用方式，并提供一个简单的示例。
 
 ### 4.3 构建鲁棒的参数识别
@@ -674,7 +674,7 @@ timely_contact:「始」(可选) 设置一个未来时间点定时调用工具�
 
 ### 4.5 分布式文件 URL：插件无需关心跨节点取文件
 
-在当前版本中，分布式文件处理已经由插件管理器透明接管。插件收到参数前，主服务会预先扫描本地插件调用参数中的 `file://` URL，并通过 [`FileFetcherServer.resolveFileUrl()`](FileFetcherServer.js:1) 自动把远程文件拉取并转换为可用的数据形式。对应逻辑位于 [`PluginManager.processToolCall()`](Plugin.js:909)。
+在当前版本中，分布式文件处理已经由插件管理器透明接管。插件收到参数前，主服务会预先扫描本地插件调用参数中的 `file://` URL，并通过 [`FileFetcherServer.resolveFileUrl()`](../FileFetcherServer.js#L1) 自动把远程文件拉取并转换为可用的数据形式。对应逻辑位于 [`PluginManager.processToolCall()`](../Plugin.js#L909)。
 
 因此，插件开发者不再需要实现旧版“超栈追踪”协议，也不需要：
 
@@ -852,14 +852,14 @@ def validate_admin_auth(args):
 
 主服务器收到回调后，会将结果保存下来，并通过WebSocket通知前端。更重要的是，当AI在后续的对话中再次看到之前收到的那个占位符时，主服务器会自动将其替换为已保存的最终结果。
 
-**以 [`VideoGenerator`](Plugin/VideoGenerator) 为例的生命周期：**
+**以 [`VideoGenerator`](../Plugin/VideoGenerator) 为例的生命周期：**
 
 1.  **AI 调用**: AI 发起一个视频生成请求。
-2.  **插件执行**: [`Plugin.js`](Plugin.js) 启动 `video_handler.py` 进程。
+2.  **插件执行**: [`Plugin.js`](../Plugin.js) 启动 `video_handler.py` 进程。
 3.  **立即返回**: `video_handler.py` 向外部API提交了生成任务，然后立刻向 `stdout` 打印一个JSON，其中包含任务ID和一个占位符，例如 `{{VCP_ASYNC_RESULT::Wan2.1VideoGen::some-request-id}}`。
 4.  **后台轮询**: `video_handler.py` 进程**没有退出**，而是启动一个后台线程，该线程开始轮询视频生成的状态。
 5.  **结果回调**: 几分钟后，后台线程发现视频已生成。它立刻向主服务器的 `/plugin-callback/Wan2.1VideoGen/some-request-id` 地址发送一个 `POST` 请求，请求体中包含了视频的URL和状态。
-6.  **服务器处理**: [`server.js`](server.js) 上的回调路由接收到这个请求，将结果保存到 `VCPAsyncResults` 目录下的一个JSON文件中，并发送WebSocket通知。
+6.  **服务器处理**: [`server.js`](../server.js) 上的回调路由接收到这个请求，将结果保存到 `VCPAsyncResults` 目录下的一个JSON文件中，并发送WebSocket通知。
 7.  **占位符替换**: 在未来的对话中，系统提示词里的 `{{VCP_ASYNC_RESULT::...}}` 会被自动替换成已保存的视频URL和相关信息。
 
 ### 5.2 如何构建 `plugin-manifest.json`
@@ -903,12 +903,12 @@ def validate_admin_auth(args):
 
 **关键字段解析:**
 
-*   `"pluginType"`: **(必需)** 必须设置为 `"asynchronous"`。这是 [`Plugin.js`](Plugin.js) 区分两种插件模式的唯一标识。
+*   `"pluginType"`: **(必需)** 必须设置为 `"asynchronous"`。这是 [`Plugin.js`](../Plugin.js) 区分两种插件模式的唯一标识。
 *   `"description"` (在 `submit` 命令中): **(极其重要)** 你必须在描述中明确告知AI：
     1.  这是一个耗时操作。
     2.  调用成功后，它会收到一个**动态上下文占位符**。
     3.  AI**必须**将这个占位符**原文**返回给用户，格式为 `{{VCP_ASYNC_RESULT::YourPluginName::{任务ID}}}`。
-*   `"webSocketPush"`: (可选) 如果配置了此项，当插件通过回调API返回最终结果时，[`server.js`](server.js) 会自动向指定类型的客户端发送一个WebSocket消息，用于实时通知。
+*   `"webSocketPush"`: (可选) 如果配置了此项，当插件通过回调API返回最终结果时，[`server.js`](../server.js) 会自动向指定类型的客户端发送一个WebSocket消息，用于实时通知。
 
 ### 5.3 如何构建插件本体
 

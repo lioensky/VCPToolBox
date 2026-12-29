@@ -1,16 +1,16 @@
 # Memo 请求级动态虫洞：实现与部署说明
 
-## 1. 范围与状态
+> **关联手册**：主检索方程见 [`./RIVERMEMO_TOPOLOGY_V3.md`](./RIVERMEMO_TOPOLOGY_V3.md)（§4.4 / §5.2）；原生引擎总览见 [`./RUST_VECTOR_ENGINE.md`](./RUST_VECTOR_ENGINE.md) 与 [`./MEMORY_SYSTEM.md`](./MEMORY_SYSTEM.md)。
 
-本次修改仅涉及数据库原生查询管线与传播模块：
+## 1. 范围与职责边界
+
+请求级动态虫洞完全运行在数据库原生查询管线与有界传播模块内：
 
 - [金字塔分析与原生管线](../rust-vexus-lite/src/memo_pipeline.rs)
 - [传播、动态共鸣及诊断](../rust-vexus-lite/src/memo_sensing.rs)
-- [请求级原始向量池与批量读取](../rust-vexus-lite/src/storage.rs:1027)
+- [请求级原始向量池与批量读取](../rust-vexus-lite/src/storage.rs#L1027)
 
-不修改数据库表结构、持久化图资产、LightMemo 或外部验收逻辑；不要求因本功能重建图。
-
-原生实现及回归测试已完成。Windows release 构建与最终产物加载验证需要以实际构建结果为准。本文不宣称新增延迟小于 20 ms。
+该机制不修改 SQLite 数据库表结构或持久化图资产，启用与升级无需重建传输图。
 
 ## 2. 核心机制
 
@@ -91,14 +91,14 @@
 
 ## 4. 原生配置接口
 
-配置对象为原生管线输入中的配置下的传播配置。字段由 [SenseConfig](../rust-vexus-lite/src/memo_sensing.rs:49)消费。
+配置对象为原生管线输入中的配置下的传播配置。字段由 [SenseConfig](../rust-vexus-lite/src/memo_sensing.rs#L49)消费。
 
 | 原生字段 | 默认 | 作用 |
 |---|---:|---|
-| [dynamicWormholes](../rust-vexus-lite/src/memo_sensing.rs:49) | true | 请求级动态判定开关 |
-| [dynamicWormholeThreshold](../rust-vexus-lite/src/memo_sensing.rs:49) | 0.2 | 共鸣阈值，必须为有限的 0 至 1 数值 |
-| [dynamicWormholeSlots](../rust-vexus-lite/src/memo_sensing.rs:49) | 2 | 原有邻居名额中最多使用的动态席位 |
-| [dynamicWormholeMaxTargets](../rust-vexus-lite/src/memo_sensing.rs:49) | 4096 | 请求内不同目标评估预算 |
+| [dynamicWormholes](../rust-vexus-lite/src/memo_sensing.rs#L49) | true | 请求级动态判定开关 |
+| [dynamicWormholeThreshold](../rust-vexus-lite/src/memo_sensing.rs#L49) | 0.2 | 共鸣阈值，必须为有限的 0 至 1 数值 |
+| [dynamicWormholeSlots](../rust-vexus-lite/src/memo_sensing.rs#L49) | 2 | 原有邻居名额中最多使用的动态席位 |
+| [dynamicWormholeMaxTargets](../rust-vexus-lite/src/memo_sensing.rs#L49) | 4096 | 请求内不同目标评估预算 |
 
 上述字段对应原生输入路径：
 
@@ -166,7 +166,7 @@
 
 ## 7. Windows 生产构建与部署
 
-构建脚本定义见 [原生包配置](../rust-vexus-lite/package.json:7)，使用 NAPI release 构建。工具链见 [Rust 工具链配置](../rust-toolchain.toml)。
+构建脚本定义见 [原生包配置](../rust-vexus-lite/package.json#L7)，使用 NAPI release 构建。工具链见 [Rust 工具链配置](../rust-toolchain.toml)。
 
 Windows x64 目标产物：
 
@@ -174,7 +174,7 @@ Windows x64 目标产物：
 
 加载入口：
 
-- [index.js](../rust-vexus-lite/index.js:62)
+- [index.js](../rust-vexus-lite/index.js#L62)
 
 部署步骤：
 
@@ -191,22 +191,14 @@ Windows x64 目标产物：
 
 生产构建会启用本次默认动态配置。若上层未透传动态开关，紧急回退应恢复旧二进制，而不是假设修改上层配置文件必然生效。
 
-## 8. 已完成验证与未验证事项
+## 8. 契约验证覆盖范围
 
-已完成：
+原生单元测试与 Node 跨阶段契约测试覆盖以下边界：
 
-- Rust 库测试 99 项通过，包含四项新增动态虫洞测试。
-- 相关 Node 契约测试 19 项通过。
-- 改动差异空白检查通过。
-- 测试覆盖尾部救回、禁用回退、无后续残差、电流门槛、已有分数复用及缺失向量缓存。
+- 深层残差尾部救回与 `routingTailAppended` 判定；
+- 动态虫洞禁用或零席位/零预算时的静态选边回退；
+- 单层金字塔或末层源节点无后续残差时的零动态触发；
+- 立即回流惩罚后的最低注入电流门槛约束；
+- 请求内跨跳相似度缓存复用与缺失/无效向量负缓存隔离。
 
-上述测试完成后，另将只供测试调用的兼容入口及导入限定为测试编译，以修复 release 的未使用导入和死代码警告。最终 release 构建结果需单独核对。
-
-未验证：
-
-- 真实服务器 release 请求的中位延迟及尾延迟。
-- 并发负载下的内存与 SQL 读取成本。
-- 最终检索质量、完整多跳结果与外部验收。
-- 多源种子精确血缘及会师节点计数。
-
-本文记录实现契约与运行观测入口，不替代外部效果或性能验收。
+本文定义动态虫洞的实现契约与遥测诊断口径；端到端检索质量与并发延迟分布需结合目标部署数据集与 `LightMemo` `memory_ab` 实测评估。

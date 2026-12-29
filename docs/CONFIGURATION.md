@@ -27,10 +27,14 @@
 
 | 文件名 | 位置 | 用途 | 是否必需 |
 |--------|------|------|----------|
-| `config.env` | 根目录 | 主配置文件，包含所有核心参数 | **必需** |
-| `rag_params.json` | 根目录 | RAG/知识库算法参数 | 可选（有默认值） |
+| `VCPSafe/vcp-local-trust-vault--7f3c9a2e61d84b0f.json` | `VCPSafe/`（可由 `VCP_LOCAL_TRUST_DIR` 指定） | **本地信任金库**：托管 6 项核心凭据（`API_URL`、`API_Key`、`Key`、`VCP_Key`、`AdminUsername`、`AdminPassword`）及 `humanTool` 独立信任令牌 | **启动自动迁移生成** |
+| `config.env` | 根目录 | 主运行配置文件（除金库托管的 6 项核心凭据外的全部常规参数） | **必需** |
+| `rag_params.json` | 根目录 | RiverMemo V5 / 双曲几何 / TagMemo V9 / 去重与折叠算法参数树 | 可选（有默认值） |
 | `ModelRedirect.json` | 根目录 | 模型名称重定向映射 | 可选 |
-| `agent_map.json` | 根目录 | Agent 别名与文件映射 | 可选（无则不加载 Agent） |
+| `SemanticModelRouter.json` | 根目录 | `VCPModelAuto` 语义模型路由预设与规则库 | 可选 |
+| `multimodal-config.json` | 根目录 | 多模态识别模型热加载覆盖配置（优先于 `config.env`） | 可选 |
+| `toolApprovalConfig.json` | 根目录 | 工具调用人工审核规则与免审白名单 | 可选 |
+| `agent_map.json` | 根目录 | Agent 别名与 `Agent/*.txt` 人格文件映射 | 可选 |
 
 ### 辅助配置文件
 
@@ -83,9 +87,13 @@ VCPToolBox 配置系统遵循以下优先级（从高到低）：
 
 ## 3. 核心配置详解
 
-### 3.1 主配置文件 config.env
+### 3.1 核心信任金库（`VCPSafe`）与主配置文件 `config.env`
 
-主配置文件是 VCPToolBox 运行的核心，包含约 460 行配置项，按功能模块分组。
+> **本地信任边界契约（[`modules/localTrustVault.js`](../modules/localTrustVault.js) · [`modules/trustRuntime.js`](../modules/trustRuntime.js)）**：
+> `server.js` 启动首步执行 `trust.bootstrapTrust(__dirname)`，自动从 `config.env` 提取并原子迁移 **`API_URL`、`API_Key`、`Key`、`AdminUsername`、`AdminPassword`、`VCP_Key`** 六项核心敏感凭据至 `VCPSafe/vcp-local-trust-vault--7f3c9a2e61d84b0f.json`（管理员密码以 `scrypt` 派生校验子持久化，原 `config.env` 中对应明文行自动清理并写入 `# Core trust settings are managed in the local vault.` 标记）。
+> 同时，金库内的 `humanTool: { token, http, https }` 控制独立人类工具监听端口（`HUMAN_TOOL_PORT`，默认 `PORT + 2`）的访问鉴权，且金库路径与凭据受 [`modules/protectedToolArgs.js`](../modules/protectedToolArgs.js) 与 [`modules/toolResultPrivacyGuard.js`](../modules/toolResultPrivacyGuard.js) 硬件级防读取/防回显保护。
+
+主配置文件 `config.env`（模板见 [`config.env.example`](../config.env.example)）承载其余全部运行参数（首次部署仍可在 `config.env` 中填写上述 6 项凭据，首次启动后自动迁入金库）。
 
 #### 3.1.1 AI 模型 API 配置
 
@@ -210,28 +218,24 @@ API_URL=https://api.openai.com
 | `KNOWLEDGEBASE_TAG_INDEX_SAVE_DELAY` | number | 300000 | Tag 索引保存延迟（毫秒） |
 | `RAGMemoRefresh` | boolean | true | 启用流内记忆刷新器 |
 
-冷知识库使用 TriviumDB 0.8.5，并为每个一级目录维护独立子库：
+冷#### 3.1.9 Vexus 原生冷知识库与记忆检索授权配置
+
+冷知识库已全面切换为 **Vexus 原生冷知识库**（[`modules/nativeColdKnowledge.js`](../modules/nativeColdKnowledge.js) + [`rust-vexus-lite/src/cold_knowledge.rs`](../rust-vexus-lite/src/cold_knowledge.rs)），为 `knowledge/` 下每个一级子目录维护独立 SQLite（`cold-chunk-metric-v1`）与 2-bit 双曲度量快照（详见 [`./TDB_COLD_KNOWLEDGE_BASE.md`](./TDB_COLD_KNOWLEDGE_BASE.md)）：
 
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
-| `TDB_KNOWLEDGE_ENABLED` | boolean | true | 启用 `knowledge/` 冷知识库 |
-| `TDB_KNOWLEDGE_DIMENSION` | number | 3072 | 冷知识库向量维度，必须与模型一致 |
-| `TDB_KNOWLEDGE_EXPECTED_NODES` | number | - | 每个子库预计总节点数，用于启动容量预留，不是硬上限 |
-| `TDB_KNOWLEDGE_MEMORY_LIMIT_MB` | number | 0 | 每个子库的 TriviumDB 内核内存预算，0 表示不限制 |
-| `TDB_KNOWLEDGE_AUTO_BUILD_QUIVER` | boolean | true | 允许查询准备阶段自动构建 QuIVer；flush 不构建 ANN |
-| `TDB_KNOWLEDGE_EMBEDDING_BATCH_SIZE` | number | 16 | 每次生成并原子插入的 chunk 批大小 |
-| `TDB_KNOWLEDGE_FLUSH_EVERY_FILES` | number | 10 | 成功处理多少文件后执行一次 flush |
-| `TDB_KNOWLEDGE_BUILD_TEXT_INDEX_EVERY_FILES` | number | 25 | 成功处理多少文件后重建全文索引 |
+| `TDB_KNOWLEDGE_ENABLED` | boolean | `true` | 是否启用 `knowledge/` 冷知识库摄取与占位符检索 |
+| `TDB_KNOWLEDGE_DIMENSION` | number | `3072` | 冷知识库向量维度（须与 `WhitelistEmbeddingModel` 维度一致） |
+| `TDB_KNOWLEDGE_EMBEDDING_BATCH_SIZE` | number | `16` | 单批嵌入并写入冷知识库的分块大小 |
+| `MEMORY_READ_GRANTS` | JSON string | — | 只读 HTTP 记忆检索接口 `POST /v1/memory/search` 的令牌 SHA-256 摘要到允许访问日记库数组的授权映射（详见 [`./MEMORY_SEARCH_HOOK.md`](./MEMORY_SEARCH_HOOK.md)） |
+| `MEMORY_SEARCH_STRATEGY` | string | `river` | `/v1/memory/search` 服务端排序策略：`river` / `jev` / `rerank` |
+| `HUMAN_TOOL_PORT` | number | `PORT + 2` | 本地人类工具与工作流引擎独立监听端口（[`modules/localHumanTool.js`](../modules/localHumanTool.js)） |
+| `LoopCompaction` | string | `off` | 工具循环断点上下文压缩全局默认模式（`off` / `observe` / `request` / `on`，配套 `LoopCompactionHardLine` 等详见 [`./LOOP_CONTEXT_COMPACTION.md`](./LOOP_CONTEXT_COMPACTION.md)） |
+| `VCP_FC_DEBUG` | boolean | `false` | 后端原生 Function Calling 协议无 MCP 调试日志开关（详见 [`./NATIVE_FUNCTION_CALLING.md`](./NATIVE_FUNCTION_CALLING.md)） |
+| `AGENT_DELEGATION_CONTEXT_TOKENS` | number | 回退 `MAX_CONTEXT_TOKENS` | `AgentAssistant` 异步委托专用上下文窗口预算上限 |
+| `REPORT_TIMEZONE` | string | 回退 `DEFAULT_TIMEZONE` / `Asia/Shanghai` | Agent 视角墙上时间与 `timely_contact` 解析时区 |
 
-`TDBKnowledge` 保留现有 `searchWithVector()` 混合召回语义，并额外提供三种独立结构查询：
-
-- `reachable(library, sourceId, options)`：按方向、标签与深度返回确定性最短路径。
-- `searchGraphFirst(library, queryVector, anchorIds, options)`：仅在指定 anchor 集合内执行精确向量 Top-K。
-- `searchFileWithVector(library, sourcePath, queryVector, options)`：从 SQLite 元数据取得文件的全部 chunk 作为 anchor，再执行 GraphFirst。
-
-这些入口不会改变 RAGDiary 占位符当前使用的 `searchHybrid()` 结果顺序。Reachability 的 `maxVisitedNodes` 和 GraphFirst 的 `maxAnchorNodes` 超限时会明确报错，不会静默截断。
-
-**重要：** `VECTORDB_DIMENSION` 必须与 `WhitelistEmbeddingModel` 严格匹配：
+**向量维度对齐要求：** `VECTORDB_DIMENSION` 与 `TDB_KNOWLEDGE_DIMENSION` 须同 `WhitelistEmbeddingModel` 输出维度严格一致：
 
 | 嵌入模型 | 向量维度 |
 |----------|----------|
@@ -413,59 +417,19 @@ SarPrompt1="请对用户的输入信息做出详尽，泛化的思考..."
 
 ---
 
-### 3.2 RAG 参数配置 rag_params.json
+### 3.2 RAG 与双曲记忆参数树 `rag_params.json`
 
-该文件控制 TagMemo "浪潮"算法的核心参数，分为两个模块：
+[`rag_params.json`](../rag_params.json) 统一管理语义折叠、被动日记注入以及 `KnowledgeBaseManager` / `RiverMemo` / `AGS` 几何引擎的热调优参数（可在 `AdminPanel-Vue`「RAG 参数调优」面板可视化编辑，元数据定义见 `AdminPanel-Vue/src/features/rag-tuning/metadata.ts`）：
 
-```json
-{
-  "RAGDiaryPlugin": {
-    "noise_penalty": 0.05,
-    "tagWeightRange": [0.05, 0.45],
-    "tagTruncationBase": 0.6,
-    "tagTruncationRange": [0.5, 0.9]
-  },
-  "KnowledgeBaseManager": {
-    "activationMultiplier": [0.5, 1.5],
-    "dynamicBoostRange": [0.3, 2.0],
-    "coreBoostRange": [1.20, 1.40],
-    "deduplicationThreshold": 0.88,
-    "techTagThreshold": 0.08,
-    "normalTagThreshold": 0.015,
-    "languageCompensator": {
-      "penaltyUnknown": 0.05,
-      "penaltyCrossDomain": 0.1
-    }
-  }
-}
-```
-
-#### RAGDiaryPlugin 参数
-
-| 参数 | 类型 | 默认值 | 说明 |
-|------|------|--------|------|
-| `noise_penalty` | number | 0.05 | 噪音惩罚系数 |
-| `tagWeightRange` | [number, number] | [0.05, 0.45] | Tag 权重范围 |
-| `tagTruncationBase` | number | 0.6 | Tag 截断基准值 |
-| `tagTruncationRange` | [number, number] | [0.5, 0.9] | Tag 截断范围 |
-
-#### KnowledgeBaseManager 参数
-
-| 参数 | 类型 | 默认值 | 说明 |
-|------|------|--------|------|
-| `activationMultiplier` | [number, number] | [0.5, 1.5] | 激活乘数范围 |
-| `dynamicBoostRange` | [number, number] | [0.3, 2.0] | 动态增强范围 |
-| `coreBoostRange` | [number, number] | [1.20, 1.40] | 核心标签增强范围 |
-| `deduplicationThreshold` | number | 0.88 | 去重阈值（余弦相似度） |
-| `techTagThreshold` | number | 0.08 | 技术 Tag 阈值 |
-| `normalTagThreshold` | number | 0.015 | 普通 Tag 阈值 |
-| `languageCompensator.penaltyUnknown` | number | 0.05 | 未知世界观语言惩罚 |
-| `languageCompensator.penaltyCrossDomain` | number | 0.1 | 跨域语言惩罚 |
-
-**调参建议：**
-- 增大 `coreBoostRange` 可提升核心标签召回率
-- 降低 `deduplicationThreshold` 可保留更多相似内容
-- 这些参数可通过 Web 管理面板动态调整
+| 顶层分区与子对象 | 核心关键字段 | 职责与算法归属 |
+| :--- | :--- | :--- |
+| `ContextFoldingV2` | `thresholdBase` (`0.5`), `thresholdRange` (`[0.4, 0.6]`), `contextWeights`, `fuzzyEmbedding` | 上下文语义折叠阈值与模糊嵌入缓存命中判定 |
+| `RAGDiaryPlugin` | `noise_penalty` (`0.05`), `base64MemoLimit` (`5`), `tagWeightRange` (`[0.2, 0.65]`), `timeDecay` (`halfLifeDays: 30`), `mainSearchWeights`, `shotgunDecayFactor`, `nativeTimeCandidates`, `metaThinkingWeights` | 被动日记检索门控、时间衰减、散弹历史窗口与 `[[VCP元思考V3]]` 混合权重 |
+| `KnowledgeBaseManager.resultDeduplication` | `semanticThreshold` (`0.92`), `finalSemanticThreshold` (`0.97`), `maxResults` (`1000`), `sourcePriority` | 多路召回语义去重阈值与来源优先级仲裁（`ResultDeduplicator.js`） |
+| `KnowledgeBaseManager.riverMemo` | `sourceObservation`, `localField` (`alpha: 0.15`), `transferField` (`alpha: 0.55`), `effectiveSupport` (`maxProjectionNodes: 256`), `candidateSuperset` (`maxUnionCandidates: 300`), `pathGeometry`, `relativeTopology`, `riverObservability`, `directAnchor`, `topology` (`omegaGamma: 1`) | **现役默认主引擎 `::RiverMemo` V5 / Topology V3 / V6.1** 全链路参数（详见 [`./RIVERMEMO_TOPOLOGY_V3.md`](./RIVERMEMO_TOPOLOGY_V3.md)） |
+| `KnowledgeBaseManager.geometry` | `local` (`maxNeighbors: 96`, `maxBasis: 24`, `semanticGate`, `anchorGain`), `global` (`candidatePool: 512`, `candidateMode: "star"`, `kMax: 32`) | **AGS 双尺度统一几何**（局部残差基与全局星型背景基）派生训练参数 |
+| `KnowledgeBaseManager.v9` & `spikeRouting` & `orderedCooccurrence` | `outboundMass` (`0.95`), `wormholeGain` (`1.35`), `maxSafeHops` (`4`), `forwardGain` (`1`), `reverseGain` (`0.35`), `distanceDecay` (`0.08`) | V9 有界脉冲河网扩散、枢纽幂律抑制与有序 Tag 共现不对称增益参数 |
+| `KnowledgeBaseManager` 根级项 | `epaGateMode` (`"backgroundRelative"`), `activationMultiplier`, `dynamicBoostRange`, `coreBoostRange`, `deduplicationThreshold`, `techTagThreshold`, `normalTagThreshold`, `languageCompensator` | 门控模式、动态增益区间与跨语种置信度惩罚 |
 
 ---
 
@@ -790,6 +754,6 @@ CALLBACK_BASE_URL=http://your-server-ip:6005/plugin-callback
 
 ---
 
-**文档版本：** 1.0  
-**最后更新：** 2026-02-13  
-**适用版本：** VCPToolBox 6.4+
+**文档版本：** 2.0  
+**最后更新：** 2026-12-29  
+**适用版本：** VCPToolBox 6.5+

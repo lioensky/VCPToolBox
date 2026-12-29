@@ -1,988 +1,188 @@
-# VCPToolBox 系统架构文档
+# VCPToolBox 全景系统架构
 
-**版本:** VCP 6.4  
-**生成日期:** 2026-02-13  
-**适用提交:** d09c49f
+本文档基于现役源码梳理 VCPToolBox 的双进程三端口运行拓扑、启动与优雅停机状态机、多协议对话编排管线、Inf 同源四态工具契约、RiverMemo V5/V6.1 双曲记忆场及跨节点分布式执行架构。
 
 ---
 
-## 目录
+## 1. 宏观定位与双进程三端口拓扑
 
-1. [系统总览](#1-系统总览)
-2. [11步启动序列](#2-11步启动序列)
-3. [核心三角架构](#3-核心三角架构)
-4. [模块依赖图](#4-模块依赖图)
-5. [核心组件详解](#5-核心组件详解)
-6. [聊天请求完整流程](#6-聊天请求完整流程)
-7. [分布式工具执行流程](#7-分布式工具执行流程)
-8. [错误处理机制](#8-错误处理机制)
-9. [关键设计决策](#9-关键设计决策)
+VCPToolBox 是以 Node.js（CommonJS）为主控编排层、Rust N-API（[`rust-vexus-lite/`](../rust-vexus-lite/)）为双曲几何与向量存储底座、多语言子进程（Node.js / Python / Rust）为插件执行体的 AI 运行时中间层。
 
----
+生产与本地标准部署通过 [`ecosystem.config.js`](../ecosystem.config.js) 运行两个进程、暴露三个职责解耦的监听端口：
 
-## 1. 系统总览
+| 进程 / 监听器 | 入口文件 | 默认端口规则 | 核心职责 |
+|--------------|---------|-------------|---------|
+| 主运行时进程（`vcp-main`） | [`server.js`](../server.js) | `PORT`（典型配置 `6005`，代码回退 `3000`） | 承载多协议对话流（OpenAI / Responses / Anthropic / Gemini）、记忆检索 API、异步回调、WebSocket 分布式节点与 `VCPLog`/`VCPInfo` 通道 |
+| 独立管理面进程（`vcp-admin`） | [`adminServer.js`](../adminServer.js) | `PORT + 1`（典型 `6006`） | 独立托管 [`AdminPanel-Vue/dist/`](../AdminPanel-Vue/)（缺失时触发 [`scripts/ensure_admin_panel.js`](../scripts/ensure_admin_panel.js) 后台自愈构建），将管理控制台与主进程高并发 SSE 流彻底隔离 |
+| 独立人类/外部工具监听器 | [`modules/localHumanTool.js`](../modules/localHumanTool.js)（由 `server.js` 拉起） | `HUMAN_TOOL_PORT`（默认 `PORT + 2`，典型 `6007`） | 面向外部 Agent、CLI 与工作流客户端提供受 `VCPSafe` 动作级白名单与 SHA-256 令牌保护的 `/v1/human/tool`、`/v1/human/tools` 与 `/v1/human/workflow*` 接口 |
 
-VCPToolBox 是一个 Node.js 核心的 AI 中间层系统，采用**扁平化根目录运行结构**（无 `src/` 分层），通过插件驱动实现 AI 能力增强。
+```mermaid
+flowchart TB
+    subgraph Clients["客户端与外部调用方"]
+        VChat["VCPChat / 跨端客户端"]
+        ExtSDK["OpenAI / Claude / Gemini 兼容客户端"]
+        AdminBrowser["管理员浏览器"]
+        HumanCLI["外部 Agent / CLI / 工作流调用方"]
+        DistNode["VCPDistributedServer 远程节点"]
+    end
 
-### 1.1 架构全景图
+    subgraph AdminProc["vcp-admin 独立进程 (PORT + 1)"]
+        AdminSrv["adminServer.js + AdminPanel-Vue"]
+    end
 
-```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                              客户端请求层                                     │
-│         (VCPChat / SillyTavern / 自定义前端 / HTTP API / WebSocket)          │
-└─────────────────────────────────────────────────────────────────────────────┘
-                                      │
-                                      ▼
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                          server.js - HTTP/SSE 入口                           │
-│  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐  ┌─────────────────────┐ │
-│  │ Express App │  │ 中间件链    │  │ 路由层      │  │ ChatCompletionHandler│ │
-│  │ :5890       │  │ (鉴权/CORS) │  │ (/v1/*)     │  │ (对话主流程)         │ │
-│  └─────────────┘  └─────────────┘  └─────────────┘  └─────────────────────┘ │
-└─────────────────────────────────────────────────────────────────────────────┘
-          │                           │                           │
-          ▼                           ▼                           ▼
-┌─────────────────┐       ┌─────────────────────┐       ┌─────────────────────┐
-│ Plugin.js       │◄─────►│ WebSocketServer.js  │◄─────►│ KnowledgeBaseManager│
-│ (插件生命周期)   │       │ (分布式通信骨架)     │       │ (向量库/RAG)         │
-└─────────────────┘       └─────────────────────┘       └─────────────────────┘
-          │                           │
-          ▼                           ▼
-┌─────────────────┐       ┌─────────────────────┐
-│ Plugin/ 目录    │       │ 分布式节点集群        │
-│ 70+ 本地插件    │       │ (VCPDistributedServer)│
-└─────────────────┘       └─────────────────────┘
-```
+    subgraph MainProc["vcp-main 主进程 (PORT & PORT + 2)"]
+        Trust["trustRuntime.js + VCPSafe 本地信任保险库"]
+        Proto["routes/protocolBridge.js 多协议桥接"]
+        CCH["modules/chatCompletionHandler.js 对话编排主链"]
+        MP["modules/messageProcessor.js 多阶段变量与预处理管线"]
+        Loop["modules/vcpLoop/* + nativeToolLoop.js 工具循环"]
+        PM["Plugin.js (PluginManager + Inf M0-M3 契约编译器)"]
+        KBM["KnowledgeBaseManager.js + RiverMemoEngine.js"]
+        Cold["modules/nativeColdKnowledge.js 原生冷库"]
+        WSS["WebSocketServer.js + FileFetcherServer.js"]
+        HumanSrv["modules/localHumanTool.js + workflowEngine.js (PORT + 2)"]
+    end
 
-### 1.2 技术栈
+    subgraph RustEngine["Rust N-API 原生底座"]
+        Vexus["rust-vexus-lite (单写者 SQLite WAL + TDB QuIVer + 双曲场)"]
+    end
 
-| 层级 | 技术 | 文件位置 |
-|------|------|----------|
-| 运行时 | Node.js (CommonJS) | `server.js:1` |
-| Web 框架 | Express.js | `server.js:231` |
-| 向量索引 | Rust N-API (USearch/Vexus) | `rust-vexus-lite/` |
-| 数据库 | SQLite (better-sqlite3) | `KnowledgeBaseManager.js:83` |
-| WebSocket | ws | `WebSocketServer.js:46` |
-| 文件监听 | chokidar | `KnowledgeBaseManager.js:901` |
-| 进程管理 | pm2-runtime | `Dockerfile` |
+    VChat --> Proto
+    ExtSDK --> Proto
+    VChat <--> WSS
+    DistNode <--> WSS
+    AdminBrowser --> AdminSrv
+    AdminSrv --> MainProc
+    HumanCLI --> HumanSrv
 
-### 1.3 主要子系统
-
-1. **HTTP/SSE 服务层**: 请求鉴权、模型转发、流式错误代理、中断控制  
-   📁 `server.js:465-493`, `server.js:636-745`, `modules/chatCompletionHandler.js:483-511`
-2. **插件运行时**: manifest 发现/加载、六类插件执行、服务路由注册、热重载清理  
-   📁 `Plugin.js:388-564`, `Plugin.js:632-720`, `Plugin.js:805-1030`
-3. **WebSocket 通信骨架**: 客户端分型认证、消息分发、分布式工具调用闭环  
-   📁 `WebSocketServer.js:52-57`, `WebSocketServer.js:400-465`, `WebSocketServer.js:467-509`
-4. **知识库与 RAG 子系统**: SQLite + 全局 Tag 索引 + EPA + 残差金字塔 + 去重器  
-   📁 `KnowledgeBaseManager.js:76-135`, `KnowledgeBaseManager.js:446-621`
-5. **管理面板与运维入口**: `/AdminPanel` 静态页面、`/admin_api` 受控接口  
-   📁 `server.js:316-460`, `WebSocketServer.js:521-534`
-
----
-
-## 2. 11步启动序列
-
-以下是 `node server.js` 执行时的完整启动序列，每步标注**阻塞点**和**文件位置**：
-
-### Step 1: 环境配置加载 ⚠️ 阻塞
-📁 `server.js:4`
-```javascript
-dotenv.config({ path: 'config.env' });
-```
-- **阻塞原因**: 同步读取配置文件，失败则进程退出
-- **依赖**: `config.env` 必须存在
-
-### Step 2: 日志系统初始化 ⚠️ 阻塞
-📁 `server.js:20-22`
-```javascript
-const logger = require('./modules/logger.js');
-logger.initializeServerLogger();
-logger.overrideConsole();
-```
-- **阻塞原因**: 同步初始化日志目录和文件句柄
-- **输出**: `DebugLog/archive/YYYY-MM-DD/Debug/`
-
-### Step 3: Agent 目录路径解析 (同步)
-📁 `server.js:27-66`
-```javascript
-function resolveAgentDir() {
-    const configPath = process.env.AGENT_DIR_PATH;
-    // ... 路径规范化逻辑
-}
-AGENT_DIR = resolveAgentDir();
-```
-- **非阻塞**: 纯同步计算
-
-### Step 4: Express 应用创建
-📁 `server.js:231`
-```javascript
-const app = express();
-app.set('trust proxy', true);
-app.use(cors({ origin: '*' }));
-```
-
-### Step 5: 中间件链挂载
-📁 `server.js:236-456`
-```javascript
-app.use(express.json({ limit: '300mb' }));
-app.use(express.urlencoded({ limit: '300mb', extended: true }));
-// IP 追踪中间件 (241-258)
-// IP 黑名单中间件 (292-303)
-// Bearer Token 认证 (466-493)
-```
-
-### Step 6: 路由层注册
-📁 `server.js:306-813`
-```javascript
-app.use(specialModelRouter);           // 特殊模型透传
-app.get('/v1/models', ...);            // 模型列表
-app.post('/v1/chat/completions', ...); // 主聊天端点
-app.post('/v1/interrupt', ...);        // 中断控制
-app.use(protocolBridge);               // OpenAI Responses / Anthropic / Gemini 协议桥接
-app.post('/plugin-callback/...', ...); // 异步插件回调
-// 注：/v1/human/* 不挂载于主 HTTP 应用 app（server.js:1327），而是由 startHumanListener()
-// 调用 createLocalHumanTool() 在独立监听端口 HUMAN_TOOL_PORT（默认 PORT + 2）提供 SSOT Catalog、
-// 工具直调、tcr-* 账本检索与 WorkflowEngine SSE 网关，使用本地信任库独立的 humanTool 凭据与白名单
-```
-
-### Step 7: ChatCompletionHandler 实例化
-📁 `server.js:749-785`
-```javascript
-const chatCompletionHandler = new ChatCompletionHandler({
-    apiUrl, apiKey, modelRedirectHandler, pluginManager,
-    activeRequests, writeDebugLog, webSocketServer,
-    DEBUG_MODE, SHOW_VCP_OUTPUT, VCPToolCode, ...
-});
-```
-
-### Step 8: initialize() 核心初始化 ⚠️ 阻塞
-📁 `server.js:1076-1087`
-```javascript
-async function initialize() {
-    console.log('开始初始化向量数据库...');
-    await knowledgeBaseManager.initialize(); // ⚠️ 关键阻塞点
-    console.log('向量数据库初始化完成。');
-
-    pluginManager.setProjectBasePath(__dirname);
-    pluginManager.setVectorDBManager(knowledgeBaseManager);
-    
-    console.log('开始加载插件...');
-    await pluginManager.loadPlugins();        // ⚠️ 关键阻塞点
-    console.log('插件加载完成。');
-}
-```
-
-**KnowledgeBaseManager.initialize() 内部流程** (`KnowledgeBaseManager.js:76-134`):
-1. 创建 `VectorStore/` 目录
-2. 连接 SQLite 数据库 (`knowledge_base.sqlite`)
-3. 加载 Rust Vexus 向量索引
-4. 预热日记本名称向量缓存 (同步阻塞) 📁 `KnowledgeBaseManager.js:107-109`
-5. 初始化 EPA 模块
-6. 初始化残差金字塔模块
-7. 启动文件监听器 (chokidar)
-
-**PluginManager.loadPlugins() 内部流程** (`Plugin.js:388-563`):
-1. 清理现有插件状态（保留分布式插件）
-2. 遍历 `Plugin/` 目录发现所有 `plugin-manifest.json`
-3. 解析插件配置并注入环境变量
-4. 加载预处理器顺序 (`preprocessor_order.json`)
-5. 初始化所有模块的 `initialize()` 方法
-6. 构建 VCP 工具描述
-
-### Step 9: 静态插件预热
-📁 `server.js:1090-1093`
-```javascript
-await pluginManager.initializeStaticPlugins();
-```
-- **行为**: 为所有 `static` 类型插件设置定时刷新任务
-- **位置**: `Plugin.js:221-258`
-
-### Step 10: WebSocket 服务器初始化
-📁 `server.js:1095-1098`
-```javascript
-webSocketServer.initialize(server, {
-    debugMode: DEBUG_MODE,
-    vcpKey: process.env.VCP_Key
-});
-```
-- **位置**: `WebSocketServer.js:35-323`
-- **行为**: 绑定 HTTP Server 的 `upgrade` 事件，处理 WebSocket 握手
-
-### Step 11: startServer() 监听
-📁 `server.js:1100-1105`
-```javascript
-function startServer() {
-    server.listen(port, () => {
-        console.log(`VCP服务器正在端口 ${port} 上运行`);
-    });
-}
-startServer();
+    Trust --> CCH
+    Trust --> HumanSrv
+    Proto --> CCH
+    CCH --> MP
+    MP --> KBM
+    MP --> Cold
+    CCH --> Loop
+    Loop --> PM
+    HumanSrv --> PM
+    PM <--> WSS
+    KBM --> Vexus
+    Cold --> Vexus
 ```
 
 ---
 
-## 3. 核心三角架构
+## 2. 信任根自举与启动生命周期状态机
 
-VCPToolBox 的运行时核心由三个相互依赖的模块组成：
+主进程在 [`server.js`](../server.js) 中维护四态生命周期 `SERVER_LIFECYCLE`（`STARTING` → `RUNNING` → `DRAINING` → `EXITING`）。端口绑定先于重型组件初始化完成，在 `RUNNING` 置位前由生命周期门禁拦截外部业务请求并返回标准排队/未就绪状态。
 
-```
-                    ┌─────────────────────┐
-                    │     server.js       │
-                    │  (HTTP 入口 & 编排)  │
-                    └──────────┬──────────┘
-                               │
-              ┌────────────────┼────────────────┐
-              │                │                │
-              ▼                ▼                ▼
-    ┌─────────────────┐ ┌─────────────────┐ ┌─────────────────┐
-    │  Plugin.js      │ │WebSocketServer.js│ │KnowledgeBase    │
-    │  (插件管理器)    │ │ (通信骨架)       │ │Manager.js (RAG) │
-    └────────┬────────┘ └────────┬────────┘ └─────────────────┘
-             │                   │
-             │   setWebSocketServer()  │
-             │◄──────────────────────┤
-             │                   │
-             │  setPluginManager()     │
-             ├──────────────────────►│
-             │                   │
-```
+### 2.1 启动时序（`trust.bootstrapTrust` → `startServer`）
 
-### 3.1 server.js ↔ PluginManager
+| 阶段 | 源码位置 | 执行动作与架构不变量 |
+|-----|---------|-------------------|
+| 1. 信任根自举 | [`server.js#L2-L7`](../server.js#L2-L7)、[`modules/trustRuntime.js`](../modules/trustRuntime.js) | 加载 [`modules/localTrustVault.js`](../modules/localTrustVault.js) 管理的 `VCPSafe/vcp-local-trust-vault--7f3c9a2e61d84b0f.json` 与 `config.env`，锁定 6 项核心凭据（`Key`、`VCP_Key`、`AdminUsername`、`AdminPassword`、`CALLBACK_TOKEN`、`HUMAN_TOOL` 令牌哈希与动作白名单），解锁全局连接池 `maxSockets = 10000` 并初始化 [`modules/logger.js`](../modules/logger.js) |
+| 2. 主端口绑定与基础目录 | [`server.js#L1607-L1638`](../server.js#L1607-L1638) | `bindMainPort(app, port)` 监听主端口并登记活跃 Socket 集合；加载 `ip_blacklist.json`，确保 `Agent/` 与 `TVStxt/` 目录就绪 |
+| 3. 路由与提示词注册中心 | [`server.js#L1640-L1672`](../server.js#L1640-L1672) | 依次初始化 [`modelRedirectHandler.js`](../modelRedirectHandler.js)、[`modules/semanticModelRouter.js`](../modules/semanticModelRouter.js)、[`modules/agentManager.js`](../modules/agentManager.js)、[`modules/tvsManager.js`](../modules/tvsManager.js)、[`modules/toolboxManager.js`](../modules/toolboxManager.js) 与 [`modules/sarPromptManager.js`](../modules/sarPromptManager.js) |
+| 4. 热记忆与原生冷库引擎 | [`server.js#L1390-L1400`](../server.js#L1390-L1400) | 启动 [`KnowledgeBaseManager.js`](../KnowledgeBaseManager.js)（拉起 `rust-vexus-lite` 单写者 SQLite WAL 协调器、TDB `_a.vec/_b.vec` 热向量库、双曲 `.vcpwc`/`.vcpwf`/`.vcpwi` 场索引与 [`RiverMemoEngine.js`](../RiverMemoEngine.js)），随后初始化 [`modules/nativeColdKnowledge.js`](../modules/nativeColdKnowledge.js) 原生冷知识库 |
+| 5. 动态工具与六态插件装配 | [`server.js#L1402-L1432`](../server.js#L1402-L1432) | 初始化 [`modules/dynamicToolRegistry.js`](../modules/dynamicToolRegistry.js)；调用 `pluginManager.loadPlugins()` 扫描 [`Plugin/`](../Plugin/) 下全部启用态清单，经 [`modules/manifestContractCompiler.js`](../modules/manifestContractCompiler.js) 编译 M0–M3 `{{Inf*}}` 与 `{{InfCatalog}}` 契约；注入 `webSocketServer` 后初始化 `service` / `hybridservice` 插件并挂载 `/api/admin`（[`routes/adminPanelRoutes.js`](../routes/adminPanelRoutes.js)）与 `/api/admin/forum`（[`routes/forumApi.js`](../routes/forumApi.js)） |
+| 6. 跨插件依赖注入与预热 | [`server.js#L1435-L1510`](../server.js#L1435-L1510) | 向 `messagePreprocessor` 与 `service` 模块注入 `{ knowledgeBaseManager, tdbKnowledgeManager, vcpLogFunctions }`；执行 `initializeStaticPlugins()`、`prewarmPythonPlugins()`、表情包列表缓存装载，最后开启 `startPluginWatcher()` 热监听 |
+| 7. 独立工具监听器与分布式总线 | [`server.js#L1681-L1720`](../server.js#L1681-L1720) | 预热 `node-fetch` ESM；调用 `startHumanListener()` 在 `PORT + 2` 启动 `localHumanTool` 与共享 [`modules/workflowEngine.js`](../modules/workflowEngine.js)；初始化 [`WebSocketServer.js`](../WebSocketServer.js)、[`FileFetcherServer.js`](../FileFetcherServer.js) 与 [`routes/taskScheduler.js`](../routes/taskScheduler.js)，将状态置为 `RUNNING` 并向 PM2 发送 `ready` 信号 |
 
-**依赖注入点**: `server.js:73, 81-82`
-```javascript
-const pluginManager = require('./Plugin.js');
-// ...
-pluginManager.setProjectBasePath(__dirname);
-pluginManager.setVectorDBManager(knowledgeBaseManager);
-```
+### 2.2 十阶段优雅停机（`gracefulShutdown`）
 
-**调用关系**:
-| 调用方 | 被调用方 | 方法 | 位置 |
-|--------|----------|------|------|
-| server.js | PluginManager | `loadPlugins()` | `server.js:1085` |
-| server.js | PluginManager | `executePlugin()` | `server.js:948` |
-| server.js | PluginManager | `processToolCall()` | `server.js:859` |
-| ChatCompletionHandler | PluginManager | `messagePreprocessors.get()` | `chatCompletionHandler.js:394` |
-
-### 3.2 PluginManager ↔ WebSocketServer
-
-**双向注入**:
-```javascript
-// PluginManager 持有 WebSocketServer 引用
-// Plugin.js:27, 33-36
-this.webSocketServer = null;
-setWebSocketServer(wss) {
-    this.webSocketServer = wss;
-}
-
-// WebSocketServer 持有 PluginManager 引用
-// WebSocketServer.js:6, 395-397
-let pluginManager = null;
-function setPluginManager(pm) {
-    pluginManager = pm;
-}
-```
-
-**初始化顺序** (`server.js:1081-1098`):
-```javascript
-// 1. 先设置 PluginManager 的 WebSocket 引用
-pluginManager.setWebSocketServer(webSocketServer);
-// 2. 再设置 WebSocketServer 的 PluginManager 引用
-webSocketServer.setPluginManager(pluginManager);
-```
-
-### 3.3 分布式工具调用链
-
-```
-AI 响应含工具调用
-       │
-       ▼
-┌──────────────────────────────────────────────────────────────┐
-│ PluginManager.processToolCall()                              │
-│ 📁 Plugin.js:632-803                                         │
-│                                                              │
-│ if (plugin.isDistributed) {                                  │
-│     resultFromPlugin = await this.webSocketServer            │
-│         .executeDistributedTool(plugin.serverId, ...);       │
-│ }                                                            │
-└──────────────────────────────────────────────────────────────┘
-       │
-       ▼
-┌──────────────────────────────────────────────────────────────┐
-│ WebSocketServer.executeDistributedTool()                     │
-│ 📁 WebSocketServer.js:467-509                                │
-│                                                              │
-│ server.ws.send(JSON.stringify({                              │
-│     type: 'execute_tool',                                    │
-│     data: { requestId, toolName, toolArgs }                  │
-│ }));                                                         │
-└──────────────────────────────────────────────────────────────┘
-       │
-       ▼
-┌──────────────────────────────────────────────────────────────┐
-│ 分布式节点 (VCPDistributedServer)                             │
-│ ──WebSocket──► 执行本地插件 ──WebSocket──► 返回结果           │
-└──────────────────────────────────────────────────────────────┘
-```
+收到 `SIGINT`、`SIGTERM` 或 PM2 `shutdown` 消息后，[`server.js#L1732-L1891`](../server.js#L1732-L1891) 将状态切换为 `DRAINING`，依次关闭 `WorkflowEngine` 与 `humanServer`、排空 WebSocket 升级握手、销毁空闲 Socket、等待活跃对话请求自然排空（最长 30 秒，超时后向流式客户端发送安全中止通知）、关闭定时调度器与各插件服务、落盘关闭 `KnowledgeBaseManager` 底层 SQLite WAL 与索引句柄，最终刷写主日志流退出。
 
 ---
 
-## 4. 模块依赖图
+## 3. 多协议接入与对话编排主链
 
-### 4.1 核心模块依赖
+外部请求既可直达 `/v1/chat/completions`（标准网关路径）与 `/v1/chatvcp/completions`（透传 VCP 调试帧路径），也可通过 [`routes/protocolBridge.js`](../routes/protocolBridge.js) 以 OpenAI `/v1/responses`、Anthropic `/v1/messages` 或 Gemini `/v1beta/models/:model:generateContent`（含 `:streamGenerateContent`）协议接入。特殊媒体与向量模型白名单请求则由 [`routes/specialModelRouter.js`](../routes/specialModelRouter.js) 优先分流。
 
-```text
-server.js
-  -> ChatCompletionHandler
-       -> StreamHandler / NonStreamHandler
-       -> ToolExecutor
-            -> PluginManager.processToolCall()
-                 -> (local stdio | hybrid direct | Chrome direct | distributed)
-  -> PluginManager
-       <-> WebSocketServer (setter 双向注入)
-       -> message preprocessors / service modules / static placeholders
-  -> KnowledgeBaseManager
-       -> SQLite + Vexus index + EPA + ResidualPyramid + ResultDeduplicator
-  -> FileFetcherServer
-       -> WebSocketServer (跨节点文件回补)
+进入 [`modules/chatCompletionHandler.js`](../modules/chatCompletionHandler.js) 后，单次对话生命周期按以下确定性阶段推进：
+
+```mermaid
+sequenceDiagram
+    participant Client as 客户端 / 协议桥
+    participant CCH as ChatCompletionHandler
+    participant MP as MessageProcessor
+    participant KBM as KnowledgeBaseManager / RiverMemo
+    participant Router as ModelRedirect / SemanticRouter / VMP
+    participant Upstream as 上游 LLM 服务
+    participant Loop as vcpLoop / nativeToolLoop
+    participant PM as PluginManager
+
+    Client->>CCH: 请求报文 (messages, model, tools)
+    CCH->>CCH: 登记 activeRequests + ReplayCache 幂等检查 + RAG 块增量刷新
+    CCH->>MP: processMessages (Agent/Tar/Var/Sar 展开 + 静态/Inf 占位符替换)
+    MP->>KBM: messagePreprocessors (RAGDiaryPlugin / LightMemo 双曲浪潮检索注入)
+    MP-->>CCH: 返回结构化上下文 + JEV/Fold 动态工具折叠结果
+    CCH->>Router: 语义模型路由 + 模型别名重定向 + VMP 渠道绑定 + Token 预算守卫
+    CCH->>Upstream: fetchUpstreamWithUsage (指数退避 + 备选模型容灾)
+    Upstream-->>Loop: 流式 SSE / 非流式响应
+    alt 命中 VCP 文本工具块或原生 Function Calling
+        Loop->>PM: processToolCall (参数隐私守卫 + 审批门禁 + 本地/分布式执行)
+        PM-->>Loop: 归一化回执信封 (toolResultNormalizer + ResultDeduplicator)
+        Loop->>CCH: 注入工具回执 (可选触发 breakpointCompaction 断点压缩) 并续接下一轮
+    else 最终回答完成
+        Loop-->>Client: 协议反投影输出 + VCPInfo 生命周期广播 + 审计归档
+    end
 ```
 
-📁 证据: `server.js:69-77`, `server.js:749-770`, `modules/chatCompletionHandler.js:590-608`
+### 3.1 上下文与多阶段变量管线
 
-### 4.2 模块职责矩阵
+[`modules/messageProcessor.js`](../modules/messageProcessor.js) 协同 [`modules/context/`](../modules/context/)（`contextPipeline.js`、`contextStructure.js`、`contextLens.js`、`tavernRoles.js`）与 [`modules/roleDivider.js`](../modules/roleDivider.js) 执行结构化上下文编排：
 
-| 模块 | 职责 | 导出类型 | 关键方法 |
-|------|------|----------|----------|
-| `server.js` | HTTP 入口、启动编排 | 无 (直接执行) | `initialize()`, `startServer()` |
-| `Plugin.js` | 插件生命周期管理 | `PluginManager` 类 | `loadPlugins()`, `processToolCall()`, `executePlugin()` |
-| `WebSocketServer.js` | 分布式通信、实时推送 | 函数对象 | `initialize()`, `broadcast()`, `executeDistributedTool()` |
-| `KnowledgeBaseManager.js` | 向量索引、RAG 检索 | `KnowledgeBaseManager` 类 | `initialize()`, `search()`, `applyTagBoost()` |
-| `chatCompletionHandler.js` | 对话主流程编排 | `ChatCompletionHandler` 类 | `handle()` |
-| `messageProcessor.js` | 变量替换管线 | 函数对象 | `replaceAgentVariables()`, `replaceOtherVariables()` |
-| `agentManager.js` | Agent 别名与文件管理 | 函数对象 | `isAgent()`, `getAgentPrompt()` |
-| `roleDivider.js` | 角色分割转换 | 函数对象 | `process()` |
+1. **四类自定义变量展开**：递归解析 `{{Agent*}}`（[`modules/agentManager.js`](../modules/agentManager.js)）、`{{Tar*}}`（[`modules/toolboxManager.js`](../modules/toolboxManager.js) 支持 `foldProtocol` 语义折叠）、`{{Var*}}`（[`modules/tvsManager.js`](../modules/tvsManager.js) 读取 `TVStxt/*.txt`）与 `{{Sar*}}`（[`modules/sarPromptManager.js`](../modules/sarPromptManager.js) 按目标模型匹配注入）。
+2. **契约与静态占位符注入**：展开静态插件 `{{VCP*}}` 占位符、动态工具表 `{{VCPDynamicTools}}` 以及同源工具契约 `{{Inf*}}` / `{{InfCatalog}}`。若系统提示词携带 `[[VCPToolUse=Forbidden]]`（例如工作流内部回环调用），`consumeVcpToolUseForbiddenPlaceholder` 在保留变量与记忆展开的同时显式关闭本轮工具循环，杜绝递归死锁。
+3. **消息预处理器链**：按 [`preprocessor_order.json`](../preprocessor_order.json) 顺序调用 `RAGDiaryPlugin`、`LightMemo` 等预处理器完成日记浪潮召回、动态虫洞跨文件见证与多模态媒体转译，再由 [`modules/contextBudget.js`](../modules/contextBudget.js) 与 [`modules/contextManager.js`](../modules/contextManager.js) 执行硬预算裁剪，并将最终发往上游的报文快照写入 [`modules/finalContextStore.js`](../modules/finalContextStore.js) 供面板观测复现。
+
+### 3.2 选模路由与 VMP 多渠道绑定
+
+请求发往上游前依次经过三层路由解耦：
+- **语义模型路由**（[`modules/semanticModelRouter.js`](../modules/semanticModelRouter.js)）：当请求虚拟模型名（如 `VCPModelAuto`）时，依据当前任务意图向量或轻量判别器自动匹配预设模型池与备选回退链，并联动刷新对应 `{{Sar*}}` 模型提示词。
+- **别名重定向**（[`modelRedirectHandler.js`](../modelRedirectHandler.js)）：依据 `ModelRedirect.json` 映射模型别名与思考强度控制参数。
+- **多渠道模型供应层**（[`modules/modelProvider/`](../modules/modelProvider/) + [`Plugin/VMP/`](../Plugin/VMP/)）：`hostRequestBinding.js` 与 `providerRegistry.js` 统一管理多供应商端点、密钥轮转、目录探测缓存与错误分类，配合 `fetchWithRetry` 实现跨候选模型的自动故障转移。
+
+### 3.3 双轨工具循环与断点压缩
+
+VCPToolBox 同时支持两套同源对齐的工具执行回路：
+- **VCP 文本工具协议回路**（[`modules/vcpLoop/`](../modules/vcpLoop/) + [`modules/handlers/streamHandler.js`](../modules/handlers/streamHandler.js) / [`nonStreamHandler.js`](../modules/handlers/nonStreamHandler.js)）：通过 `toolCallParser.js` 与 `toolMarkerFuzzyMatcher.js` 流式识别 `<<<[TOOL_REQUEST]>>>`（中文分隔符 `「始」「末」`），支持 `archery` 异步并发派发与 `protocolCorrection.js` 格式自愈；长程多步任务可启用 `breakpointCompaction.js` 进行断点状态压缩与跨回复接续（详见 [`LOOP_CONTEXT_COMPACTION.md`](./LOOP_CONTEXT_COMPACTION.md)）。
+- **原生 Function Calling 回路**（[`modules/nativeToolLoop.js`](../modules/nativeToolLoop.js)）：对携带标准 `tools` 数组的请求或经 [`modules/pluginBridgeRegistry.js`](../modules/pluginBridgeRegistry.js) 托管的桥接配置，直接将 manifest 编译出的 JSON Schema 下发给上游模型，拦截 `tool_calls` 后复用同一 `PluginManager.processToolCall` 执行内核（详见 [`NATIVE_FUNCTION_CALLING.md`](./NATIVE_FUNCTION_CALLING.md)）。
 
 ---
 
-## 5. 核心组件详解
+## 4. 插件运行时、Inf 四态契约与安全边界
 
-### 5.1 PluginManager (Plugin.js)
+[`Plugin.js`](../Plugin.js)（`PluginManager`）以每个插件目录下的 `plugin-manifest.json`（禁用态为 `.json.block`）为唯一契约真源，统一编排六类插件（`synchronous`、`asynchronous`、`static`、`messagePreprocessor`、`service`、`hybridservice`）。
 
-#### 5.1.1 插件类型支持
-
-| 类型 | 执行方式 | 超时 | 位置 |
-|------|----------|------|------|
-| `static` | 定时执行，更新占位符 | 60s (可配置) | `Plugin.js:116-179` |
-| `synchronous` | stdio 同步执行 | 60s | `Plugin.js:805-918` |
-| `asynchronous` | stdio 初始响应 + HTTP 回调 | 30min | `Plugin.js:886-906` |
-| `service` | 直接 require，常驻内存 | 无 | `Plugin.js:455-466` |
-| `hybridservice` | 服务 + 工具调用 | 无 | `Plugin.js:683-693` |
-| `messagePreprocessor` | 消息预处理管道 | 无 | `Plugin.js:324-345` |
-
-#### 5.1.2 配置合并逻辑
-
-📁 `Plugin.js:61-105`
-```javascript
-_getPluginConfig(pluginManifest) {
-    const config = {};
-    const globalEnv = process.env;
-    const pluginSpecificEnv = pluginManifest.pluginSpecificEnvConfig || {};
-    
-    // 优先级: 插件私有配置 > 全局环境变量
-    if (pluginSpecificEnv.hasOwnProperty(key)) {
-        rawValue = pluginSpecificEnv[key];
-    } else if (globalEnv.hasOwnProperty(key)) {
-        rawValue = globalEnv[key];
-    }
-    // ... 类型转换
-}
-```
-
-#### 5.1.3 分布式插件标记
-
-📁 `Plugin.js:665-672`
-```javascript
-if (plugin.isDistributed) {
-    resultFromPlugin = await this.webSocketServer
-        .executeDistributedTool(plugin.serverId, toolName, pluginSpecificArgs);
-}
-```
-
-### 5.2 WebSocketServer (WebSocketServer.js)
-
-#### 5.2.1 客户端类型与路径
-
-| 客户端类型 | WebSocket 路径正则 | 用途 |
-|------------|-------------------|------|
-| `VCPLog` | `/VCPlog/VCP_Key=(.+)` | 日志推送 |
-| `VCPInfo` | `/vcpinfo/VCP_Key=(.+)` | 信息推送 |
-| `DistributedServer` | `/vcp-distributed-server/VCP_Key=(.+)` | 分布式节点 |
-| `ChromeObserver` | `/vcp-chrome-observer/VCP_Key=(.+)` | 浏览器插件观察者 |
-| `ChromeControl` | `/vcp-chrome-control/VCP_Key=(.+)` | 浏览器插件控制器 |
-| `AdminPanel` | `/vcp-admin-panel/VCP_Key=(.+)` | 管理面板 |
-
-📁 `WebSocketServer.js:52-57`
-
-#### 5.2.2 消息类型处理
-
-📁 `WebSocketServer.js:400-465`
-```javascript
-handleDistributedServerMessage(serverId, message) {
-    switch (message.type) {
-        case 'register_tools':    // 注册分布式工具
-        case 'report_ip':         // 上报 IP 信息
-        case 'update_static_placeholders': // 更新静态占位符
-        case 'tool_result':       // 工具执行结果
-    }
-}
-```
-
-### 5.3 KnowledgeBaseManager (KnowledgeBaseManager.js)
-
-#### 5.3.1 多索引架构
-
-```
-VectorStore/
-├── knowledge_base.sqlite     # SQLite 主数据库
-├── index_global_tags.usearch # 全局 Tag 索引
-├── index_diary_{hash}.usearch # 各日记本独立索引
-└── ...
-```
-
-📁 `KnowledgeBaseManager.js:210-242`
-
-#### 5.3.2 TagMemo V3.7 增强算法
-
-📁 `KnowledgeBaseManager.js:443-731`
-
-核心步骤:
-1. **EPA 分析**: 逻辑深度与共振检测
-2. **残差金字塔**: 新颖度与覆盖率分析
-3. **动态增强**: 基于 EPA 结果调整 boost 因子
-4. **世界观门控**: 过滤跨域噪音
-5. **语言补偿**: 技术词汇惩罚
-6. **核心 Tag 补全**: 确保关键锚点不丢失
-7. **语义去重**: 消除冗余标签
-
-```javascript
-// 核心公式 (KnowledgeBaseManager.js:468-473)
-const dynamicBoostFactor = (logicDepth * (1 + resonanceBoost) 
-    / (1 + entropyPenalty * 0.5)) * activationMultiplier;
-const effectiveTagBoost = baseTagBoost * Math.max(boostRange[0], 
-    Math.min(boostRange[1], dynamicBoostFactor));
-```
+1. **Inf 同源四态契约编译**：[`modules/manifestContractCompiler.js`](../modules/manifestContractCompiler.js) 从同一份 manifest 纯函数派生四种视图——**M0** 目录摘要（`{{InfCatalog}}`）、**M1** 紧凑路由卡片、**M2** 完整说明书（`{{Inf<PluginName>}}`）与 **M3** 原生 Function Calling / HumanToolBox JSON Schema（详见 [`INF_MANIFEST_CONTRACT_SSOT.md`](./INF_MANIFEST_CONTRACT_SSOT.md)）。
+2. **执行前文件透明拉取与隐私守卫**：工具真正执行前，`PluginManager` 先通过 [`modules/protectedToolArgs.js`](../modules/protectedToolArgs.js) 校验参数未触碰 `VCPSafe` 信任保险库路径，再调用 [`FileFetcherServer.js`](../FileFetcherServer.js) 将 `file://`、跨节点附件及本地媒体引用透明拉取解析为执行节点可直接消费的本地路径或内存缓冲。
+3. **人工与 JEV 协同审批门禁**：命中 [`modules/toolApprovalManager.js`](../modules/toolApprovalManager.js) 规则的调用会生成结构化变更预览与 `reason` 说明，可选经 [`modules/jevToolReview.js`](../modules/jevToolReview.js) 进行风险语义评估，并通过 `VCPLog` WebSocket 通道广播至在线前端（离线期间由 [`modules/vcpLogReplayManager.js`](../modules/vcpLogReplayManager.js) 按 `deviceName` 缓存差集、响应后即时撤回）。
+4. **回执归一化、脱敏与去重**：插件原始输出经 [`modules/toolResultNormalizer.js`](../modules/toolResultNormalizer.js) 封装为统一信封，由 [`modules/toolResultPrivacyGuard.js`](../modules/toolResultPrivacyGuard.js) 剥离敏感凭据，由 [`ResultDeduplicator.js`](../ResultDeduplicator.js) 消除多轮重复长输出，并持久化至 [`modules/toolCallRecordStore.js`](../modules/toolCallRecordStore.js) 供管理面板审计。
 
 ---
 
-## 6. 聊天请求完整流程
+## 5. 双曲记忆场与原生冷知识库架构
 
-### 6.1 流程图
+记忆子系统由 Node 协调层（[`KnowledgeBaseManager.js`](../KnowledgeBaseManager.js)、[`modules/knowledgeBase/`](../modules/knowledgeBase/)、[`RiverMemoEngine.js`](../RiverMemoEngine.js)、[`TagMemoEngine.js`](../TagMemoEngine.js)）与 Rust 原生计算层（[`rust-vexus-lite/`](../rust-vexus-lite/)）紧耦合组成：
 
-```
-POST /v1/chat/completions
-           │
-           ▼
-┌─────────────────────────────────────────────────────────────┐
-│ 1. 请求预处理                                                │
-│    • 生成 requestId, 创建 AbortController                   │
-│    • 注册到 activeRequests Map                              │
-│    📁 chatCompletionHandler.js:289-300                      │
-└─────────────────────────────────────────────────────────────┘
-           │
-           ▼
-┌─────────────────────────────────────────────────────────────┐
-│ 2. 上下文控制 (可选)                                         │
-│    • 检测 contextTokenLimit 参数                            │
-│    • 调用 contextManager.pruneMessages()                    │
-│    📁 chatCompletionHandler.js:307-325                      │
-└─────────────────────────────────────────────────────────────┘
-           │
-           ▼
-┌─────────────────────────────────────────────────────────────┐
-│ 3. 模型重定向                                                │
-│    • modelRedirectHandler.redirectModelForBackend()         │
-│    📁 chatCompletionHandler.js:328-346                      │
-└─────────────────────────────────────────────────────────────┘
-           │
-           ▼
-┌─────────────────────────────────────────────────────────────┐
-│ 4. 角色分割处理 (可选)                                       │
-│    • roleDivider.process()                                  │
-│    📁 chatCompletionHandler.js:353-364                      │
-└─────────────────────────────────────────────────────────────┘
-           │
-           ▼
-┌─────────────────────────────────────────────────────────────┐
-│ 5. VCPTavern 优先预处理                                      │
-│    • pluginManager.executeMessagePreprocessor('VCPTavern')  │
-│    📁 chatCompletionHandler.js:392-401                      │
-└─────────────────────────────────────────────────────────────┘
-           │
-           ▼
-┌─────────────────────────────────────────────────────────────┐
-│ 6. 统一变量替换管线                                          │
-│    • messageProcessor.replaceAgentVariables()               │
-│    • 递归展开 Agent、Tar*、Var* 占位符                       │
-│    📁 chatCompletionHandler.js:414-444                      │
-│    📁 messageProcessor.js:14-52                             │
-└─────────────────────────────────────────────────────────────┘
-           │
-           ▼
-┌─────────────────────────────────────────────────────────────┐
-│ 7. 媒体处理器                                                │
-│    • MultiModalProcessor 或 ImageProcessor                  │
-│    📁 chatCompletionHandler.js:448-460                      │
-└─────────────────────────────────────────────────────────────┘
-           │
-           ▼
-┌─────────────────────────────────────────────────────────────┐
-│ 8. 其他消息预处理器链                                        │
-│    • 按顺序执行所有已注册的预处理器                          │
-│    📁 chatCompletionHandler.js:463-473                      │
-└─────────────────────────────────────────────────────────────┘
-           │
-           ▼
-┌─────────────────────────────────────────────────────────────┐
-│ 9. 调用上游 AI API                                           │
-│    • fetchWithRetry() 带重试机制                            │
-│    📁 chatCompletionHandler.js:483-511                      │
-└─────────────────────────────────────────────────────────────┘
-           │
-           ▼
-┌─────────────────────────────────────────────────────────────┐
-│ 10. 响应处理                                                 │
-│     • StreamHandler 或 NonStreamHandler                     │
-│     • 检测工具调用、执行工具、递归调用                        │
-│    📁 chatCompletionHandler.js:604-607                      │
-└─────────────────────────────────────────────────────────────┘
-```
-
-### 6.2 变量替换管线详解
-
-📁 `messageProcessor.js`
-
-```javascript
-// 主入口函数
-async function resolveAllVariables(text, model, role, context, processingStack) {
-    // 1. 递归展开 Agent 变量 (检测循环依赖)
-    // 2. 调用 replacePriorityVariables (表情包、日记本)
-    // 3. 调用 replaceOtherVariables (Tar*, Var*, 时间, 静态插件占位符)
-}
-```
-
-**变量优先级** (从高到低):
-1. `{{agent:Alias}}` / `{{Alias}}` - Agent 别名展开
-2. `{{Tar*}}` - 最高优先级模板变量
-3. `{{Var*}}` - 通用自定义变量
-4. `{{SarPrompt*}}` - 模型条件注入
-5. `{{Date}}` / `{{Time}}` / `{{Festival}}` - 时间变量
-6. `{{VCPPluginName}}` - 静态插件占位符
-7. `{{VCPAllTools}}` - 全部工具描述聚合
-
-### 6.3 VCP 工具调用协议
-
-**请求格式** (AI 输出):
-```
-<<<[TOOL_REQUEST]>>>
-tool_name:「始」PluginName「末」,
-param1:「始」value1「末」,
-archery:「始」no_reply「末」,
-ink:「始」mark_history「末」
-<<<[END_TOOL_REQUEST]>>>
-```
-
-**解析位置**: `modules/vcpLoop/toolCallParser.js`
-
-**高级指令**:
-| 指令 | 效果 |
-|------|------|
-| `archery:「始」no_reply「末」` | 异步执行，不等待结果 |
-| `ink:「始」mark_history「末」` | 强制将结果注入对话历史 |
+- **单写者混合存储底座**：[`modules/knowledgeBase/databaseCoordinator.js`](../modules/knowledgeBase/databaseCoordinator.js) 与 Rust `runtime.rs` 维护单写者队列与 SQLite WAL 元数据账本；向量分片落地为 TDB QuIVer 双槽文件（`_a.vec` / `_b.vec`），双曲图与残差场落地为 `.vcpwc` / `.vcpwf` / `.vcpwi` 二进制索引。
+- **RiverMemo V5/V6.1 双曲浪潮召回**：融合局部场与迁移场共享投影预算（[`MEMO_FIELD_PROJECTION_BUDGET.md`](./MEMO_FIELD_PROJECTION_BUDGET.md)）、非负锥残差分解、动态虫洞跨文件弱边激活（[`MEMO_DYNAMIC_WORMHOLES.md`](./MEMO_DYNAMIC_WORMHOLES.md)）与双曲几何距离评分，并可接入 [`modules/jevRiverReranker.js`](../modules/jevRiverReranker.js) 二次精排。
+- **多尺度记忆接口**：除对话内 `RAGDiaryPlugin` / `LightMemo` 自动注入外，系统通过 [`routes/memorySearch.js`](../routes/memorySearch.js)（`/v1/memory/search`）与 [`routes/memoryThreads.js`](../routes/memoryThreads.js)（[`modules/memoryThread*.js`](../modules/memoryThread.js) 持久线索）对外暴露独立网络记忆服务，并通过 [`modules/nativeColdKnowledge.js`](../modules/nativeColdKnowledge.js)（`rust-vexus-lite/src/cold_knowledge.rs`）承载大规模百科、论文与归档冷库检索（详见 [`MEMORY_SYSTEM.md`](./MEMORY_SYSTEM.md) 与 [`TDB_COLD_KNOWLEDGE_BASE.md`](./TDB_COLD_KNOWLEDGE_BASE.md)）。
 
 ---
 
-## 7. 分布式工具执行流程
+## 6. 分布式节点与外部工作流总线
 
-### 7.1 节点注册流程
-
-```
-分布式节点启动
-       │
-       ▼
-┌──────────────────────────────────────────────────────────────┐
-│ VCPDistributedServer 连接到主服务器                           │
-│ WebSocket 路径: /vcp-distributed-server/VCP_Key=xxx          │
-└──────────────────────────────────────────────────────────────┘
-       │
-       ▼
-┌──────────────────────────────────────────────────────────────┐
-│ 发送 register_tools 消息                                      │
-│ { type: 'register_tools', data: { tools: [...] } }           │
-└──────────────────────────────────────────────────────────────┘
-       │
-       ▼
-┌──────────────────────────────────────────────────────────────┐
-│ WebSocketServer.handleDistributedServerMessage()             │
-│ 📁 WebSocketServer.js:407-416                                │
-│                                                              │
-│ pluginManager.registerDistributedTools(serverId, tools);     │
-│ // 为每个工具添加 [云端] 前缀和 isDistributed: true 标记     │
-└──────────────────────────────────────────────────────────────┘
-       │
-       ▼
-┌──────────────────────────────────────────────────────────────┐
-│ 发送 report_ip 消息                                          │
-│ { type: 'report_ip', data: { localIPs, publicIP, serverName } }│
-└──────────────────────────────────────────────────────────────┘
-```
-
-### 7.2 工具执行流程
-
-```
-AI 请求执行云端工具
-       │
-       ▼
-┌──────────────────────────────────────────────────────────────┐
-│ PluginManager.processToolCall()                              │
-│ 📁 Plugin.js:665-672                                         │
-│                                                              │
-│ if (plugin.isDistributed) {                                  │
-│     result = await this.webSocketServer                      │
-│         .executeDistributedTool(plugin.serverId, ...);       │
-│ }                                                            │
-└──────────────────────────────────────────────────────────────┘
-       │
-       ▼
-┌──────────────────────────────────────────────────────────────┐
-│ WebSocketServer.executeDistributedTool()                     │
-│ 📁 WebSocketServer.js:467-509                                │
-│                                                              │
-│ const requestId = generateClientId();                        │
-│ pendingToolRequests.set(requestId, { resolve, reject });     │
-│ server.ws.send(JSON.stringify({                              │
-│     type: 'execute_tool', data: { requestId, toolName, args }│
-│ }));                                                         │
-└──────────────────────────────────────────────────────────────┘
-       │
-       ▼
-┌──────────────────────────────────────────────────────────────┐
-│ 分布式节点执行本地插件                                        │
-│ (VCPDistributedServer 内部)                                  │
-└──────────────────────────────────────────────────────────────┘
-       │
-       ▼
-┌──────────────────────────────────────────────────────────────┐
-│ 返回 tool_result 消息                                        │
-│ { type: 'tool_result', data: { requestId, status, result } } │
-└──────────────────────────────────────────────────────────────┘
-       │
-       ▼
-┌──────────────────────────────────────────────────────────────┐
-│ WebSocketServer.handleDistributedServerMessage()             │
-│ 📁 WebSocketServer.js:450-460                                │
-│                                                              │
-│ const pending = pendingToolRequests.get(requestId);          │
-│ if (status === 'success') pending.resolve(result);           │
-│ else pending.reject(new Error(error));                       │
-└──────────────────────────────────────────────────────────────┘
-```
-
-### 7.3 分布式文件解析 (VCPFileAPI v4.0)
-
-📁 `Plugin.js:726-773`
-
-```
-工具调用参数含 file:// URL
-       │
-       ▼
-┌──────────────────────────────────────────────────────────────┐
-│ 本地插件执行失败 (FILE_NOT_FOUND_LOCALLY)                    │
-└──────────────────────────────────────────────────────────────┘
-       │
-       ▼
-┌──────────────────────────────────────────────────────────────┐
-│ FileFetcherServer.fetchFile(fileUrl, requestIp)              │
-│ 1. 根据 IP 追踪来源服务器                                    │
-│ 2. 通过 WebSocket 请求远程文件                               │
-│ 3. 返回 Base64 编码数据                                      │
-└──────────────────────────────────────────────────────────────┘
-       │
-       ▼
-┌──────────────────────────────────────────────────────────────┐
-│ 自动重试: 替换 file:// 为 data: URI                          │
-│ newToolArgs.image_base64_1 = `data:${mimeType};base64,...`   │
-│ return await this.processToolCall(toolName, newToolArgs);    │
-└──────────────────────────────────────────────────────────────┘
-```
+- **WebSocket 四通道复用**：[`WebSocketServer.js`](../WebSocketServer.js) 在同一主端口上按路径前缀承载四类长连接——分布式计算节点（`/vcp-distributed-server`）、离线可补发通知与审批通道（`/VCPlog`）、实时工具状态流（`/VCPinfo`）以及管理面板监控通道（`/vcp-admin-panel`）。远程节点上线后自动向 `PluginManager` 注册节点工具（支持 [`modules/nodeToolScope.js`](../modules/nodeToolScope.js) 作用域隔离），断线后自动卸载降级（详见 [`DISTRIBUTED_ARCHITECTURE.md`](./DISTRIBUTED_ARCHITECTURE.md)）。
+- **HumanToolBox V2 与 DAG 工作流引擎**：[`modules/localHumanTool.js`](../modules/localHumanTool.js) 在 `PORT + 2` 暴露独立调用面，内置 [`modules/workflowEngine.js`](../modules/workflowEngine.js)，支持在服务端编排多步工具与回环 LLM 节点的有向无环图工作流、SSE 进度订阅与运行记录追溯，所有步骤均强制通过 `VCPSafe` 的动作级白名单守卫。
 
 ---
 
-## 8. 错误处理机制
+## 7. 深入阅读导航
 
-### 8.1 请求中断机制
-
-📁 `server.js:636-745`
-
-```javascript
-app.post('/v1/interrupt', (req, res) => {
-    const context = activeRequests.get(id);
-    if (context) {
-        context.aborted = true;
-        context.abortController.abort();
-        // 根据请求类型发送适当的响应
-        if (isStreamRequest) {
-            // 流式请求: 发送 SSE 格式中止信号
-        } else {
-            // 非流式请求: 发送 JSON 响应
-        }
-    }
-});
-```
-
-### 8.2 上游 API 错误处理
-
-📁 `chatCompletionHandler.js:519-569`
-
-```javascript
-// 流式请求上游返回非 200 状态码
-if (isOriginalRequestStreaming && upstreamStatus !== 200) {
-    res.status(200);
-    res.setHeader('Content-Type', 'text/event-stream');
-    // 将错误作为 SSE chunk 发送给客户端
-    res.write(`data: ${JSON.stringify(errorPayload)}\n\n`);
-    res.write('data: [DONE]\n\n');
-}
-```
-
-### 8.3 重试机制
-
-📁 `chatCompletionHandler.js:99-144`
-
-```javascript
-async function fetchWithRetry(url, options, { retries = 3, delay = 1000 }) {
-    for (let i = 0; i < retries; i++) {
-        const response = await fetch(url, options);
-        if (response.status === 500 || response.status === 503 || response.status === 429) {
-            await new Promise(resolve => setTimeout(resolve, delay * (i + 1)));
-            continue; // 重试
-        }
-        return response;
-    }
-    throw new Error('Fetch failed after all retries.');
-}
-```
-
-### 8.4 IP 黑名单机制
-
-📁 `server.js:179-289`
-
-```javascript
-// 错误计数
-function handleApiError(req) {
-    const currentErrors = (apiErrorCounts.get(clientIp) || 0) + 1;
-    if (currentErrors >= MAX_API_ERRORS) {
-        ipBlacklist.push(clientIp);
-        saveBlacklist();
-    }
-}
-
-// 黑名单拦截中间件
-app.use((req, res, next) => {
-    if (ipBlacklist.includes(clientIp)) {
-        return res.status(403).json({ error: 'Forbidden' });
-    }
-    next();
-});
-```
-
-### 8.5 工具执行错误检测
-
-📁 `chatCompletionHandler.js:19-68`
-
-```javascript
-function isToolResultError(result) {
-    if (typeof result === 'object') {
-        if (result.error === true || result.status === 'error') return true;
-    }
-    if (typeof result === 'string') {
-        const errorPrefixes = ['[error]', '[错误]', '[失败]', 'error:'];
-        for (const prefix of errorPrefixes) {
-            if (result.toLowerCase().startsWith(prefix)) return true;
-        }
-    }
-    return false;
-}
-```
-
----
-
-## 9. 关键设计决策
-
-### 9.1 扁平化目录结构
-
-**决策**: 根目录直接放置核心模块，无 `src/` 分层。
-
-**理由**:
-- 降低模块导入复杂度
-- 便于快速定位代码
-- 适配插件生态的文件监听需求
-
-**证据**: `server.js`、`Plugin.js`、`WebSocketServer.js` 均位于根目录
-
-### 9.2 Rust N-API 向量索引
-
-**决策**: 使用 Rust (USearch) 实现向量索引，通过 N-API 绑定到 Node.js。
-
-**理由**:
-- 纯 JS 向量搜索性能不足
-- USearch 是业界最快的向量搜索引擎之一
-- 支持磁盘映射 (mmap) 模式处理大规模数据
-
-**证据**: `KnowledgeBaseManager.js:17-25`
-```javascript
-try {
-    const vexusModule = require('./rust-vexus-lite');
-    VexusIndex = vexusModule.VexusIndex;
-    console.log('[KnowledgeBase] 🦀 Vexus-Lite Rust engine loaded');
-} catch (e) {
-    console.error('[KnowledgeBase] ❌ Critical: Vexus-Lite not found.');
-    process.exit(1); // 无 Rust 组件则退出
-}
-```
-
-### 9.3 分布式插件热注册
-
-**决策**: 分布式节点通过 WebSocket 实时注册插件，断开自动注销。
-
-**理由**:
-- 支持动态扩缩容
-- 无需重启主服务器
-- 实现算力分布式调度
-
-**证据**: `WebSocketServer.js:288-294`
-```javascript
-ws.on('close', () => {
-    if (ws.clientType === 'DistributedServer') {
-        pluginManager.unregisterAllDistributedTools(ws.serverId);
-        distributedServers.delete(ws.serverId);
-    }
-});
-```
-
-### 9.4 VCP 自定义工具调用协议
-
-**决策**: 不使用 OpenAI function-calling，采用自定义文本标记协议。
-
-**理由**:
-- 模型无关性：支持所有兼容 OpenAI API 格式的模型
-- 协议透明：易于调试和日志追踪
-- 支持高级指令 (archery, ink)
-
-**证据**: README.md - "工具调用协议是 VCP 自定义块语法"
-
-### 9.5 静态插件的 Cron 刷新
-
-**决策**: 静态插件通过 cron 表达式定时执行，而非持续运行。
-
-**理由**:
-- 资源效率：只在需要时执行
-- 灵活调度：支持任意时间间隔
-- 超时保护：避免无限执行
-
-**证据**: `Plugin.js:238-254`
-```javascript
-if (plugin.refreshIntervalCron) {
-    const job = schedule.scheduleJob(plugin.refreshIntervalCron, () => {
-        this._updateStaticPluginValue(plugin);
-    });
-    this.scheduledJobs.set(plugin.name, job);
-}
-```
-
-### 9.6 多索引隔离架构
-
-**决策**: 每个日记本使用独立的向量索引，而非全局单一索引。
-
-**理由**:
-- 检索隔离：避免跨日记本干扰
-- 懒加载：只在访问时加载对应索引
-- 故障隔离：单个索引损坏不影响其他
-
-**证据**: `KnowledgeBaseManager.js:210-220`
-```javascript
-async _getOrLoadDiaryIndex(diaryName) {
-    if (this.diaryIndices.has(diaryName)) {
-        return this.diaryIndices.get(diaryName);
-    }
-    // 懒加载索引
-    const idx = await this._loadOrBuildIndex(idxName, 50000, 'chunks', diaryName);
-    this.diaryIndices.set(diaryName, idx);
-    return idx;
-}
-```
-
-### 9.7 循环依赖解决：Setter 注入
-
-**决策**: PluginManager ↔ WebSocketServer 通过运行期 setter 注入，而非模块加载时强耦合。
-
-**理由**:
-- 降低模块加载期循环引用风险
-- 保证初始化顺序可控
-- 便于测试和替换实现
-
-**证据**: `server.js:1092`, `server.js:1213`, `WebSocketServer.js:395-398`
-
----
-
-## 附录 A: 文件定位索引
-
-| 功能 | 文件 | 关键行号 |
-|------|------|----------|
-| 环境加载 | `server.js` | 4 |
-| 日志初始化 | `server.js` | 20-22 |
-| Express 创建 | `server.js` | 231 |
-| IP 黑名单 | `server.js` | 179-303 |
-| 管理员认证 | `server.js` | 317-456 |
-| 聊天端点 | `server.js` | 788-813 |
-| 中断端点 | `server.js` | 636-745 |
-| 插件加载 | `Plugin.js` | 388-563 |
-| 工具执行 | `Plugin.js` | 632-803 |
-| 分布式调用 | `Plugin.js` | 665-672 |
-| WebSocket 初始化 | `WebSocketServer.js` | 35-323 |
-| 分布式消息处理 | `WebSocketServer.js` | 400-465 |
-| 向量库初始化 | `KnowledgeBaseManager.js` | 76-134 |
-| TagMemo V3 算法 | `KnowledgeBaseManager.js` | 443-731 |
-| 对话主流程 | `chatCompletionHandler.js` | 254-712 |
-| 变量替换 | `messageProcessor.js` | 14-239 |
-
----
-
-## 附录 B: 配置文件依赖
-
-| 配置文件 | 用途 | 加载位置 |
-|----------|------|----------|
-| `config.env` | 全局环境变量 | `server.js:4` |
-| `Plugin/*/config.env` | 插件私有配置 | `Plugin.js:442-446` |
-| `Plugin/*/plugin-manifest.json` | 插件清单 | `Plugin.js:435` |
-| `preprocessor_order.json` | 预处理器顺序 | `Plugin.js:484-496` |
-| `ip_blacklist.json` | IP 黑名单 | `server.js:179-193` |
-| `Agent/agent_map.json` | Agent 别名映射 | `agentManager.js` |
-| `rag_params.json` | RAG 热调控参数 | `KnowledgeBaseManager.js:140-149` |
-
----
-
-## 附录 C: 边界条件与异常分支
-
-- Agent 目录创建失败 -> 进程退出 📁 `server.js:49-65`
-- Admin 凭据缺失 -> 管理面板禁用（503）📁 `server.js:345-357`
-- 登录暴力尝试 -> 临时封禁 + Retry-After 📁 `server.js:361-369`
-- 分布式目标节点离线 -> 抛错终止工具调用 📁 `WebSocketServer.js:485-487`
-- 分布式工具超时 -> pending 清理 + reject 📁 `WebSocketServer.js:500-503`
-- 插件 stdout 非法 JSON -> 同步插件按失败分支返回详细错误 📁 `Plugin.js:999-1013`
-- 上游流式异常 -> SSE 错误帧兜底 📁 `chatCompletionHandler.js:619-651`
-
----
-
-*文档结束*
+- **全局文件职责总账**：[`FILE_INVENTORY.md`](./FILE_INVENTORY.md)
+- **核心功能入口与配置矩阵**：[`FEATURE_MATRIX.md`](./FEATURE_MATRIX.md)
+- **HTTP 端点与双进程管理路由**：[`API_ROUTES.md`](./API_ROUTES.md)、[`ADMINPANEL_DEVELOPMENT.md`](./ADMINPANEL_DEVELOPMENT.md)
+- **插件协议与 Inf 同源契约**：[`PLUGIN_ECOSYSTEM.md`](./PLUGIN_ECOSYSTEM.md)、[`INF_MANIFEST_CONTRACT_SSOT.md`](./INF_MANIFEST_CONTRACT_SSOT.md)
+- **记忆引擎与 Rust 向量内核**：[`MEMORY_SYSTEM.md`](./MEMORY_SYSTEM.md)、[`RUST_VECTOR_ENGINE.md`](./RUST_VECTOR_ENGINE.md)、[`TDB_COLD_KNOWLEDGE_BASE.md`](./TDB_COLD_KNOWLEDGE_BASE.md)
+- **配置保险库与生产运维**：[`CONFIGURATION.md`](./CONFIGURATION.md)、[`OPERATIONS.md`](./OPERATIONS.md)
