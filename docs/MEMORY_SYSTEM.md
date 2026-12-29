@@ -23,32 +23,32 @@ VCPToolBox 将 Agent 记忆按**可塑性、时间尺度与拓扑耦合度**划�
 ```mermaid
 flowchart TB
     subgraph Entry["检索与写入入口层"]
-        RAG["RAGDiaryPlugin<br/>被动日记/知识库占位符 &amp; [[VCP元思考V3]]"]
-        LM["LightMemo<br/>SearchRAG / investigate / memory_ab"]
-        DN["DailyNote &amp; DailyNoteManager<br/>FIFO 串行写入 / 整理 / 归档"]
-        RF["RiverFix<br/>有符号局部归属见证维护"]
-        HTTP["POST /v1/memory/search<br/>POST /v1/memory/threads"]
-        CB["ContextBridge v1.4 &amp; VCPContextBridge"]
+        RAG["RAGDiaryPlugin · 被动日记/知识库占位符 & [[VCP元思考V3]]"]
+        LM["LightMemo · SearchRAG / investigate / memory_ab"]
+        DN["DailyNote & DailyNoteManager · FIFO 串行写入 / 整理 / 归档"]
+        RF["RiverFix · 有符号局部归属见证维护"]
+        HTTP["POST /v1/memory/search · POST /admin_api/memory/threads"]
+        CB["ContextBridge v1.4 & VCPContextBridge"]
     end
 
     subgraph Tier1["第一层：活跃热记忆 (Active Hot Memory)"]
-        KBM["KnowledgeBaseManager.js<br/>控制面编排 &amp; 生命周期管理"]
-        NKR["NativeKnowledgeRuntime (Rust)<br/>ABI v2 · 单写者 Write Actor + Read Pool"]
-        SQL[("VectorStore/knowledge_base.sqlite<br/>唯一权威事实与原始 FP32 向量真源")]
-        WARP["双曲扭曲场与代际索引<br/>.vcpwc / .vcpwi / .vcpwf / _a.vec &amp; _b.vec"]
-        RM["RiverMemo V5 · Topology V3<br/>AGS 几何 + 动态虫洞 + 双场 + V6.1 路线态 Ω"]
+        KBM["KnowledgeBaseManager.js · 控制面编排 & 生命周期管理"]
+        NKR["NativeKnowledgeRuntime (Rust) · ABI v2 · 单写者 Write Actor + Read Pool"]
+        SQL[("VectorStore/knowledge_base.sqlite · 唯一权威事实与原始 FP32 向量真源")]
+        WARP["双曲扭曲场与代际索引 · .vcpwc / .vcpwi / .vcpwf / _a.vec & _b.vec"]
+        RM["RiverMemo V5 · Topology V3 · AGS 几何 + 动态虫洞 + 双场 + V6.1 路线态 Ω"]
     end
 
     subgraph Tier2["第二层：Vexus 原生冷知识库 (Native Cold Knowledge)"]
-        NCK["modules/nativeColdKnowledge.js<br/>分库生命周期与增量对账"]
-        VCK["VexusColdKnowledge (Rust)<br/>独立 SQLite + 2-bit 双曲度量快照"]
-        CSQL[("VectorStoreTDB/native-uuid/*.sqlite<br/>cold-chunk-metric-v1")]
+        NCK["modules/nativeColdKnowledge.js · 分库生命周期与增量对账"]
+        VCK["VexusColdKnowledge (Rust) · 独立 SQLite + 2-bit 双曲度量快照"]
+        CSQL[("VectorStoreTDB/native-uuid/*.sqlite · cold-chunk-metric-v1")]
     end
 
     subgraph Tier3["第三层：多跳脉络调查与跨尺度连续性"]
-        MT["Memory Threads (V脉络)<br/>modules/memoryThread*.js + JEV 概率审阅"]
-        AD["Associative Discovery<br/>modules/associativeDiscovery.js &amp; ::Associate"]
-        TL["OneRing / OneRingMemo / VCPTimeLine<br/>跨端近期账本 · 数日摘要 · 月度时间线"]
+        MT["Memory Threads (V脉络) · modules/memoryThread*.js + JEV 概率审阅"]
+        AD["Associative Discovery · modules/associativeDiscovery.js & ::Associate"]
+        TL["OneRing / OneRingMemo / VCPTimeLine · 跨端近期账本 · 数日摘要 · 月度时间线"]
     end
 
     RAG --> KBM
@@ -142,12 +142,11 @@ flowchart TB
 
 ```mermaid
 sequenceDiagram
-    participant FS as "dailynote/ 文件系统<br/>或 DailyNote 插件"
-    participant Coord as "DatabaseCoordinator<br/>&amp; FileWatcher"
+    participant FS as "dailynote/ 文件系统 · DailyNote 插件"
+    participant Coord as "DatabaseCoordinator & FileWatcher"
     participant Pipe as "IngestionPipeline (JS)"
-    participant Embed as "TextChunker &amp;<br/>EmbeddingUtils"
-    participant Rust as "NativeKnowledgeRuntime<br/>Read Pool &amp; Write Actor"
-
+    participant Embed as "TextChunker & EmbeddingUtils"
+    participant Rust as "NativeKnowledgeRuntime (Read Pool & Write Actor)"
     FS->>Coord: 文件变更 / runExternalFileMutation
     Coord->>Pipe: 过滤陈旧 generation · 投递 pendingFiles
     Pipe->>Rust: probeIngestionFiles(relativePaths)
@@ -212,7 +211,7 @@ sequenceDiagram
 | **`[[日记本]]` / `《《日记本》》`**<br/>（默认 `::RiverMemo`） | `RAGDiaryPlugin` $\rightarrow$ `prepareUnifiedMemoObservation` $\rightarrow$ `executeRiverQuery` / `executeRiverQueryHybrid` (**RiverMemo V5**) | 聊天主链路被动记忆召回；融合多轮加权查询、历史主题分段（Shotgun）、`::Time`、`::BM25` 与幽灵锚；观测尚未就绪时自动降级为全局双曲 ANN（`warped_ann`） |
 | **`LightMemo` `SearchRAG`**<br/>（`enginemode=rivermemo` \| `knn`） | `NativeKnowledgeRuntime.executeLightMemoQuery` | Agent 主动定向检索热日记；默认运行 V5，指定 `knn` 时跳过 Tag 感应直接在全局双曲 Chunk 场上按精确负双曲距离排序；附 `[知识库]` 时分流至 `NativeColdKnowledge` |
 | **`LightMemo` `memory_ab`** | `executeLightMemoQuery` 六轨实验室模式 | 单次请求按需加载并对比：旧 TDB-SM 余弦、外部 Rerank、JEV、TDB 候选上的 RiverMemo V3/4、双曲 Chunk 纯 ANN、以及生产双曲 RiverMemo V5（常规查询完成后自动释放旧轨载荷） |
-| **`LightMemo` `investigate`**<br/>& `/v1/memory/threads` | `modules/memoryThreadBackend.js` $\rightarrow$ `createMemoryThread` | 多跳演进类复杂问题调查（V 脉络）：结合正文 BM25 种子、RiverMemo V5 多波次扩散、MAD 前沿筛查与 JEV 概率审阅，在 `tokenBudget` 内输出完整时间序证据链 |
+| **`LightMemo` `investigate`**<br/>& `/admin_api/memory/threads` | `modules/memoryThreadBackend.js` $\rightarrow$ `createMemoryThread` | 多跳演进类复杂问题调查（V 脉络）：结合正文 BM25 种子、RiverMemo V5 多波次扩散、MAD 前沿筛查与 JEV 概率审阅，在 `tokenBudget` 内输出完整时间序证据链 |
 | **`[[VCP元思考V3]]`** | `MetaThinkingManager.processMetaThinkingV3` + `readMetaStarPool` | 零侵入复用同轮 RiverMemo V5 观测句柄、河网形态与可见日记 `topologyBonus`，在二层去中心化星池切空间求解 1 行三体动态认知罗盘，阅后即焚不入历史 |
 | **`POST /v1/memory/search`** | `routes/memorySearch.js` $\rightarrow$ `ContextBridge.recallMemory` | 面向 Claude Code / Codex CLI 等外部宿主的 SHA-256 只读令牌授权接口，复用与聊天完全同构的 RiverMemo V5 + 可选联想共现 + MetaThinking V3 管线 |
 

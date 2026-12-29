@@ -1,87 +1,92 @@
 # 语义任务智能模型路由器（Semantic Model Router）
 
-> 一期已实装。前端管理面板（CRUD、可视化预设编辑、env 模型列表拉取）属于二期工程，本文用于支撑二期开发。
+> **定位**：本文阐述语义模型路由器（`VCPModelAuto` 与多预设虚拟模型）的配置结构、上下文加权向量匹配与容灾候选链算法，以及现行 `/admin_api/semantic-router/*` 管理接口与 `AdminPanel-Vue` 可视化规则编辑器。
 
 ## 1. 功能概述
 
-语义模型路由器允许客户端使用一个虚拟模型名（默认 `VCPModelAuto`，或任意自定义"预设名"）发起聊天请求。VCP 在收到请求后会：
+语义模型路由器允许客户端使用一个虚拟模型名（默认 `VCPModelAuto`，或任意自定义预设名）发起聊天请求。VCPToolBox 收到请求后按以下确定性管线完成分流与容灾：
 
-1. 取消息上下文中的最后一条用户消息和最后一条 AI 消息，做向量化。
-2. 把这两个向量按权重合并为"上下文向量"。
-3. 与该预设下每个候选模型的 `description` 字段向量做余弦相似度匹配。
-4. 选出相似度最高且超过阈值的候选模型，作为本次请求的真实后端模型。
-5. 同一预设下，按相似度排位形成容灾候选链，并接入现有的 retry 指数退避机制；上游某个模型失败时，下一次重试切换到下一个候选模型，而不是反复重试同一个。
-6. 当向量化失败、相似度低于阈值，或没有 RAG 插件可用时，使用配置中的 `defaultModel` 与 `fallbackModels` 作为兜底。
+1. 提取消息上下文中的最后一条有效用户消息与最后一条 AI 回复，分别执行向量化。
+2. 按预设或全局权重合并为归一化的**上下文向量**。
+3. 与目标预设下每条启用路由项的 `description` 向量计算余弦相似度。
+4. 选出相似度最高且达到 `matchThreshold` 的候选路由作为本次请求的主选后端模型。
+5. 将同预设内达到阈值的可容灾路由（`failoverPool !== false`）与 `defaultModel`、`fallbackModels` 按序去重拼接为**容灾候选链**，注入 `fetchWithRetry` 指数退避机制；上游单模型故障时下一次重试自动切换至下一候选模型。
+6. 当向量化不可用、最高相似度低于阈值或 `RAGDiaryPlugin` 未就绪时，平滑回退至 `defaultModel` 与 `fallbackModels`。
 
-它对外保留 OpenAI 兼容的 `/v1/chat/completions` 与 `/v1/models` 协议，前端无需改造，只需在请求中把 `model` 字段填成 `VCPModelAuto` 或某个预设名即可。
+对外完整兼容 OpenAI `/v1/chat/completions`、`/v1/models` 及 [`routes/protocolBridge.js`](../routes/protocolBridge.js) 多协议入口，客户端仅需在 `model` 字段选择 `VCPModelAuto` 或任一预设名即可启用。
 
 ## 2. 涉及文件
 
 | 文件 | 角色 |
 |------|------|
-| [`SemanticModelRouter.json`](../SemanticModelRouter.json) | 运行时配置，热加载，支持示例自动生成 |
-| [`SemanticModelRouter.json.example`](../SemanticModelRouter.json.example) | 模板配置 |
-| [`modules/semanticModelRouter.js`](../modules/semanticModelRouter.js) | 核心模块：配置加载、向量计算、路由解析、虚拟模型清单 |
-| [`modules/chatCompletionHandler.js`](../modules/chatCompletionHandler.js) | 在变量替换前调用路由模块、注入容灾候选链到 `fetchWithRetry` |
-| [`modules/handlers/streamHandler.js`](../modules/handlers/streamHandler.js) | VCP 工具循环内的后续 fetch 也接入容灾候选链 |
-| [`modules/handlers/nonStreamHandler.js`](../modules/handlers/nonStreamHandler.js) | 非流式工具循环内的后续 fetch 也接入容灾候选链 |
-| [`server.js`](../server.js) | 实例化路由器、加载配置、把虚拟模型注入 `/v1/models` 响应 |
+| [`SemanticModelRouter.json.example`](../SemanticModelRouter.json.example) | 默认模板配置；运行时读取根目录 `SemanticModelRouter.json`（缺失时自动生成示例并支持 `fs.watch` 热加载） |
+| [`modules/semanticModelRouter.js`](../modules/semanticModelRouter.js) | 核心引擎：配置归一化与热加载、上下文向量合成、余弦路由解析、容灾候选链构建、虚拟模型清单生成 |
+| [`modules/chatCompletionHandler.js`](../modules/chatCompletionHandler.js) | 在变量替换前执行语义路由解析，将真实目标模型写入上下文并将容灾候选链注入 `fetchWithRetry` |
+| [`modules/handlers/streamHandler.js`](../modules/handlers/streamHandler.js) | VCP 流式工具循环内的后续模型调用持续复用同一容灾候选链 |
+| [`modules/handlers/nonStreamHandler.js`](../modules/handlers/nonStreamHandler.js) | VCP 非流式工具循环内的后续模型调用持续复用同一容灾候选链 |
+| [`server.js`](../server.js) | 实例化并初始化路由器、向 `GET /v1/models` 注入虚拟模型条目、向 `adminPanelRoutes` 注入运行时实例 |
+| [`routes/admin/semanticRouter.js`](../routes/admin/semanticRouter.js) | 管理后端路由：提供配置读取/保存、上游模型列表拉取及在线语义匹配预览 API |
+| [`adminServer.js`](../adminServer.js) | 独立管理面板进程：本地挂载配置读写与模型拉取，并将 `POST /admin_api/semantic-router/preview` 显式代理至主进程运行态 |
+| [`AdminPanel-Vue/src/api/semanticRouter.ts`](../AdminPanel-Vue/src/api/semanticRouter.ts) | 前端强类型 API 客户端（`getConfig`、`saveConfig`、`getUpstreamModels`、`preview`） |
+| [`AdminPanel-Vue/src/views/SemanticModelRouterEditor.vue`](../AdminPanel-Vue/src/views/SemanticModelRouterEditor.vue) | `AdminPanel-Vue` 可视化预设编辑器与在线匹配阈值调试工作台（路由路径 `/semantic-model-router-editor`） |
 
 ## 3. JSON 配置规范
 
 ### 3.1 顶层字段
 
-```jsonc
+```json
 {
   "enabled": true,
   "autoModelName": "VCPModelAuto",
   "defaultPreset": "default",
   "matchThreshold": 0.18,
   "contextWeights": [0.7, 0.3],
-  "presets": { /* ... */ }
+  "presets": {}
 }
 ```
 
 | 字段 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
-| `enabled` | boolean | `true` | 总开关。`false` 时所有路由失效，`/v1/models` 也不再追加虚拟模型 |
+| `enabled` | boolean | `true` | 总开关。设为 `false` 时跳过语义路由，`GET /v1/models` 亦不再追加虚拟模型 |
 | `autoModelName` | string | `"VCPModelAuto"` | 默认预设对外暴露的虚拟模型 ID |
-| `defaultPreset` | string | `"default"` | 当客户端使用 `autoModelName` 时实际命中的预设 |
-| `matchThreshold` | number | `0.18` | 全局相似度阈值，每个预设可单独覆盖 |
-| `contextWeights` | number[] | `[0.7, 0.3]` | `[user向量权重, assistant向量权重]`，每个预设可单独覆盖 |
-| `presets` | object | 必填 | 预设字典，`键`为预设名（同时也是对外暴露的模型 ID） |
+| `defaultPreset` | string | `"default"` | 客户端请求 `autoModelName` 时实际命中的预设键名 |
+| `matchThreshold` | number | `0.18` | 全局余弦相似度阈值，单个预设可独立覆盖 |
+| `contextWeights` | number[] | `[0.7, 0.3]` | `[user向量权重, assistant向量权重]`，单个预设可独立覆盖 |
+| `presets` | object | 必填 | 预设字典，键名即为对外暴露的预设虚拟模型 ID |
 
 ### 3.2 预设字段
 
-```jsonc
-"presets": {
-  "default": {
-    "displayName": "VCPModelAuto",
-    "defaultModel": "gemini-3.5-flash-thinking",
-    "fallbackModels": ["gpt-5.5"],
-    "matchThreshold": 0.18,
-    "contextWeights": [0.7, 0.3],
-    "routes": [ /* ... */ ]
+```json
+{
+  "presets": {
+    "default": {
+      "displayName": "VCPModelAuto",
+      "defaultModel": "gemini-2.5-flash",
+      "fallbackModels": ["gemini-2.5-pro", "gpt-4.1"],
+      "matchThreshold": 0.18,
+      "contextWeights": [0.7, 0.3],
+      "routes": []
+    }
   }
 }
 ```
 
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
-| `displayName` | string | 否 | 在 `/v1/models` 列表中展示用名 |
-| `defaultModel` | string | 是 | 兜底模型，向量化失败 / 低于阈值时使用 |
-| `fallbackModels` | string[] | 否 | 当 `defaultModel` 也失败时按序尝试的容灾模型 |
-| `matchThreshold` | number | 否 | 该预设的相似度阈值（覆盖顶层） |
-| `contextWeights` | number[] | 否 | 该预设的上下文向量权重（覆盖顶层） |
-| `routes` | object[] | 是 | 候选模型列表，按语义匹配 |
+| `displayName` | string | 否 | 在 `/v1/models` 与管理面板标签页中展示的名称 |
+| `defaultModel` | string | 是 | 兜底主模型；向量化不可用或未达相似度阈值时采用 |
+| `fallbackModels` | string[] | 否 | 当命中模型与 `defaultModel` 均失败时按序尝试的容灾模型列表 |
+| `matchThreshold` | number | 否 | 当前预设专属相似度阈值（覆盖顶层 `matchThreshold`） |
+| `contextWeights` | number[] | 否 | 当前预设专属上下文向量权重（覆盖顶层 `contextWeights`） |
+| `routes` | object[] | 是 | 参与语义相似度匹配的候选路由规则列表 |
 
 ### 3.3 路由项字段
 
-```jsonc
+```json
 {
-  "name": "daily_chat",
-  "model": "gemini-3.5-flash-thinking",
-  "description": "日常聊天、闲聊、寒暄、生活琐事、轻松对话、随意问答、情感陪伴、聊聊心情",
+  "name": "coding",
+  "model": "claude-sonnet-4",
+  "description": "编程、代码修改、软件架构、调试、命令行、工程实现、技术方案",
   "failoverPool": true,
   "enabled": true
 }
@@ -89,79 +94,76 @@
 
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
-| `name` | string | 否 | 仅用于日志和管理面板展示 |
-| `model` | string | 是 | 实际请求上游时使用的模型名 |
-| `description` | string | 是 | 该模型擅长的场景描述。会做向量化并参与匹配，越具体匹配越准 |
-| `failoverPool` | boolean | 否（默认 `true`） | 是否参与同预设内的容灾轮换。设为 `false` 表示该模型只在被语义命中时使用，命中后失败直接走 `defaultModel + fallbackModels` |
-| `enabled` | boolean | 否（默认 `true`） | `false` 时整个 route 不参与匹配，方便临时禁用 |
+| `name` | string | 否 | 规则名称，用于服务端日志与管理面板预览表展示 |
+| `model` | string | 是 | 命中后实际发往上游（或经 `ModelRedirect.json` 映射）的模型标识 |
+| `description` | string | 是 | 该模型擅长的任务语义描述，经向量化后与对话上下文向量计算余弦相似度 |
+| `failoverPool` | boolean | 否（默认 `true`） | 是否加入同预设容灾轮换池；设为 `false` 时仅在自身直接居首命中时使用，失败后直接跳至 `defaultModel + fallbackModels` |
+| `enabled` | boolean | 否（默认 `true`） | 设为 `false` 时该路由项不参与向量匹配 |
 
-### 3.4 完整真实示例
+### 3.4 模板参考
 
-参考 [`SemanticModelRouter.json`](../SemanticModelRouter.json)：包含 `default`（日常聊天 / 调研编码 / 复杂推理）和 `VCPModelLiterature`（文学讨论 / 文学创作 / 文学分析）两套预设，覆盖了"默认模型 / 容灾模型 / 不参与容灾的专用模型"三类典型场景。
+仓库根目录提供 [`SemanticModelRouter.json.example`](../SemanticModelRouter.json.example)，内置 `default`（通用编码/创作/快速问答分流）与 `VCPModelCoding`（工程落地/架构评审专项分流）两套完整预设模板。
 
 ## 4. 触发条件
 
 聊天请求满足以下任一条件即进入语义路由：
 
-- `model === autoModelName`（默认 `"VCPModelAuto"`），命中 `defaultPreset` 指向的预设
-- `model` 等于 `presets` 字典中的某个键，命中该预设
+- `model === autoModelName`（默认 `"VCPModelAuto"`），解析至 `defaultPreset` 指向的预设；
+- `model` 等于 `presets` 字典中的某个键名，直接解析至对应预设。
 
-判定函数：[`SemanticModelRouter.isRoutingModel()`](../modules/semanticModelRouter.js:309)、[`SemanticModelRouter.resolvePresetName()`](../modules/semanticModelRouter.js:294)。
-
-非语义路由模型（如 `gpt-4o`）走原有的 `modelRedirectHandler` 路径，互不影响。
+判定逻辑由 [`modules/semanticModelRouter.js`](../modules/semanticModelRouter.js) 中的 `SemanticModelRouter.isRoutingModel()` 与 `SemanticModelRouter.resolvePresetName()` 执行。非语义路由模型（如常规固定模型 ID）保持原有 `modelRedirectHandler` 路径不变。
 
 ## 5. 核心处理流程
 
 ### 5.1 启动期
 
-[`server.js`](../server.js:399)：
+在 [`server.js`](../server.js) 启动序列中：
 
 ```text
-启动 → loadModelRedirectConfig
-       → semanticModelRouter.initialize('SemanticModelRouter.json', DEBUG_MODE)
-         ├─ ensureConfigFile（不存在则写入示例配置）
-         ├─ loadConfig（读取并 normalizeConfig）
-         └─ startWatcher（fs.watch 热加载，250ms 防抖）
+startServer()
+  ├─ modelRedirectHandler.loadModelRedirectConfig('ModelRedirect.json')
+  └─ semanticModelRouter.initialize('SemanticModelRouter.json', DEBUG_MODE)
+       ├─ ensureConfigFile（文件不存在时自动写入默认示例配置）
+       ├─ loadConfig（读取 JSON 并经 normalizeConfig 归一化校验）
+       └─ startWatcher（fs.watch 监听变更，250ms 防抖自动热重载）
 ```
 
-`ChatCompletionHandler` 通过构造参数注入 `semanticModelRouter` 单例（[`server.js`](../server.js:1135)）。
+`ChatCompletionHandler` 构造时注入 `semanticModelRouter` 单例。
 
 ### 5.2 请求期
 
-[`modules/chatCompletionHandler.js`](../modules/chatCompletionHandler.js) 关键节点：
+[`modules/chatCompletionHandler.js`](../modules/chatCompletionHandler.js) 按以下时序衔接语义路由与变量管线：
 
-1. 读取 `req.body.model`：
-   - 如果是语义路由模型，**跳过** `modelRedirectHandler`，避免在路由前就被改写。
-2. 角色分割、`{{TransBase64}}` 处理、`VCPTavern` 注入。
-3. **语义路由解析**（在 Tavern 之后、统一变量替换之前）：
-   - 调用 [`semanticModelRouter.resolveRoute()`](../modules/semanticModelRouter.js:398)。
-   - 把 `selectedModel` 经 `modelRedirectHandler.redirectModelForBackend` 转成实际后端模型，覆盖 `originalBody.model`。
-   - 应用 `applyChinaModelThinkingControl`，让真实模型生效国产模型思维链开关。
-4. 进入统一变量替换（`replaceAgentVariables` / `replaceOtherVariables`），此时 `originalBody.model` 已经是路由后的真实模型，因此 [`SarPrompt`](../modules/sarPromptManager.js:108) 等模型敏感变量按真实模型生效。
-5. 媒体处理器、其他消息预处理器、TransBase64+ 还原。
-6. 把容灾候选链 `semanticModelFallbackCandidates` 传入 [`fetchWithRetry`](../modules/chatCompletionHandler.js:321)；后续 `streamHandler.js` / `nonStreamHandler.js` 中所有循环内的 fetch 也带上同一份候选链。
+1. **前置识别**：若 `req.body.model` 命中语义路由虚拟模型，暂不执行前置 `modelRedirectHandler`，保留虚拟模型名进入上下文组装阶段。
+2. **前置预处理**：完成角色分割、`{{TransBase64}}` 剥离与 `VCPTavern` 预设注入。
+3. **语义路由解析**（位于统一变量替换之前）：
+   - 调用 `semanticModelRouter.resolveRoute()` 计算最佳模型与容灾候选链；
+   - 将选出的 `selectedModel` 经 `modelRedirectHandler.redirectModelForBackend` 映射为真实后端模型并写入 `originalBody.model`；
+   - 应用 `applyChinaModelThinkingControl` 思维链控制参数。
+4. **模型感知变量替换**：进入 `replaceAgentVariables` / `replaceOtherVariables`（如 [`modules/sarPromptManager.js`](../modules/sarPromptManager.js)），此时 `originalBody.model` 已是解析后的真实模型，确保按模型条件触发的 `{{Sar*}}` 提示词精准生效。
+5. **容灾链贯穿工具循环**：将 `semanticModelFallbackCandidates` 传入 `fetchWithRetry`；后续 [`modules/handlers/streamHandler.js`](../modules/handlers/streamHandler.js) 与 [`modules/handlers/nonStreamHandler.js`](../modules/handlers/nonStreamHandler.js) 工具循环内的每一次上游请求均共享同一份容灾候选链。
 
-### 5.3 路由解析
+### 5.3 路由解析与 `buildFallbackPlan`
 
-[`SemanticModelRouter.resolveRoute()`](../modules/semanticModelRouter.js:398)：
+`SemanticModelRouter.resolveRoute()` 执行步骤：
 
 ```text
-preset = resolvePresetName(model)
+preset = resolvePresetName(requestedModel)
 ragPlugin = pluginManager.messagePreprocessors.get('RAGDiaryPlugin')
-  ↳ 不可用 → 返回 buildDefaultPlan(reason='rag_plugin_unavailable')
+  ↳ 未就绪 → 返回 buildDefaultPlan(reason='rag_plugin_unavailable')
 
 contextVector = buildContextVector(messages, ragPlugin, preset)
-  ├─ findLastMessageText(messages, 'user')   过滤 [系统提示:] / [系统邀请指令:] / VCP_TOOL_PAYLOAD
+  ├─ findLastMessageText(messages, 'user')       // 自动跳过 [系统提示:] / [系统邀请指令:] / VCP_TOOL_PAYLOAD
   ├─ findLastMessageText(messages, 'assistant')
   ├─ ragPlugin.sanitizeForEmbedding（若可用）
   ├─ 并发 getSingleEmbeddingCached(user) + getSingleEmbeddingCached(assistant)
   └─ ragPlugin._getWeightedAverageVector(vectors, contextWeights)
-  ↳ 任一向量化失败 → 返回 buildDefaultPlan(reason='context_embedding_unavailable')
+  ↳ 向量化不可用 → 返回 buildDefaultPlan(reason='context_embedding_unavailable')
 
-scoredRoutes = preset.routes.map(route => {
+scoredRoutes = preset.routes.filter(r => r.enabled !== false).map(route => {
   descVector = getDescriptionVector(ragPlugin, route.description)
-                ↳ 优先 vectorDBManager.getPluginDescriptionVector（持久化于 SQLite kv_store，键为 plugin_desc_hash:<sha256>）
-                ↳ 否则 ragPlugin.getSingleEmbeddingCached
+                ↳ 优先调用 KnowledgeBaseManager.getPluginDescriptionVector（持久化于 SQLite kv_store）
+                ↳ 回退调用 ragPlugin.getSingleEmbeddingCached
   similarity = cosineSimilarity(contextVector, descVector)
 })
 
@@ -171,109 +173,55 @@ candidates = buildFallbackPlan(preset, matchedRoutes)
 selectedModel = candidates[0] || preset.defaultModel || requestedModel
 ```
 
-#### `buildFallbackPlan` 的语义
-
-[`SemanticModelRouter.buildFallbackPlan()`](../modules/semanticModelRouter.js:370)：
+`SemanticModelRouter.buildFallbackPlan()` 组装规则：
 
 ```text
 if matchedRoutes 非空:
-  primary = matchedRoutes[0]                  // 相似度最高的命中
+  primary = matchedRoutes[0]                  // 相似度居首的命中项
   push primary.model
   if primary.failoverPool !== false:
     for route in matchedRoutes[1..]:
       if route.failoverPool !== false: push route.model
 push preset.defaultModel
 push preset.fallbackModels...
-去重保序
+按首次出现顺序去重
 ```
 
-要点：
-- **`failoverPool: false` 的 route 不进入容灾池**：即使被语义命中，命中失败后直接跳到 `defaultModel + fallbackModels`，绝不会被其他场景下命中后的容灾轮换误用。
-- **`failoverPool` 缺省为 `true`**：默认参与容灾池，符合直觉。
+### 5.4 容灾重试与虚拟模型暴露
 
-### 5.4 容灾重试
-
-[`fetchWithRetry`](../modules/chatCompletionHandler.js:321) 接受 `modelFallbackCandidates` 参数：
-
-- 总尝试次数 `maxAttempts = max(retries, candidates.length)`，确保候选链能被走完。
-- 每次重试前 [`applyModelFallbackForAttempt`](../modules/chatCompletionHandler.js:288) 解析当前请求体 JSON，把 `model` 字段切换成 `candidates[min(attempt, candidates.length-1)]`，再发起请求。
-- 触发重试的条件保持不变：500 / 503 / 429、含 `token` 的 401、连接超时、网络错误。
-- 用户主动 abort（`/v1/interrupt` 或断联）不会触发重试。
-
-后续 VCP 工具循环内的所有 fetch（[`streamHandler.js`](../modules/handlers/streamHandler.js:326)、[`streamHandler.js`](../modules/handlers/streamHandler.js:450)、[`nonStreamHandler.js`](../modules/handlers/nonStreamHandler.js:133)、[`nonStreamHandler.js`](../modules/handlers/nonStreamHandler.js:240)）都带上同一份 `semanticModelFallbackCandidates`，让循环里每一次 AI 调用都能享受同一条容灾链。
-
-### 5.5 虚拟模型注入 `/v1/models`
-
-[`server.js`](../server.js:841)：
-
-```text
-GET /v1/models
-  ├─ 转发上游 /v1/models
-  ├─ 如启用了 modelRedirectHandler，把内部模型名替换为公开模型名
-  ├─ appendSemanticRouterModels(modelsData)
-  │    └─ 追加 autoModelName（VCPModelAuto）+ 所有非默认预设名
-  └─ 上游不可用时，仍然返回仅含语义路由虚拟模型的列表
-```
-
-虚拟模型条目固定 `owned_by: "vcp-semantic-router"`，前端 / 客户端可以据此在 UI 上做特殊处理。
+- **按尝试轮次切换模型**：`fetchWithRetry` 取 `maxAttempts = max(retries, candidates.length)`；遇到 `500 / 503 / 429`、含 `token` 的 `401`、连接超时或网络异常时，`applyModelFallbackForAttempt` 将请求体 `model` 切换为 `candidates[min(attempt, candidates.length - 1)]`。客户端主动中断（`/v1/interrupt`）直接终止，不触发容灾轮换。
+- **`GET /v1/models` 虚拟模型注入**：[`server.js`](../server.js) 在返回上游模型目录（及可选 VMP 扩展目录）前调用 `appendSemanticRouterModels(modelsData)`，追加 `autoModelName`（如 `VCPModelAuto`）及所有非默认预设名（固定 `owned_by: "vcp-semantic-router"`）。即便上游 `/v1/models` 暂时离线，该端点仍返回语义路由虚拟模型列表，确保前端模型选择器始终可用。
 
 ## 6. 持久化与热加载
 
-- **配置热加载**：[`SemanticModelRouter.json`](../SemanticModelRouter.json) 通过 [`fs.watch`](../modules/semanticModelRouter.js:254) 监听，250ms 防抖后调用 `loadConfig()` 重新解析。配置错误时回退到内置默认配置并打印日志，不会让服务器崩溃。
-- **描述向量持久化**：在路由器内部使用进程内 [`Map`](../modules/semanticModelRouter.js:108) 缓存；底层调用 [`KnowledgeBaseManager.getPluginDescriptionVector()`](../KnowledgeBaseManager.js:907)，把 `plugin_desc_hash:<sha256(description)>` 写入 `VectorStore/knowledge_base.sqlite` 的 `kv_store` 表。重启后无需重新向量化，与工具动态折叠共享同一套缓存。
-- **配置变更后**：`loadConfig()` 会清空进程内描述向量缓存，下一次请求会按需重新读 SQLite（命中时仍是 0 成本）。
+- **文件监听热加载**：`SemanticModelRouter.json` 由 `fs.watch`（250ms 防抖）实时监听，磁盘保存或管理面板 `PUT` 写入后自动执行 `loadConfig()` 更新内存配置；若遇到非法 JSON 则保留安全兜底配置并记录告警日志。
+- **SQLite 描述向量缓存**：路由描述文本向量以 `plugin_desc_hash:<sha256(description)>` 持久化于 `VectorStore/knowledge_base.sqlite` 的 `kv_store` 表（由 [`KnowledgeBaseManager.js`](../KnowledgeBaseManager.js) `getPluginDescriptionVector` 提供），进程重启或热重载后命中 SQLite 即零 API 开销恢复。
 
-## 7. 二期管理面板要点
+## 7. 管理面板与在线匹配调试 API
 
-二期实现 [`AdminPanel-Vue/`](../AdminPanel-Vue/) 内的可视化编辑时，建议：
+语义模型路由器配备完整的 `/admin_api/semantic-router/*` 管理接口与 `AdminPanel-Vue` 可视化工作台。
 
-### 7.1 后端接口建议（路由前缀 `/admin_api`）
+### 7.1 后端管理端点 (`routes/admin/semanticRouter.js`)
 
-| 方法 | 路径 | 用途 |
-|------|------|------|
-| GET | `/semantic-router/config` | 返回当前 [`SemanticModelRouter.json`](../SemanticModelRouter.json) 解析后的对象（脱敏不需要，配置本身不含密钥） |
-| PUT | `/semantic-router/config` | 用 [`SemanticModelRouter.normalizeConfig()`](../modules/semanticModelRouter.js:163) 校验后整文件覆盖写回，写入成功后 `fs.watch` 自动触发热加载 |
-| GET | `/semantic-router/upstream-models` | 拉取 `process.env.API_URL/v1/models`（与 [`server.js`](../server.js:841) 一致），供面板下拉选择真实后端模型；建议加上 `modelRedirectHandler.getAllRules()` 返回的公开/内部映射 |
-| POST | `/semantic-router/preview` | 输入一段示例 user/assistant 文本和预设名，返回每个 route 的相似度排序，供运营调试匹配阈值 |
+所有端点受 `adminAuth`（Basic Auth / `admin_auth` 会话 Cookie）保护：
 
-注意：路由器实例在 [`server.js`](../server.js:402) 中创建，可通过 `app.get('semanticModelRouter')` 或在 `adminPanelRoutes` 工厂额外注入的方式让管理路由拿到。
+| 方法 | 完整路径 | 双进程执行位置 | 功能说明 |
+|------|----------|----------------|----------|
+| `GET` | `/admin_api/semantic-router/config` | `adminServer.js` 本地 / `server.js` | 读取并返回归一化后的 `SemanticModelRouter.json` 配置对象与存在状态 |
+| `PUT` | `/admin_api/semantic-router/config` | `adminServer.js` 本地 / `server.js` | 执行结构校验与 `normalizeConfig` 归一化后原子写回 `SemanticModelRouter.json`，由主进程 `fs.watch` 自动热重载 |
+| `GET` | `/admin_api/semantic-router/upstream-models` | `adminServer.js` 本地 / `server.js` | 拉取上游 `${API_URL}/v1/models` 并结合 `modelRedirectHandler` 映射规则返回可选模型清单（标记 `redirected` 与 `upstreamId`） |
+| `POST` | `/admin_api/semantic-router/preview` | `adminServer.js` 显式代理 → `server.js` 主进程 | 传入 `presetName` / `requestedModel` 及测试用 `userText`、`assistantText` 或 `messages`，调用主进程实时计算各条 route 的余弦相似度排位（`rankedRoutes`）、最终 `selectedModel` 与完整 `candidates` 容灾链 |
 
-### 7.2 表单字段映射
+### 7.2 AdminPanel-Vue 可视化编辑器 (`SemanticModelRouterEditor.vue`)
 
-```text
-预设
-├─ 预设 ID（key）            → presets 字典的键
-├─ displayName             → string
-├─ defaultModel            → 单选（下拉来源 = 上游 /v1/models）
-├─ fallbackModels          → 多选有序（同上下拉）
-├─ matchThreshold          → 数字滑动条 0.05~0.6（推荐 0.15~0.25）
-├─ contextWeights          → 两个数字输入（user / assistant），≥0
-└─ routes[]
-   ├─ name                 → string
-   ├─ model                → 单选（同上下拉）
-   ├─ description          → 多行文本（≥20 字符提示更精准）
-   ├─ failoverPool         → 开关（默认 ON）
-   └─ enabled              → 开关（默认 ON）
-```
+在管理控制台左侧 **「核心 → 语义模型路由器」**（路由 `/semantic-model-router-editor`，源码 [`AdminPanel-Vue/src/views/SemanticModelRouterEditor.vue`](../AdminPanel-Vue/src/views/SemanticModelRouterEditor.vue)，API 层 [`AdminPanel-Vue/src/api/semanticRouter.ts`](../AdminPanel-Vue/src/api/semanticRouter.ts)）中提供以下全生命周期运维能力：
 
-### 7.3 校验
+- **全局概览与开关**：一键切换 `enabled` 总开关，配置 `autoModelName`、`defaultPreset`、全局 `matchThreshold` 及 User/AI 上下文向量权重，并提供未保存脏状态守卫（`UiDirtyIndicator` + `onBeforeRouteLeave` 离开确认）。
+- **多预设标签页编排**：支持新增、复制、删除预设，独立设置每个预设的 `displayName`、`defaultModel`、多行有序 `fallbackModels`、局部阈值与权重，以及路由规则项（`name`、`model`、`description`、`failoverPool`、`enabled`）。所有模型输入框自动绑定来自 `/admin_api/semantic-router/upstream-models` 的候选 `<datalist>`。
+- **在线语义匹配预览器**：在页面底部直接输入示例用户消息与上一轮 AI 回复，点击预览即可查看主进程实时计算的命中原因、最终选中模型、容灾候选链序列以及每条路由规则精确到小数点后 4 位的相似度得分表。
 
-- `defaultPreset` 必须是 `presets` 中存在的键。
-- 每个预设 `routes` 至少 1 条 `enabled: true` 才能让语义匹配生效；否则永远走 `defaultModel`。
-- 同一 preset 内 `route.name` 建议唯一（仅用于展示，重复不会出错）。
-- 阈值过高（如 > 0.5）会导致几乎不匹配，UI 给出告警。
-- `defaultModel` / `fallbackModels` / `routes[].model` 中如果有不在上游模型列表里的项，给出黄色提醒，但不阻止保存（用户可能配置了 `ModelRedirect.json` 中映射的内部模型）。
+## 8. 运行边界说明
 
-### 7.4 与现有面板模块对齐
-
-可参考已有的 [`routes/admin/sarPrompts.js`](../routes/admin/sarPrompts.js) + [`AdminPanel-Vue/dist/assets/js/SarPromptEditor-*.js`](../AdminPanel-Vue) 的模式：
-- 后端：薄路由 + 直接读写 JSON 文件 + 调用模块提供的校验函数。
-- 前端：`getConfig` / `saveConfig` 两个 API，编辑页用列表 + 表单组合，自动从 `/admin_api/semantic-router/upstream-models` 拉取候选。
-
-## 8. 已知边界
-
-- 当用户的最后一条消息是工具占位符或系统通知（`[系统提示:]` / `[系统邀请指令:]` / `<!-- VCP_TOOL_PAYLOAD -->`），路由器会自动跳过这些行，向上找真正的对话内容；如果整段历史里都没有有效用户文本，路由器会回退到 `defaultModel`。
-- VCP 工具循环里每一次 AI 调用都使用同一份候选链；不会在每个工具结果后重新做语义匹配。这样保证一次会话内行为可预期；如果你需要"工具结果改变后重新选择模型"，需要在二期单独设计。
-- `failoverPool: false` 的 route 永远不会作为别人的容灾候选；如果它本身命中后失败，会跳到 `defaultModel + fallbackModels`。
-- 路由器只改写请求体里的 `model` 字段，不修改 `messages` / `tools` 等其他字段；前端约定的提示词 / 工具列表对所有候选模型必须保持兼容。
-- 如果上游 `/v1/models` 不可达，VCP 仍会返回包含 `VCPModelAuto` 与各预设名的虚拟模型列表，避免前端选不到自动模型。
+- **系统提示与工具载荷自动跳过**：当消息末尾是工具回执占位或系统通知（`[系统提示:]`、`[系统邀请指令:]`、`<!-- VCP_TOOL_PAYLOAD -->`）时，`findLastMessageText` 会自动向上回溯真实对话文本；若整段历史无有效用户文本则平滑使用 `defaultModel`。
+- **单次请求内候选链一致性**：同一轮 `/v1/chat/completions` 请求及其触发的多步 VCP 工具循环全程共享首轮解析出的容灾候选链，保证同一回合内的模型推理风格与上下文缓存稳定。
+- **协议透明性**：路由器仅决策并替换发往上游的 `model` 字段，不篡改 `messages` 或工具定义；同一预设内的候选模型应选择对当前 Agent 提示词与多模态输入能力兼容的模型族。

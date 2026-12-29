@@ -1,939 +1,180 @@
-# VCPToolBox 前端组件文档
+# VCPToolBox 前端与多端接入体系概览
 
-**生成时间：** 2026-02-13
-**版本：** VCP 6.4
+> **定位**：本文全景梳理 VCPToolBox 面向管理员、开发者工作台、桌面/Web 聊天客户端及浏览器自动化环境的四类前端与多端接入平面，阐明三端口网络拓扑、信任边界与各端协同机制。
+>
+> **关联手册**：
+> - 管理面板与 Admin API 全栈开发指南：[`./ADMINPANEL_DEVELOPMENT.md`](./ADMINPANEL_DEVELOPMENT.md)
+> - 全量 HTTP API 与认证边界手册：[`./API_ROUTES.md`](./API_ROUTES.md)
+> - 仪表盘第三方贡献卡片指南：[`./DASHBOARD_CONTRIB_GUIDE.md`](./DASHBOARD_CONTRIB_GUIDE.md)
+> - 霁月（Moonlight / ChiYue）上下文工作台规范：[`./MOONLIGHT_CHIYUE_V1.md`](./MOONLIGHT_CHIYUE_V1.md)
+> - 紧急停止（`/v1/interrupt`）前端接入指南：[`./emergency_stop_frontend_guide.md`](./emergency_stop_frontend_guide.md)
+> - 本地信任边界架构规范：[`./施工图/上下文工具与信任边界/LOCAL_TRUST_BOUNDARY_PHASE1.md`](./施工图/上下文工具与信任边界/LOCAL_TRUST_BOUNDARY_PHASE1.md)
 
 ---
 
 ## 目录
 
-1. [概述](#1-概述)
-2. [AdminPanel 管理面板](#2-adminpanel-管理面板)
-3. [VCPChrome 浏览器扩展](#3-vcpchrome-浏览器扩展)
-4. [OpenWebUISub 用户脚本](#4-openwebuisub-用户脚本)
-5. [前后端通信协议](#5-前后端通信协议)
-6. [构建与部署](#6-构建与部署)
-7. [安全注意事项](#7-安全注意事项)
+1. [多端接入全景与三端口拓扑](#1-多端接入全景与三端口拓扑)
+2. [Web 管理控制台 (`AdminPanel-Vue` + `adminServer.js`)](#2-web-管理控制台-adminpanel-vue--adminserverjs)
+3. [本地人类信任端点与工作流网关 (`PORT + 2` · `localHumanTool.js`)](#3-本地人类信任端点与工作流网关-port--2--localhumantooljs)
+4. [浏览器自动化与扩展桥接 (`Plugin/ChromeBridge` + 托管浏览器运行时)](#4-浏览器自动化与扩展桥接-pluginchromebridge--托管浏览器运行时)
+5. [多协议桥接与第三方前端生态适配](#5-多协议桥接与第三方前端生态适配)
 
 ---
 
-## 1. 概述
+## 1. 多端接入全景与三端口拓扑
 
-VCPToolBox 前端生态由三个核心组件构成：
+VCPToolBox 按调用主体与安全信任等级将外部接入流量划分为三个独立监听端口，使对话推理流量、后台运维管理流量以及人类/本地工作流直调流量互不阻塞、凭据彼此隔离：
 
-| 组件 | 类型 | 主要功能 | 技术栈 |
-|------|------|----------|--------|
-| AdminPanel | 内嵌静态前端 | 服务器管理、配置、监控 | 原生 JS/CSS、EasyMDE |
-| VCPChrome | Chrome 扩展 | 浏览器控制、页面信息采集 | Manifest V3、Service Worker |
-| OpenWebUISub | 用户脚本 | 前端增强、VCP 协议渲染 | Tampermonkey/Greasemonkey |
+```mermaid
+flowchart TB
+    subgraph Clients["前端与多端调用主体"]
+        AdminUI["Web 管理控制台\nAdminPanel-Vue SPA"]
+        HumanUI["VCPChat HumanToolBox V2\n& 本地开发者 CLI / Agent 工作流"]
+        ChatClients["多协议聊天客户端\nVCPChat · OpenWebUI · SillyTavern\nClaude Code / Anthropic · Gemini SDK"]
+        ChromeExt["浏览器自动化扩展\nPlugin/ChromeBridge/VCPChrome"]
+    end
 
-### 架构图
+    subgraph Ports["VCPToolBox 三端口接入边界"]
+        P1["PORT + 1 (默认 6006)\nadminServer.js · 管理面板进程\n凭据: AdminUsername / AdminPassword"]
+        P0["PORT (默认 6005)\nserver.js + WebSocketServer.js · 业务主进程\n凭据: Key / VCP_Key / MEMORY_READ_GRANTS"]
+        P2["HUMAN_TOOL_PORT = PORT + 2 (默认 6007)\nmodules/localHumanTool.js · 人类信任监听器\n凭据: humanTool.token + 协议动作白名单"]
+    end
 
+    AdminUI -->|"HTTP /AdminPanel/* & /admin_api/*"| P1
+    P1 -->|"运行态 /admin_api/* 反向代理"| P0
+    AdminUI <-->|"WS /VCPlog/browser-notifications (60s Ticket)"| P0
+    HumanUI -->|"HTTP(S) /v1/human/catalog · tool · records · workflows"| P2
+    ChatClients -->|"HTTP /v1/chat/* · /v1/responses · /v1/messages · /v1beta/models/*"| P0
+    ChromeExt <-->|"WS 扩展控制与按需页面快照"| P0
 ```
-┌─────────────────────────────────────────────────────────────────┐
-│                        用户界面层                                │
-├─────────────────┬───────────────────┬───────────────────────────┤
-│   AdminPanel    │    VCPChrome      │    OpenWebUISub           │
-│   (管理面板)     │   (浏览器扩展)     │    (用户脚本)              │
-│                 │                   │                           │
-│  - 系统监控      │  - 页面监控        │  - ToolCall 渲染          │
-│  - 配置管理      │  - 远程控制        │  - DailyNote 渲染         │
-│  - 插件管理      │  - 信息采集        │  - 图片渲染增强            │
-│  - 知识库编辑    │                   │  - 侧边栏面板              │
-└────────┬────────┴─────────┬─────────┴──────────────┬────────────┘
-         │                  │                        │
-         │ HTTP/WS          │ WebSocket              │ GM_xmlhttpRequest
-         │ /admin_api       │ /vcp-chrome-*          │ 跨域代理
-         ▼                  ▼                        ▼
-┌─────────────────────────────────────────────────────────────────┐
-│                    VCPToolBox 后端服务                           │
-│                    (Node.js + Express)                          │
-└─────────────────────────────────────────────────────────────────┘
-```
+
+| 接入平面 | 监听端口与宿主模块 | 核心服务对象 | 认证凭据与安全边界 |
+| :--- | :--- | :--- | :--- |
+| **AI 主服务与多协议网关** | `PORT`（默认 `6005`）· [`server.js`](../server.js) + [`WebSocketServer.js`](../WebSocketServer.js) | VCPChat、OpenWebUI、SillyTavern、OpenAI/Anthropic/Gemini 客户端、分布式节点、浏览器扩展 | HTTP `/v1/*` 使用 `Bearer <Key>`；`/v1/memory/search` 使用独立的 `MEMORY_READ_GRANTS` 只读令牌；WebSocket 节点使用 `VCP_Key` |
+| **Web 管理控制台** | `ADMIN_PORT = PORT + 1`（默认 `6006`）· [`adminServer.js`](../adminServer.js) + [`AdminPanel-Vue/`](../AdminPanel-Vue/) | 系统管理员与 Agent 提示词/记忆库运维人员 | HTTP Basic Auth / `admin_auth` 会话 Cookie（由 [`modules/trustRuntime.js`](../modules/trustRuntime.js) 对照本地信任库 `VCPSafe` 校验） |
+| **本地人类信任端点** | `HUMAN_TOOL_PORT = PORT + 2`（默认 `6007`）· [`modules/localHumanTool.js`](../modules/localHumanTool.js) | VCPChat `HumanToolBox V2` 可视化工具舱、本地 CLI 与确定性 DAG 工作流 | 独立 `Bearer <humanTool.token>`（SHA-256 常量时间校验）、HTTP/HTTPS 分级动作白名单与 `vault://` 参数拦截守卫 |
 
 ---
 
-## 2. AdminPanel 管理面板
+## 2. Web 管理控制台 (`AdminPanel-Vue` + `adminServer.js`)
 
-### 2.1 架构概览
+VCPToolBox 内置基于 Vue 3 + TypeScript + Pinia 的现代化单页管理应用 [`AdminPanel-Vue/`](../AdminPanel-Vue/)，由独立进程 [`adminServer.js`](../adminServer.js) 在 `PORT + 1` 托管其编译产物 `AdminPanel-Vue/dist`（缺失或源码变更时通过 [`scripts/ensure_admin_panel.js`](../scripts/ensure_admin_panel.js) 自动执行增量自愈构建）。当用户访问主服务端口的 `/AdminPanel` 时，`server.js` 会自动发出 `302` 重定向跳转至 `PORT + 1`。
 
-AdminPanel 是由后端直接托管的内嵌静态前端，**并非独立 SPA 工程**。采用原生 JavaScript 模块化设计，无需前端打包工具。
+### 2.1 四大功能导航域
 
-### 2.2 目录结构
+根据路由清单单一真源 [`AdminPanel-Vue/src/app/routes/manifest.ts`](../AdminPanel-Vue/src/app/routes/manifest.ts)，控制台功能按职责收敛为四大侧边栏分组：
 
-```
-AdminPanel/
-├── index.html              # 主页面、布局与第三方资源引入
-├── login.html              # 登录页面
-├── script.js               # 前端入口与分区路由
-├── style.css               # 主样式文件（CSS 变量驱动）
-├── woff.css                # 字体样式
-│
-├── js/                     # 前端业务模块
-│   ├── utils.js            # 通用工具函数（apiFetch、showMessage）
-│   ├── config.js           # 配置解析与表单构建
-│   ├── dashboard.js        # 仪表盘模块（系统监控）
-│   ├── plugins.js          # 插件列表与配置管理
-│   ├── notes-manager.js    # 日记知识库管理
-│   ├── agent-manager.js    # Agent 映射管理
-│   ├── agent-assistant-config.js  # AgentAssistant 配置
-│   ├── tvs-editor.js       # 高级变量编辑器
-│   ├── log-viewer.js       # 服务器日志查看
-│   ├── preprocessor-manager.js    # 预处理器顺序管理
-│   ├── semantic-groups-editor.js  # 语义组编辑器
-│   ├── thinking-chains-editor.js  # 思维链编辑器
-│   ├── forum.js            # VCP 论坛模块
-│   ├── schedule-manager.js # 日程管理
-│   └── rag-tuning.js       # RAG 算法调参
-│
-├── vcptavern_editor.*      # VCPTavern 预设编辑器（独立页面）
-├── tool_list_editor.*      # 工具列表配置编辑器（独立页面）
-├── rag_tags_editor.*       # RAG 标签编辑器（独立页面）
-├── image_cache_editor.*    # 多媒体缓存编辑器（独立页面）
-│
-├── easymde.min.js          # EasyMDE Markdown 编辑器
-├── easymde.min.css         # EasyMDE 样式
-├── marked.min.js           # Markdown 渲染器
-├── font.woff2              # 自定义字体
-├── woff.css                # 字体声明
-├── favicon.ico             # 网站图标
-└── VCPLogo2.png            # VCP Logo
-```
+| 导航分组 | 代表视图模块 (`AdminPanel-Vue/src/views/`) | 核心运维能力 |
+| :--- | :--- | :--- |
+| **核心 (`core`)** | `Dashboard.vue`、`BaseConfig.vue`、`ThemeEditor.vue`、`ServerLogViewer.vue`、`SemanticModelRouterEditor.vue`、`FinalContextViewer.vue`、`BridgeHijackConfig.vue` | 响应式监控仪表盘、全局配置编辑、实时增量服务器日志、语义模型路由器可视化编排与在线预览、最终上下文与桥接配置管理 |
+| **Agent & 内容 (`agentContent`)** | `AgentFilesEditor.vue`、`AgentAssistantConfig.vue`、`OneRingManager.vue`、`AgentTimeLineManager.vue`、`ClawMailManager.vue`、`AgentEmotionManager.vue`、`TimeGrainManager.vue`、`VcpForum.vue`、`VcptavernEditor.vue` | Agent 提示词文件与映射管理、伙伴委托配置与评分、OneRing 跨端记忆摘要、时间线、ClawMail 邮件、OpenHerPersona 复合心境、TimeGrain 岁月状态、VCP 论坛与酒馆预设管理 |
+| **知识 & RAG (`knowledge`)** | `DailyNotesManager.vue`（热日记与冷知识库双实例复用）、`RagTuning.vue`、`SemanticGroupsEditor.vue`、`ThinkingChainsEditor.vue`、`DreamManager.vue`、`ImageCacheEditor.vue`、`EmojiGallery.vue` | 热记忆日记与冷知识库在线浏览/编辑/关联发现、RiverFix 链接维护、RAG 浪潮参数主题调优与一致性校验、语义词组、元思考链、梦境日志及多模态缓存画廊 |
+| **工具 & 插件 (`toolsPlugins`)** | `PluginsHub.vue`、`PluginStore.vue`、`PluginConfig.vue`、`DynamicToolsManager.vue`、`ToolListEditor.vue`、`PreprocessorOrderManager.vue`、`ToolApprovalManager.vue`、`ToolCallRecordsManager.vue`、`PlaceholderViewer.vue`、`PlaceholderExplorerManager.vue`、`ScheduleManager.vue`、`ToolboxManager.vue`、`TvsFilesEditor.vue`、`SarPromptEditor.vue` | 插件启停/配置/商店安装、动态工具折叠桥接、工具列表导出、预处理器执行顺序、工具审批与 JEV 审阅策略、`tcr-*` 工具调用账本审计、占位符全链路探测与定时任务管理 |
 
-### 2.3 模块职责
+### 2.2 核心特色工作台与扩展点
 
-#### 2.3.1 核心入口 (`script.js`)
+- **霁月（Moonlight / ChiYue）上下文透镜与 JEV 注册表工作台**：通过 `FinalContextViewer.vue`、`BridgeHijackConfig.vue` 与插件详情页的 `PluginJevDeclaration.vue` 直观透视进入上游模型前的最终消息序列、上下文桥接剖面（`routes/admin/bridgeProfiles.js`）以及第三方插件 JEV 提示词注册表状态（详见 [`./MOONLIGHT_CHIYUE_V1.md`](./MOONLIGHT_CHIYUE_V1.md)）。
+- **发现式仪表盘贡献卡片**：社区开发者只需在 [`AdminPanel-Vue/src/components/dashboard/contrib/`](../AdminPanel-Vue/src/components/dashboard/contrib/) 下放置 `*Card.vue` 并通过只读 `cardSdk` 聚合现有监控/日记数据，即可零后端改动扩展主页仪表盘（详见 [`./DASHBOARD_CONTRIB_GUIDE.md`](./DASHBOARD_CONTRIB_GUIDE.md)）。
+- **按需激活的插件专属面板**：[`AdminPanel-Vue/src/pluginPanels/`](../AdminPanel-Vue/src/pluginPanels/) 为复杂本地插件（如 `VMP` 多供应商扩展网关、`GuanLan` 观澜终端）提供独立 Vue 面板，仅在插件启用时动态出现在导航与配置页。
+- **零密钥泄露的浏览器通知票据**：前端通过 `GET /admin_api/notifications/connection` 获取由 [`modules/browserNotificationTicket.js`](../modules/browserNotificationTicket.js) 签发的 60 秒一次性 HMAC 票据，直连主进程 `/VCPlog/browser-notifications` WebSocket 接收实时通知，浏览器端全程不接触 `VCP_Key`。
 
-```javascript
-// 模块导入
-import { apiFetch, showMessage, checkAuthStatus } from './js/utils.js';
-import { loadPluginList, loadPluginConfig } from './js/plugins.js';
-import { initializeDashboard, stopDashboardUpdates } from './js/dashboard.js';
-// ... 其他模块
-
-// API 基础路径
-const API_BASE_URL = '/admin_api';
-
-// 导航路由
-function navigateTo(dataTarget) {
-    // 停止可能正在运行的定时器
-    stopDashboardUpdates();
-    stopServerLogUpdates();
-    
-    // 根据 sectionId 初始化对应的模块
-    switch (sectionIdToActivate) {
-        case 'dashboard-section':
-            initializeDashboard();
-            break;
-        case 'daily-notes-manager-section':
-            initializeDailyNotesManager();
-            break;
-        // ... 其他模块
-    }
-}
-```
-
-#### 2.3.2 工具函数 (`js/utils.js`)
-
-| 函数 | 用途 |
-|------|------|
-| `apiFetch(url, options, showLoader)` | 封装的 fetch 请求，自动处理认证失效跳转 |
-| `showMessage(message, type, duration)` | 消息弹窗显示 |
-| `showLoading(show)` | 加载覆盖层控制 |
-| `checkAuthStatus()` | 验证当前认证状态 |
-
-```javascript
-// apiFetch 核心实现
-export async function apiFetch(url, options = {}, showLoader = true) {
-    const defaultHeaders = { 'Content-Type': 'application/json' };
-    options.headers = { ...defaultHeaders, ...options.headers };
-    options.credentials = options.credentials || 'same-origin';
-    
-    const response = await fetch(url, options);
-    if (response.status === 401) {
-        window.location.href = '/AdminPanel/login.html';
-        return new Promise(() => {}); // 中断后续逻辑
-    }
-    // ... 错误处理与响应解析
-}
-```
-
-#### 2.3.3 仪表盘 (`js/dashboard.js`)
-
-| 功能 | API 端点 | 更新频率 |
-|------|----------|----------|
-| CPU/内存监控 | `/admin_api/system-monitor/system/resources` | 5s |
-| PM2 进程状态 | `/admin_api/system-monitor/pm2/processes` | 5s |
-| 用户认证码 | `/admin_api/user-auth-code` | 5s |
-| 天气预报 | `/admin_api/weather` | 5s |
-| 日程挂件 | 本地数据 | 5s |
-| 活动图表 | `/admin_api/server-log` | 5s |
-
-### 2.4 API 通信
-
-所有 AdminPanel API 请求都通过 `/admin_api` 前缀：
-
-| 端点 | 方法 | 用途 |
-|------|------|------|
-| `/check-auth` | GET | 验证认证状态 |
-| `/config/main` | GET/POST | 读取/保存全局配置 |
-| `/server-log` | GET | 获取服务器日志 |
-| `/server/restart` | POST | 重启服务器 |
-| `/user-auth-code` | GET | 获取用户认证码 |
-| `/weather` | GET | 获取天气数据 |
-| `/system-monitor/*` | GET | 系统监控数据 |
-| `/forum/*` | * | 论坛相关操作 |
-
-### 2.5 主题系统
-
-采用 CSS 变量驱动，支持亮色/暗色主题切换：
-
-```css
-/* style.css 中的核心变量 */
-:root {
-    --primary-color: #8ab4f8;
-    --background-color: #0d0d0d;
-    --background-color-light: #1a1a1a;
-    --text-color-primary: #e5e7eb;
-    --text-color-secondary: #9ca3af;
-    --border-color: #333333;
-}
-
-[data-theme="light"] {
-    --primary-color: #1a73e8;
-    --background-color: #ffffff;
-    --background-color-light: #f9fafb;
-    --text-color-primary: #1f2937;
-    --text-color-secondary: #6b7280;
-    --border-color: #e5e7eb;
-}
-```
-
-### 2.6 认证机制
-
-采用 HTTP Basic Auth + Cookie Session：
-
-1. **登录流程**：`login.html` → 提交凭据 → 服务器设置 HttpOnly Cookie
-2. **状态验证**：前端调用 `/admin_api/check-auth` 验证 Cookie 有效性
-3. **失效处理**：401 响应自动重定向到登录页
-
-```javascript
-// 登录验证（后端 routes/adminPanelRoutes.js）
-adminApiRouter.get('/check-auth', (req, res) => {
-    // 通过 HTTP Basic Auth 或 Session Cookie 验证
-    if (isAuthenticated) {
-        res.status(200).json({ authenticated: true });
-    } else {
-        res.status(401).json({ authenticated: false });
-    }
-});
-```
-
-扩展管理面板（新增分区、接口、模块）的步骤与约定见 [ADMINPANEL_DEVELOPMENT.md](./ADMINPANEL_DEVELOPMENT.md)。
+> 架构分层与扩展步骤详见 [`./ADMINPANEL_DEVELOPMENT.md`](./ADMINPANEL_DEVELOPMENT.md) 及 [`../AdminPanel-Vue/docs/ARCHITECTURE.md`](../AdminPanel-Vue/docs/ARCHITECTURE.md)。
 
 ---
 
-## 3. VCPChrome 浏览器扩展
+## 3. 本地人类信任端点与工作流网关 (`PORT + 2` · `localHumanTool.js`)
 
-### 3.1 架构概览
+为支持人类用户在 GUI（如 VCPChat 的 **HumanToolBox V2** 面板）或本地研发脚本中直接发现、调用 VCP 插件并编排多步工作流，同时严格防止大模型提示词注入越权借用高权限接口，[`modules/localHumanTool.js`](../modules/localHumanTool.js) 在独立端口 `HUMAN_TOOL_PORT`（默认 `PORT + 2`，配置 `HUMAN_TOOL_TLS_KEY_PATH` 与 `HUMAN_TOOL_TLS_CERT_PATH` 时自动升级为 `TLSv1.2+` HTTPS）运行隔离的 `/v1/human/*` 网关。
 
-VCPChrome 是一个 Manifest V3 Chrome 扩展，提供浏览器远程控制和页面信息采集能力。
+### 3.1 信任隔离与安全守卫
 
-### 3.2 目录结构
+1. **独立令牌体系**：仅接受本地信任库 `VCPSafe` 中 `humanTool.token`（以 SHA-256 `timingSafeEqual` 比对 `tokenHash`）；常规聊天 `Key`、`VCP_Key` 或管理员密码均无法访问此端口。
+2. **协议感知动作白名单**：基于 [`modules/humanCatalogBuilder.js`](../modules/humanCatalogBuilder.js) 解析出的插件真实路由键（如 `command`、`action` 等 `routeKeys`），对每次单工具调用和工作流子步骤强制执行 `compileAllowlist` 白名单校验，支持为明文 HTTP 与加密 HTTPS 分别配置不同放行策略。
+3. **凭据引用阻断**：通过 [`modules/protectedToolArgs.js`](../modules/protectedToolArgs.js) 的 `referencesVault()` 扫描请求参数、工作流定义及错误回执，阻断任何试图读取或回显 `vault://` 敏感凭据的载荷。
 
-```
-VCPChrome/
-├── manifest.json            # 扩展清单
-├── background.js            # Service Worker（后台脚本）
-├── content_script.js        # 内容脚本（注入页面）
-├── popup.html               # 弹窗页面
-├── popup.js                 # 弹窗脚本
-└── icons/
-    ├── icon16.png
-    ├── icon48.png
-    ├── icon128.png
-    └── icon_disconnected.png
-```
+### 3.2 四大核心能力端点
 
-### 3.3 manifest.json 配置
-
-```json
-{
-    "manifest_version": 3,
-    "name": "VCP Chrome Control",
-    "version": "1.0.0",
-    "description": "连接到VCP服务器，允许AI代理与您的浏览器交互。",
-    
-    "permissions": [
-        "storage",      // 存储配置和状态
-        "activeTab",    // 访问当前标签页
-        "scripting"     // 动态脚本注入
-    ],
-    
-    "host_permissions": [
-        "<all_urls>"    // 访问所有网站
-    ],
-    
-    "background": {
-        "service_worker": "background.js"  // Manifest V3 后台脚本
-    },
-    
-    "action": {
-        "default_popup": "popup.html",
-        "default_icon": { /* ... */ }
-    },
-    
-    "content_scripts": [
-        {
-            "matches": ["<all_urls>"],
-            "js": ["content_script.js"]
-        }
-    ]
-}
-```
-
-### 3.4 权限说明
-
-| 权限 | 用途 | 风险等级 |
-|------|------|----------|
-| `storage` | 存储服务器URL、VCP_Key、监控状态 | 低 |
-| `activeTab` | 访问当前活动标签页内容 | 中 |
-| `scripting` | 动态注入 content_script | 中 |
-| `<all_urls>` | 在所有网站运行 content_script | 高 |
-
-### 3.5 核心组件
-
-#### 3.5.1 Background Service Worker (`background.js`)
-
-**核心职责**：
-- WebSocket 连接管理
-- 消息路由（Chrome ↔ VCP 服务器）
-- 标签页事件监听
-- 心跳保活
-
-```javascript
-// WebSocket 连接
-function connect() {
-    const serverUrlToUse = result.serverUrl || 'ws://localhost:8088';
-    const keyToUse = result.vcpKey || 'your_secret_key';
-    const fullUrl = `${serverUrlToUse}/vcp-chrome-observer/VCP_Key=${keyToUse}`;
-    
-    ws = new WebSocket(fullUrl);
-    
-    ws.onmessage = (event) => {
-        const message = JSON.parse(event.data);
-        if (message.type === 'command') {
-            // 处理服务器指令
-            handleCommand(message.data);
-        }
-    };
-}
-
-// 消息监听
-chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
-    if (request.type === 'PAGE_INFO_UPDATE') {
-        // 转发页面信息到服务器
-        ws.send(JSON.stringify({
-            type: 'pageInfoUpdate',
-            data: { markdown: request.data.markdown }
-        }));
-    }
-});
-```
-
-#### 3.5.2 Content Script (`content_script.js`)
-
-**核心职责**：
-- 页面内容转换为 Markdown
-- 可交互元素标记与定位
-- 命令执行（点击、输入）
-- 页面变化监听
-
-```javascript
-// 页面转 Markdown
-function pageToMarkdown() {
-    let markdown = `# ${document.title}\nURL: ${document.URL}\n\n`;
-    markdown += processNode(document.body);
-    return markdown;
-}
-
-// 可交互元素检测
-function isInteractive(node) {
-    const tagName = node.tagName.toLowerCase();
-    if (['a', 'button', 'input', 'textarea', 'select'].includes(tagName)) {
-        return true;
-    }
-    // ARIA 角色检测
-    const role = node.getAttribute('role');
-    if (['button', 'link', 'checkbox', ...].includes(role)) {
-        return true;
-    }
-    // cursor: pointer 检测
-    const style = window.getComputedStyle(node);
-    if (style.cursor === 'pointer') return true;
-    return false;
-}
-
-// 元素定位器（多策略）
-function findElement(target) {
-    // 策略1: vcp-id 精确匹配
-    let element = document.querySelector(`[vcp-id="${target}"]`);
-    if (element) return element;
-    
-    // 策略2: ARIA 标签匹配
-    element = document.querySelector(`[aria-label="${target}"]`);
-    
-    // 策略3-9: XPath、CSS选择器、模糊文本、name、id、placeholder、title
-    // ...
-    return element;
-}
-```
-
-### 3.6 消息传递协议
-
-```
-┌──────────────┐     chrome.runtime      ┌──────────────┐
-│ Content      │ ◄──────────────────────► │ Background   │
-│ Script       │                         │ Service      │
-│              │                         │ Worker       │
-└──────────────┘                         └──────┬───────┘
-                                                │
-                                                │ WebSocket
-                                                ▼
-                                         ┌──────────────┐
-                                         │ VCP Server   │
-                                         │ (主服务器)    │
-                                         └──────────────┘
-```
-
-**消息类型**：
-
-| 类型 | 方向 | 用途 |
-|------|------|------|
-| `PAGE_INFO_UPDATE` | Content → Background | 页面信息更新 |
-| `REQUEST_PAGE_INFO_UPDATE` | Background → Content | 请求页面更新 |
-| `FORCE_PAGE_UPDATE` | Background → Content | 强制刷新页面 |
-| `EXECUTE_COMMAND` | Background → Content | 执行命令 |
-| `COMMAND_RESULT` | Content → Background | 命令执行结果 |
-| `CLEAR_STATE` | Background → Content | 清除状态 |
-| `GET_STATUS` | Popup → Background | 获取连接状态 |
-| `TOGGLE_CONNECTION` | Popup → Background | 切换连接 |
-| `TOGGLE_MONITORING` | Popup → Background | 切换监控 |
-
-### 3.7 安装与配置
-
-1. **加载扩展**：
-   - 打开 `chrome://extensions/`
-   - 启用「开发者模式」
-   - 点击「加载已解压的扩展程序」
-   - 选择 `VCPChrome` 目录
-
-2. **配置服务器**：
-   - 点击扩展图标打开弹窗
-   - 输入服务器 WebSocket 地址（如 `ws://localhost:8088`）
-   - 输入 VCP_Key
-   - 点击「连接」
+| 端点路径 | 核心职责 | 前端/客户端消费场景 |
+| :--- | :--- | :--- |
+| `GET /v1/human/catalog` | 由 `buildHumanToolCatalog` 基于 `manifestContractCompiler` 同源编译当前已启用本地与分布式插件的 JSON Schema 参数契约及工作流摘要，支持 `ETag` / `If-None-Match` `304` 协商缓存 | VCPChat `HumanToolBox V2` 零硬编码动态渲染工具分类树、命令下拉框与类型化表单 |
+| `POST /v1/human/tool` | 执行单工具直调（支持 JSON 或原始 VCP 键值对文本）；传入请求头 `X-VCP-Envelope: normalized` 或 `?envelope=normalized` 时，经 [`modules/toolResultNormalizer.js`](../modules/toolResultNormalizer.js) 返回 `{ raw, normalized }` 统一信封 | 人类用户一键测试工具、本地 Agent 辅助脚本直调常驻插件（如 `LightMemo`、`DailyNote`、`CodeSearcher`） |
+| `GET /v1/human/records`<br/>`GET /v1/human/records/:recordId` | 分页检索与单条查阅由 `toolCallRecordStore` 持久化的 `tcr-*` 工具调用审计账本，支持按工具名、调用方签名、状态与全文关键词过滤 | 前端展示可追溯历史执行记录与归一化多媒体/结构化结果，无需污染客户端本地设置文件 |
+| `GET\|POST /v1/human/workflows`<br/>`GET\|DELETE /v1/human/workflows/:id`<br/>`POST /v1/human/workflows/:id/run`<br/>`GET\|POST /v1/human/workflows/runs/*` | 由 [`modules/workflowEngine.js`](../modules/workflowEngine.js) 驱动的确定性 DAG 工作流 CRUD、`_inline` 临时执行、运行历史查询与取消；当 `Accept: text/event-stream` 或 `stream: true` 时建立带 20 秒心跳的 **SSE 视图投影流**（客户端断开 SSE 仅解绑视图监听，后台持久化任务继续推进） | VCPChat 可视化工作流编排器实时追踪每个节点的开始、输出与终态事件 |
 
 ---
 
-## 4. OpenWebUISub 用户脚本
+## 4. 浏览器自动化与扩展桥接 (`Plugin/ChromeBridge` + 托管浏览器运行时)
 
-### 4.1 概述
+VCPToolBox 通过混合型插件 [`Plugin/ChromeBridge/`](../Plugin/ChromeBridge/)、随仓捆绑的 Manifest V3 浏览器扩展 [`Plugin/ChromeBridge/VCPChrome/`](../Plugin/ChromeBridge/VCPChrome/) 以及服务端托管运行时 [`modules/browserRuntimeManager.js`](../modules/browserRuntimeManager.js) 构建完整的浏览器感知与交互闭环。
 
-OpenWebUISub 包含多个 Tampermonkey/Greasemonkey 用户脚本，用于在 OpenWebUI 等 LLM 前端中增强 VCP 协议的显示和交互。
+```mermaid
+sequenceDiagram
+    participant Agent as "AI Agent · 预处理器管线"
+    participant CB as "Plugin/ChromeBridge · browserRuntimeManager"
+    participant WS as "WebSocketServer.js (PORT)"
+    participant Ext as "Plugin/ChromeBridge/VCPChrome (MV3)"
+    participant DOM as "目标网页 DOM · ComfyUI 页面"
 
-### 4.2 脚本列表
+    opt 托管浏览器按需拉起 (VCP_BROWSER_RUNTIME_ENABLED=true)
+        CB->>Ext: 启动隔离 managed-profile 并注入 staged 扩展与临时令牌
+        Ext->>WS: WebSocket 握手注册 (VCP_Key / managedToken)
+    end
 
-| 脚本 | 用途 |
-|------|------|
-| `VCP_DailyNote_SidePanel.user.js` | 侧边栏嵌入 VCP 日记面板 |
-| `OpenWebUI VCP Tool Call Display Enhancer.user.js` | VCP 工具调用可视化渲染 |
-| `OpenWebUI Force HTML Image Renderer with Lightbox.user.js` | 图片渲染增强与灯箱效果 |
-
-### 4.3 Metadata 格式
-
-```javascript
-// ==UserScript==
-// @name         VCP DailyNote SidePanel
-// @namespace    http://tampermonkey.net/
-// @version      0.2.1
-// @description  在侧边栏嵌入 VCP 日记面板
-// @author       B3000Kcn & DBL1F7E5
-// @match        http(s)://your.openwebui.url:port/*
-// @connect      your.vcptoolbox.url
-// @grant        GM_addStyle
-// @grant        GM_registerMenuCommand
-// @grant        GM_setValue
-// @grant        GM_getValue
-// @grant        GM_xmlhttpRequest
-// @grant        unsafeWindow
-// @run-at       document-idle
-// ==/UserScript==
+    alt 请求时页面观察 ({{VCPChromePageInfo}})
+        Agent->>CB: 授权 system 消息含页面占位符 (每 POST 至多采样 1 次)
+        CB->>WS: 下发按需快照请求 (8s 超时保护)
+        WS->>Ext: 请求当前活跃标签页快照
+        Ext->>DOM: content_script / webcore 抽取结构化语义树
+        DOM-->>Agent: 返回带交互锚点 ID 的不可信网页正文
+    else 主动浏览器控制 (ChromeBridge Direct Tool)
+        Agent->>CB: open_url / click / type / Web Agent 动作
+        CB->>WS: 投递控制指令并等待导航代次稳定
+        WS->>Ext: 执行标签页操控与 JEV 实体消歧
+        Ext->>DOM: 触发交互并采集刷新后最新快照
+        DOM-->>Agent: 返回操作状态 + 最新 page_info
+    end
 ```
 
-**关键指令说明**：
+### 4.1 组件职责拆解
 
-| 指令 | 用途 |
-|------|------|
-| `@match` | 脚本匹配的 URL 模式 |
-| `@connect` | 允许跨域请求的域名 |
-| `@grant` | 声明使用的 GM_* API |
-| `@run-at` | 脚本注入时机 |
-| `@require` | 外部依赖（如 marked.js） |
-
-### 4.4 VCP Tool Call Display Enhancer
-
-#### 4.4.1 核心功能
-
-1. **主引擎**：渲染代码块包裹的 ToolCall（```VCPToolCall）
-2. **兜底引擎**：渲染裸露的 ToolCall 文本
-
-#### 4.4.2 渲染卡片结构
-
-```html
-<div class="vcp-tool-card" data-status="running|done">
-    <div class="vcp-header">
-        <div class="vcp-title">
-            <span>⚙️</span>
-            <span>VCP Tool Call:</span>
-            <span class="vcp-name-text">PluginName</span>
-        </div>
-        <button class="vcp-btn copy-btn">Copy</button>
-    </div>
-    <div class="vcp-body">
-        <div class="vcp-table-grid">
-            <div class="vcp-key">参数名</div>
-            <div class="vcp-val">参数值</div>
-        </div>
-    </div>
-</div>
-```
-
-#### 4.4.3 协议解析
-
-```javascript
-// VCP ToolCall 协议格式
-const START_MARKER = "<<<[TOOL_REQUEST]>>>";
-const END_MARKER = "<<<[END_TOOL_REQUEST]>>>";
-
-// DailyNote 协议格式
-const DAILY_START = "<<<DailyNoteStart>>>";
-const DAILY_END = "<<<DailyNoteEnd>>>";
-
-// 参数解析正则
-const paramRegex = /^(\s*)([^:"']+?)(:\s*)(.*)$/;
-const toolNameRegex = /tool_name:\s*「始」(.*?)「末」/;
-```
-
-### 4.5 VCP DailyNote SidePanel
-
-#### 4.5.1 架构设计
-
-采用「特洛伊木马」模式：
-1. 通过 `GM_xmlhttpRequest` 下载面板 HTML/CSS/JS
-2. 使用 `srcdoc` 将内容注入 iframe
-3. 劫持 iframe 内的 `fetch` 实现跨域代理
-
-```javascript
-// 跨域代理注入
-async function startProxyInjection() {
-    // 1. 挂载代理到 unsafeWindow
-    targetWindow.__VCP_FETCH_PROXY__ = async (url, options) => {
-        return new Promise((resolve, reject) => {
-            GM_xmlhttpRequest({
-                method: options.method || "GET",
-                url: url,
-                headers: {
-                    ...(options.headers || {}),
-                    "Authorization": "Basic " + btoa(AUTH_USER + ":" + AUTH_PASS),
-                    "Content-Type": "application/json"
-                },
-                data: options.body,
-                onload: (res) => resolve({
-                    ok: res.status >= 200 && res.status < 300,
-                    status: res.status,
-                    json: () => Promise.resolve(JSON.parse(res.responseText))
-                })
-            });
-        });
-    };
-    
-    // 2. 下载静态资源
-    let html = await download(PANEL_URL);
-    let cssContent = await download(baseUrl + "style.css");
-    let jsContent = await download(baseUrl + "script.js");
-    
-    // 3. 组装 srcdoc HTML（内联 CSS 和 JS）
-    const finalHtml = `<!DOCTYPE html>...`;
-    
-    // 4. 初始化 UI
-    initUI(finalHtml);
-}
-```
-
-#### 4.5.2 配置项
-
-```javascript
-// 配置区域
-const PANEL_URL = "https://your.vcptoolbox.url:port/AdminPanel/DailyNotePanel/";
-const PANEL_WIDTH = "260px";
-const PANEL_ZOOM = 0.8;           // 缩放比例
-const SIDEBAR_WIDTH = "51px";     // 切掉的侧边栏宽度
-const BUTTON_BOTTOM = "20px";     // 按钮距底部距离
-const DEFAULT_VIEW = "stream";    // 默认视图
-
-// 鉴权信息
-const AUTH_USER = "xxxxxxx";
-const AUTH_PASS = "xxxxxxxxxxxxxxxxxx";
-```
-
-### 4.6 Force HTML Image Renderer
-
-#### 4.6.1 核心功能
-
-- 自动修复 VCP 图片 URL
-- 高级灯箱效果（缩放、平移、捏合）
-- 分段 HTML 标签渲染
-
-#### 4.6.2 URL 修复逻辑
-
-```javascript
-const VCP_CONFIG = {
-    BASE_URL: "https://aaa.bbb.ccc",
-    KEY: "xxxxxxxxxxxxxxxxxxxxxxxxx"
-};
-
-function fixVcpUrl(originalSrc) {
-    const anchor = "/images/";
-    const index = originalSrc.indexOf(anchor);
-    if (index === -1) return originalSrc;
-    
-    const pathPart = originalSrc.substring(index);
-    let cleanBase = VCP_CONFIG.BASE_URL.replace(/\/+$/, "");
-    return `${cleanBase}/pw=${VCP_CONFIG.KEY}${pathPart}`;
-}
-```
-
-### 4.7 Tampermonkey 兼容性
-
-| API | Tampermonkey | Violentmonkey | Greasemonkey 4 |
-|-----|--------------|---------------|----------------|
-| `GM_addStyle` | ✅ | ✅ | ❌ |
-| `GM_xmlhttpRequest` | ✅ | ✅ | ✅ |
-| `GM_setValue/getValue` | ✅ | ✅ | ✅ |
-| `unsafeWindow` | ✅ | ✅ | ⚠️ 有限 |
-| `GM_registerMenuCommand` | ✅ | ✅ | ❌ |
+- **混合插件后端 ([`Plugin/ChromeBridge/ChromeBridge.js`](../Plugin/ChromeBridge/ChromeBridge.js))**：
+  - **按需请求式观察 ([`Plugin/ChromeBridge/pageInfoPreprocessor.js`](../Plugin/ChromeBridge/pageInfoPreprocessor.js))**：仅当请求的真实 `system` 消息（或授权系统前缀消息）包含 `{{VCPChromePageInfo}}` 时按需采样一次当前页面；空闲态零轮询、零后台 DOM 监听开销，且将抽取结果明确标记为不可信外部网页数据。
+  - **直接操控与智能刷新等待**：暴露 `open_url`、`click`、`type` 等同步工具动作，内置导航代次追踪与 [`Plugin/ChromeBridge/jevEntityService.js`](../Plugin/ChromeBridge/jevEntityService.js) 页面实体仲裁，操作完成后直接附带刷新后的最新页面快照返回。
+- **内置 MV3 浏览器扩展 ([`Plugin/ChromeBridge/VCPChrome/`](../Plugin/ChromeBridge/VCPChrome/))**：
+  - 包含 `manifest.json`、`background.js`、`content_script.js`、`popup.html` / `popup.js` 及 `webcore/` 运行时核心（含通用 Web Agent 协议、实体仲裁器与 ComfyUI 页面专用桥接适配器 `comfyui-page-adapter.js`）。用户在扩展弹窗中可一键开闭「页面监控」授权开关。
+- **服务端托管浏览器运行时 ([`modules/browserRuntimeManager.js`](../modules/browserRuntimeManager.js))**：
+  - 当开启 `VCP_BROWSER_RUNTIME_ENABLED=true` 时，自动探测本机 Chrome / Chromium / Edge 可执行文件，使用独立 `Plugin/ChromeBridge/managed-profile` 用户目录、暂存扩展副本与带 TTL 的 `managed-runtime-token.json` 按需拉起受控浏览器实例，并在空闲超时（`VCP_BROWSER_IDLE_TIMEOUT_MS`）或服务停机时完整回收进程树。
 
 ---
 
-## 5. 前后端通信协议
+## 5. 多协议桥接与第三方前端生态适配
 
-### 5.1 HTTP API 协议
+除官方桌面与移动端主力客户端 `VCPChat` 外，VCPToolBox 通过协议归一化路由与随仓前端增强脚本，无缝接入主流开源 AI 界面与多厂商 SDK。
 
-#### 5.1.1 认证方式
+### 5.1 多协议入站桥接 (`routes/protocolBridge.js` & `server.js`)
 
-| 端点类型 | 认证方式 | 说明 |
-|----------|----------|------|
-| `/admin_api/*` | HTTP Basic Auth + Cookie | 管理面板专用 |
-| `/v1/*` | Bearer Token (VCP_Key) | AI 对话 API |
-| `/dailynote_api/*` | Bearer Token | 日记操作 API |
+所有接入客户端均自动享有 VCPToolBox 的消息预处理器链、RAG 记忆召回、语义模型路由（`VCPModelAuto`）、VMP 多供应商模型目录扩展以及 `<<<[TOOL_REQUEST]>>>` 多轮工具执行循环：
 
-#### 5.1.2 请求格式
+| 协议标准 | 入站端点 | 承载模块 | 核心适配特性 |
+| :--- | :--- | :--- | :--- |
+| **OpenAI Chat Completions** | `POST /v1/chat/completions`<br/>`POST /v1/chatvcp/completions` | [`server.js`](../server.js) + [`modules/chatCompletionHandler.js`](../modules/chatCompletionHandler.js) | 原生主力协议；`/v1/chatvcp/completions` 强制回显 VCP 工具调用过程块；支持传入 `messageId` / `requestId` 配合 `POST /v1/interrupt` 实现流式优雅急停（详见 [`./emergency_stop_frontend_guide.md`](./emergency_stop_frontend_guide.md)） |
+| **OpenAI Responses API** | `POST /v1/responses` | [`routes/protocolBridge.js`](../routes/protocolBridge.js) | 解析 `input` 消息项与推理内容，内置短窗重复重试抑制器（防止上游超时触发客户端重复提交导致二次 RAG 与工具副作用），输出标准 Responses JSON 或 SSE 事件流 |
+| **Anthropic Messages API** | `POST /v1/messages` | [`routes/protocolBridge.js`](../routes/protocolBridge.js) | 转换 `system` 与多模态 `content` 块（文本/图像/工具结果），按 Anthropic `message_start` / `content_block_delta` / `message_stop` 规范回传流式或非流式响应 |
+| **Google Gemini API** | `POST /v1beta/models/:model:generateContent`<br/>`POST /v1beta/models/:model:streamGenerateContent` | [`routes/protocolBridge.js`](../routes/protocolBridge.js) | 提取 `systemInstruction`、`contents` 与 `generationConfig`，兼容 Gemini 原生 SDK 与客户端直连 |
+| **特殊模型白名单透传** | `POST /v1/chat/completions`<br/>`POST /v1/embeddings` | [`routes/specialModelRouter.js`](../routes/specialModelRouter.js) | 命中 `WhitelistImageModel` 或 `WhitelistEmbeddingModel` 时绕过提示词预处理与工具循环，直接向后端 API 高速透传多模态生图或向量化请求 |
 
-```javascript
-// 标准 API 请求
-fetch('/admin_api/config/main', {
-    method: 'GET',
-    headers: {
-        'Content-Type': 'application/json'
-    },
-    credentials: 'same-origin'  // 携带 Cookie
-});
+### 5.2 OpenWebUI 增强套件 (`OpenWebUISub/`)
 
-// 带认证的请求
-fetch('/v1/chat/completions', {
-    method: 'POST',
-    headers: {
-        'Content-Type': 'application/json',
-        'Authorization': 'Bearer YOUR_VCP_KEY'
-    },
-    body: JSON.stringify({ /* ... */ })
-});
-```
+[`OpenWebUISub/`](../OpenWebUISub/) 目录提供面向 OpenWebUI 前端的 Tampermonkey 用户脚本与 Action Pipe 扩展：
 
-#### 5.1.3 响应格式
+- **零延迟多气泡 HTML 自动渲染器 ([`OpenWebUISub/openwebui_html_auto_render/`](../OpenWebUISub/openwebui_html_auto_render/))**：由前端脚本 `openwebui_html_auto_render_0.5.5.js` 与后端 Action 插件 `html_live_preview_0.3.0.py` 协同工作（原理详见 [`openwebui_html_auto_render.md`](../OpenWebUISub/openwebui_html_auto_render/openwebui_html_auto_render.md)），监听消息生成完毕信号自动拆分多代码块 `srcdoc` 并完成原生级自适应高度 iframe 挂载。
+- **VCP 工具调用折叠美化脚本 (`OpenWebUI VCP Tool Call Display Enhancer.user.js`)**：自动识别对话流中的 VCP 工具请求与回执块，渲染为可折叠的结构化状态卡片。
+- **图像灯箱与日记侧边栏增强**：`OpenWebUI Force HTML Image Renderer with Lightbox.user.js` 提供图片自适应渲染与全屏预览灯箱；`VCP_DailyNote_SidePanel.user.js` 在 OpenWebUI 界面旁挂载便捷的 VCP 日记查阅侧栏。
 
-```javascript
-// 成功响应
-{
-    "success": true,
-    "data": { /* ... */ }
-}
+### 5.3 SillyTavern 与酒馆生态集成 (`Plugin/VCPTavern/` & `SillyTavernSub/`)
 
-// 错误响应
-{
-    "success": false,
-    "error": "错误描述",
-    "details": "详细错误信息"
-}
-```
+针对角色扮演与酒馆前端生态，VCPToolBox 提供前后端一体化的双层接入方案：
 
-### 5.2 WebSocket 协议
-
-#### 5.2.1 连接路径
-
-| 路径 | 客户端类型 | 用途 |
-|------|------------|------|
-| `/VCPlog/VCP_Key=xxx` | VCPLog | 日志推送 |
-| `/vcpinfo/VCP_Key=xxx` | VCPInfo | 信息推送 |
-| `/vcp-chrome-observer/VCP_Key=xxx` | ChromeObserver | 浏览器观察 |
-| `/vcp-chrome-control/VCP_Key=xxx` | ChromeControl | 浏览器控制 |
-| `/vcp-admin-panel/VCP_Key=xxx` | AdminPanel | 管理面板实时更新 |
-| `/vcp-distributed-server/VCP_Key=xxx` | DistributedServer | 分布式节点 |
-
-#### 5.2.2 消息格式
-
-```javascript
-// 心跳
-{ "type": "heartbeat", "timestamp": 1707812345678 }
-
-// 心跳确认
-{ "type": "heartbeat_ack", "timestamp": 1707812345680 }
-
-// 页面信息更新（ChromeObserver → Server）
-{
-    "type": "pageInfoUpdate",
-    "data": {
-        "markdown": "# Page Title\nURL: https://...\n\nContent..."
-    }
-}
-
-// 命令执行（Server → ChromeObserver）
-{
-    "type": "command",
-    "data": {
-        "command": "click",
-        "target": "vcp-id-1",
-        "requestId": "req_abc123",
-        "sourceClientId": "client_xyz"
-    }
-}
-
-// 命令结果（ChromeObserver → Server）
-{
-    "type": "command_result",
-    "data": {
-        "requestId": "req_abc123",
-        "sourceClientId": "client_xyz",
-        "status": "success",
-        "message": "成功点击了元素"
-    }
-}
-```
-
-#### 5.2.3 认证流程
-
-```
-客户端                           服务器
-  │                               │
-  │──── WebSocket Upgrade ───────►│
-  │    /vcp-chrome-observer/      │
-  │    VCP_Key=xxx                │
-  │                               │
-  │◄─── 验证 VCP_Key ─────────────│
-  │                               │
-  │◄─── connection_ack ───────────│
-  │    { type: 'connection_ack' } │
-  │                               │
-  │◄─── heartbeat/ack ───────────►│
-  │    (每30秒)                   │
-```
-
-### 5.3 VCP 工具调用协议
-
-#### 5.3.1 基本格式
-
-```
-<<<[TOOL_REQUEST]>>>
-tool_name:「始」PluginName「末」,
-param1:「始」value1「末」,
-param2:「始」value2「末」
-<<<[END_TOOL_REQUEST]>>>
-```
-
-#### 5.3.2 高级控制指令
-
-| 指令 | 用途 |
-|------|------|
-| `archery:「始」no_reply「末」 | 异步射箭，不等待结果 |
-| `ink:「始」mark_history「末」 | 强制持久化到对话历史 |
-
-#### 5.3.3 串语法支持
-
-```
-<<<[TOOL_REQUEST]>>>
-tool_name:「始」FileOperator「末」,
-
-command1:「始」CreateFile「末」,
-filePath1:「始」/path/to/file.txt「末」,
-
-command2:「始」AppendFile「末」,
-filePath2:「始」/path/to/file.txt「末」,
-content2:「始」要追加的内容「末」
-<<<[END_TOOL_REQUEST]>>>
-```
-
----
-
-## 6. 构建与部署
-
-### 6.1 AdminPanel 部署
-
-AdminPanel 是纯静态文件，无需构建：
-
-```bash
-# 直接由 server.js 托管
-node server.js
-
-# 访问
-http://localhost:5890/AdminPanel
-http://localhost:5890/AdminPanel/login.html
-```
-
-**Nginx 反向代理示例**：
-
-```nginx
-location /AdminPanel {
-    proxy_pass http://localhost:5890;
-    proxy_set_header Host $host;
-    proxy_set_header X-Real-IP $remote_addr;
-}
-```
-
-### 6.2 VCPChrome 安装
-
-1. 打开 Chrome，访问 `chrome://extensions/`
-2. 启用「开发者模式」
-3. 点击「加载已解压的扩展程序」
-4. 选择 `VCPChrome` 目录
-5. 配置服务器地址和 VCP_Key
-
-### 6.3 OpenWebUISub 安装
-
-1. 安装 Tampermonkey 扩展
-2. 创建新脚本
-3. 粘贴脚本内容
-4. 修改 `@match` 和配置项
-5. 保存并启用
-
-### 6.4 Docker 部署
-
-```yaml
-# docker-compose.yml
-services:
-  vcptoolbox:
-    build: .
-    ports:
-      - "5890:5890"      # HTTP API
-      - "8088:8088"      # WebSocket
-    volumes:
-      - ./config.env:/app/config.env
-      - ./dailynote:/app/dailynote
-      - ./Plugin:/app/Plugin
-```
-
----
-
-## 7. 安全注意事项
-
-### 7.1 认证安全
-
-| 组件 | 认证方式 | 安全建议 |
-|------|----------|----------|
-| AdminPanel | HTTP Basic Auth | 使用强密码，启用 HTTPS |
-| VCPChrome | VCP_Key | 定期更换密钥，限制 IP |
-| OpenWebUISub | HTTP Basic Auth | 不要在脚本中硬编码凭据 |
-
-### 7.2 敏感信息保护
-
-```javascript
-// ❌ 错误：硬编码凭据
-const AUTH_USER = "admin";
-const AUTH_PASS = "123456";
-
-// ✅ 正确：使用配置或环境变量
-const AUTH_USER = process.env.VCP_ADMIN_USER;
-const AUTH_PASS = process.env.VCP_ADMIN_PASS;
-```
-
-### 7.3 跨域安全
-
-```javascript
-// GM_xmlhttpRequest 的 @connect 白名单
-// @connect your.vcptoolbox.url
-
-// 限制允许的域名，避免 SSRF
-```
-
-### 7.4 内容安全策略 (CSP)
-
-AdminPanel 作为静态资源托管，后端应配置适当的 CSP：
-
-```javascript
-// server.js
-app.use('/AdminPanel', express.static(adminPanelPath, {
-    setHeaders: (res) => {
-        res.setHeader('Content-Security-Policy', 
-            "default-src 'self'; " +
-            "script-src 'self' 'unsafe-inline'; " +
-            "style-src 'self' 'unsafe-inline';"
-        );
-    }
-}));
-```
-
-### 7.5 VCPChrome 权限风险
-
-| 权限 | 风险 | 缓解措施 |
-|------|------|----------|
-| `<all_urls>` | 可访问所有网站数据 | 仅在需要时启用监控 |
-| `scripting` | 可注入任意脚本 | 审查扩展代码 |
-| `activeTab` | 可读取当前页面 | 敏感页面禁用扩展 |
-
-### 7.6 日志安全
-
-- 不要在前端日志中输出 VCP_Key
-- 不要在 API 响应中暴露服务器路径
-- 敏感字段应在后端过滤
-
-### 7.7 用户脚本安全
-
-- 仅从可信来源安装脚本
-- 定期审查脚本更新
-- 不要在公共电脑上保存敏感配置
-
----
-
-## 附录
-
-### A. 常见问题
-
-**Q: AdminPanel 登录后仍然跳转到登录页？**
-A: 检查 Cookie 是否被正确设置（HttpOnly、SameSite），以及浏览器是否阻止了第三方 Cookie。
-
-**Q: VCPChrome 无法连接到服务器？**
-A: 确认 WebSocket 端口（默认 8088）已开放，VCP_Key 与服务器配置一致。
-
-**Q: 用户脚本中的跨域请求失败？**
-A: 检查 `@connect` 指令是否包含目标域名。
-
-### B. 版本历史
-
-| 版本 | 日期 | 变更 |
-|------|------|------|
-| 1.0 | 2026-02-13 | 初始文档 |
-
----
-
-**文档维护者：** VCP 开发团队
-**最后更新：** 2026-02-13
+- **后端预设与世界书注入引擎 ([`Plugin/VCPTavern/`](../Plugin/VCPTavern/))**：作为消息预处理器在服务端接管复杂的提示词拼装、预设切换（`presets/*.json`，如日常对话、记忆增强、RPG 主持等）与世界书动态触发，并在管理控制台提供专属可视化编辑器 [`AdminPanel-Vue/src/views/VcptavernEditor.vue`](../AdminPanel-Vue/src/views/VcptavernEditor.vue)（说明见 [`Plugin/VCPTavern/README.md`](../Plugin/VCPTavern/README.md)）。
+- **SillyTavern 前端配套资源 ([`SillyTavernSub/`](../SillyTavernSub/))**：随仓提供开箱即用的酒馆油猴脚本（`ST油猴插件-酒馆VCP-通知栏.js`、`ST油猴插件-酒馆VCP-VCP渲染.js`、`ST油猴插件-酒馆VCP-VCP时钟.js`）、工具调用正则优化规则（`ST正则 vcp调用优化1.json`、`ST正则 vcp调用优化2.json`）以及配套主题布局预设。
