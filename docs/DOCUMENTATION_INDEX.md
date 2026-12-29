@@ -1,245 +1,106 @@
-# VCPToolBox 全景文档总览
+# VCPToolBox 全景文档总索引
 
-**生成时间：** 2026-02-13  
-**文档版本：** 1.0.0  
-**仓库提交：** d09c49f
+本文档为 VCPToolBox 现役源码级说明书体系的统一导航枢纽，按技术域索引 `docs/` 根目录下的全部现役手册，并划分历史施工图与版本归档分册。
 
 ---
 
-## 文档目的
+## 1. 必读核心总纲
 
-本文档体系旨在为后续 Agent 提供 VCPToolBox 仓库的**高保真、全覆盖、可追溯**的架构与实现细节，使其能够在不反复读取源码的前提下，准确理解系统的架构、功能、插件机制、配置语义与运行边界。
-
-**核心原则：**
-- ✅ 所有结论必须附证据定位（文件路径 + 行号/代码片段）
-- ✅ 已确认事实、推断结论、不确定项明确标注
-- ✅ 保留边界条件、异常分支、兼容性处理与隐含前置条件
-- ✅ 文档与代码不一致时，同时记录两者内容、差异点与可能影响
-
----
-
-## 文档结构
-
-### 核心架构文档（必读）
-
-| 文档 | 描述 | 优先级 |
-|------|------|--------|
-| [ARCHITECTURE.md](./ARCHITECTURE.md) | 系统架构、启动序列、模块依赖图、核心组件关系 | ⭐⭐⭐ |
-| [PLUGIN_ECOSYSTEM.md](./PLUGIN_ECOSYSTEM.md) | 插件类型、manifest schema、执行模式、配置机制 | ⭐⭐⭐ |
-| [INF_MANIFEST_CONTRACT_SSOT.md](./INF_MANIFEST_CONTRACT_SSOT.md) | Inf 同源四态工具契约（M0-M3）、结构化路由/JSON Schema 规范、正向零禁令提示词风尚与渐进暴露范式 | ⭐⭐⭐ |
-| [VCP_TOOL_RESULT_PIPELINE_REFACTOR_SPEC.md](./VCP_TOOL_RESULT_PIPELINE_REFACTOR_SPEC.md) | 工具返回管线理想最终版开发书：统一结果协议、资源/错误/异步模型、多消费者投影与全插件迁移验收规范 | ⭐⭐⭐ |
-| [CONFIGURATION.md](./CONFIGURATION.md) | 所有配置参数、优先级规则、影响范围、风险警告 | ⭐⭐⭐ |
-| [API_ROUTES.md](./API_ROUTES.md) | HTTP端点、认证要求、参数规范、处理逻辑 | ⭐⭐⭐ |
-
-### 专项技术文档
-
-| 文档 | 描述 | 优先级 |
-|------|------|--------|
-| [MEMORY_SYSTEM.md](./MEMORY_SYSTEM.md) | TagMemo算法、EPA模块、残差金字塔、向量索引 | ⭐⭐⭐ |
-| [VCP记忆管理系统.md](./VCP记忆管理系统.md) | 记忆系统上手、日记本管理、记忆注入与操作指南 | ⭐⭐⭐ |
-| [TagMemo_Wave_Algorithm_Deep_Dive.md](./TagMemo_Wave_Algorithm_Deep_Dive.md) | TagMemo V9 全上下文降噪、传播底座与浪潮算法数学原理 | ⭐⭐⭐ |
-| [RIVERMEMO_TOPOLOGY_V3.md](./RIVERMEMO_TOPOLOGY_V3.md) | RiverMemo 拓扑 V3、双尺度场、相对拓扑与 Ω 统一泛函 | ⭐⭐⭐ |
-| [META_THINKING_V3.md](./META_THINKING_V3.md) | MetaThinking V3 纯张量三体动态思考引擎、动态符号契约与星池簇向量结构指南 | ⭐⭐⭐ |
-| [CONTEXT_BRIDGE.md](./CONTEXT_BRIDGE.md) | 上下文向量引力场公开接口、插件间向量共享机制 | ⭐⭐⭐ |
-| [`LOOP_CONTEXT_COMPACTION.md`](./LOOP_CONTEXT_COMPACTION.md) | 工具循环断点压缩、顶层系统指令、存档与跨回复接续契约 | ⭐⭐ |
-| [DISTRIBUTED_ARCHITECTURE.md](./DISTRIBUTED_ARCHITECTURE.md) | WebSocket协议、节点注册、工具执行、文件传输 | ⭐⭐ |
-| [RUST_VECTOR_ENGINE.md](./RUST_VECTOR_ENGINE.md) | N-API接口、向量操作、性能特性 | ⭐⭐ |
-| [FRONTEND_COMPONENTS.md](./FRONTEND_COMPONENTS.md) | AdminPanel、VCPChrome、OpenWebUISub架构与集成 | ⭐⭐ |
-| [JEV_PROMPT_REGISTRY_MANAGEMENT_SPEC.md](./JEV_PROMPT_REGISTRY_MANAGEMENT_SPEC.md) | JEV 官方提示词编辑、第三方提示词登记与人工组装设计 | ⭐⭐ |
-
-### 参考文档
-
-| 文档 | 描述 | 优先级 |
-|------|------|--------|
-| [TECHNICAL_LITE.md](./TECHNICAL_LITE.md) | README 与完整文档之间的轻量技术地图，汇总核心系统与阅读路径 | ⭐⭐ |
-| [CPU_TEMPERATURE_MONITOR.md](./CPU_TEMPERATURE_MONITOR.md) | Windows 家庭服务器通过 LibreHardwareMonitor 获取 CPU 温度并在面板显示 | ⭐ |
-| [FILE_INVENTORY.md](./FILE_INVENTORY.md) | 所有重要文件的职责、入口、依赖关系 | ⭐ |
-| [FEATURE_MATRIX.md](./FEATURE_MATRIX.md) | 每项功能的入口、触发条件、处理流程、配置项 | ⭐ |
-| [OPERATIONS.md](./OPERATIONS.md) | 启动方式、依赖要求、Docker配置、故障排查 | ⭐ |
+| 文档 | 核心内容与源码映射 |
+|------|------------------|
+| [`ARCHITECTURE.md`](./ARCHITECTURE.md) | 双进程三端口拓扑（`PORT` / `PORT+1` / `PORT+2`）、启动与十阶段停机状态机、多协议对话管线、双曲记忆与分布式总线全景 |
+| [`TECHNICAL_LITE.md`](./TECHNICAL_LITE.md) | 介于 [`README.md`](../README.md) 与源码级手册之间的轻量技术地图与阅读路线图 |
+| [`vcp-whitepaper.md`](./vcp-whitepaper.md) | VCP 2.0 系统设计白皮书，阐述协议哲学、上下文工程、RiverMemo 演进与跨端工业协作架构 |
+| [`FEATURE_MATRIX.md`](./FEATURE_MATRIX.md) | 全量核心功能矩阵：源码入口、触发条件、配置文件与专项手册对照表 |
+| [`FILE_INVENTORY.md`](./FILE_INVENTORY.md) | 根目录、`modules/`、`routes/`、`Plugin/`、`AdminPanel-Vue/`、`rust-vexus-lite/`、`scripts/` 全仓文件职责总账 |
+| [`CONFIGURATION.md`](./CONFIGURATION.md) | `VCPSafe` 本地信任保险库、`config.env` 分层优先级、全量参数语义与边界约束 |
+| [`OPERATIONS.md`](./OPERATIONS.md) | 双进程 PM2（`vcp-main` + `vcp-admin`）、Docker 容器部署、Rust 原生构建、托管浏览器与故障排查指南 |
 
 ---
 
-## 快速导航
+## 2. 插件生态、工具契约、双轨循环与多智能体
 
-### 按任务类型查找
-
-| 任务 | 推荐文档 |
-|------|----------|
-| 理解系统启动流程 | [ARCHITECTURE.md](./ARCHITECTURE.md) § 启动序列 |
-| 开发新插件 | [PLUGIN_ECOSYSTEM.md](./PLUGIN_ECOSYSTEM.md) § Manifest Schema |
-| 编写结构化插件契约、使用 `{{Inf*}}` / `ToolQuery` 压缩工具上下文 | [INF_MANIFEST_CONTRACT_SSOT.md](./INF_MANIFEST_CONTRACT_SSOT.md) |
-| 重构工具返回协议或迁移插件输出 | [VCP_TOOL_RESULT_PIPELINE_REFACTOR_SPEC.md](./VCP_TOOL_RESULT_PIPELINE_REFACTOR_SPEC.md) |
-| 插件间共享向量能力 | [CONTEXT_BRIDGE.md](./CONTEXT_BRIDGE.md) § 快速接入指南 |
-| 修改配置参数 | [CONFIGURATION.md](./CONFIGURATION.md) § 配置语义总表 |
-| 配置或排查工具循环上下文压缩 | [`LOOP_CONTEXT_COMPACTION.md`](./LOOP_CONTEXT_COMPACTION.md) |
-| 添加新API端点 | [API_ROUTES.md](./API_ROUTES.md) § 路由挂载流程 |
-| 优化RAG检索 | [MEMORY_SYSTEM.md](./MEMORY_SYSTEM.md) § TagMemo算法 |
-| 上手机忆/日记系统 | [VCP记忆管理系统.md](./VCP记忆管理系统.md) |
-| 理解V9全上下文降噪与传播底座 | [TagMemo_Wave_Algorithm_Deep_Dive.md](./TagMemo_Wave_Algorithm_Deep_Dive.md) |
-| 深入RiverMemo拓扑V3与Ω泛函 | [RIVERMEMO_TOPOLOGY_V3.md](./RIVERMEMO_TOPOLOGY_V3.md) |
-| 部署分布式节点 | [DISTRIBUTED_ARCHITECTURE.md](./DISTRIBUTED_ARCHITECTURE.md) § 节点注册 |
-| 调试向量索引 | [RUST_VECTOR_ENGINE.md](./RUST_VECTOR_ENGINE.md) § 错误处理 |
-| 定制管理面板 | [FRONTEND_COMPONENTS.md](./FRONTEND_COMPONENTS.md) § AdminPanel |
-| 配置 CPU 温度显示 | [CPU_TEMPERATURE_MONITOR.md](./CPU_TEMPERATURE_MONITOR.md) |
-| 定位特定文件 | [FILE_INVENTORY.md](./FILE_INVENTORY.md) |
-| 查找功能实现 | [FEATURE_MATRIX.md](./FEATURE_MATRIX.md) |
-| 排查运行故障 | [OPERATIONS.md](./OPERATIONS.md) § 故障排查 |
-
-### 按模块查找
-
-| 模块 | 核心文件 | 文档章节 |
-|------|----------|----------|
-| 服务器启动 | `server.js` | [ARCHITECTURE.md](./ARCHITECTURE.md) § 启动序列 |
-| 插件管理 | `Plugin.js` | [PLUGIN_ECOSYSTEM.md](./PLUGIN_ECOSYSTEM.md) § 生命周期 |
-| 工具契约编译器 | `modules/manifestContractCompiler.js` | [INF_MANIFEST_CONTRACT_SSOT.md](./INF_MANIFEST_CONTRACT_SSOT.md) § 同源四态投影 |
-| 工具返回运行时（规划最终态） | `modules/tool-runtime/` | [VCP_TOOL_RESULT_PIPELINE_REFACTOR_SPEC.md](./VCP_TOOL_RESULT_PIPELINE_REFACTOR_SPEC.md) |
-| WebSocket | `WebSocketServer.js` | [DISTRIBUTED_ARCHITECTURE.md](./DISTRIBUTED_ARCHITECTURE.md) § 协议 |
-| 知识库 | `KnowledgeBaseManager.js` | [MEMORY_SYSTEM.md](./MEMORY_SYSTEM.md) § 架构 |
-| 向量引擎 | `rust-vexus-lite/` | [RUST_VECTOR_ENGINE.md](./RUST_VECTOR_ENGINE.md) |
-| 路由层 | `routes/` | [API_ROUTES.md](./API_ROUTES.md) |
-| 管理面板 | `AdminPanel/` | [FRONTEND_COMPONENTS.md](./FRONTEND_COMPONENTS.md) |
+| 文档 | 核心内容与源码映射 |
+|------|------------------|
+| [`PLUGIN_ECOSYSTEM.md`](./PLUGIN_ECOSYSTEM.md) | 六类插件协议（87 启用 + 25 默认禁用）、`PluginManager` 生命周期、配置合并与跨语言执行规范 |
+| [`VCP同步异步插件开发手册.md`](./VCP同步异步插件开发手册.md) | 同步/异步/混合服务插件从零开发、标准 I/O 协议、回调回传与调试实战教程 |
+| [`INF_MANIFEST_CONTRACT_SSOT.md`](./INF_MANIFEST_CONTRACT_SSOT.md) | `manifestContractCompiler.js` 同源四态工具契约（M0 `{{InfCatalog}}`、M1 路由卡、M2 `{{Inf*}}`、M3 JSON Schema）与正向提示词规范 |
+| [`NATIVE_FUNCTION_CALLING.md`](./NATIVE_FUNCTION_CALLING.md) | `nativeToolLoop.js` 原生 Function Calling 接入、托管桥接 Profile（`pluginBridgeRegistry.js`）与多模态回执映射 |
+| [`TOOL_RESULT_BATCH_PROTOCOL.md`](./TOOL_RESULT_BATCH_PROTOCOL.md) | `toolResultBatch.js` 与 `toolResultNormalizer.js` 批量工具回执归并信封协议 |
+| [`LOOP_CONTEXT_COMPACTION.md`](./LOOP_CONTEXT_COMPACTION.md) | `modules/vcpLoop/breakpointCompaction.js` 长程工具循环断点压缩、检查点存档与跨回复接续协议 |
+| [`审核系统开发文档和适配说明.md`](./审核系统开发文档和适配说明.md) | `toolApprovalManager.js` 人工/JEV 协同审批门禁、变更预览生成与多前端响应对接指南 |
+| [`TOOL_APPROVAL_REASON_PROTOCOL.md`](./TOOL_APPROVAL_REASON_PROTOCOL.md) | 工具调用审批请求中的 `reason` 意图透传协议与前端卡片展示规范 |
+| [`AGENT_AND_TASK_SYSTEM_GUIDE.md`](./AGENT_AND_TASK_SYSTEM_GUIDE.md) | 多智能体 Flowlock 委托协议、两阶段预算守卫（`agentDelegationBudget.js`）、逻辑时钟（`agentClock.js`）与异步任务编排 |
+| [`MOONLIGHT_CHIYUE_V1.md`](./MOONLIGHT_CHIYUE_V1.md) | 皓月/赤月专项认知编排与高阶 Agent 协同规范 |
+| [`Markdown_Output_Guideline.md`](./Markdown_Output_Guideline.md) | 面向 VCPChat 富内容渲染管线的结构化 Markdown 输出排版规范 |
 
 ---
 
-## 文档使用指南
+## 3. 双曲记忆场、Rust Vexus 引擎与原生冷知识库
 
-### 阅读顺序建议
-
-**首次接触 VCPToolBox：**
-1. 阅读 [ARCHITECTURE.md](./ARCHITECTURE.md) 了解整体架构
-2. 阅读 [PLUGIN_ECOSYSTEM.md](./PLUGIN_ECOSYSTEM.md) 理解插件机制
-3. 根据具体任务查阅专项文档
-
-**开发新功能：**
-1. 在 [FEATURE_MATRIX.md](./FEATURE_MATRIX.md) 查找类似功能
-2. 在 [FILE_INVENTORY.md](./FILE_INVENTORY.md) 定位相关文件
-3. 在对应专项文档中查阅实现细节
-
-**排查问题：**
-1. 在 [OPERATIONS.md](./OPERATIONS.md) 查找常见故障
-2. 在 [CONFIGURATION.md](./CONFIGURATION.md) 检查配置项
-3. 在 [ARCHITECTURE.md](./ARCHITECTURE.md) 追踪调用链
-
-### 证据定位格式
-
-文档中的证据定位遵循以下格式：
-
-```
-📁 文件路径：相对于仓库根目录的路径
-📍 位置：行号范围或函数名
-💡 说明：关键逻辑或注意事项
-```
-
-**示例：**
-```
-📁 server.js:76-84
-📍 initialize() 函数
-💡 KnowledgeBaseManager 初始化会阻塞启动流程
-```
-
-### 术语约定
-
-| 术语 | 含义 |
-|------|------|
-| **已确认** | 直接从代码中读取的事实 |
-| **推断** | 基于代码逻辑的合理推断 |
-| **不确定** | 需要运行时验证或进一步确认 |
-| **风险点** | 可能导致问题的配置或实现 |
-| **边界条件** | 特殊情况下的行为 |
+| 文档 | 核心内容与源码映射 |
+|------|------------------|
+| [`MEMORY_SYSTEM.md`](./MEMORY_SYSTEM.md) | 记忆子系统源码级总纲：`KnowledgeBaseManager.js`、`RiverMemoEngine.js`、`TagMemoEngine.js`、Memory Threads 与单写者协调器 |
+| [`VCP记忆管理系统.md`](./VCP记忆管理系统.md) | 日记本组织、标签治理、记忆注入占位符与管理面板日常运维上手指南 |
+| [`RUST_VECTOR_ENGINE.md`](./RUST_VECTOR_ENGINE.md) | `rust-vexus-lite` N-API 接口、SQLite WAL 单写者运行时、TDB QuIVer `_a.vec/_b.vec` 与双曲 `.vcpwc`/`.vcpwf`/`.vcpwi` 索引架构 |
+| [`RIVERMEMO_TOPOLOGY_V3.md`](./RIVERMEMO_TOPOLOGY_V3.md) | RiverMemo 拓扑传播底座、双尺度场、相对拓扑与 $\Omega$ 统一泛函理论定义 |
+| [`TagMemo_Wave_Algorithm_Deep_Dive.md`](./TagMemo_Wave_Algorithm_Deep_Dive.md) | TagMemo V9 全上下文降噪、语义脉冲传播与浪潮共振算法数学推导 |
+| [`MEMO_FIELD_PROJECTION_BUDGET.md`](./MEMO_FIELD_PROJECTION_BUDGET.md) | 局部场与迁移场共享投影预算分配策略及请求级向量池复用机制 |
+| [`MEMO_DYNAMIC_WORMHOLES.md`](./MEMO_DYNAMIC_WORMHOLES.md) | 深层残差驱动的动态虫洞弱边激活与跨日记联合见证机制 |
+| [`META_THINKING_V3.md`](./META_THINKING_V3.md) | MetaThinking V3 纯张量三体动态思考引擎、动态符号契约与星池簇向量结构指南 |
+| [`TDB_COLD_KNOWLEDGE_BASE.md`](./TDB_COLD_KNOWLEDGE_BASE.md) | `modules/nativeColdKnowledge.js` 与 `cold_knowledge.rs` Vexus 原生冷知识库摄入、检索与旧库迁移指南 |
+| [`CONTEXT_BRIDGE.md`](./CONTEXT_BRIDGE.md) | 上下文向量引力场公开共享接口，供插件零额外 Embedding 开销复用当前对话语义向量 |
+| [`MEMORY_SEARCH_HOOK.md`](./MEMORY_SEARCH_HOOK.md) | `/v1/memory/search` 独立网络记忆接口与 `scripts/vcp-memory-recall-hook.js` 外部 Agent 接入指南 |
+| [`DIARY_TAG_BATCH_PROCESSOR.md`](./DIARY_TAG_BATCH_PROCESSOR.md) | `scripts/diary-tag-batch-processor.js` 日记标签一致性巡检与批量补齐工具手册 |
 
 ---
 
-## 文档维护
+## 4. API 路由、语义选模、JEV 套件与前端管理面
 
-### 更新触发条件
-
-以下情况需要更新文档：
-
-1. **架构变更**：模块依赖关系、启动流程、核心组件变化
-2. **插件协议变更**：manifest schema、执行模式、通信协议
-3. **配置项变更**：新增/删除/修改配置参数
-4. **API变更**：新增/删除/修改HTTP端点
-5. **算法优化**：TagMemo、EPA、残差金字塔等核心算法
-
-### 文档版本管理
-
-- 文档版本号遵循语义化版本（Semantic Versioning）
-- 主版本号：架构级变更
-- 次版本号：功能级变更
-- 修订号：文档修正与补充
-
-### 贡献指南
-
-更新文档时请遵循：
-
-1. **证据优先**：所有结论必须附源码证据
-2. **保持一致**：术语、格式、结构保持统一
-3. **标注变更**：在文档顶部标注更新日期与变更摘要
-4. **交叉引用**：相关章节之间建立链接
-5. **代码同步**：代码变更后及时更新文档
+| 文档 | 核心内容与源码映射 |
+|------|------------------|
+| [`API_ROUTES.md`](./API_ROUTES.md) | 三端口全量 HTTP/SSE 端点、`routes/protocolBridge.js` 多协议桥接、记忆接口与 33 个 `routes/admin/*.js` 管理子路由契约 |
+| [`ADMINPANEL_DEVELOPMENT.md`](./ADMINPANEL_DEVELOPMENT.md) | `AdminPanel-Vue`（Vue 3 + Vite + Pinia）工程架构、`adminServer.js`（`PORT + 1`）自愈构建与二次开发规范 |
+| [`FRONTEND_COMPONENTS.md`](./FRONTEND_COMPONENTS.md) | `AdminPanel-Vue`、`OpenWebUISub`、`SillyTavernSub` 与外部前端生态集成架构 |
+| [`DASHBOARD_CONTRIB_GUIDE.md`](./DASHBOARD_CONTRIB_GUIDE.md) | 管理面板仪表盘卡片与监控组件扩展贡献规范 |
+| [`SEMANTIC_MODEL_ROUTER.md`](./SEMANTIC_MODEL_ROUTER.md) | `modules/semanticModelRouter.js`（`VCPModelAuto`）语义选模路由、回退链与 `Sar` 联动机制 |
+| [`jev调用文档.md`](./jev调用文档.md) | `modules/jevClient.js` 等 JEV 语义评分、折叠过滤、RiverMemo 重排与上下文裁剪接口规范 |
+| [`JEV_SEMANTIC_TOOL_CALL_EXPERIMENT.md`](./JEV_SEMANTIC_TOOL_CALL_EXPERIMENT.md) | `modules/jevToolCallExp.js` JEV 语义工具召回与工具注入实验管线说明 |
+| [`JEV_THIRD_PARTY_PANEL.md`](./JEV_THIRD_PARTY_PANEL.md) | `modules/jevThirdPartyRegistry.js` 与管理面板第三方 JEV 提示词登记装配指南 |
+| [`emergency_stop_frontend_guide.md`](./emergency_stop_frontend_guide.md) | 活跃请求紧急停止接口与前端急停按钮状态联动接入说明 |
+| [`NEWAPI_MONITOR_前端接入与配置说明.md`](./NEWAPI_MONITOR_前端接入与配置说明.md) | `Plugin/NewApiMonitor` 与 `routes/admin/newapiMonitor.js` 渠道额度及健康监控接入手册 |
+| [`OPENHER_PERSONA_MOBILE_CARD_API.md`](./OPENHER_PERSONA_MOBILE_CARD_API.md) | `Plugin/OpenHerPersona` 与 `routes/admin/openHerPersona.js` 人格卡片及移动端 API 契约 |
 
 ---
 
-## 已知限制
+## 5. 分布式架构、容器发布与硬件监控
 
-### 文档覆盖范围
-
-**已覆盖：**
-- ✅ 核心架构与启动流程
-- ✅ 插件生态与执行机制
-- ✅ 配置系统与参数语义
-- ✅ API路由与认证机制
-- ✅ 记忆系统与RAG算法
-- ✅ 分布式架构与WebSocket协议
-- ✅ Rust向量引擎与N-API接口
-- ✅ 前端组件与集成方式
-
-**未覆盖：**
-- ❌ 每个插件的详细实现（70+插件，仅覆盖代表性样例）
-- ❌ 前端UI组件的详细交互逻辑
-- ❌ 性能调优的具体参数建议
-- ❌ 安全加固的完整检查清单
-
-### 文档时效性
-
-- 文档基于 **2026-02-13** 的代码快照生成
-- 代码快速迭代可能导致文档滞后
-- 遇到不一致时，以代码为准，并提交文档更新
+| 文档 | 核心内容与源码映射 |
+|------|------------------|
+| [`DISTRIBUTED_ARCHITECTURE.md`](./DISTRIBUTED_ARCHITECTURE.md) | `WebSocketServer.js` 四通道协议、分布式节点工具注册、作用域隔离与 `FileFetcherServer.js` 跨节点文件透明拉取 |
+| [`VCPLog 离线通知缓存补发.md`](./VCPLog%20离线通知缓存补发.md) | `modules/vcpLogReplayManager.js` 按 `deviceName` 离线差集补发状态机与审批消解即时撤回协议 |
+| [`DOCKER_RELEASE_WORKFLOW.md`](./DOCKER_RELEASE_WORKFLOW.md) | 多架构 Docker 镜像自动构建、Rust N-API 编译缓存与容器发布流水线 |
+| [`CPU_TEMPERATURE_MONITOR.md`](./CPU_TEMPERATURE_MONITOR.md) | Windows / Linux 主机硬件温度采集（LibreHardwareMonitor 等）与管理面板状态栏集成 |
 
 ---
 
-## 反馈与改进
+## 6. 目录级知识库与历史分册
 
-如发现文档问题，请提供：
-
-1. **问题描述**：文档哪部分不清晰或有误
-2. **证据定位**：相关代码文件与行号
-3. **改进建议**：期望的文档内容
-
----
-
-## 附录
-
-### 相关资源
-
-- **项目README**：[README.md](../README.md)
-- **VCP理论文档**：[VCP.md](../VCP.md)
-- **VCP技术Lite索引**：[TECHNICAL_LITE.md](./TECHNICAL_LITE.md)
-- **VCP记忆管理系统指南**：[VCP记忆管理系统.md](./VCP记忆管理系统.md)
-- **TagMemo V9降噪与传播底座**：[TagMemo_Wave_Algorithm_Deep_Dive.md](./TagMemo_Wave_Algorithm_Deep_Dive.md)
-- **RiverMemo拓扑V3与Ω泛函**：[RIVERMEMO_TOPOLOGY_V3.md](./RIVERMEMO_TOPOLOGY_V3.md)
-- **CPU温度监控配置指南**：[CPU_TEMPERATURE_MONITOR.md](./CPU_TEMPERATURE_MONITOR.md)
-- **变更日志**：[ChangeLog.md](../ChangeLog.md)
-
-### 外部参考
-
-- **Node.js官方文档**：https://nodejs.org/docs/
-- **Express.js文档**：https://expressjs.com/
-- **N-API文档**：https://nodejs.org/api/n-api.html
-- **Chrome扩展开发**：https://developer.chrome.com/docs/extensions/
+- **代码目录级知识库**：
+  - 仓库根级导航：[`../AGENTS.md`](../AGENTS.md)
+  - 内部模块层知识库：[`../modules/AGENTS.md`](../modules/AGENTS.md)
+  - 路由层知识库：[`../routes/AGENTS.md`](../routes/AGENTS.md)
+  - 插件生态目录知识库：[`../Plugin/AGENTS.md`](../Plugin/AGENTS.md)
+  - Rust 向量引擎知识库：[`../rust-vexus-lite/AGENTS.md`](../rust-vexus-lite/AGENTS.md)
+- **历史设计施工图与归档分册**：
+  - [`./施工图/README.md`](./施工图/README.md)：按主题归类的架构设计提案、阶段重构施工图与专项实验草稿（不作为现役运行时契约）
+  - [`./归档/README.md`](./归档/README.md)：早期版本里程碑报告与历史 [`./归档/ChangeLog.md`](./归档/ChangeLog.md)
 
 ---
 
-**文档生成工具：** OpenCode AI Agent  
-**最后更新：** 2026-02-13  
-**维护者：** VCPToolBox开发团队
+## 7. 推荐阅读路径
+
+- **首次接手仓库**：[`ARCHITECTURE.md`](./ARCHITECTURE.md) → [`PLUGIN_ECOSYSTEM.md`](./PLUGIN_ECOSYSTEM.md) → [`FILE_INVENTORY.md`](./FILE_INVENTORY.md)
+- **新增或改造插件**：[`VCP同步异步插件开发手册.md`](./VCP同步异步插件开发手册.md) → [`INF_MANIFEST_CONTRACT_SSOT.md`](./INF_MANIFEST_CONTRACT_SSOT.md) → [`审核系统开发文档和适配说明.md`](./审核系统开发文档和适配说明.md)
+- **深入记忆与双曲几何引擎**：[`VCP记忆管理系统.md`](./VCP记忆管理系统.md) → [`MEMORY_SYSTEM.md`](./MEMORY_SYSTEM.md) → [`RUST_VECTOR_ENGINE.md`](./RUST_VECTOR_ENGINE.md) → [`RIVERMEMO_TOPOLOGY_V3.md`](./RIVERMEMO_TOPOLOGY_V3.md)
+- **生产部署与排障**：[`CONFIGURATION.md`](./CONFIGURATION.md) → [`OPERATIONS.md`](./OPERATIONS.md) → [`API_ROUTES.md`](./API_ROUTES.md)
