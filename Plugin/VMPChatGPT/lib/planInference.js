@@ -224,6 +224,7 @@ async function* streamPlanText(accessToken, request, signal, options) {
         const upstream = streamResponseBytes(accessToken, request, signal, options);
         for await (const bytes of upstream) {
             signal.throwIfAborted();
+            options?.onBytes?.();
             parser.push(bytes);
             // The terminal frame is in. Release the HTTP connection instead
             // of waiting for a proxy or server to close it.

@@ -316,7 +316,7 @@ function createVmpRuntime({
 
     async function bindExtensionInner({
         req, model, signal, semanticModelRouter, modelRedirectHandler,
-        agentDelegation = false, occurrence = false
+        agentDelegation = false, occurrence = false, onProgress
     } = {}, retried = false) {
         const selected = parseModelId(model);
         if (!selected) return null;
@@ -374,6 +374,7 @@ function createVmpRuntime({
                 agentDelegation, occurrence,
                 semanticModelRouter, modelRedirectHandler,
                 signal: active,
+                onProgress,
                 throwIfRequestAborted: () => active.throwIfAborted(),
                 ordinaryFetch: async () => {
                     throw new ProviderError('PROVIDER_BINDING_FAILED',
@@ -400,7 +401,7 @@ function createVmpRuntime({
                     invalidateCatalog();
                     return bindExtensionInner({
                         req, model, signal, semanticModelRouter, modelRedirectHandler,
-                        agentDelegation, occurrence
+                        agentDelegation, occurrence, onProgress
                     }, true);
                 }
             }

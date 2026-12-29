@@ -359,7 +359,8 @@ function createProviderRegistry({
         hostContext,
         ordinaryFetch,
         signal,
-        beforeGenerate
+        beforeGenerate,
+        onProgress
     } = {}) {
         if (typeof ordinaryFetch !== 'function') {
             throw new TypeError('The original host transport is required.');
@@ -401,7 +402,12 @@ function createProviderRegistry({
         const requestScope = Object.freeze(Object.create(null));
         const lifecycle = Object.freeze({
             scope: requestScope,
-            signal: lifetime.signal
+            signal: lifetime.signal,
+            // Optional host liveness hook: the adapter calls it when provider bytes arrive.
+            onProgress() {
+                if (typeof onProgress !== 'function' || lifetime.signal.aborted) return;
+                try { onProgress(); } catch { /* Liveness reporting must not fail the request. */ }
+            }
         });
 
         function releaseProviderRequest() {

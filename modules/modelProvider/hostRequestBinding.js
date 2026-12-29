@@ -30,6 +30,7 @@ async function bindHostProviderRequest({
     modelRedirectHandler,
     ordinaryFetch,
     signal,
+    onProgress,
     throwIfRequestAborted
 }) {
     const registry = config.providerRegistry;
@@ -184,6 +185,7 @@ async function bindHostProviderRequest({
             hostContext,
             ordinaryFetch,
             signal,
+            onProgress,
             beforeGenerate: () => {
                 if (released) {
                     fail('PROVIDER_REQUEST_CLOSED',

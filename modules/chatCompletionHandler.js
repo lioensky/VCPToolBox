@@ -1138,7 +1138,10 @@ class ChatCompletionHandler {
                 }
                 vmpRequestBinding = await extension.bindExtension({
                     req, model: vmpRequestedModel, signal: abortController.signal,
-                    semanticModelRouter, modelRedirectHandler, agentDelegation
+                    semanticModelRouter, modelRedirectHandler, agentDelegation,
+                    // A non-streaming request returns only after the whole reply; bytes still
+                    // arriving from the provider mean the request is alive, not idle.
+                    onProgress: touchRequestActivity
                 });
                 throwIfRequestAborted();
                 if (!vmpRequestBinding ||
