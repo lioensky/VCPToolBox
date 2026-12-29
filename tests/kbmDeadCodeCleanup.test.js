@@ -16,7 +16,7 @@ const archived = [
 test('retired V10 prototypes are archived and remain loadable without database access', () => {
     for (const name of archived) {
         assert.equal(fs.existsSync(path.join(root, 'modules/tagmemoV10', `${name}.js`)), false);
-        assert.ok(require(path.join(root, 'docs/archive/tagmemoV10', `${name}.js`)));
+        assert.ok(require(path.join(root, 'docs/归档/tagmemoV10', `${name}.js`)));
     }
     assert.equal(fs.existsSync(path.join(root, 'modules/tagmemoV10/curveProjector.js')), false);
 });
@@ -27,7 +27,7 @@ test('Memo production module graph cannot load archived prototypes', () => {
         filename = require.resolve(filename);
         if (visited.has(filename)) return;
         visited.add(filename);
-        assert.equal(filename.startsWith(path.join(root, 'docs/archive') + path.sep), false);
+        assert.equal(filename.startsWith(path.join(root, 'docs/归档') + path.sep), false);
         const source = fs.readFileSync(filename, 'utf8');
         for (const match of source.matchAll(/require\(\s*['"](\.[^'"]+)['"]\s*\)/g)) {
             visit(path.resolve(path.dirname(filename), match[1]));
