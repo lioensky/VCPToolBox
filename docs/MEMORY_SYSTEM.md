@@ -1,945 +1,241 @@
-# VCPToolBox 记忆系统文档
+# VCPToolBox 记忆系统架构概览
 
-**版本:** VCP 6.4  
-**生成日期:** 2026-02-13  
-**核心模块:** KnowledgeBaseManager.js, EPAModule.js, ResidualPyramid.js, ResultDeduplicator.js
-
----
-
-## 目录
-
-1. [系统概述](#1-系统概述)
-2. [多索引架构](#2-多索引架构)
-3. [TagMemo "浪潮"算法 V3.7](#3-tagmemo-浪潮算法-v37)
-4. [EPA 模块 (Embedding Projection Analysis)](#4-epa-模块-embedding-projection-analysis)
-5. [残差金字塔 (Residual Pyramid)](#5-残差金字塔-residual-pyramid)
-6. [SVD 结果去重器 (ResultDeduplicator)](#6-svd-结果去重器-resultdeduplicator)
-7. [RAG 参数热调控](#7-rag-参数热调控)
-8. [文件索引管道](#8-文件索引管道)
-9. [数学原理详解](#9-数学原理详解)
+> **定位**：本文阐述 VCPToolBox 现行记忆子系统的三层拓扑、Rust 单写者 SQLite 存储纪律、代际向量与双曲扭曲场资产、检索引擎分发体系以及高并发自愈机制。
+>
+> **关联手册**：
+> - 使用者配置与占位符大全：[`./VCP记忆管理系统.md`](./VCP记忆管理系统.md)
+> - RiverMemo V5 / Topology V3 与 V6.1 路线态 $\Omega$ 数学规范：[`./RIVERMEMO_TOPOLOGY_V3.md`](./RIVERMEMO_TOPOLOGY_V3.md)
+> - 动态虫洞与双场投影预算专项：[`./MEMO_DYNAMIC_WORMHOLES.md`](./MEMO_DYNAMIC_WORMHOLES.md)、[`./MEMO_FIELD_PROJECTION_BUDGET.md`](./MEMO_FIELD_PROJECTION_BUDGET.md)
+> - MetaThinking V3 纯张量三体元思考引擎：[`./META_THINKING_V3.md`](./META_THINKING_V3.md)
+> - Rust Vexus-Lite 原生引擎与 N-API 契约：[`./RUST_VECTOR_ENGINE.md`](./RUST_VECTOR_ENGINE.md)
+> - Vexus 原生冷知识库与迁移手册：[`./TDB_COLD_KNOWLEDGE_BASE.md`](./TDB_COLD_KNOWLEDGE_BASE.md)
+> - ContextBridge v1.4 插件间上下文桥接接口：[`./CONTEXT_BRIDGE.md`](./CONTEXT_BRIDGE.md)
+> - 只读 HTTP 记忆检索与外部被动召回 Hook：[`./MEMORY_SEARCH_HOOK.md`](./MEMORY_SEARCH_HOOK.md)
+> - TagMemo V9.1 浪潮传播与测地线理论深潜：[`./TagMemo_Wave_Algorithm_Deep_Dive.md`](./TagMemo_Wave_Algorithm_Deep_Dive.md)
+> - 架构演进施工图与双曲几何推导档案：[`./施工图/记忆与双曲几何/`](./施工图/记忆与双曲几何/)
 
 ---
 
-## 1. 系统概述
+## 1. 三层记忆拓扑与核心职责
 
-VCP 记忆系统是一个基于向量语义检索的 RAG (Retrieval-Augmented Generation) 系统，核心目标是为 AI Agent 提供长期记忆和上下文感知能力。
+VCPToolBox 将 Agent 记忆按**可塑性、时间尺度与拓扑耦合度**划分为三条平行协作的数据通道，避免静态百科淹没个体经历，同时将高频 I/O 与高维张量运算全部收敛至 Rust 原生运行时：
 
-### 1.1 核心设计哲学
+```mermaid
+flowchart TB
+    subgraph Entry["检索与写入入口层"]
+        RAG["RAGDiaryPlugin<br/>被动日记/知识库占位符 &amp; [[VCP元思考V3]]"]
+        LM["LightMemo<br/>SearchRAG / investigate / memory_ab"]
+        DN["DailyNote &amp; DailyNoteManager<br/>FIFO 串行写入 / 整理 / 归档"]
+        RF["RiverFix<br/>有符号局部归属见证维护"]
+        HTTP["POST /v1/memory/search<br/>POST /v1/memory/threads"]
+        CB["ContextBridge v1.4 &amp; VCPContextBridge"]
+    end
 
-在浪潮算法的视角下，**向量空间并非平坦的，而是充满了语义引力**：
+    subgraph Tier1["第一层：活跃热记忆 (Active Hot Memory)"]
+        KBM["KnowledgeBaseManager.js<br/>控制面编排 &amp; 生命周期管理"]
+        NKR["NativeKnowledgeRuntime (Rust)<br/>ABI v2 · 单写者 Write Actor + Read Pool"]
+        SQL[("VectorStore/knowledge_base.sqlite<br/>唯一权威事实与原始 FP32 向量真源")]
+        WARP["双曲扭曲场与代际索引<br/>.vcpwc / .vcpwi / .vcpwf / _a.vec &amp; _b.vec"]
+        RM["RiverMemo V5 · Topology V3<br/>AGS 几何 + 动态虫洞 + 双场 + V6.1 路线态 Ω"]
+    end
 
-- **语义锚点**：标签（Tags）被视为空间中的引力源
-- **向量重塑**：算法根据感应到的标签引力，将向量向核心语义点进行"拉扯"和"扭曲"
-- **原子级精准**：穿透表层文字，直达语义核心
+    subgraph Tier2["第二层：Vexus 原生冷知识库 (Native Cold Knowledge)"]
+        NCK["modules/nativeColdKnowledge.js<br/>分库生命周期与增量对账"]
+        VCK["VexusColdKnowledge (Rust)<br/>独立 SQLite + 2-bit 双曲度量快照"]
+        CSQL[("VectorStoreTDB/native-uuid/*.sqlite<br/>cold-chunk-metric-v1")]
+    end
 
-### 1.2 技术栈
+    subgraph Tier3["第三层：多跳脉络调查与跨尺度连续性"]
+        MT["Memory Threads (V脉络)<br/>modules/memoryThread*.js + JEV 概率审阅"]
+        AD["Associative Discovery<br/>modules/associativeDiscovery.js &amp; ::Associate"]
+        TL["OneRing / OneRingMemo / VCPTimeLine<br/>跨端近期账本 · 数日摘要 · 月度时间线"]
+    end
 
-| 组件 | 技术 | 说明 |
-|------|------|------|
-| 向量索引 | Rust N-API (USearch/Vexus) | 业界最快的向量搜索引擎之一 |
-| 持久化 | SQLite (better-sqlite3) | WAL 模式，支持 ACID 事务 |
-| Embedding | 兼容 OpenAI API 格式 | 支持 Gemini、OpenAI 等模型 |
-| 文件监听 | chokidar | 实时索引更新 |
-
-### 1.3 架构总览
-
+    RAG --> KBM
+    RAG --> NCK
+    RAG --> TL
+    LM --> KBM
+    LM --> NCK
+    LM --> MT
+    DN --> KBM
+    RF --> KBM
+    HTTP --> CB
+    HTTP --> MT
+    CB --> RAG
+    KBM --> NKR
+    NKR --> SQL
+    NKR --> WARP
+    NKR --> RM
+    NCK --> VCK
+    VCK --> CSQL
+    MT --> KBM
+    AD --> KBM
 ```
-┌─────────────────────────────────────────────────────────────────┐
-│                    KnowledgeBaseManager                          │
-│  ┌─────────────┐  ┌─────────────┐  ┌─────────────────────────┐ │
-│  │ diaryIndices│  │  tagIndex   │  │  SQLite (better-sqlite3)│ │
-│  │ (Map结构)   │  │ (VexusIndex)│  │  knowledge_base.sqlite  │ │
-│  └─────────────┘  └─────────────┘  └─────────────────────────┘ │
-└───────────────────────────┬─────────────────────────────────────┘
-                            │
-        ┌───────────────────┼───────────────────┐
-        │                   │                   │
-        ▼                   ▼                   ▼
-┌───────────────┐  ┌───────────────┐  ┌───────────────────┐
-│   EPAModule   │  │ResidualPyramid│  │ResultDeduplicator │
-│  (语义空间定位)│  │ (能量精细拆解)│  │  (智能结果去重)   │
-└───────────────┘  └───────────────┘  └───────────────────┘
-```
+
+| 记忆层级 | 物理数据源与持久化位置 | 核心编排与原生执行模块 | 拓扑与检索特征 |
+| :--- | :--- | :--- | :--- |
+| **活跃热记忆层**<br/>(Active Hot Memory) | `dailynote/<日记本>/*.{md,txt}`<br/>`VectorStore/knowledge_base.sqlite`<br/>`VectorStore/*.{vec,vcpwc,vcpwi}` | [`KnowledgeBaseManager.js`](../KnowledgeBaseManager.js)<br/>[`RiverMemoEngine.js`](../RiverMemoEngine.js)<br/>`NativeKnowledgeRuntime` / `VexusIndex` | 提取文档末尾有序 `Tag:` 构建共现传输图、AGS 双尺度统一几何与双曲扭曲场，默认运行 **RiverMemo V5 (Topology V3 / V6.1)** 恢复因果与叙事支流 |
+| **原生冷知识库层**<br/>(Vexus Cold Knowledge) | `knowledge/<知识库>/*.{md,txt,json,html}`<br/>`VectorStoreTDB/vexus-cold-active.json`<br/>`VectorStoreTDB/native-<uuid>/<hex>.sqlite` | [`modules/nativeColdKnowledge.js`](../modules/nativeColdKnowledge.js)<br/>[`modules/coldKnowledgeStore.js`](../modules/coldKnowledgeStore.js)<br/>`VexusColdKnowledge` | 每库独立 SQLite + 2-bit 双曲 `WarpedFieldIndex` 快照（`cold-chunk-metric-v1`），零 Tag 图开销，面向大规模百科、规范与静态手册的精确事实召回 |
+| **脉络调查与时间连续层**<br/>(Threads & Continuity) | `ToolConfigs/memory_thread.json`<br/>OneRing SQLite / `dailynote/<Agent>timeline/` | [`modules/memoryThread.js`](../modules/memoryThread.js)<br/>[`modules/associativeDiscovery.js`](../modules/associativeDiscovery.js)<br/>`Plugin/OneRing/`、`Plugin/VCPTimeLine/` | 结合多子查询扩散、MAD 统计前沿筛查与 JEV `include`/`expand` 双概率审阅按时间序重组跨篇证据链，并衔接跨端近期对话与月度归纳 |
 
 ---
 
-## 2. 多索引架构
+## 2. 核心源码模块拓扑映射
 
-### 2.1 双索引系统
+### 2.1 根目录总控与引擎门面
 
-系统采用 **diaryIndices + tagIndex** 双索引架构：
+| 模块路径 | 核心职责与所有权边界 |
+| :--- | :--- |
+| [`KnowledgeBaseManager.js`](../KnowledgeBaseManager.js) | 热记忆系统单例总控：完成 `NativeKnowledgeRuntime` ABI v2 能力握手、协调摄取与删除批次、管理 `AsyncLocalStorage` 请求级共享观测作用域（`memoObservationScope`）并向外暴露检索与运维接口 |
+| [`RiverMemoEngine.js`](../RiverMemoEngine.js) | RiverMemo V5 公共控制门面：合并 `memoConfig.js` 配置契约、度量河网可观测性 $\Omega$、拼装 Native Query Plan V2 请求载荷并归一化 `rivermemo-topology-v3-result-v1` 返回协议 |
+| [`TagMemoEngine.js`](../TagMemoEngine.js) | 派生资产训练调度器：管理 `1%` 累计变更 Tag 阈值轮询、启动后延迟预热与手动全量重训队列（`geometry -> artifact -> publishing -> warped-tags -> warped-chunks`），持有原生 `v9` 控制句柄 |
+| [`TagMemoV10Engine.js`](../TagMemoV10Engine.js) | 原生图资产轻量句柄容器：校验并发布 `storageMode: 'rust-memo-runtime'` 快照元数据；历史 JS 图计算与 SQL 派生维护入口均显式标记退休（`TAGMEMO_JS_GRAPH_RUNTIME_RETIRED`） |
+| [`TextChunker.js`](../TextChunker.js) | 基于 `cl100k_base` BPE 编码与 4096 项有界 LRU 缓存的智能句子切分器，配合 [`modules/embeddingTokenBudget.js`](../modules/embeddingTokenBudget.js) 实施 UTF-8 快速放行与重叠滑窗核验 |
+| [`EmbeddingUtils.js`](../EmbeddingUtils.js) | OpenAI 兼容 `/v1/embeddings` 批处理客户端：支持 Token 预算动态分批、最多 9 级备援模型故障转移（`EmbeddingModelBackups`）、并发限流以及 `AbortSignal` 调用方无泄漏脱离 |
+| [`ResultDeduplicator.js`](../ResultDeduplicator.js) | 检索后处理双层去重器：先按 `chunkId`、规范化正文与路径执行确定性硬去重（优先级 `rag > time > bm25 > continuity > associate`），再通过原生向量补水执行默认阈值 `0.92` 的余弦近重复抑制 |
 
-```javascript
-// KnowledgeBaseManager.js:59-60
-this.diaryIndices = new Map();  // 每个日记本独立的向量索引
-this.tagIndex = null;           // 全局 Tag 索引
-```
+### 2.2 `modules/knowledgeBase/` 子模块矩阵（13 模块）
 
-#### diaryIndices (日记本索引)
+| 子模块路径 | 职责说明 |
+| :--- | :--- |
+| [`modules/knowledgeBase/databaseCoordinator.js`](../modules/knowledgeBase/databaseCoordinator.js) | 外部文件变更 FIFO 串行协调器：通过 `runExternalFileMutation` 隔离 `DailyNote`、`DailyNoteManager` 与管理端写入，支持强一致路径回执等待（`awaitIndexedFilePaths` / `awaitDeletedFilePaths`）与 `RiverFix` 目录变更分流 |
+| [`modules/knowledgeBase/fileWatcher.js`](../modules/knowledgeBase/fileWatcher.js) | 运行时原生监听器桥接：驱动 `NativeKnowledgeRuntime` 内置 Rust `notify` 线程（`100ms` 轮询拉取有界队列）、按单调递增 `generation` 丢弃陈旧事件，并在启动与队列溢出时执行数据库路径快照对账 |
+| [`modules/knowledgeBase/ingestionPipeline.js`](../modules/knowledgeBase/ingestionPipeline.js) | 增量摄取与删除管线：实施固定时间窗批收集、读取前后 `stat` 双重校验、MD5 无变更元数据快刷、跨目录移动/重命名墓碑向量零重算复用（`probeMigrationReuse`）及失败向量指数退避修复队列 |
+| [`modules/knowledgeBase/indexRepository.js`](../modules/knowledgeBase/indexRepository.js) | 多索引生命周期仓库：按需串行恢复日记本 `VexusIndex`、调度全局 Tag / 全局 Chunk / 分日记本双槽代际基线落盘（`*_a.vec` / `*_b.vec`），并按 `indexIdleTTL`（默认 2 小时）淘汰空闲内存索引 |
+| [`modules/knowledgeBase/searchService.js`](../modules/knowledgeBase/searchService.js) | 统一检索服务门面：封装 `search` / `searchMany`（路由至 `executeNativeRiverQuery`）、`searchKnn`（路由至全局双曲纯 ANN `warped_ann`）、`getChunksByFilePaths` 与 `searchSimilarTags` |
+| [`modules/knowledgeBase/memoConfig.js`](../modules/knowledgeBase/memoConfig.js) | `rag_params.json` 生产白名单清洗器：维护 `RIVER_DEFAULTS` 标准默认值，自动迁移旧版 `dstc` 与 `intrinsicResidual` 字段并剥离已退役实验室开关 |
+| [`modules/knowledgeBase/tagConsistencyService.js`](../modules/knowledgeBase/tagConsistencyService.js) | Tag 一致性对账服务：调用 Rust `prepareTagConsistency` 生成带 30 分钟有效期与 64 位十六进制 SHA-256 `token` 的差异快照，补齐缺失 Tag 向量后经 `commitTagConsistency` 原子修正关系与序位 |
+| [`modules/knowledgeBase/riverFixCatalog.js`](../modules/knowledgeBase/riverFixCatalog.js) | `dailynote/RiverFix/` 共享关系目录编排器：实施双遍 `bigint` `lstat` 稳定扫描、乐观哈希并发控制、缺失见证向量补齐、候选快照编译以及主控授权下的线上代次发布 |
+| [`modules/knowledgeBase/diaryMetadataCache.js`](../modules/knowledgeBase/diaryMetadataCache.js) | 日记本元数据缓存：通过 Rust Read Pool 构建并缓存日记日期倒序索引（`getDiaryDateIndex`）以及存储在 `kv_store` 中的日记本名称向量（`diary_name:<name>`） |
+| [`modules/knowledgeBase/lightMemoAdmission.js`](../modules/knowledgeBase/lightMemoAdmission.js) | LightMemo 查询并发准入门控：按 `WeakMap` 实例绑定信号量（默认并发上限 `8`、排队上限 `256`、排队超时 `30000ms`），支持 `AbortSignal` 即时退队 |
+| [`modules/knowledgeBase/memoryProfiler.js`](../modules/knowledgeBase/memoryProfiler.js) | 零副作用内存剖析器：汇总进程 RSS/Heap、索引堆驻留 `hotBytes`、文件映射 `mmapBytes`、Rust `MemoRuntime` CSR 下界、请求观测池统计及最近 32 个生命周期采样点 |
+| [`modules/knowledgeBase/textPreprocessor.js`](../modules/knowledgeBase/textPreprocessor.js) | 文本净化与末尾 Tag 解析器：剥离装饰性 Emoji 与特殊标记，严格仅从文档末尾连续 `Tag:` 行反向提取有序标签，执行黑名单、日期正则与长度过滤（中文 `<=20` 字、非中文 `<=40` 字符、单篇上限 `50`） |
+| [`modules/knowledgeBase/vectorCodec.js`](../modules/knowledgeBase/vectorCodec.js) | 二进制向量编解码器：校验字节长度与 4 字节内存对齐，在 Node `Buffer` 与 `Float32Array` 之间执行零越界视图转换或安全对齐拷贝 |
 
-- **结构**: `Map<diaryName, VexusIndex>`
-- **特点**: 每个日记本拥有独立的向量索引
-- **优势**:
-  - 检索隔离：避免跨日记本干扰
-  - 懒加载：只在访问时加载对应索引
-  - 故障隔离：单个索引损坏不影响其他
+### 2.3 脉络调查、联想发现与原生冷库模块
 
-```javascript
-// KnowledgeBaseManager.js:210-220
-async _getOrLoadDiaryIndex(diaryName) {
-    if (this.diaryIndices.has(diaryName)) {
-        return this.diaryIndices.get(diaryName);
-    }
-    const safeName = crypto.createHash('md5').update(diaryName).digest('hex');
-    const idxName = `diary_${safeName}`;
-    const idx = await this._loadOrBuildIndex(idxName, 50000, 'chunks', diaryName);
-    this.diaryIndices.set(diaryName, idx);
-    return idx;
-}
-```
-
-#### tagIndex (全局标签索引)
-
-- **结构**: 单一 `VexusIndex` 实例
-- **容量**: 50,000 个向量
-- **用途**: TagMemo 算法的核心查询对象
-
-```javascript
-// KnowledgeBaseManager.js:91-98
-const tagIdxPath = path.join(this.config.storePath, 'index_global_tags.usearch');
-const tagCapacity = 50000;
-if (fsSync.existsSync(tagIdxPath)) {
-    this.tagIndex = VexusIndex.load(tagIdxPath, null, this.config.dimension, tagCapacity);
-} else {
-    this.tagIndex = new VexusIndex(this.config.dimension, tagCapacity);
-}
-```
-
-### 2.2 物理存储结构
-
-```
-VectorStore/
-├── knowledge_base.sqlite        # SQLite 主数据库
-│   ├── files                    # 文件元数据
-│   ├── chunks                   # 文本块 + 向量
-│   ├── tags                     # 标签 + 向量
-│   ├── file_tags                # 文件-标签关联
-│   └── kv_store                 # 键值存储 (EPA缓存等)
-├── index_global_tags.usearch    # 全局 Tag 索引
-├── index_diary_{md5hash}.usearch # 各日记本独立索引
-└── ...
-```
-
-### 2.3 数据库 Schema
-
-```sql
--- KnowledgeBaseManager.js:166-206
-CREATE TABLE IF NOT EXISTS files (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    path TEXT UNIQUE NOT NULL,
-    diary_name TEXT NOT NULL,
-    checksum TEXT NOT NULL,
-    mtime INTEGER NOT NULL,
-    size INTEGER NOT NULL,
-    updated_at INTEGER
-);
-
-CREATE TABLE IF NOT EXISTS chunks (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    file_id INTEGER NOT NULL,
-    chunk_index INTEGER NOT NULL,
-    content TEXT NOT NULL,
-    vector BLOB,
-    FOREIGN KEY(file_id) REFERENCES files(id) ON DELETE CASCADE
-);
-
-CREATE TABLE IF NOT EXISTS tags (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    name TEXT UNIQUE NOT NULL,
-    vector BLOB
-);
-
-CREATE TABLE IF NOT EXISTS file_tags (
-    file_id INTEGER NOT NULL,
-    tag_id INTEGER NOT NULL,
-    PRIMARY KEY (file_id, tag_id),
-    FOREIGN KEY(file_id) REFERENCES files(id) ON DELETE CASCADE,
-    FOREIGN KEY(tag_id) REFERENCES tags(id) ON DELETE CASCADE
-);
-```
+| 模块路径 | 职责说明 |
+| :--- | :--- |
+| [`modules/associativeDiscovery.js`](../modules/associativeDiscovery.js) | 单篇或多篇种子日记的跨库拓扑联想器：优先复用数据库已有首块向量，在显式日记本权限域上执行单次 Rust RiverMemo Topology V3 联合检索并按文件聚合最高分与匹配标签 |
+| [`modules/memoryThread.js`](../modules/memoryThread.js) | V 脉络多跳调查核心状态机：组织主查询与加权子查询多波次探测、灰区跨文档互证、聚类代表优先审阅、JEV 预算/断路器控制（最多 64 次审阅、单波 24 次）及按记录时间重排 |
+| [`modules/memoryThreadFrontier.js`](../modules/memoryThreadFrontier.js) | 探测结果局部统计筛查器：计算同批次得分中位数与 MAD 离群度 $z$、稀有词覆盖率与相邻块连续性，将候选边划分为 `strong`、`gray` 与 `background` 并执行 `0.92` 聚类与 `0.97` 冗余中心抑制 |
+| [`modules/memoryThreadBackend.js`](../modules/memoryThreadBackend.js) | V 脉络后端适配器：桥接 `RAGDiaryPlugin` 正文 BM25 稀疏种子、`KnowledgeBaseManager.executeNativeRiverQuery` 与 `hydrateChunksByIds`，并提供等置信度不截断的 `projectMemoryThread` Token 预算投影 |
+| [`modules/memoryThreadArchive.js`](../modules/memoryThreadArchive.js) | V 脉络作业持久化归档：单进程原子写入 `0600` JSON 归档、启动时将未结束作业标记为 `interrupted`（`server-restart`），按 `maxEntries=200` 与 7 天保留期自动清理并支持同缓存键历史命中复用 |
+| [`modules/memoryThreadConfig.js`](../modules/memoryThreadConfig.js) | 读取并校验 [`ToolConfigs/memory_thread.json`](../ToolConfigs/memory_thread.json) 中的 JEV 并发度、归档目录与四模式（`query:river`、`chunk:river`、`query:warped_ann`、`chunk:warped_ann`）强弱阈值策略 |
+| [`modules/nativeColdKnowledge.js`](../modules/nativeColdKnowledge.js) | Vexus 原生冷知识库运行时管理器：校验源目录 `realpath:dev:ino` 挂载身份、驱动子进程无阻塞旧库自动迁移、轮询 `VexusWatcher` 并在多冷库独立双曲度量上扇出检索 |
 
 ---
 
-## 3. TagMemo "浪潮"算法 V3.7
+## 3. Rust 单写者 SQLite 事实真源与摄取管线
 
-> **版本说明：** 当前实现为 V3.7 版本。文档中提到的部分 V4/V5 特性（如 PSR 偏振语义舵）为规划中的功能，尚未在代码中实现。
+### 3.1 双运行时 WAL 纪律与所有权唯一性
 
-### 3.1 算法概述
+中央数据库 `VectorStore/knowledge_base.sqlite` 是热记忆系统的**唯一权威事实源（Single Source of Truth）**，保存文件元数据、文本切片、原始 FP32 向量、有序文件标签关系与持久化图资产。
 
-TagMemo "浪潮"算法是 VCP 系统中用于 RAG 的核心优化方案。不同于传统的线性向量检索，浪潮算法引入了物理学中的**能量分解**与**引力坍缩**概念。
+为彻底消除 Node.js `better-sqlite3` 与 Rust `rusqlite` 双驱动混写同一 WAL 文件引发的锁竞争与快照损坏，现行架构实施严格的**单运行时所有权制度**：
 
-### 3.2 四阶段工作流
+1. **JavaScript 零直连**：Node.js 控制面不打开、不初始化、也不直接查询 `knowledge_base.sqlite`。启动时 `KnowledgeBaseManager.initialize()` 构造 `NativeKnowledgeRuntime`，首先校验 `abiVersion === 2` 及 17 项核心能力标签（`sqlite.storage-engine.v1`、`sqlite.write-actor.v1`、`river.warped-production.v1` 等）。
+2. **单写者 Actor + 有界只读池**：Rust [`storage.rs`](../rust-vexus-lite/src/storage.rs) 为每个规范化数据库路径注册唯一 `SqliteStorageEngine`，内部由 **1 个专属 Write Actor 线程**串行消费有界通道中的 `IMMEDIATE` 写事务，并维护 **2–8 个只读连接组成的 Read Pool**（默认 `4` 连接、每连接 `16 MiB` 页缓存、`64 MiB` mmap、`30s` busy timeout）。
+3. **零 Vector BLOB 跨界**：高维向量（如 3072 维 FP32）在探测、索引恢复、候选精排、语义去重与 RiverMemo 读出全链路中均留在 Rust 内存或 SQLite 事务内；跨 N-API 边界仅传输查询/新增向量的紧凑 `Float32Array` 以及轻量 JSON 计划与回执。
 
-#### 阶段一：感应 (Sensing)
+### 3.2 原生文件监听、外部写入协调与增量摄取流
 
-1. **净化处理**：移除 HTML 标签、JSON 结构化转 MD、Emoji 及工具调用标记
-2. **EPA 投影**：计算原始向量的逻辑深度和共振值
+```mermaid
+sequenceDiagram
+    participant FS as "dailynote/ 文件系统<br/>或 DailyNote 插件"
+    participant Coord as "DatabaseCoordinator<br/>&amp; FileWatcher"
+    participant Pipe as "IngestionPipeline (JS)"
+    participant Embed as "TextChunker &amp;<br/>EmbeddingUtils"
+    participant Rust as "NativeKnowledgeRuntime<br/>Read Pool &amp; Write Actor"
 
-```javascript
-// KnowledgeBaseManager.js:451-456
-const epaResult = this.epa.project(originalFloat32);
-const resonance = this.epa.detectCrossDomainResonance(originalFloat32);
-const queryWorld = epaResult.dominantAxes[0]?.label || 'Unknown';
+    FS->>Coord: 文件变更 / runExternalFileMutation
+    Coord->>Pipe: 过滤陈旧 generation · 投递 pendingFiles
+    Pipe->>Rust: probeIngestionFiles(relativePaths)
+    Rust-->>Pipe: mtime/size/checksum + 向量完整性摘要
+    Pipe->>FS: stat -> readFile -> statAfterRead (防并发半写)
+    alt 内容未变且向量完整
+        Pipe->>Rust: refreshFileMetadata (仅同步 mtime/size)
+    else 新增或正文/Tag 变更
+        Pipe->>Rust: prepareText / 提取末尾有序 Tag
+        Pipe->>Rust: probeIngestionTags + probeMigrationReuse
+        Rust-->>Pipe: 缺失向量的 chunk/tag 计划 (命中迁移墓碑直接复用)
+        Pipe->>Embed: getEmbeddingsBatch (仅对缺失项请求 API)
+        Embed-->>Pipe: Float32Array 批次向量
+        Pipe->>Rust: commitIngestionBatch(planJson, chunkVectors, tagVectors)
+        Rust-->>Pipe: 原子写事务提交 + databaseGeneration 递增
+        Pipe->>Rust: VexusIndex.applyChunkDelta / applyTagDelta
+    end
+    Pipe->>Coord: notifyIndexedFilePaths 唤醒外部等待回执
 ```
 
-#### 阶段二：分解 (Decomposition)
+关键不变式与容错语义：
 
-残差金字塔迭代分解，使用 Gram-Schmidt 正交化投影：
-
-```javascript
-// KnowledgeBaseManager.js:458-459
-const pyramid = this.residualPyramid.analyze(originalFloat32);
-const features = pyramid.features;
-```
-
-**能量阈值截断**：当残差能量低于原始能量的 10% 时停止（即解释了 90%）
-
-#### 阶段三：扩张 (Expansion)
-
-1. **核心标签补全**：显式指定的核心标签若未被搜到，强行从数据库捞取
-2. **关联词拉回**：利用共现矩阵扩展关联语义
-3. **特权过滤**：核心标签无条件保留，普通标签需通过世界观门控筛选
-
-```javascript
-// KnowledgeBaseManager.js:550-576
-if (allTags.length > 0 && this.tagCooccurrenceMatrix) {
-    const topTags = allTags.slice(0, 5);
-    topTags.forEach(parentTag => {
-        const related = this.tagCooccurrenceMatrix.get(parentTag.id);
-        // 找回前 4 个最相关的关联词
-        // ...
-    });
-}
-```
-
-#### 阶段四：重塑 (Reshaping)
-
-1. **动态参数计算**：根据逻辑深度和共振值动态决定标签增强比例
-2. **向量融合**：原始向量与增强标签向量按动态比例混合
-3. **语义去重**：消除冗余标签
-
-```javascript
-// KnowledgeBaseManager.js:688-696
-const fused = new Float32Array(dim);
-for (let d = 0; d < dim; d++) {
-    fused[d] = (1 - effectiveTagBoost) * originalFloat32[d] 
-             + effectiveTagBoost * contextVec[d];
-}
-```
-
-### 3.3 核心标签 vs 普通标签
-
-| 特性 | 核心标签 (Core Tags) | 普通标签 (Other Tags) |
-|------|---------------------|----------------------|
-| **产生方式** | 显式指定或首轮强感应 | 残差金字塔逐层剥离 |
-| **缺失处理** | **虚拟补全**（强行捞取） | 自动忽略 |
-| **权重待遇** | **Core Boost** (1.2x-1.4x) | 原始贡献权重 |
-| **噪音过滤** | **完全豁免** | 严格门控筛选 |
-
-### 3.4 动态 Beta 公式
-
-```javascript
-// KnowledgeBaseManager.js:468-473
-const dynamicBoostFactor = (logicDepth * (1 + resonanceBoost) 
-    / (1 + entropyPenalty * 0.5)) * activationMultiplier;
-const effectiveTagBoost = baseTagBoost * Math.max(boostRange[0], 
-    Math.min(boostRange[1], dynamicBoostFactor));
-```
-
-**物理意义**：
-- 当用户意图明确（logicDepth 高）且逻辑清晰（resonance 高）时，加大标签增强力度
-- 当噪音较多（entropy 高）时，收紧增强，回归稳健检索
+- **读取窗口真相防线**：`IngestionPipeline` 在 `fs.readFile` 前后各取一次 `fs.stat`；若 `size` 或 `mtimeMs` 在读取期间发生变化，立即将该文件标为 `unstableFiles` 延后重排，杜绝半写文本进入切块与向量库。
+- **跨目录移动零重算复用**：文件删除或 `DailyNoteManager` 归档时，`commitDeleteBatch` 将被删文件的 `checksum`、`size` 与原始 Chunk 向量暂存入 `migration_deleted_files` / `migration_deleted_chunks`（默认 TTL `2 分钟`）。同文件随后在新路径出现时，`probeMigrationReuse` 在 Rust 内部直接匹配并划转原向量，零外部 Embedding API 消耗。
+- **向量修复指数退避**：当上游 Embedding 服务限流或瞬时故障导致部分向量缺失时，受影响文件转入独立 `_vectorRepairFiles` 队列，按基础延迟 `5s`、退避倍率 `3×`、上限 `15 分钟`（含 `10%` 抖动）后台自愈，不阻塞新近写入的正常日记摄取。
 
 ---
 
-## 4. EPA 模块 (Embedding Projection Analysis)
+## 4. 代际向量资产、双曲扭曲场与 AGS 统一几何
 
-### 4.1 模块职责
+热记忆系统中，SQLite 承担持久事实权威，所有磁盘索引与双曲快照均为**经 SQL 背书、可随时从 SQLite 无损重建的派生加速资产**。
 
-EPA 模块负责语义空间的初步定位，提供三个核心指标：
+### 4.1 派生资产全景对比
 
-- **逻辑深度 (Logic Depth)**：通过计算投影熵值，判断用户意图的聚焦程度
-- **世界观门控 (Worldview Gating)**：识别当前对话所处的语义维度
-- **跨域共振 (Resonance)**：检测用户是否同时触及了多个正交的语义轴
+| 资产类别 | 磁盘路径模式 / SQLite 表 | 魔数与校验 | 生命周期与更新机制 |
+| :--- | :--- | :--- | :--- |
+| **全局 Tag / 分库 QuIVer 基线** | `VectorStore/index_global_tags_{a,b}.vec`<br/>`VectorStore/index_diary_<md5>_{a,b}.vec`<br/>SQLite `*_index_baselines` | `vcp-tdb-index` `VectorAsset` 格式 + 文件摘要校验 | 热更新走内存 `applyTagDelta` / `applyChunkDelta`；累计差异达 `5%`（星池 `*簇` 为 `0%` 即改即存）时，后台向非活动槽写入新基线并由 SQLite 原子翻转活动槽 |
+| **全局 Chunk 双曲扭曲场** | `VectorStore/knowledge_base.sqlite.warped-*.vcpwc`<br/>增量侧车 `*.vcpwi` | `VCPWC001` (SHA-256 尾签名)<br/>`VCPWI001` (绑定主快照摘要) | 全量重训时计算全局均值轴（$\beta=0.7$）与 64 点对齐度经验分位映射 $r(v)\in[0.35,0.65]$；日常写入范围增量 $\le 32$ 时精确读取 SQL 原件计分，$> 32$ 时单次查询渐进转换至多 `1024` 条进入 `.vcpwi` 侧车 |
+| **Tag 双曲扭曲场** | `VectorStore/knowledge_base.sqlite.warped-<sha256>-locked_2.vcpwf` | `VCPWF001` + 尾部 CRC32 + `artifact_sig` 绑定 | 绑定 `rivermemo_artifacts` 与 `epa_basis_cache` 签名；采用生产预设 `locked_2`（软化 $\alpha=0.15$、喉部 $\phi_0=1.5$、角尺度 $\kappa=2.0$），按 EPA 逻辑深度与残差能量比动态导航各层半径 |
+| **AGS 双尺度统一几何** | SQLite `tag_intrinsic_residuals`、`memo_local_cone_diagnostics`、`kv_store.epa_basis_cache` | `artifact_sig` + `config_hash` + FP64 KKT 闭合核验 | 局部 Cone-AGS 求解原 Tag 列非负最小二乘残差与锚增益 $a_t\in[0.5,2.0]$；全局 Span 星团混合提取前缀主题面与均值轴 |
+| **RiverMemo 共享传输图** | SQLite `rivermemo_artifacts`（`gzip-json-v1`）+ 内存 `Arc<NativeArtifact>` | SHA-256 载荷校验和 + 数据库/图代际双重校验 | 从文件内有序共现构建有向传导核 CSR（支持 `identityOnly` 虫洞资格与传导分离），预计算按权重降序邻接行与虫洞位图，多请求零拷贝共享 `Arc` |
+| **RiverFix 关系见证覆盖代** | `dailynote/RiverFix/*.{md,txt}` + SQLite `fix_*` 表 | 乐观文件哈希 + 双重探针验证票据 | 独立于主传输图的局部归属补证（权重 $[-1, 2]$）；通过 `Refresh -> Probe & Search -> Apply` 发布新代次，读出期零修改 CSR 即可校准父概念属门 |
 
-### 4.2 核心算法：加权 PCA
+### 4.2 换代训练流水线
 
-基于 **K-Means 聚类 + SVD 分解** 的两阶段算法：
+当 SQLite `kbm_memo_changed_tags` 记录的唯一变更 Tag 达到基线总量的 **1%**（经历默认 `300s` 固定静默窗口防抖），或管理员通过 `POST /api/admin/rag-active-full-training` 主动触发全量训练时，`TagMemoEngine.doMatrixRebuild({ includeWarped: true })` 按严格顺序推进五阶段任务：
 
-#### Step 1: K-Means 聚类
-
-```javascript
-// EPAModule.js:208-285
-_clusterTags(tags, k) {
-    // Forgy 初始化：随机选择 k 个点作为初始质心
-    let centroids = [];
-    const indices = new Set();
-    while(indices.size < k) indices.add(Math.floor(Math.random() * vectors.length));
-    centroids = Array.from(indices).map(i => new Float32Array(vectors[i]));
-
-    // 迭代更新，收敛阈值 1e-4，最大迭代 50 次
-    for (let iter = 0; iter < maxIter; iter++) {
-        // Assign: 计算每个向量到各质心的相似度，分配到最近簇
-        // Update: 重新计算质心并归一化
-        if (movement < tolerance) break;
-    }
-    return { vectors: centroids, labels, weights: clusterSizes };
-}
-```
-
-#### Step 2: 加权 SVD
-
-```javascript
-// EPAModule.js:295-383
-_computeWeightedPCA(clusterData) {
-    // 1. 计算全局加权平均向量
-    const meanVector = new Float32Array(dim);
-    for (let i = 0; i < n; i++) {
-        const w = weights[i];
-        for (let d = 0; d < dim; d++) {
-            meanVector[d] += vectors[i][d] * w;
-        }
-    }
-    
-    // 2. 构建加权 Gram 矩阵 (n x n)
-    // G = X_centered * W * X_centered^T
-    
-    // 3. Power Iteration with Re-orthogonalization
-    // 提取特征向量，每次迭代后对已有基进行 Gram-Schmidt 正交化
-}
-```
-
-### 4.3 投影与熵计算
-
-```javascript
-// EPAModule.js:71-161
-project(vector) {
-    // 1. 去中心化: v' = v - mean
-    const centeredVec = new Float32Array(dim);
-    for(let i=0; i<dim; i++) centeredVec[i] = vec[i] - this.basisMean[i];
-
-    // 2. 投影到主成分轴
-    for (let k = 0; k < K; k++) {
-        let dot = 0;
-        const basis = this.orthoBasis[k];
-        for (let d = 0; d < dim; d++) dot += centeredVec[d] * basis[d];
-        projections[k] = dot;
-        totalEnergy += dot * dot;
-    }
-
-    // 3. 计算熵 (信息散度)
-    for (let k = 0; k < K; k++) {
-        probabilities[k] = (projections[k] * projections[k]) / totalEnergy;
-        if (probabilities[k] > 1e-9) {
-            entropy -= probabilities[k] * Math.log2(probabilities[k]);
-        }
-    }
-    
-    // 4. 逻辑深度 = 1 - 归一化熵
-    const normalizedEntropy = K > 1 ? entropy / Math.log2(K) : 0;
-    return { logicDepth: 1 - normalizedEntropy, ... };
-}
-```
-
-### 4.4 跨域共振检测
-
-```javascript
-// EPAModule.js:170-201
-detectCrossDomainResonance(vector) {
-    const { dominantAxes } = this.project(vector);
-    if (dominantAxes.length < 2) return { resonance: 0, bridges: [] };
-    
-    const bridges = [];
-    const topAxis = dominantAxes[0];
-    
-    for (let i = 1; i < dominantAxes.length; i++) {
-        const secondaryAxis = dominantAxes[i];
-        
-        // 几何平均能量：sqrt(E1 * E2)
-        const coActivation = Math.sqrt(topAxis.energy * secondaryAxis.energy);
-        
-        if (coActivation > 0.15) {
-            bridges.push({
-                from: topAxis.label,
-                to: secondaryAxis.label,
-                strength: coActivation,
-                balance: Math.min(topAxis.energy, secondaryAxis.energy) 
-                       / Math.max(topAxis.energy, secondaryAxis.energy)
-            });
-        }
-    }
-    
-    // 总共振值 = 所有 Bridge 强度的总和
-    const resonance = bridges.reduce((sum, b) => sum + b.strength, 0);
-    return { resonance, bridges };
-}
-```
+1. **`geometry`**：Rust `computeMemoGeometry` 并行重算局部 Cone-AGS 锚增益与全局 Span EPA 主题基底，同事务写入诊断表。
+2. **`artifact`**：Rust `rebuildMemoArtifact` 编译有向传输图 CSR（管理员主动全训时同步冻结最新 `RiverFix` 目录清单），持久化至 `rivermemo_artifacts` 并常驻 `MemoRuntime`。
+3. **`publishing`**：JavaScript 控制面更新 `TagMemoEngine` 与 `TagMemoV10Engine` 的不可变句柄快照。
+4. **`warped-tags`**：强制重建匹配新 `artifactSig` 的 `.vcpwf` Tag 双曲扭曲场快照。
+5. **`warped-chunks`**：强制重建全局 Chunk `.vcpwc` 双曲扭曲场并刷新成员版本基线，淘汰旧增量 `.vcpwi` 侧车。
 
 ---
 
-## 5. 残差金字塔 (Residual Pyramid)
+## 5. 检索与认知引擎分发体系
 
-### 5.1 模块职责
+### 5.1 查询路由总览
 
-残差金字塔是浪潮算法的"数学心脏"，负责语义能量的精细拆解：
+| 检索入口 / 模式 | 底层执行路径 | 适用场景与回退行为 |
+| :--- | :--- | :--- |
+| **`[[日记本]]` / `《《日记本》》`**<br/>（默认 `::RiverMemo`） | `RAGDiaryPlugin` $\rightarrow$ `prepareUnifiedMemoObservation` $\rightarrow$ `executeRiverQuery` / `executeRiverQueryHybrid` (**RiverMemo V5**) | 聊天主链路被动记忆召回；融合多轮加权查询、历史主题分段（Shotgun）、`::Time`、`::BM25` 与幽灵锚；观测尚未就绪时自动降级为全局双曲 ANN（`warped_ann`） |
+| **`LightMemo` `SearchRAG`**<br/>（`enginemode=rivermemo` \| `knn`） | `NativeKnowledgeRuntime.executeLightMemoQuery` | Agent 主动定向检索热日记；默认运行 V5，指定 `knn` 时跳过 Tag 感应直接在全局双曲 Chunk 场上按精确负双曲距离排序；附 `[知识库]` 时分流至 `NativeColdKnowledge` |
+| **`LightMemo` `memory_ab`** | `executeLightMemoQuery` 六轨实验室模式 | 单次请求按需加载并对比：旧 TDB-SM 余弦、外部 Rerank、JEV、TDB 候选上的 RiverMemo V3/4、双曲 Chunk 纯 ANN、以及生产双曲 RiverMemo V5（常规查询完成后自动释放旧轨载荷） |
+| **`LightMemo` `investigate`**<br/>& `/v1/memory/threads` | `modules/memoryThreadBackend.js` $\rightarrow$ `createMemoryThread` | 多跳演进类复杂问题调查（V 脉络）：结合正文 BM25 种子、RiverMemo V5 多波次扩散、MAD 前沿筛查与 JEV 概率审阅，在 `tokenBudget` 内输出完整时间序证据链 |
+| **`[[VCP元思考V3]]`** | `MetaThinkingManager.processMetaThinkingV3` + `readMetaStarPool` | 零侵入复用同轮 RiverMemo V5 观测句柄、河网形态与可见日记 `topologyBonus`，在二层去中心化星池切空间求解 1 行三体动态认知罗盘，阅后即焚不入历史 |
+| **`POST /v1/memory/search`** | `routes/memorySearch.js` $\rightarrow$ `ContextBridge.recallMemory` | 面向 Claude Code / Codex CLI 等外部宿主的 SHA-256 只读令牌授权接口，复用与聊天完全同构的 RiverMemo V5 + 可选联想共现 + MetaThinking V3 管线 |
 
-- **多级剥离**：利用 Gram-Schmidt 正交化投影，将查询向量分解为"已解释能量"和"残差能量"
-- **微弱信号捕获**：通过对残差向量的递归搜索，捕捉被宏观概念掩盖的微弱语义信号
-- **相干性分析**：评估召回标签之间的逻辑一致性
+### 5.2 RiverMemo V5 (Topology V3 / V6.1) 核心闭环
 
-### 5.2 核心算法：Gram-Schmidt 正交化
+RiverMemo V5 是热记忆的唯一生产拓扑检索引擎（详细方程推导见 [`./RIVERMEMO_TOPOLOGY_V3.md`](./RIVERMEMO_TOPOLOGY_V3.md)）：
 
-```javascript
-// ResidualPyramid.js:126-210
-_computeOrthogonalProjection(vector, tags) {
-    const basis = []; // 正交基向量
-    const basisCoefficients = new Float32Array(n);
-    
-    // Modified Gram-Schmidt 算法 (数值更稳定)
-    for (let i = 0; i < n; i++) {
-        const tagVec = new Float32Array(dim);
-        new Uint8Array(tagVec.buffer).set(tags[i].vector);
-        
-        let v = new Float32Array(tagVec);
-        
-        // 减去在已有基上的投影: v = v - <v, u_j> * u_j
-        for (let j = 0; j < basis.length; j++) {
-            const u = basis[j];
-            const dot = this._dotProduct(v, u);
-            for (let d = 0; d < dim; d++) v[d] -= dot * u[d];
-        }
-        
-        // 归一化得到 u_i
-        const mag = this._magnitude(v);
-        if (mag > 1e-6) {
-            for (let d = 0; d < dim; d++) v[d] /= mag;
-            basis.push(v);
-            
-            // 计算投影分量系数
-            const coeff = this._dotProduct(vector, v);
-            basisCoefficients[i] = Math.abs(coeff);
-        }
-    }
+1. **请求级共享观测（`memoObservationScope`）**：在同一轮聊天预处理中，`KnowledgeBaseManager` 通过 `AsyncLocalStorage` 维护请求级观测作用域。相同语义轨道的多个日记本占位符与 `[[VCP元思考V3]]` 共享同一个 Rust `observationHandle` 与请求内原始 FP32 标签向量池，待全部内部消费者结束后统一调用 `releaseMemoObservation` 释放，杜绝重复感应与句柄泄漏。
+2. **双曲 Tag 金字塔与动态虫洞**：在 `epa_basis_cache` 上评估域内门控与逻辑深度，逐层经 `.vcpwf` 双曲 Tag 场选取候选并在原空间求解 NNLS 残差剥离；脉冲传播（`memo_sensing.rs`）在静态有向导电率之上允许深层未解释残差激活至多 2 个动态虫洞席位（见 [`./MEMO_DYNAMIC_WORMHOLES.md`](./MEMO_DYNAMIC_WORMHOLES.md)）。
+3. **共享算子双场与流域预算投影**：用同一传输算子求解局部场（$\alpha_L=0.15$）与迁移场（$\alpha_T=0.55$），在活跃河网骨架外按多源最短路扩展共享去重预算 $K=256$ 的高维场向量投影（见 [`./MEMO_FIELD_PROJECTION_BUDGET.md`](./MEMO_FIELD_PROJECTION_BUDGET.md)）。
+4. **属门、RiverFix 见证与 V6.1 查询平面运输**：剥离父概念轴提取查询种差方向，利用父轴属门与已发布的 `RiverFix` 有符号关系见证防止跨属错配；选取路线态 $\Omega_e$ 最强的首跳虫洞在固定焦点正交补平面内对查询方向执行单次旋转运输，最后在共享拓扑预算 $C_T=0.08$ 内结算基础分 $B(c)$、路径奖励 $P(c)$ 与候选/Hop-1 代理互补图奖励 $G(c)$。
+5. **并行外部精排无锁化**：启用 `::Rerank+` 时，Rust `executeParallelRerank` 让原生观测/检索与外部 `/v1/rerank` HTTP 请求（`reqwest` + `rustls-tls`）并发推进，HTTP 等待期间绝不持有任何 SQLite 锁，最终以 RRF 融合排序。
 
-    // 计算总投影 P = Σ <vector, u_i> * u_i
-    const projection = new Float32Array(dim);
-    for (let i = 0; i < basis.length; i++) {
-        const u = basis[i];
-        const dot = this._dotProduct(vector, u);
-        for (let d = 0; d < dim; d++) projection[d] += dot * u[d];
-    }
+### 5.3 TagMemo 历史引擎的现行代码定位
 
-    // 残差 R = vector - P
-    const residual = new Float32Array(dim);
-    for (let d = 0; d < dim; d++) residual[d] = vector[d] - projection[d];
+早期 JavaScript 版 TagMemo（V3.7–V9.1）中的独立 `::TagMemo` / `::TagMemo+` 占位符后缀与 JS 侧图传播运行时已正式退役：在 `RAGDiaryPlugin` 或 `SearchService` 中传入 `::TagMemo` 会显式抛出 `TAGMEMO_RETRIEVAL_RETIRED`，引导迁移至 `::RiverMemo`。
 
-    return { projection, residual, orthogonalBasis: basis, basisCoefficients };
-}
-```
-
-### 5.3 金字塔分析流程
-
-```javascript
-// ResidualPyramid.js:25-120
-analyze(queryVector) {
-    const pyramid = {
-        levels: [],
-        totalExplainedEnergy: 0,
-        finalResidual: null,
-        features: {}
-    };
-
-    let currentResidual = new Float32Array(queryVector);
-    const originalEnergy = this._magnitude(queryVector) ** 2;
-
-    for (let level = 0; level < this.config.maxLevels; level++) {
-        // 1. 搜索当前残差向量的最近 Tags
-        const tagResults = this.tagIndex.search(searchBuffer, this.config.topK);
-        
-        // 2. Gram-Schmidt 正交投影
-        const { projection, residual, basisCoefficients } = 
-            this._computeOrthogonalProjection(currentResidual, rawTags);
-        
-        // 3. 计算能量数据
-        const residualEnergy = this._magnitude(residual) ** 2;
-        const energyExplainedByLevel = (currentEnergy - residualEnergy) / originalEnergy;
-        
-        pyramid.levels.push({ level, tags: [...], energyExplained: energyExplainedByLevel });
-        pyramid.totalExplainedEnergy += energyExplainedByLevel;
-        currentResidual = residual;
-
-        // 4. 能量阈值截断 (90% 解释率)
-        if ((residualEnergy / originalEnergy) < this.config.minEnergyRatio) break;
-    }
-    
-    pyramid.features = this._extractPyramidFeatures(pyramid);
-    return pyramid;
-}
-```
-
-### 5.4 握手特征分析
-
-握手差值分析用于评估查询与标签之间的方向性差异：
-
-```javascript
-// ResidualPyramid.js:279-320
-_analyzeHandshakes(handshakes, dim) {
-    // 1. 方向一致性 (Coherence)
-    // 如果所有 Tag 都在同一个方向上偏离 Query，说明有明确的"偏移意图"
-    const directionCoherence = this._magnitude(avgDirection);
-    
-    // 2. 内部张力 (Pattern Strength)
-    // Tag 之间的差值方向是否相似
-    const avgPairwiseSim = pairwiseSimSum / pairCount;
-    
-    return {
-        directionCoherence,
-        patternStrength: avgPairwiseSim,
-        noveltySignal: directionCoherence,  // 新颖信号
-        noiseSignal: (1 - directionCoherence) * (1 - avgPairwiseSim)  // 噪音信号
-    };
-}
-```
-
-### 5.5 特征提取
-
-```javascript
-// ResidualPyramid.js:325-360
-_extractPyramidFeatures(pyramid) {
-    const coverage = Math.min(1.0, pyramid.totalExplainedEnergy);  // 覆盖率
-    const coherence = handshake ? handshake.patternStrength : 0;    // 相干度
-    
-    // Novelty (新颖度) = 残差能量 + 方向一致性
-    const residualRatio = 1 - coverage;
-    const directionalNovelty = handshake ? handshake.noveltySignal : 0;
-    const novelty = (residualRatio * 0.7) + (directionalNovelty * 0.3);
-
-    return {
-        depth: pyramid.levels.length,
-        coverage,
-        novelty,
-        coherence,
-        tagMemoActivation: coverage * coherence * (1 - (handshake?.noiseSignal || 0)),
-        expansionSignal: novelty
-    };
-}
-```
+现行仓库保留 [`TagMemoEngine.js`](../TagMemoEngine.js) 与 [`TagMemoV10Engine.js`](../TagMemoV10Engine.js) 作为**后台派生训练调度器与原生资产控制句柄层**，而 V9.1 确立的有界出流预算、入流枢纽幂律校正、软非回溯脉冲传播与有序 Tag 曲线读出思想已完整演进并固化入 Rust 原生管线（历史算法推导保留于 [`./TagMemo_Wave_Algorithm_Deep_Dive.md`](./TagMemo_Wave_Algorithm_Deep_Dive.md)）。
 
 ---
 
-## 6. SVD 结果去重器 (ResultDeduplicator)
-
-### 6.1 模块职责
-
-**智能过滤器**，用于处理"霰弹枪"检索回来的海量结果：
-
-- **SVD 主题建模**：对候选结果进行 SVD 分解，识别潜在主题
-- **残差选择**：使用 Gram-Schmidt 正交化，迭代选择能解释"未覆盖主题能量"的最佳结果
-- **弱语义保留**：确保微弱但独特的重要信息不被丢弃
-
-### 6.2 去重算法流程
-
-```javascript
-// ResultDeduplicator.js:44-168
-async deduplicate(candidates, queryVector) {
-    // 1. 预处理：过滤无向量的结果
-    const validCandidates = candidates.filter(c => c.vector || c._vector);
-    if (validCandidates.length <= 5) return candidates;
-
-    // 2. 提取向量数组
-    const vectors = validCandidates.map(c => new Float32Array(c.vector || c._vector));
-
-    // 3. SVD 分析：提取当前结果集的主题分布
-    const clusterData = { vectors, weights: vectors.map(() => 1), labels: [...] };
-    const svdResult = this.epa._computeWeightedPCA(clusterData);
-    const { U: topics, S: energies } = svdResult;
-
-    // 4. 过滤极弱主题 (95% 累积能量)
-    const significantTopics = [];
-    let cumEnergy = 0;
-    for (let i = 0; i < topics.length; i++) {
-        significantTopics.push(topics[i]);
-        cumEnergy += energies[i];
-        if (cumEnergy / totalEnergy > 0.95) break;
-    }
-
-    // 5. 残差选择算法
-    const selectedIndices = new Set();
-    const selectedResults = [];
-    
-    // 5.1 优先保留与 Query 最直接相关的第一名
-    let bestIdx = -1, bestSim = -1;
-    for (let i = 0; i < vectors.length; i++) {
-        const sim = this._dotProduct(this._normalize(vectors[i]), nQuery);
-        if (sim > bestSim) { bestSim = sim; bestIdx = i; }
-    }
-    selectedResults.push(validCandidates[bestIdx]);
-    
-    // 5.2 迭代选择：寻找能解释剩余特征的最佳候选项
-    const currentBasis = [vectors[bestIdx]];
-    for (let round = 0; round < maxRounds; round++) {
-        let maxProjectedEnergy = -1, nextBestIdx = -1;
-        
-        for (let i = 0; i < vectors.length; i++) {
-            if (selectedIndices.has(i)) continue;
-            
-            // 计算该向量与已选集合的"差异" (残差)
-            const { residual } = this.residualCalculator._computeOrthogonalProjection(
-                vectors[i], currentBasis.map(v => ({ vector: v }))
-            );
-            const noveltyEnergy = this._magnitude(residual) ** 2;
-            
-            // 综合评分：差异性 * 原始相关度
-            const score = noveltyEnergy * (validCandidates[i].score + 0.5);
-            if (score > maxProjectedEnergy) {
-                maxProjectedEnergy = score;
-                nextBestIdx = i;
-            }
-        }
-        
-        // 检查新信息量是否足够
-        if (maxProjectedEnergy < 0.01) break;
-        
-        selectedResults.push(validCandidates[nextBestIdx]);
-        currentBasis.push(vectors[nextBestIdx]);
-    }
-    
-    return selectedResults;
-}
-```
-
----
-
-## 7. RAG 参数热调控
-
-### 7.1 参数文件
-
-系统支持通过 `rag_params.json` 文件进行实时参数调整：
-
-```javascript
-// KnowledgeBaseManager.js:140-164
-async loadRagParams() {
-    const paramsPath = path.join(__dirname, 'rag_params.json');
-    try {
-        const data = await fs.readFile(paramsPath, 'utf-8');
-        this.ragParams = JSON.parse(data);
-        console.log('[KnowledgeBase] ✅ RAG 热调控参数已加载');
-    } catch (e) {
-        this.ragParams = { KnowledgeBaseManager: {} };
-    }
-}
-```
-
-### 7.2 参数监听
-
-通过 chokidar 实现参数文件变更的实时监听：
-
-```javascript
-// KnowledgeBaseManager.js:155-164
-_startRagParamsWatcher() {
-    const paramsPath = path.join(__dirname, 'rag_params.json');
-    this.ragParamsWatcher = chokidar.watch(paramsPath);
-    this.ragParamsWatcher.on('change', async () => {
-        console.log('[KnowledgeBase] 🔄 检测到 rag_params.json 变更，正在重新加载...');
-        await this.loadRagParams();
-    });
-}
-```
-
-### 7.3 可调控参数
-
-| 参数名 | 默认值 | 说明 |
-|--------|--------|------|
-| `activationMultiplier` | [0.5, 1.5] | TagMemo 激活乘数范围 |
-| `dynamicBoostRange` | [0.3, 2.0] | 动态增强范围 |
-| `coreBoostRange` | [1.20, 1.40] | 核心标签增强范围 |
-| `deduplicationThreshold` | 0.88 | 语义去重阈值 |
-| `techTagThreshold` | 0.08 | 技术标签过滤门槛 |
-| `normalTagThreshold` | 0.015 | 普通标签过滤门槛 |
-| `languageCompensator.penaltyUnknown` | 0.05 | 未知语言惩罚 |
-| `languageCompensator.penaltyCrossDomain` | 0.1 | 跨域惩罚 |
-
-### 7.4 参数应用示例
-
-```javascript
-// KnowledgeBaseManager.js:462-473
-const config = this.ragParams?.KnowledgeBaseManager || {};
-
-const actRange = config.activationMultiplier || [0.5, 1.5];
-const activationMultiplier = actRange[0] + features.tagMemoActivation * (actRange[1] - actRange[0]);
-
-const boostRange = config.dynamicBoostRange || [0.3, 2.0];
-const effectiveTagBoost = baseTagBoost * Math.max(boostRange[0], Math.min(boostRange[1], dynamicBoostFactor));
-```
-
----
-
-## 8. 文件索引管道
-
-### 8.1 文件监听机制
-
-使用 chokidar 实现实时文件监听：
-
-```javascript
-// KnowledgeBaseManager.js:880-904
-_startWatcher() {
-    const handleFile = (filePath) => {
-        const relPath = path.relative(this.config.rootPath, filePath);
-        const parts = relPath.split(path.sep);
-        const diaryName = parts.length > 1 ? parts[0] : 'Root';
-
-        // 忽略规则检查
-        if (this.config.ignoreFolders.includes(diaryName)) return;
-        if (this.config.ignorePrefixes.some(p => fileName.startsWith(p))) return;
-        if (this.config.ignoreSuffixes.some(s => fileName.endsWith(s))) return;
-        if (!filePath.match(/\.(md|txt)$/i)) return;
-
-        this.pendingFiles.add(filePath);
-        if (this.pendingFiles.size >= this.config.maxBatchSize) {
-            this._flushBatch();
-        } else {
-            this._scheduleBatch();
-        }
-    };
-    
-    this.watcher = chokidar.watch(this.config.rootPath, {
-        ignored: /(^|[\/\\])\../,
-        ignoreInitial: !this.config.fullScanOnStartup
-    });
-    this.watcher.on('add', handleFile).on('change', handleFile).on('unlink', fp => this._handleDelete(fp));
-}
-```
-
-### 8.2 批处理流程
-
-```javascript
-// KnowledgeBaseManager.js:911-1152
-async _flushBatch() {
-    // 1. 解析文件并按日记本分组
-    const docsByDiary = new Map();
-    await Promise.all(batchFiles.map(async (filePath) => {
-        // 读取文件、计算 checksum、分块、提取标签
-    }));
-
-    // 2. 收集所有文本进行 Embedding
-    const allChunksWithMeta = [];
-    const uniqueTags = new Set();
-    // ... 收集 chunks 和 tags
-
-    // 3. 批量 Embedding API 调用
-    const chunkVectors = await getEmbeddingsBatch(texts, embeddingConfig);
-    const tagVectors = await getEmbeddingsBatch(newTags, embeddingConfig);
-
-    // 4. 数据库事务写入
-    const transaction = this.db.transaction(() => {
-        // 插入/更新 tags
-        // 插入/更新 files
-        // 插入 chunks
-        // 建立 file_tags 关联
-    });
-    const { updates, tagUpdates, deletions } = transaction();
-
-    // 5. 更新向量索引
-    // 先删除旧向量，再添加新向量
-    if (deletions && deletions.size > 0) {
-        for (const [dName, chunkIds] of deletions) {
-            const idx = await this._getOrLoadDiaryIndex(dName);
-            chunkIds.forEach(id => idx.remove(id));
-        }
-    }
-    
-    // 6. 添加新向量到索引
-    for (const [dName, chunks] of updates) {
-        const idx = await this._getOrLoadDiaryIndex(dName);
-        chunks.forEach(u => idx.add(u.id, u.vec));
-        this._scheduleIndexSave(dName);
-    }
-
-    // 7. 异步重建共现矩阵
-    setImmediate(() => this._buildCooccurrenceMatrix());
-}
-```
-
-### 8.3 标签提取
-
-```javascript
-// KnowledgeBaseManager.js:1206-1230
-_extractTags(content) {
-    // 支持多行 Tag 提取，兼容多种分隔符 (中英文逗号、分号、顿号、竖线)
-    const tagLines = content.match(/Tag:\s*(.+)$/gim);
-    if (!tagLines) return [];
-
-    let allTags = [];
-    tagLines.forEach(line => {
-        const tagContent = line.replace(/Tag:\s*/i, '');
-        const splitTags = tagContent.split(/[,，、;|｜]/).map(t => t.trim()).filter(Boolean);
-        allTags.push(...splitTags);
-    });
-
-    // 清理每个 tag 末尾的句号，应用 Embedding 预处理
-    let tags = allTags.map(t => {
-        let cleaned = t.replace(/[。.]+$/g, '').trim();
-        return this._prepareTextForEmbedding(cleaned);
-    }).filter(t => t !== '[EMPTY_CONTENT]');
-
-    // 应用黑名单过滤
-    tags = tags.filter(t => !this.config.tagBlacklist.has(t) && t.length > 0);
-    return [...new Set(tags)];
-}
-```
-
-### 8.4 共现矩阵构建
-
-```javascript
-// KnowledgeBaseManager.js:1233-1258
-_buildCooccurrenceMatrix() {
-    const stmt = this.db.prepare(`
-        SELECT ft1.tag_id as tag1, ft2.tag_id as tag2, COUNT(ft1.file_id) as weight
-        FROM file_tags ft1
-        JOIN file_tags ft2 ON ft1.file_id = ft2.file_id AND ft1.tag_id < ft2.tag_id
-        GROUP BY ft1.tag_id, ft2.tag_id
-    `);
-
-    const matrix = new Map();
-    for (const row of stmt.iterate()) {
-        if (!matrix.has(row.tag1)) matrix.set(row.tag1, new Map());
-        if (!matrix.has(row.tag2)) matrix.set(row.tag2, new Map());
-
-        matrix.get(row.tag1).set(row.tag2, row.weight);
-        matrix.get(row.tag2).set(row.tag1, row.weight); // 对称填充
-    }
-    this.tagCooccurrenceMatrix = matrix;
-}
-```
-
----
-
-## 9. 数学原理详解
-
-### 9.1 Gram-Schmidt 正交化
-
-**目的**：将一组线性无关的向量转化为一组正交（垂直）的向量。
-
-**算法**（Modified Gram-Schmidt，数值更稳定）：
-
-对于向量组 $\{v_1, v_2, ..., v_n\}$：
-
-$$u_1 = \frac{v_1}{\|v_1\|}$$
-
-$$u_k = \frac{v_k - \sum_{j=1}^{k-1} \langle v_k, u_j \rangle u_j}{\|v_k - \sum_{j=1}^{k-1} \langle v_k, u_j \rangle u_j\|}$$
-
-**在残差金字塔中的应用**：
-
-- 将搜索到的 Tag 向量转化为正交基
-- 计算查询向量在正交基上的投影（已解释能量）
-- 残差 = 原始向量 - 投影（未解释能量）
-
-### 9.2 加权 PCA (基于 SVD)
-
-**目的**：找到数据的主要变化方向（主成分），同时考虑样本权重。
-
-**算法步骤**：
-
-1. **加权平均**：
-   $$\mu = \frac{\sum_{i=1}^{n} w_i v_i}{\sum_{i=1}^{n} w_i}$$
-
-2. **中心化**：
-   $$\tilde{v}_i = v_i - \mu$$
-
-3. **构建加权 Gram 矩阵**：
-   $$G = X W X^T$$
-   其中 $X$ 是中心化后的向量矩阵，$W$ 是权重对角矩阵
-
-4. **Power Iteration**：迭代求解特征值和特征向量
-
-### 9.3 投影熵与逻辑深度
-
-**投影概率分布**：
-$$p_k = \frac{\langle v, u_k \rangle^2}{\sum_{j=1}^{K} \langle v, u_j \rangle^2}$$
-
-**熵**（信息散度）：
-$$H = -\sum_{k=1}^{K} p_k \log_2 p_k$$
-
-**归一化熵**：
-$$H_{norm} = \frac{H}{\log_2 K}$$
-
-**逻辑深度**：
-$$L = 1 - H_{norm}$$
-
-**物理意义**：
-- 熵低 → 投影能量集中在少数几个主成分上 → 意图聚焦 → 逻辑深度高
-- 熵高 → 投影能量分散 → 意图发散 → 逻辑深度低
-
-### 9.4 跨域共振
-
-**几何平均能量**（共激活强度）：
-$$C_{i,j} = \sqrt{E_i \cdot E_j}$$
-
-**共振条件**：$C_{i,j} > 0.15$
-
-**总共振值**：
-$$R = \sum_{(i,j) \in Bridges} C_{i,j}$$
-
-### 9.5 能量分解
-
-**原始能量**：
-$$E_{original} = \|v\|^2$$
-
-**投影能量**（已解释）：
-$$E_{projection} = \|P\|^2$$
-
-**残差能量**（未解释）：
-$$E_{residual} = \|R\|^2 = \|v - P\|^2$$
-
-**能量守恒**（正交投影性质）：
-$$E_{original} = E_{projection} + E_{residual}$$
-
-**解释率**：
-$$\text{Coverage} = \frac{E_{projection}}{E_{original}}$$
-
----
-
-## 附录 A: 配置参数汇总
-
-| 参数名 | 环境变量 | 默认值 | 说明 |
-|--------|----------|--------|------|
-| 向量维度 | `VECTORDB_DIMENSION` | 3072 | 与 Embedding 模型匹配 |
-| 批处理固定收集窗口 | `KNOWLEDGEBASE_BATCH_WINDOW_MS` | 1000 | 毫秒；后续文件不重置截止时间 |
-| 最大批大小 | `KNOWLEDGEBASE_MAX_BATCH_SIZE` | 50 | 文件数 |
-| 索引保存延迟 | `KNOWLEDGEBASE_INDEX_SAVE_DELAY` | 120000 | 毫秒 |
-| 标签索引保存延迟 | `KNOWLEDGEBASE_TAG_INDEX_SAVE_DELAY` | 300000 | 毫秒 |
-| 忽略文件夹 | `IGNORE_FOLDERS` | VCP论坛 | 逗号分隔 |
-| 忽略前缀 | `IGNORE_PREFIXES` | 已整理 | 逗号分隔 |
-| 忽略后缀 | `IGNORE_SUFFIXES` | 夜伽 | 逗号分隔 |
-| 标签黑名单 | `TAG_BLACKLIST` | (空) | 逗号分隔 |
-| 标签扩展上限 | `TAG_EXPAND_MAX_COUNT` | 30 | |
-| 启动全扫描 | `KNOWLEDGEBASE_FULL_SCAN_ON_STARTUP` | true | |
-| 语言门控 | `LANG_CONFIDENCE_GATING_ENABLED` | true | |
-
----
-
-## 附录 B: 相关文件索引
-
-| 文件 | 职责 | 核心类/函数 |
-|------|------|-------------|
-| `KnowledgeBaseManager.js` | 向量库总控 | `KnowledgeBaseManager` |
-| `EPAModule.js` | 语义空间分析 | `EPAModule` |
-| `ResidualPyramid.js` | 残差金字塔 | `ResidualPyramid` |
-| `ResultDeduplicator.js` | 结果去重 | `ResultDeduplicator` |
-| `TextChunker.js` | 文本分块 | `chunkText()` |
-| `EmbeddingUtils.js` | Embedding 工具 | `getEmbeddingsBatch()` |
-| `rust-vexus-lite/` | Rust 向量引擎 | `VexusIndex` |
-
----
-
-*文档结束*
+## 6. 并发准入、健康自愈与内存可观测性
+
+- **两级并发背压**：主动检索侧由 `LightMemoAdmission` 限制并发原生查询数（默认 `8`）与最大等待队列（`256`）；V 脉络侧由 `routes/memoryThreads.js` 限制最大并发运行作业（`maxActive = 4`）、单作业硬截止时间（`deadlineMs = 60s`）及每实例 JEV 审阅并发池（`ToolConfigs/memory_thread.json`）。
+- **启动孤儿清理与运行时健康自检**：`KnowledgeBaseManager.initialize()` 在恢复任何内存索引前，先由 Rust `cleanupDatabaseOrphans` 扫描磁盘清理失效文件记录、孤儿关联与过期迁移墓碑；每次几何与图资产发布后均调用 `NativeKnowledgeRuntime.healthCheck()` 验证读写连接池健康状态。
+- **精细内存账本**：通过 `KnowledgeBaseManager.getMemoryProfile()`（由 `/api/admin/system-monitor` 消费），系统严格区分**堆常驻开销（`hotBytes`）**与**文件内存映射虚拟长度（`mmapBytes`）**，并实时汇报已加载日记索引空闲时长、Rust `MemoRuntime` 常驻节点/边规模以及活跃请求观测句柄占用的 FP32 载荷字节数。
