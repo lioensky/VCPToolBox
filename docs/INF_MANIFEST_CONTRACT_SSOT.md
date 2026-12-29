@@ -334,5 +334,5 @@ VCP 的 `messageProcessor` 会扫描系统提示词中的 `{{Var*}}`、`{{Tar*}}
 
 - [PLUGIN_ECOSYSTEM.md](./PLUGIN_ECOSYSTEM.md) — 插件六大类型、生命周期与完整 Manifest 规范
 - [VCP同步异步插件开发手册.md](./VCP同步异步插件开发手册.md) — 从零开发同步/异步插件全流程教程
-- [JEV_PROMPT_REGISTRY_MANAGEMENT_SPEC.md](./JEV_PROMPT_REGISTRY_MANAGEMENT_SPEC.md) — JEV 意图路由与第三方插件声明规范
-- [VCP_TOOL_RESULT_PIPELINE_REFACTOR_SPEC.md](./VCP_TOOL_RESULT_PIPELINE_REFACTOR_SPEC.md) — 工具返回结果管线与多消费者投影规范
+- [JEV_PROMPT_REGISTRY_MANAGEMENT_SPEC.md](./施工图/上下文工具与信任边界/JEV_PROMPT_REGISTRY_MANAGEMENT_SPEC.md) — JEV 意图路由与第三方插件声明历史设计规范
+- [VCP_TOOL_RESULT_PIPELINE_REFACTOR_SPEC.md](./施工图/上下文工具与信任边界/VCP_TOOL_RESULT_PIPELINE_REFACTOR_SPEC.md) — 工具返回管线重构方案归档

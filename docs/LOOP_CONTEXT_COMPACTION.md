@@ -23,7 +23,7 @@
 - 在提示词展开前消费控制行，不把它发给正常模型请求或旁路存档请求。只改变当前请求的策略，不写回环境变量；后续请求要继续采用该策略，仍需提供指令或其他配置。
 - 这是客户端可提交的每请求配置，不是权限策略。环境变量设为 `off` 只是默认值，不能阻止有接口访问权限的客户端开启压缩。
 
-入口见 [`consumeLoopCompactionPrompt()`](../modules/vcpLoop/breakpointCompaction.js:144) 和 [`createLoopCompaction()` 的调用点](../modules/chatCompletionHandler.js:852)。
+入口见 [`consumeLoopCompactionPrompt()`](../modules/vcpLoop/breakpointCompaction.js#L144) 和 [`createLoopCompaction()` 的调用点](../modules/chatCompletionHandler.js#L852)。
 
 ### 配置优先级
 
@@ -39,7 +39,7 @@
 | `LoopCompactionTimeoutMs` | 300,000 | 单次旁路请求的超时（毫秒） |
 | `LoopCompactionDir` | 项目下的 `DebugLog/loop-compaction/` | 日志、存档与接续记录目录 |
 
-判定细节见 [`parseConfig()`](../modules/vcpLoop/breakpointCompaction.js:167) 和 [`decideBreakpoint()`](../modules/vcpLoop/breakpointCompaction.js:193)。
+判定细节见 [`parseConfig()`](../modules/vcpLoop/breakpointCompaction.js#L167) 和 [`decideBreakpoint()`](../modules/vcpLoop/breakpointCompaction.js#L193)。
 
 ## 模式与断点
 
@@ -52,7 +52,7 @@
 
 工具断点优先采用上游 usage 的输入 token，拿不到时估算请求，再加上已知的输出 token；首轮前只能估算。达到 H 不必阻塞主回复；在 `on` 模式下只有达到 W 且有存档在路上才等待。回复结束断点只记录判定，不新发存档。VCPChat 中途交接闸门已就绪时，工具断点的存档发起判定让路；这不是首轮前压缩的全局闸门。指令强制选择的是策略，不是忽略这些条件立即压缩。
 
-首轮逻辑见 [`atRequestStart()`](../modules/vcpLoop/breakpointCompaction.js:785)，交接状态见 [`gateBusyAt()`](../modules/vcpLoop/breakpointCompaction.js:252)。
+首轮逻辑见 [`atRequestStart()`](../modules/vcpLoop/breakpointCompaction.js#L785)，交接状态见 [`gateBusyAt()`](../modules/vcpLoop/breakpointCompaction.js#L252)。
 
 ## 存档和拼接契约
 
@@ -61,7 +61,7 @@
 3. **拼接条件。** 保留连续的顶层系统消息、最后一条可识别的真实用户原话、当次请求动态注入且被识别为伪系统块的消息，以及切点后的消息。切点失效、同一次回复内系统消息已变、原生工具调用与结果不能配对，或拼接后估算 token 数不降时，跳过拼接。
 4. **格式兼容。** 接续快照以 VCPChat 可识别的压缩块注入为一条用户角色消息，由后续主模型继续任务；它不是给用户的新回复，也不要求客户端重写历史。
 
-参见 [`startCheckpoint()`](../modules/vcpLoop/breakpointCompaction.js:517)、[`buildSplice()`](../modules/vcpLoop/breakpointCompaction.js:430)、[`applySplice()`](../modules/vcpLoop/breakpointCompaction.js:662) 和 [`continuationMessage()`](../modules/vcpLoop/breakpointCompactionPrompt.js:56)。
+参见 [`startCheckpoint()`](../modules/vcpLoop/breakpointCompaction.js#L517)、[`buildSplice()`](../modules/vcpLoop/breakpointCompaction.js#L430)、[`applySplice()`](../modules/vcpLoop/breakpointCompaction.js#L662) 和 [`continuationMessage()`](../modules/vcpLoop/breakpointCompactionPrompt.js#L56)。
 
 ## 跨回复接续契约
 
@@ -70,7 +70,7 @@
 - **切点必须可重建。** 文本批次标记后同条消息的剩余文本会尽量保留；无法安全切开的多段文本会跳过。原生调用切在该批结果之后；紧跟的批次回执也计入该批。客户端历史已含 VCPChat 压缩块时，不接续服务端旧存档，避免重复替换。
 - **接续失败时使用正常历史。** 下一句可以接过还在生成的存档；在途状态只在内存中，重启即丢。已落盘接续记录可跨重启使用，但超过七天不再读取。找不到匹配或安全切点时，不替换客户端历史，后续仍按当前策略判断是否压缩。
 
-参见 [`anchorAt()`](../modules/vcpLoop/breakpointCompaction.js:619)、[`cutAtAnchor()`](../modules/vcpLoop/breakpointCompaction.js:449) 和 [`noteRequestIn()`](../modules/vcpLoop/breakpointCompaction.js:840)。
+参见 [`anchorAt()`](../modules/vcpLoop/breakpointCompaction.js#L619)、[`cutAtAnchor()`](../modules/vcpLoop/breakpointCompaction.js#L449) 和 [`noteRequestIn()`](../modules/vcpLoop/breakpointCompaction.js#L840)。
 
 ## 运维与排查
 
@@ -78,7 +78,7 @@
 - 看存档事件的结果、耗时与缓存命中，再看等待、拼接、接续及跳过原因，区分“未达到压缩线”“存档失败”“历史不匹配”和“拼接没有收益”。
 - 观测模式不写存档正文；主动模式会把存档正文写入磁盘，接续记录也保存存档内容，可能包含对话、工具结果和工作区信息。请限制目录访问，并按部署要求管理日志和归档。七天清理随相关写入执行，不是独立定时清理；每日 JSONL 不参与该清理。
 
-目录解析见 [`logDir()`](../modules/vcpLoop/breakpointCompaction.js:257)。
+目录解析见 [`logDir()`](../modules/vcpLoop/breakpointCompaction.js#L257)。
 
 ## 流式响应中的上下文统计
 

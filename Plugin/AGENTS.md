@@ -12,6 +12,8 @@ messagePreprocessor / hybridservice）和 3 种执行模式（stdio / direct / d
 | 任务 | 文档 |
 |------|------|
 | 理解插件协议与类型 | docs/PLUGIN_ECOSYSTEM.md §1-3 |
+| Inf 同源四态工具契约与正向风尚 | docs/INF_MANIFEST_CONTRACT_SSOT.md |
+| 后端原生 Function Calling 链路 | docs/NATIVE_FUNCTION_CALLING.md |
 | 理解配置级联机制 | docs/PLUGIN_ECOSYSTEM.md §4 |
 | 写一个新插件 | docs/VCP同步异步插件开发手册.md |
 | 理解生命周期与执行模式 | docs/PLUGIN_ECOSYSTEM.md §5-6 |
