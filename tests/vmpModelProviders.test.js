@@ -924,7 +924,8 @@ test('12. Model default reasoning_effort, suffix variant expansion, hidden propa
             version: 1,
             isReady: async () => true,
             listModels: async () => modelDetails.map(m => ({ id: m.id, displayName: m.displayName })),
-            async generate(request) {
+            async generate(request, lifecycle) {
+                lifecycle.onProgress();
                 calls.push({
                     model: request.model,
                     reasoning_effort: request.reasoning_effort
@@ -999,12 +1000,14 @@ test('12. Model default reasoning_effort, suffix variant expansion, hidden propa
         throw new Error('Admin job timed out');
     }
 
+    let progress = 0;
     async function invoke(runtime, publicModel) {
         const sig = new AbortController().signal;
         const binding = await runtime.host.bindExtension({
             req: {},
             model: publicModel,
-            signal: sig
+            signal: sig,
+            onProgress: () => { progress += 1; }
         });
         try {
             const res = await binding.transport(null, {
@@ -1039,6 +1042,8 @@ test('12. Model default reasoning_effort, suffix variant expansion, hidden propa
         ]);
         await invoke(rt1, 'vmp/chatgpt-plan/gpt-6.3-astra');
         assert.deepEqual(calls.at(-1), { model: 'gpt-6.3-astra', reasoning_effort: undefined });
+        // The adapter's liveness reports reach the host request (keeps long non-streaming replies alive).
+        assert.equal(progress, 1);
 
         // 2. Setting default reasoningEffort applies to base model calls and testInference.
         const jobEffort = admin1.start('chatgpt-plan', {

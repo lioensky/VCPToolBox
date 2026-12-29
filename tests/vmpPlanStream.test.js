@@ -175,3 +175,22 @@ test('commentary and final answer are separated by a blank line, identically whe
     one.push(Buffer.from(delta('msg_1', 0, 'A') + delta('msg_1', 0, 'B') + completed([message('AB')])));
     assert.equal(one.finish().text, 'AB');
 });
+
+test('a shared-subscription usage limit is reported as a temporary rate limit, not an exhausted quota', async () => {
+    const limited = Object.assign(new Error('PLAN_USAGE_LIMIT'), { code: 'PLAN_USAGE_LIMIT' });
+    const openText = () => { throw limited; };
+    const signal = new AbortController().signal;
+    await assert.rejects(
+        createVcpPlanResponse({ model: 'gpt-test', stream: false, signal, openText }),
+        { code: 'PROVIDER_RATE_LIMITED' });
+});
+
+test('every chunk of provider bytes is reported, so a long non-streaming reply does not look idle', async () => {
+    const body = frame({ type: 'response.output_text.delta', item_id: 'msg_1', output_index: 0, delta: 'A' })
+        + completed([message('A')]);
+    let seen = 0;
+    await withFetch(async () => sseResponse(body), async () => {
+        await collect(streamPlanText('tok', REQUEST, new AbortController().signal, { onBytes: () => { seen += 1; } }));
+    });
+    assert.ok(seen >= 1);
+});
