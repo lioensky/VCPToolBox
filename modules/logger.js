@@ -2,6 +2,7 @@
 const fsSync = require('fs');
 const fs = require('fs').promises; // 用于异步文件操作
 const path = require('path');
+const util = require('util');
 
 const DEFAULT_TIMEZONE = process.env.DEFAULT_TIMEZONE || 'Asia/Shanghai';
 
@@ -305,7 +306,12 @@ function formatLogMessage(level, args) {
       2,
     );
   };
-  const message = args.map(arg => (typeof arg === 'object' ? safeStringify(arg) : String(arg))).join(' ');
+  const formatArg = arg => {
+    // Error 的 message 和 stack 不可枚举，JSON.stringify 只会得到 {}，因此按终端的格式输出；自带 toJSON 的错误（如 AxiosError）除外
+    if (arg instanceof Error && typeof arg.toJSON !== 'function') return util.inspect(arg);
+    return typeof arg === 'object' ? safeStringify(arg) : String(arg);
+  };
+  const message = args.map(formatArg).join(' ');
   return `[${timestamp}] [${level.toUpperCase()}] ${message}\n`;
 }
 
