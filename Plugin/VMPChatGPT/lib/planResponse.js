@@ -10,7 +10,9 @@ const KEEPALIVE_MS = 30000;
 const KEEPALIVE = Buffer.from(': vmp-keepalive\n\n', 'utf8');
 
 const ERROR_CODES = new Map([
-    ['PLAN_USAGE_LIMIT', 'PROVIDER_QUOTA_EXCEEDED'],
+    // subscription_sharing_usage_limit_exceeded is a short-lived limit while several
+    // requests share one subscription; it clears within minutes, the quota is not used up.
+    ['PLAN_USAGE_LIMIT', 'PROVIDER_RATE_LIMITED'],
     ['PLAN_USAGE_UNAVAILABLE', 'PROVIDER_USAGE_UNAVAILABLE'],
     ['PLAN_RATE_LIMITED', 'PROVIDER_RATE_LIMITED'],
     ['PLAN_RATE_OR_USAGE_LIMIT', 'PROVIDER_RATE_LIMITED'],
@@ -193,7 +195,12 @@ function createBody(iterator, first, controller, signal) {
                 this.push(item.value);
             }).catch(error => {
                 reading = false;
-                if (!this.destroyed) this.destroy(publicFailure(error));
+                if (this.destroyed) return;
+                // The public code alone cannot tell a dropped connection from a stall or a protocol error.
+                if (!signal.aborted) {
+                    console.warn(`[VMPChatGPT][stream-err] code=${error?.code ?? error?.name ?? 'UNKNOWN'} cause=${error?.cause?.code ?? error?.cause?.message ?? error?.message ?? 'none'}`);
+                }
+                this.destroy(publicFailure(error));
             });
         },
         destroy(error, done) {

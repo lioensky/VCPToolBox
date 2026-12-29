@@ -1,9 +1,9 @@
 {
   "manifestVersion": "1.0.0",
   "name": "KeenableSearch",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "displayName": "Keenable 联网搜索",
-  "description": "调用 Keenable 搜索 API 返回网页结果（标题、链接、摘要）。不填 Key 也能用（公共免 Key 接口）；填写 KeenableKey 后走带 Key 的接口。",
+  "description": "调用 Keenable 搜索 API 返回网页结果（标题、链接、摘要）。支持免 Key 公共接口与多 Key 负载均衡轮换，支持显式 HTTP(S) 代理与故障自动回退直连。",
   "author": "KGKallasmaa",
   "pluginType": "synchronous",
   "entryPoint": {
@@ -12,17 +12,56 @@
   },
   "communication": {
     "protocol": "stdio",
-    "timeout": 30000
+    "timeout": 60000
   },
   "configSchema": {
     "KeenableKey": {
       "type": "string",
-      "description": "可选。Keenable API Key，通过 X-API-Key 请求头发送到 /v1/search；留空则使用免 Key 的 /v1/search/public。"
+      "description": "可选。Keenable API Key，支持英文逗号分隔多个 Key 做随机负载均衡与 401/402/403/429 自动轮换；留空时回退继承根目录 config.env 中的 KeenableKey，仍未配置则使用免 Key 的 /v1/search/public。"
     },
     "KeenableMaxResults": {
       "type": "integer",
-      "description": "默认返回结果数，1-20，未配置时为 8。"
+      "description": "默认返回结果数，范围 1-20，未配置时为 8。"
+    },
+    "KEENABLE_PROXY": {
+      "type": "string",
+      "description": "可选显式 HTTP(S) 代理地址（如 http://127.0.0.1:7890）。留空默认直连；代理连接失败、超时或 5xx 时将自动回退直连重试。"
+    },
+    "KEENABLE_USE_SYSTEM_PROXY": {
+      "type": "boolean",
+      "description": "当 KEENABLE_PROXY 留空时，是否允许继承系统环境变量 HTTP_PROXY/HTTPS_PROXY（默认 false）。"
+    },
+    "KEENABLE_FALLBACK_PUBLIC": {
+      "type": "boolean",
+      "description": "当配置的所有 KeenableKey 均因认证或限流/配额失败（HTTP 401/402/403/429）时，是否自动降级至免 Key 的 /v1/search/public 公共接口保底（默认 false）。"
+    },
+    "KEENABLE_API_BASE_URL": {
+      "type": "string",
+      "description": "可选自定义 Keenable API 基础地址（支持反代镜像），默认 https://api.keenable.ai。"
+    },
+    "KEENABLE_TIMEOUT_MS": {
+      "type": "integer",
+      "description": "直连单次请求超时毫秒数（范围 1000-55000，默认 25000）。"
+    },
+    "KEENABLE_PROXY_TIMEOUT_MS": {
+      "type": "integer",
+      "description": "代理通道单次请求超时毫秒数（范围 1000-45000，默认 15000），超时自动回退直连。"
+    },
+    "KEENABLE_MAX_RETRIES": {
+      "type": "integer",
+      "description": "瞬时网络异常或 HTTP 429/5xx 最大退避重试次数（范围 0-5，默认 2；设为 0 关闭重试）。"
     }
+  },
+  "configSchemaDescriptions": {
+    "KeenableKey": "可选 Keenable API Key（支持逗号分隔多 Key 轮换；留空使用免 Key 公共接口）",
+    "KeenableMaxResults": "默认返回结果数（1-20，默认 8）",
+    "KEENABLE_PROXY": "可选显式 HTTP(S) 代理地址（如 http://127.0.0.1:7890；代理异常自动回退直连）",
+    "KEENABLE_USE_SYSTEM_PROXY": "KEENABLE_PROXY 留空时是否允许继承系统 HTTP_PROXY/HTTPS_PROXY（默认 false）",
+    "KEENABLE_FALLBACK_PUBLIC": "所有 KeenableKey 失败时是否自动降级免 Key 公共接口保底（默认 false）",
+    "KEENABLE_API_BASE_URL": "可选自定义 Keenable API 基础地址（默认 https://api.keenable.ai）",
+    "KEENABLE_TIMEOUT_MS": "直连单次请求超时毫秒数（1000-55000，默认 25000）",
+    "KEENABLE_PROXY_TIMEOUT_MS": "代理通道单次请求超时毫秒数（1000-45000，默认 15000）",
+    "KEENABLE_MAX_RETRIES": "瞬时故障最大重试次数（0-5，默认 2）"
   },
   "capabilities": {
     "invocationCommands": [

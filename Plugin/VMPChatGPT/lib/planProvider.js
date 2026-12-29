@@ -652,7 +652,10 @@ function createPlanProvider({
                         catalog?.get(model) !== capability) {
                         throw unavailable();
                     }
-                    const upstream = connection.openText(projection.request, operationSignal, { sessionId });
+                    const upstream = connection.openText(projection.request, operationSignal, {
+                        sessionId,
+                        onBytes: () => requestLifetime?.onProgress?.()
+                    });
                     if (typeof upstream?.[Symbol.asyncIterator] !== 'function') {
                         return upstream;
                     }

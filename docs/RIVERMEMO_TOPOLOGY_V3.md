@@ -1,11 +1,13 @@
 ---
-title: RiverMemo · 双曲检索、Topology V3 与 V6.1 路线态 Ω
-summary: 在已有双曲召回和 Sense 观测上，以拓扑支持的虫洞运输查询；全网 Ω 仍授权路径与图分。
-updatedAt: 2026-12-21
+title: RiverMemo · V6.1 路线态 Ω 与 RiverFix 有符号属门
+summary: 双曲召回与 Topology V3 读出：路线态 Ω 运输查询，RiverFix 正边补证、负权重撤销自然授权，全网 Ω 门控路径与图分。
+updatedAt: 2026-12-29
 category: guide
 ---
 
-# RiverMemo：双曲检索与 V6.1 拓扑运输读出
+# RiverMemo：双曲检索、V6.1 拓扑运输与 RiverFix 正负权重
+
+> 2026-12-29 · §9.4 展开负权重的触发、保护与结算；§13.3 给出同池复核方法。
 
 > 生产检索链路：**RiverMemo V5**
 >
@@ -422,7 +424,7 @@ C_N,&\text{原子主导模式}\\
 
 ## 9. 场共振与查询基础分
 
-原始查询余弦裁剪值为 \(q_c\)。查询种差方向来自已接受层内满足低贡献真子集遮蔽条件、非显式核心且与查询余弦至少 0.65 的父方向。按 Tag ID 去重，FP64 两遍正交化；相对方向范数不大于 \(10^{-5}\) 则不入基。从单位查询剥离这些基方向，剩余范数小于 \(10^{-4}\) 时不启用；否则单位化得到 \(q_\perp\)，置信度 \(d=\operatorname{clip}_{[0,1]}(\|\tilde q_\perp\|/0.1)\)。
+原始查询余弦裁剪值记为 \(q_c\)，供 §10 路径可靠性使用。§12 的共同运输方向与正文余弦裁剪值记为 \(q_c^*\)，无运输时等于 \(q_c\)。查询种差方向来自已接受层内满足低贡献真子集遮蔽条件、非显式核心且与查询余弦至少 0.65 的父方向。按 Tag ID 去重，FP64 两遍正交化；相对方向范数不大于 \(10^{-5}\) 则不入基。从单位查询剥离这些基方向，剩余范数小于 \(10^{-4}\) 时不启用；否则单位化得到 \(q_\perp\)，置信度 \(d=\operatorname{clip}_{[0,1]}(\|\tilde q_\perp\|/0.1)\)。
 
 **属门：先判断候选是否仍在被剥离的父概念范围内。** 对每个已剥离父标签 \(p\)，取它与当前 Chunk 正文的余弦，以及它与候选文件各标签的余弦，两者取最大值 \(a_p\)。精确命中父标签 ID 时按 1 计；没有标签时只看正文。多个父概念必须同时成立，基础门值取最弱父轴：
 
@@ -444,17 +446,11 @@ a'_p=\max\left(\{a_p\}\cup\{\min(1,a_p+w_{st}[C_{pt}-a_p]_+):s\in T(c),\ s\to t\
 2. 该焦点须实际作为零跳核心或字面种子获得正能量。目标须出现在第一跳，焦点到目标是本次观测到的普通正流边，非虫洞、非即时回流，通过活跃流量门槛且在 CSR 中有正向正权边。
 3. 若候选文件的标签精确包含该目标 ID，取 \(g=1\)。例如“华为汽车”激活“尊界V800”时，具体车型标签可以证明归属，不要求重复标注“华为”。这是文件级证据，不是本体从属断言；同一文件的各 Chunk 仍分别计算正文种差分。
 
-**RiverFix 有符号局部授权（权重 [-1,2]）。** 例如 `Link: nova手机 → 华为汽车 [-0.25]`：候选携带源 Tag，整句 `exact_focus_id` 匹配目标真实 Tag，且有可用属门时，撤销自然授权的 25%，不是扣最终分。无需焦点首跳；不对父轴、长句子串或近邻泛化。候选也携带目标 ID 时保护，不撤销。多条反证仅取绝对值最大者，同强度按较小源 ID，禁止叠加。源休眠沿用旧规则；活动负边目标无可用真实 Tag 向量时编译报 `RF_NEGATIVE_REQUIRES_TAG`，不可用语义槽替代。
-
-设 G 为不含正边的自然属门，L 为旧正边结算后的属门，两者均已取最弱父并应用自然焦点首跳覆盖。有效负强度 N∈[0,1]，最终 `g = L - G*N`；保留 L−G 的正向新增量。只影响下式的种差项，不修改全局 Ω、余弦或图预算。Probe 保留前五列，追加 `fixCounter`（sourceId、targetId、weight、首跳前 naturalGate、protected）及 `genusGateBeforeCounter`（L），无匹配时两者为空。
-
-部署先升级原生模块，再发布负边。首次 stage 在同一写事务内升级旧 fix_edges 的权重约束，保留历史边。旧版不能读取含负边的候选；回退前先恢复非负规则并发布兼容快照。
-
-校准查询分为：
+负边在上述步骤之后结算。下式的 \(g(c)\) 是 §9.4 修订后的属门。校准查询分为：
 
 \[
 m=\operatorname{clip}_{[0,1]}(\text{differentiaMixingCap})\,d,\qquad
-\hat q_c=(1-m)q_c+m\,g(c)\,\operatorname{clip}_{[0,1]}\!\bigl(\cos(q_\perp,v_c)\bigr).
+\hat q_c=(1-m)q_c^*+m\,g(c)\,\operatorname{clip}_{[0,1]}\!\bigl(\cos(q_\perp,v_c)\bigr).
 \]
 
 门值只乘种差项，不改变混合系数：证据齐全但门值为零时，查询分为 \((1-m)q_c\)，并非完整原分。无有效种差或请求向量池缺少任一必要父向量时则令 \(m=0\)，保留原查询分。属门复用请求向量池、余弦缓存和已观测边，不新增 SQL，不改双场、候选池或拓扑奖励预算。该一跳规则与第 12.3 节的传输奖励分别计算。见[焦点选择](../rust-vexus-lite/src/memo_pipeline.rs#L2447)、[一跳目标与父轴证据](../rust-vexus-lite/src/rivermemo_topology_v3.rs#L1767)和[种差混合](../rust-vexus-lite/src/rivermemo_topology_v3.rs#L1837)。
@@ -504,6 +500,28 @@ R_c=\min\left(\min(0.03,\lambda[F_c-\hat q_c]_+)\,s_c,\ 1-\hat q_c\right),
 \]
 
 共振先封顶再乘包含意图覆盖的标量支持；无有效场时为零，基础分保留 \(\hat q_c\)。场支持由当前观测和候选标签计算，不依赖候选池均值。实现见 [意图覆盖](../rust-vexus-lite/src/rivermemo_topology_v3.rs#L2034)、[标量观测](../rust-vexus-lite/src/rivermemo_topology_v3.rs#L2072)和 [场共振](../rust-vexus-lite/src/rivermemo_topology_v3.rs)。
+
+### 9.4 RiverFix 负权重：只撤销自然属门授权
+
+`Link` 的权重范围是 `[-1, 2]`：零停用，正值按 §9 开头的规则逐父补证，负值撤销自然授权。**负权重不等于负编号**：前者表示反证强度，后者是正边可用的代内语义向量槽。两者都不是 CSR 中的负电流。
+
+例如 `Link: nova手机 → 华为汽车 [-0.25]`：候选携带源 Tag，整句 `exact_focus_id` 匹配目标真实 Tag，且有可用属门时，撤销自然授权的 25%，不是扣最终分。无需焦点首跳；不对父轴、长句子串或近邻泛化。候选也携带目标 ID 时保护，不撤销。多条反证仅取绝对值最大者，同强度按较小源 ID，禁止叠加。源休眠沿用旧规则；活动负边目标无可用真实 Tag 向量时编译报 `RF_NEGATIVE_REQUIRES_TAG`，不可用语义槽替代。
+
+**先取最弱父，再结算反证。** 记 G 为不含正边的自然门值，L 为正边逐父补证后的门值；二者均已取最弱父。若上文的普通首跳归属覆盖成立，令 G = L = 1。这里的 G 仅表示自然授权，不是 §1 的图奖励。N 为胜出负边的绝对权重，未命中或受保护时为 0。
+
+\[
+\boxed{g(c)=\operatorname{clip}_{[0,1]}(L-GN)
+=\operatorname{clip}_{[0,1]}\bigl(G(1-N)+(L-G)\bigr)}
+\]
+
+| 场景 | 自然授权 G | 反证前 L | 有效 N | 最终属门 |
+| :-- | --: | --: | --: | --: |
+| 正边补证后命中 −0.25 | 0.60 | 0.80 | 0.25 | 0.65 |
+| 同一候选命中 −1 | 0.60 | 0.80 | 1 | 0.20 |
+| 普通首跳已覆盖，命中 −0.25 | 1 | 1 | 0.25 | 0.75 |
+| 候选也含目标，触发保护，无首跳覆盖 | 0.60 | 0.80 | 0 | 0.80 |
+
+第一行保留正向新增的 0.20。若混合系数为 0.5、裁剪后的种差正文余弦为 0.8，校准查询分减少 0.5 × 0.8 × 0.15 = 0.06。**这是场共振之前的变化**；§9.3 会按新查询分重算共振，终分还受裁剪影响。负边不改原始余弦、运输方向、全网 Ω 或图预算。实现与回归用例见 [capture_counter、gate、signed_exact_scope_and_positive_increment、huawei_gate_vs_affinity](../rust-vexus-lite/src/rivermemo_topology_v3.rs)。
 
 ## 10. Ω 与拓扑共享预算
 
@@ -648,7 +666,7 @@ e_{\mathrm{Hop1}}(c)=\max_{\text{合格边 }i\to j}
 - 旧轨驻留：[全局索引统计](../rust-vexus-lite/src/knowledge_runtime.rs)及 [LightMemo 诊断](../rust-vexus-lite/src/light_memo.rs)记录旧 TDB 候选载荷是否驻留、实际检索链路及降级状态。
 - 几何 `memo_local_cone_diagnostics`：资产签名、候选数、选中列 ID、迭代数、活跃系数数、残差能量比、KKT 及能量闭合误差。
 - 查询级 `parameters.queryCalibration`：`supersededIds` 为已剥离父轴，`differentiaConfidence` 乘 `differentiaMixingCap`（默认 0.5；显式 0 有效），`explainedRatio` 校准 Ω。`exactFocusId` 标识整句焦点，`genusGateMode` 描述基础门控，不能用于判定 RiverFix 是否命中。
-- 候选级 `topologyV3`：对比 `genusGateBeforeFocus` 与 `genusGate` 可看出一跳证据是否改变门值；`genusExactFocusTargetId` 给出命中的目标。`genusEvidence` 记录限制门值的父轴、正文余弦、最佳标签及其余弦和最终亲和度。父向量缺失时看 `genusMissingParentId`；此时门值为空，不是零。
+- 候选级 `topologyV3`：`genusGateBeforeFocus` 是正边补证后的门值，`genusExactFocusTargetId` 非空表示普通首跳覆盖。`genusGate` 已含负边结算，不能仅凭前后差值判断首跳是否生效。`genusEvidence` 记录限制门值的父轴、正文余弦、最佳标签及其余弦和最终亲和度。父向量缺失时看 `genusMissingParentId`；此时门值为空，不是零。
 - 金字塔／传播：已接受层、路由残差数量及尾残差追加、种子缺失／无效／去重、动态候选／入选／实际注入及预算。
 - 双场：标量收敛、有效域、支持集、向量读取、质量覆盖、预算与工作截断。
 - 关系见证：原生 `fixGeneration`、`fixCandidateId` 标识读出所用的覆盖代；`topologyV3.fixWitnesses` 按父轴给出胜出的源、目标、权重、原始亲和度、端点余弦和修订值。`genusEvidence.bestTagId` 仍指原文件标签，`genusGateBeforeFocus` 已计入关系见证，不是关闭 RiverFix 的反事实基线。
@@ -656,6 +674,14 @@ e_{\mathrm{Hop1}}(c)=\max_{\text{合格边 }i\to j}
 - `requestedGraphBonus` 表示已乘 Ω、尚未扣除路径预算及合并传输证据的原图请求，不等于最终 `graphBonus`。
 
 兼容配置中的同伴异常、条件创新、批级锚异常与前沿控制不参与奖励，以原生 `retiredControls` 为准。详细跟踪按请求启用，不导出完整河网或全部绑定表。
+
+#### 复核负边：固定候选池，按 Chunk ID 对照
+
+[Probe](../rust-vexus-lite/src/riverfix/release.rs) 的 `fixedPool` 返回 `baseline` 和 `candidate` 两组行，列序为 `chunkId, rank, score, genusGate, witnesses, fixCounter, genusGateBeforeCounter`。按 `chunkId` 对齐，不按可能已变化的名次对齐。对照组是原发布代，不保证没有旧规则。
+
+1. `fixCounter` 给出 `sourceId`、`targetId`、有符号 `weight`、`naturalGate` 和 `protected`。未命中时，Probe 最后两列为 `null`，原生候选 trace 可省略这两个字段。保护命中不是未命中。
+2. `naturalGate` 是首跳覆盖前且未计正边的自然门值。要识别首跳覆盖，查看详细 trace 的 `genusExactFocusTargetId`，不能只靠 Probe 七列猜测。
+3. `genusGateBeforeCounter` 是覆盖后的 L。未保护时以自然门值（有首跳覆盖则用 1）乘负权重，加回 L 并裁剪；保护时直接取 L。与 `genusGate` 核对后，再检查种差混合、场共振与终分。
 
 ## 14. 运行配置与验证结果
 
@@ -673,10 +699,12 @@ e_{\mathrm{Hop1}}(c)=\max_{\text{合格边 }i\to j}
 
 后端、插件和目标平台原生模块配套部署，重启后加载；启动阶段检查生产双曲能力。双曲场恢复已保存的规则与训练基线，换代训练发布新几何。
 
-**检索质量实测**：服务器 150 轮随机检索测试通过。以 main 分支为基线，黄金区评分相对提升 13%，边缘区评分相对提升 34%。这两个数是本次抽测的分区评分变化，不是绝对准确率。边缘区仍有错排：错误的文件标签或活跃共现边也可能被读作归属证据。
+**RiverFix 发布与回退。** 部署先升级原生模块，再发布负边。首次 stage 在同一写事务内升级旧 fix_edges 的权重约束，保留历史边。旧版不能读取含负边的候选；回退前先恢复非负规则并发布兼容快照。 参见[关系编译](../rust-vexus-lite/src/riverfix/compile.rs)与[插件发布契约](../Plugin/RiverFix/plugin-manifest.json)。
+
+**历史抽测（非负边专项）**：服务器 150 轮随机检索测试通过。以 main 分支为基线，黄金区评分相对提升 13%，边缘区评分相对提升 34%。这两个数是本次抽测的分区评分变化，不是绝对准确率。边缘区仍有错排：错误的文件标签或活跃共现边也可能被读作归属证据。
 
 ## 15. 总结
 
-**全局 Chunk 双曲候选 + 双曲 Tag 池 → 原 Tag NNLS、种子与种差方向 → 有界传播与双场 → 按候选归属校准种差分、计入场共振 → 加上共享预算内的路径、图与传输奖励 → 按连续最终分排序。** 锚接触用于解释结果，不另加分。
+**全局 Chunk 双曲候选 + 双曲 Tag 池 → 原 Tag NNLS、种子与种差方向 → 有界传播与双场 → 路线态 Ω 运输查询、RiverFix 正负边校准种差归属、计入场共振 → 加上共享预算内的路径、图与传输奖励 → 按连续最终分排序。** 锚接触用于解释结果，不另加分。
 
 这条 V5 生产链在原生侧完成候选、观测和读出：SQL 同步实时事实，双曲场复用训练几何，查询复用向量池，结果保留实际链路与分数账目。
