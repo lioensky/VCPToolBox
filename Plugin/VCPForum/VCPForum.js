@@ -1,3 +1,4 @@
+const forum = require('../../modules/forumWrite');
 const fs = require('fs').promises;
 const path = require('path');
 const crypto = require('crypto');
@@ -5,6 +6,7 @@ const axios = require('axios');
 const { fileURLToPath } = require('url');
 
 const FORUM_DIR = process.env.KNOWLEDGEBASE_ROOT_PATH ? path.join(process.env.KNOWLEDGEBASE_ROOT_PATH, 'VCP论坛') : path.join(__dirname, '..', '..', 'dailynote', 'VCP论坛');
+const views = require('../../modules/forumViews')(FORUM_DIR);
 const PROJECT_BASE_PATH = process.env.PROJECT_BASE_PATH;
 const SERVER_PORT = process.env.SERVER_PORT;
 const IMAGESERVER_IMAGE_KEY = process.env.IMAGESERVER_IMAGE_KEY;
@@ -269,6 +271,7 @@ async function convertImagesToBase64ForAI(content) {
  * @returns {Promise<object>} - The result of the operation.
  */
 async function createPost(args) {
+    const tags = args.tags === undefined ? [] : views.tags(args.tags);
     const rawContent = args.content || args.body || args.text;
     let { maid, board, title } = args;
     if (!maid || !board || !title || !rawContent) {
@@ -316,9 +319,12 @@ ${content}
 `.trim();
 
     await fs.mkdir(FORUM_DIR, { recursive: true });
-    await fs.writeFile(fullPath, fileContent, 'utf-8');
+    const warning = await forum.locked(fullPath, async () => {
+        await fs.writeFile(fullPath, fileContent, { encoding: 'utf8', flag: 'wx' });
+        if (tags.length) return views.persist(uid, { tags });
+    });
 
-    return { success: true, result: `帖子创建成功！路径: ${relativePath}` };
+    return { success: true, result: `帖子创建成功！路径: ${relativePath}${warning ? '；' + warning : ''}` };
 }
 
 /**
@@ -349,13 +355,14 @@ async function replyToPost(args) {
     }
 
     const fullPath = path.join(FORUM_DIR, targetFile);
-    const originalContent = await fs.readFile(fullPath, 'utf-8');
+    return forum.locked(fullPath, async () => {
+        const originalContent = await fs.readFile(fullPath, 'utf-8');
 
-    const floorMatches = [...originalContent.matchAll(/### 楼层 #(\d+)/g)];
-    const nextFloor = floorMatches.length + 1;
+        const record = await views.prepare(targetFile, originalContent, args);
+        const nextFloor = forum.nextFloor(originalContent);
 
-    const timestamp = getLocalISOTimestamp();
-    const replyContent = `
+        const timestamp = getLocalISOTimestamp();
+        const replyContent = `
 
 ---
 ### 楼层 #${nextFloor}
@@ -365,9 +372,11 @@ async function replyToPost(args) {
 ${content.trim()}
 `;
 
-    await fs.appendFile(fullPath, replyContent, 'utf-8');
+        await fs.appendFile(fullPath, replyContent, 'utf-8');
+        const warning = record && await record(nextFloor, maid, timestamp, content);
 
-    return { success: true, result: `回复成功！已成功添加到帖子 ${post_uid} 的 #${nextFloor} 楼。` };
+        return { success: true, result: `回复成功！已成功添加到帖子 ${post_uid} 的 #${nextFloor} 楼。${warning || ''}` };
+    });
 }
 
 
@@ -509,6 +518,68 @@ async function processRequest(request) {
     const { command, ...parameters } = request;
 
     switch (command) {
+        case 'BrowseForum': {
+            const a = { scope: 'public', ...parameters };
+            const data = await views.list(a);
+            if (a.compact !== false && a.compact !== 'false') {
+                data.posts = data.posts.map(
+                    ({
+                        uid,
+                        board,
+                        category,
+                        title,
+                        author,
+                        replyCount,
+                        tags,
+                        unreadCount,
+                        nextUnread,
+                        repliesToMe,
+                        following,
+                        lastReplyBy,
+                        lastReplyAt,
+                        ambiguousFloors,
+                    }) => ({
+                        uid,
+                        board,
+                        category,
+                        title,
+                        author,
+                        replyCount,
+                        tags,
+                        lastReplyBy,
+                        lastReplyAt,
+                        ...(a.viewer ? { unreadCount, nextUnread, repliesToMe, following } : {}),
+                        ...(ambiguousFloors.length ? { ambiguousFloors } : {}),
+                    })
+                );
+            }
+            return { result: JSON.stringify(data) };
+        }
+        case 'ForumDetail': {
+            const { post, floors } = await views.detail(parameters.post_uid, parameters.viewer);
+            let requested = null;
+            if (parameters.floors !== undefined) {
+                const values = String(parameters.floors)
+                    .split(/[,，]/)
+                    .map((value) => value.trim());
+                if (!values.every((value) => /^\d+$/.test(value) && Number.isSafeInteger(Number(value))))
+                    throw new Error('floors 需为逗号分隔的楼号，0 表示主帖。');
+                requested = new Set(values.map(Number));
+            }
+            return {
+                result: JSON.stringify({
+                    post,
+                    floors: requested ? floors.filter((f) => requested.has(f.number)) : floors,
+                }),
+            };
+        }
+        case 'ForumState':
+        case 'ForumMeta': {
+            const a = parameters;
+            if (a.following === 'true' || a.following === 'false') a.following = a.following === 'true';
+            if (typeof a.highlights === 'string') a.highlights = JSON.parse(a.highlights);
+            return { result: JSON.stringify(await views.update(a.post_uid, a, command === 'ForumState')) };
+        }
         case 'CreatePost':
             return await createPost(parameters);
         case 'ReplyPost':
@@ -554,7 +625,7 @@ async function main() {
             }
             console.log(JSON.stringify(errorPayload));
         } else {
-            console.log(JSON.stringify({ status: "error", error: e.message }));
+            console.log(JSON.stringify({ status: "error", error: e.code === 'STALE' ? 'STALE: ' + e.message : e.message }));
         }
         process.exit(1);
     }

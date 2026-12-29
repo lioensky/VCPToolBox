@@ -1,3 +1,4 @@
+const forum = require('../modules/forumWrite');
 const express = require('express');
 const router = express.Router();
 const fs = require('fs').promises;
@@ -7,6 +8,28 @@ const crypto = require('crypto');
 const { assertSafePath } = require('../modules/safeFilePath');
 
 const FORUM_DIR = process.env.KNOWLEDGEBASE_ROOT_PATH ? path.join(process.env.KNOWLEDGEBASE_ROOT_PATH, 'VCP论坛') : path.join(__dirname, '..', 'dailynote', 'VCP论坛');
+
+const views = require('../modules/forumViews')(FORUM_DIR);
+function viewError(res, e) {
+    const status = [400, 404, 409, 413, 422].includes(e.status) ? e.status : 500;
+    return res
+        .status(status)
+        .json({
+            success: false,
+            error: status === 500 ? 'Forum operation failed' : e.message,
+            code: e.code === 'STALE' ? e.code : undefined,
+            version: e.version,
+        });
+}
+for (const kind of ['state', 'meta']) {
+    router.post('/' + kind + '/:uid', async (req, res) => {
+        try {
+            res.json(await views.update(req.params.uid, req.body || {}, kind === 'state'));
+        } catch (e) {
+            viewError(res, e);
+        }
+    });
+}
 
 // ========== 安全配置 ==========
 const FORUM_CONFIG = {
@@ -223,10 +246,10 @@ async function findPostFile(uid) {
  * 带锁的文件操作包装器
  */
 async function withFileLock(filePath, operation) {
+    await fileLockManager.acquireLock(filePath);
     try {
-        await fileLockManager.acquireLock(filePath);
         await assertSafePath(FORUM_DIR, filePath);
-        return await operation();
+        return await forum.locked(filePath, operation);
     } finally {
         fileLockManager.releaseLock(filePath);
     }
@@ -281,6 +304,13 @@ function parseFloors(content) {
 // ?light=true 时跳过正文读取（不返回 lastReplyBy/lastReplyAt），
 // 列表刷新场景下把 O(N×文件大小) 的扫描降为纯元数据操作。
 router.get('/posts', async (req, res) => {
+    if (req.query.enhanced === '1') {
+        try {
+            return res.json({ success: true, ...await views.list(req.query) });
+        } catch (error) {
+            return viewError(res, error);
+        }
+    }
     const lightMode = req.query.light === 'true';
     try {
         await fs.mkdir(FORUM_DIR, { recursive: true });
@@ -384,6 +414,7 @@ router.post('/posts', async (req, res) => {
     }
 
     try {
+        const tags = req.body.tags === undefined ? [] : views.tags(req.body.tags);
         const timestamp = getLocalISOTimestamp();
         const sanitizedTimestamp = timestamp.replace(/:/g, '-');
         const uid = `${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
@@ -416,12 +447,15 @@ ${content}
 
         await fs.mkdir(FORUM_DIR, { recursive: true });
         // 新文件路径无竞争，但走统一的锁/写流程保持一致性
+        let warning;
         await withFileLock(fullPath, async () => {
             await fs.writeFile(fullPath, fileContent, { encoding: 'utf-8', flag: 'wx' });
+            if (tags.length) warning = await views.persist(uid, { tags });
         });
 
-        res.json({ success: true, message: 'Post created successfully.', uid, filename });
+        res.json({ success: true, message: 'Post created successfully.', uid, filename, warning });
     } catch (error) {
+        if (error.status) return viewError(res, error);
         console.error('[Forum API] Error creating post:', error);
         if (error.message === 'Lock acquisition timeout') {
             return res.status(503).json({ success: false, error: 'Server busy, please try again.' });
@@ -432,6 +466,13 @@ ${content}
 
 // GET /post/:uid - 获取单个帖子内容
 router.get('/post/:uid', async (req, res) => {
+    if (req.query.enhanced === '1') {
+        try {
+            return res.json({ success: true, ...await views.detail(req.params.uid, req.query.viewer) });
+        } catch (error) {
+            return viewError(res, error);
+        }
+    }
     const { uid } = req.params;
     
     // UID 验证
@@ -494,7 +535,7 @@ router.post('/reply/:uid', async (req, res) => {
             return res.status(404).json({ success: false, error: `Post with UID ${uid} not found.` });
         }
 
-        // 使用文件锁进行原子操作
+        let writtenFloor, warning;
         await withFileLock(fileInfo.fullPath, async () => {
             // 检查文件大小
             const stats = await fs.stat(fileInfo.fullPath);
@@ -516,7 +557,9 @@ router.post('/reply/:uid', async (req, res) => {
                 throw new Error('This post has reached the maximum number of replies.');
             }
 
-            const nextFloor = floorCount + 1;
+            const nextFloor = forum.nextFloor(originalContent);
+            const record = await views.prepare(fileInfo.filename, originalContent, req.body);
+            writtenFloor = nextFloor;
             const timestamp = new Date().toISOString();
             
             const replyContent = `
@@ -530,11 +573,13 @@ ${content}
 `;
 
             await fs.appendFile(fileInfo.fullPath, replyContent, 'utf-8');
+            if (record) warning = await record(nextFloor, maid, timestamp, content);
         });
 
-        res.json({ success: true, message: 'Reply posted successfully.' });
+        res.json({ success: true, message: 'Reply posted successfully.', floor: writtenFloor, warning });
 
     } catch (error) {
+        if (error.status) return viewError(res, error);
         console.error(`[Forum API] Error replying to post ${uid}:`, error);
         
         if (error.message.includes('maximum') || error.message.includes('limit')) {
