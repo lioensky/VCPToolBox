@@ -635,12 +635,28 @@ onUnmounted(() => lifetime.abort());
           <UiButton variant="primary" :disabled="busy" @click="saveGlobalConfig">保存全局配置</UiButton>
         </div>
         <div class="cfg-grid">
-          <label class="cfg-field"><span>启用名单</span><input v-model="globalConfig.TIMEGRAIN_ENABLED_AGENTS" class="tg-input" /></label>
+          <label class="cfg-field cfg-span-2"><span>启用名单</span><input v-model="globalConfig.TIMEGRAIN_ENABLED_AGENTS" class="tg-input" type="text" /></label>
           <label class="cfg-field"><span>字数预算</span><input v-model="globalConfig.TIMEGRAIN_CONTEXT_BUDGET" class="tg-input" type="number" /></label>
-          <label class="cfg-field"><span>安静时段</span><div class="pair-row"><input v-model="globalConfig.TIMEGRAIN_QUIET_START" class="tg-input" placeholder="23:00" /><input v-model="globalConfig.TIMEGRAIN_QUIET_END" class="tg-input" placeholder="08:30" /></div></label>
+          <label class="cfg-field">
+            <span>注入模式（护缓存）</span>
+            <select v-model="globalConfig.TIMEGRAIN_INJECT_PLACEMENT" class="tg-select">
+              <option value="">尾部动态托盘（默认护缓存）</option>
+              <option value="tail">尾部动态托盘（护缓存）</option>
+              <option value="inline">系统原位（旧版兼容）</option>
+            </select>
+          </label>
+          <label class="cfg-field">
+            <span>Claude 缓存书签</span>
+            <select v-model="globalConfig.TIMEGRAIN_CACHE_BREAKPOINT" class="tg-select">
+              <option value="">关闭（自动缓存模型免开）</option>
+              <option value="false">关闭</option>
+              <option value="true">开启（附 ephemeral 断点）</option>
+            </select>
+          </label>
+          <label class="cfg-field"><span>安静时段</span><div class="pair-row"><input v-model="globalConfig.TIMEGRAIN_QUIET_START" class="tg-input" type="text" placeholder="23:00" /><span class="pair-sep" aria-hidden="true">~</span><input v-model="globalConfig.TIMEGRAIN_QUIET_END" class="tg-input" type="text" placeholder="08:30" /></div></label>
           <label class="cfg-field"><span>主动总开关</span><select v-model="globalConfig.TIMEGRAIN_PROACTIVE_ENABLED" class="tg-select"><option value="true">开启</option><option value="false">关闭</option></select></label>
           <label class="cfg-field"><span>闲时反刍</span><select v-model="globalConfig.TIMEGRAIN_REFLECT_ENABLED" class="tg-select"><option value="true">开启</option><option value="false">关闭</option></select></label>
-          <label class="cfg-field"><span>反刍模型</span><input v-model="globalConfig.TIMEGRAIN_REFLECT_MODEL" class="tg-input" placeholder="留空自动回退" /></label>
+          <label class="cfg-field"><span>反刍模型</span><input v-model="globalConfig.TIMEGRAIN_REFLECT_MODEL" class="tg-input" type="text" placeholder="留空自动回退" /></label>
           <label class="cfg-field"><span>闲暇总开关</span><select v-model="globalConfig.TIMEGRAIN_LEISURE_ENABLED" class="tg-select"><option value="true">开启</option><option value="false">关闭</option></select></label>
           <label class="cfg-field"><span>保底小时</span><input v-model="globalConfig.TIMEGRAIN_LEISURE_FLOOR_HOURS" class="tg-input" type="number" /></label>
           <label class="cfg-field"><span>每日上限</span><input v-model="globalConfig.TIMEGRAIN_LEISURE_DAILY_GLOBAL_LIMIT" class="tg-input" type="number" /></label>
@@ -1162,21 +1178,72 @@ onUnmounted(() => lifetime.abort());
 
 .cfg-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
-  gap: 0.55rem;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 0.62rem 0.72rem;
+  align-items: end;
 }
 
 .cfg-field {
   display: flex;
   flex-direction: column;
-  gap: 0.22rem;
+  gap: 0.26rem;
+  min-width: 0;
   font-size: 0.76rem;
   color: var(--secondary-text);
 }
 
+.cfg-field.cfg-span-2 {
+  grid-column: span 2;
+}
+
+.cfg-field > .tg-input,
+.cfg-field > .tg-select {
+  width: 100%;
+  min-width: 0;
+}
+
 .pair-row {
-  display: flex;
-  gap: 0.32rem;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 0.28rem;
+  width: 100%;
+  min-width: 0;
+}
+
+.pair-row .tg-input {
+  width: 100%;
+  min-width: 0;
+  text-align: center;
+  padding-left: 0.35rem;
+  padding-right: 0.35rem;
+}
+
+.pair-sep {
+  color: var(--secondary-text);
+  font-size: 0.76rem;
+  user-select: none;
+}
+
+@media (max-width: 1280px) {
+  .cfg-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 860px) {
+  .cfg-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 540px) {
+  .cfg-grid {
+    grid-template-columns: 1fr;
+  }
+  .cfg-field.cfg-span-2 {
+    grid-column: span 1;
+  }
 }
 
 @keyframes fadeDrawer {

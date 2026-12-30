@@ -2,6 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { getInjectedCombinedText } = require('./helpers/injected-view');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -265,8 +266,8 @@ test('ISS839-02: group chat suppresses private context by default and respects e
       { role: 'system', content: '人设正文\n{{TimeGrain::星澜}}' },
       { role: 'user', content: '周末喝点什么拿铁好？' }
     ], { isGroup: false, conversationId: 'dm_001' });
-    assert.match(directOut[0].content, /低因桂花拿铁/);
-    assert.match(directOut[0].content, /下次私聊提醒买花/);
+    assert.match(getInjectedCombinedText(directOut), /低因桂花拿铁/);
+    assert.match(getInjectedCombinedText(directOut), /下次私聊提醒买花/);
   } finally {
     await plugin.shutdown();
   }
@@ -283,7 +284,7 @@ test('ISS839-02: group chat suppresses private context by default and respects e
       { role: 'system', content: '人设\n{{TimeGrain::星澜}}' },
       { role: 'user', content: '喝什么桂花乌龙好' }
     ], { isGroup: true, conversationId: 'group_optin' });
-    assert.match(outAllowed[0].content, /桂花乌龙/);
+    assert.match(getInjectedCombinedText(outAllowed), /桂花乌龙/);
   } finally {
     await optInPlugin.shutdown();
   }
@@ -318,7 +319,7 @@ test('ISS839-03: same-turn tool continuation reuses first-hop render without dup
       { role: 'system', content: '人设\n{{TimeGrain::星澜}}' },
       { role: 'user', content: '帮我查一下茶饮资料' }
     ], { conversationId: 'conv_loop_1' });
-    assert.match(hop1[0].content, /温热焙茶/);
+    assert.match(getInjectedCombinedText(hop1), /温热焙茶/);
     assert.equal(plugin.getRecallDiagnostics('星澜', { limit: 10 }).length, 1);
     const prepCallsAfterHop1 = embedBatchCalls;
 
@@ -330,7 +331,7 @@ test('ISS839-03: same-turn tool continuation reuses first-hop render without dup
       { role: 'assistant', content: '<<<[TOOL_REQUEST]>>>tool_name:「始」WebSearch「末」<<<[END_TOOL_REQUEST]>>>' },
       { role: 'user', content: '<<<[TOOL_RESULT]>>>{"status":"success"}<<<[END_TOOL_RESULT]>>>' }
     ], { conversationId: 'conv_loop_1' });
-    assert.match(hop2[0].content, /温热焙茶/);
+    assert.match(getInjectedCombinedText(hop2), /温热焙茶/);
     assert.equal(embedBatchCalls, prepCallsAfterHop1, 'tool continuation must not re-run vector prep');
     assert.equal(plugin.getRecallDiagnostics('星澜', { limit: 10 }).length, 1, 'recallDiagnostics must stay 1:1 with genuine user turns');
 
@@ -351,7 +352,8 @@ test('ISS839-03: same-turn tool continuation reuses first-hop render without dup
       { role: 'assistant', content: '<<<[TOOL_REQUEST]>>>tool_name:「始」TimeGrain「末」<<<[END_TOOL_REQUEST]>>>' },
       { role: 'user', content: '<<<[TOOL_RESULT]>>>{"status":"success"}<<<[END_TOOL_RESULT]>>>' }
     ], { conversationId: 'conv_loop_1' });
-    assert.match(hop3[0].content, /刚查到好资料的欣喜/);
+    assert.match(getInjectedCombinedText(hop3), /刚查到好资料的欣喜/);
+    assert.equal(hop3[0].content, hop1[0].content, 'mid-turn state write must keep system prefix byte-identical in tail mode');
     assert.equal(plugin.getRecallDiagnostics('星澜', { limit: 10 }).length, 1, 'continuation after write still does not duplicate recallDiagnostics');
   } finally {
     await plugin.shutdown();

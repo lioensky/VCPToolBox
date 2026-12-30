@@ -2,6 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { getInjectedCombinedText } = require('./helpers/injected-view');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -253,8 +254,8 @@ test('A51+A52: real topicId vs unknown, concurrent request-isolated diagnostics,
       )
     ]);
 
-    assert.match(outA[0].content, /喜剧片/);
-    assert.match(outB[0].content, /螃蟹/);
+    assert.match(getInjectedCombinedText(outA), /喜剧片/);
+    assert.match(getInjectedCombinedText(outB), /螃蟹/);
 
     const diags = plugin.getRecallDiagnostics('慈珩', { limit: 10 });
     assert.equal(diags.length, 2);
@@ -285,7 +286,7 @@ test('A51+A52: real topicId vs unknown, concurrent request-isolated diagnostics,
       ],
       { vcpchatExtensions: { requestContext: { topicId: 'topic_safe' } } }
     );
-    assert.match(outFault[0].content, /提醒早点休息/);
+    assert.match(getInjectedCombinedText(outFault), /提醒早点休息/);
 
     // On-demand diagnoseRecall is read-only (does NOT consume pills or increment turn_count)
     store.addPill('慈珩', '只读测试药盒', 'user', now);
@@ -659,8 +660,8 @@ test('A63+A64+A65: ContextBridge user-cache zero-ms reuse after wrapper strip, R
       { role: 'system', content: ragMovieSys },
       { role: 'user', content: `${cleanQuery}${tail}` }
     ]);
-    assert.match(outCollab[0].content, /喜剧片/);
-    assert.match(outCollab[0].content, /科幻片/);
+    assert.match(getInjectedCombinedText(outCollab), /喜剧片/);
+    assert.match(getInjectedCombinedText(outCollab), /科幻片/);
     const diagCollab = plugin.getRecallDiagnostics('慈珩', { limit: 1 })[0];
     assert.equal(diagCollab.vectorPrep.queryVectorSource, 'host_user_cache');
     assert.equal(diagCollab.ragCollaboration.hasExplicitRagBlocks, true);
@@ -678,8 +679,8 @@ test('A63+A64+A65: ContextBridge user-cache zero-ms reuse after wrapper strip, R
       { role: 'system', content: ragRevokedSys },
       { role: 'user', content: '今晚想吃点什么热乎的推荐一下' }
     ]);
-    assert.match(outRevoked[0].content, /喜欢吃辣火锅.*已被撤回/);
-    assert.match(outRevoked[0].content, /清汤锅/);
+    assert.match(getInjectedCombinedText(outRevoked), /喜欢吃辣火锅.*已被撤回/);
+    assert.match(getInjectedCombinedText(outRevoked), /清汤锅/);
     assert.equal(
       store.getActiveFactsForScene('慈珩', 'casual', now).some((f) => f.value === '喜欢吃辣火锅'),
       false,
@@ -697,8 +698,8 @@ test('A63+A64+A65: ContextBridge user-cache zero-ms reuse after wrapper strip, R
         { role: 'system', content: '{{AgentSoul::慈珩}}' },
         { role: 'user', content: '今晚想找部电影看看' }
       ]);
-      assert.match(sOut[0].content, /喜剧片/);
-      assert.match(sOut[0].content, /科幻片/);
+      assert.match(getInjectedCombinedText(sOut), /喜剧片/);
+      assert.match(getInjectedCombinedText(sOut), /科幻片/);
       const sDiag = standalone.getRecallDiagnostics('慈珩', { limit: 1 })[0];
       assert.equal(sDiag.vectorPrep.mode, 'no_bridge');
       assert.equal(sDiag.ragCollaboration.hasExplicitRagBlocks, false);

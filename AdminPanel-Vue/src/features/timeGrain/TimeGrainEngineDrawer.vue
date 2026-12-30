@@ -496,6 +496,9 @@ function runMetabolism() {
               <span class="tg-pill">向量 {{ formatVectorMode(diagResult.vectorPrep.mode) }} · {{ diagResult.vectorPrep.elapsedMs }}ms</span>
               <span class="tg-pill">渲染/覆盖 {{ diagResult.renderedFactCount }}/{{ diagResult.coveredFactCount }}</span>
               <span class="tg-pill">动态预算 {{ diagResult.usedChars }}/{{ diagResult.budget }} 字</span>
+              <span class="tg-pill" :class="diagResult.placement === 'inline' ? '' : 'pill-green'">
+                {{ diagResult.placement === "inline" ? "系统原位模式" : "尾部护缓存模式" }}
+              </span>
             </div>
             <div class="eng-table-wrap">
               <table class="eng-table">
@@ -519,6 +522,10 @@ function runMetabolism() {
             <span class="tg-muted">最近实时请求摘要（{{ recentDiagnostics.length }} 条）</span>
             <div v-for="d in recentDiagnostics.slice(0, 5)" :key="d.requestId" class="tg-muted">
               {{ formatTime(d.timestamp) }} · {{ d.conversationId }} · {{ d.scene }} · {{ formatVectorMode(d.vectorPrep.mode) }} {{ d.vectorPrep.elapsedMs }}ms · {{ d.usedChars }}/{{ d.budget }} 字
+              <span v-if="d.placement === 'tail'" class="tg-pill pill-green" style="margin-left: 0.35rem;">
+                {{ d.systemPrefixStable ? `尾部护缓存 · 前缀恒定 (${d.systemPrefixStreak || 2}轮)` : "尾部护缓存 · 首轮锚定" }}
+              </span>
+              <span v-else-if="d.placement === 'inline'" class="tg-pill" style="margin-left: 0.35rem;">系统原位</span>
             </div>
           </div>
         </div>

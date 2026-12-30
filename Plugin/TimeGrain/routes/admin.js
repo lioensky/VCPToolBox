@@ -15,6 +15,8 @@ const OFFICIAL_PRESET_AGENTS = new Set([
 const EDITABLE_CONFIG_KEYS = new Set([
   'TIMEGRAIN_ENABLED_AGENTS',
   'TIMEGRAIN_CONTEXT_BUDGET',
+  'TIMEGRAIN_INJECT_PLACEMENT',
+  'TIMEGRAIN_CACHE_BREAKPOINT',
   'TIMEGRAIN_DRIFT_CHECK_TURNS',
   'TIMEGRAIN_MENTION_COOLDOWN_HOURS',
   'TIMEGRAIN_ALLOW_GROUP_PRIVATE_CONTEXT',
@@ -794,9 +796,11 @@ function createTimeGrainRouter(options = {}) {
 
     return res.json({
       status: 'success',
-      version: '1.1.2',
+      version: '1.1.3',
       live,
       contextBudget: inspectData?.config?.budget || getConfiguredBudget(),
+      injectPlacement: inspectData?.config?.injectPlacement || (String(pickEnv(readEnvMap(configEnvPath), 'INJECT_PLACEMENT') || 'tail').trim().toLowerCase() === 'inline' ? 'inline' : 'tail'),
+      cacheBreakpoint: inspectData?.config?.cacheBreakpoint ?? (String(pickEnv(readEnvMap(configEnvPath), 'CACHE_BREAKPOINT') || 'false').trim().toLowerCase() === 'true'),
       globalProactiveToday: store.countGlobalProactiveToday(now),
       maxGlobalDailyProactive: maxProactive,
       proactiveEnabled: Boolean(scheduler?.config?.enabled),

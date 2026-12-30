@@ -2,6 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { getInjectedCombinedText } = require('./helpers/injected-view');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -307,8 +308,8 @@ test('DIARY-06: edge cases, legacy formats, OneRingMemo isolation, and E2E consi
       { role: 'system', content: msgSys2 },
       { role: 'user', content: '今晚想吃点什么热乎的推荐一下' }
     ]);
-    assert.match(outMsgs[0].content, /喜欢吃辣火锅.*已被撤回/);
-    assert.match(outMsgs[0].content, /喜欢吃清汤锅/);
+    assert.match(getInjectedCombinedText(outMsgs), /喜欢吃辣火锅.*已被撤回/);
+    assert.match(getInjectedCombinedText(outMsgs), /喜欢吃清汤锅/);
     const procDiag = plugin.getRecallDiagnostics('星澜', { limit: 1 })[0];
 
     const directDiag = await plugin.diagnoseRecall('星澜', {

@@ -2,6 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { getInjectedCombinedText } = require('./helpers/injected-view');
 const { createAgentSoulPlugin } = require('../index');
 
 function makeMessages(systemText, userText, agentName = '慈珩') {
@@ -94,7 +95,8 @@ test('full lifecycle: affect with reason, thread resolve cascade, no_follow_up, 
     // Turn 1: should inject pill, reason-bearing affect, both threads, updated preference, experience, and anti-resurrection against stale diary
     const staleDiarySystem = '[[历史日记]] 冬竹子以前说过回复风格是多用长段落详细分析。\n{{AgentSoul}}';
     const turn1 = await plugin.processMessages(makeMessages(staleDiarySystem, '今天排查有点烦躁，想吐槽聊聊'));
-    const sys1 = turn1[0].content;
+    const sys1 = getInjectedCombinedText(turn1);
+    assert.doesNotMatch(turn1[0].content, /这次回复控制在三句以内/, 'dynamic pill must not pollute system prefix');
     assert.match(sys1, /这次回复控制在三句以内/);
     assert.match(sys1, /冬竹子等 fetch failed 等烦了/);
     assert.match(sys1, /fetch failed 排查/);
@@ -104,16 +106,16 @@ test('full lifecycle: affect with reason, thread resolve cascade, no_follow_up, 
 
     // Member isolation: 瑶序 must not see 慈珩's affect, pill, or threads
     const yaoTurn = await plugin.processMessages(makeMessages('{{AgentSoul}}', '早啊', '瑶序'));
-    assert.doesNotMatch(yaoTurn[0].content, /fetch failed 排查/);
-    assert.doesNotMatch(yaoTurn[0].content, /这次回复控制在三句以内/);
+    assert.doesNotMatch(getInjectedCombinedText(yaoTurn), /fetch failed 排查/);
+    assert.doesNotMatch(getInjectedCombinedText(yaoTurn), /这次回复控制在三句以内/);
 
     // Turn 2: pill must already be burned (gone!)
     const turn2 = await plugin.processMessages(makeMessages('{{AgentSoul}}', '嗯嗯，那我歇会儿'));
-    assert.doesNotMatch(turn2[0].content, /这次回复控制在三句以内/);
+    assert.doesNotMatch(getInjectedCombinedText(turn2), /这次回复控制在三句以内/);
 
     // Turn 3: drift self-check should appear (interval=3)
     const turn3 = await plugin.processMessages(makeMessages('{{AgentSoul}}', '再陪我待两分钟'));
-    assert.match(turn3[0].content, /轻声自省/);
+    assert.match(getInjectedCombinedText(turn3), /轻声自省/);
 
     // 6. Resolve thread -> cascades to linked affect (residual 0.2 => intensity 0.8 * 0.2 = 0.16 => echo stage!)
     const resolved = (await plugin.processToolCall({

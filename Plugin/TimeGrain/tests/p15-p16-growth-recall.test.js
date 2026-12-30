@@ -2,6 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { getInjectedCombinedText } = require('./helpers/injected-view');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -434,7 +435,7 @@ test('A43+A44: 《被时间埋起来的螃蟹》 — 3 phrasings × 5 natural qu
           { role: 'user', content: q }
         ]);
         coldReport.total += 1;
-        if (out[0].content.includes('螃蟹')) coldReport.hits += 1;
+        if (getInjectedCombinedText(out).includes('螃蟹')) coldReport.hits += 1;
         assert.ok(stats.embedBatchCalls >= 2, 'should warm ALL 101+ facts across multiple batches on Turn 1');
       } finally {
         await plugin.shutdown();
@@ -465,7 +466,7 @@ test('A43+A44: 《被时间埋起来的螃蟹》 — 3 phrasings × 5 natural qu
       { role: 'system', content: '{{AgentSoul::慈珩}}' },
       { role: 'user', content: '我爱吃什么' }
     ]);
-    assert.match(warmOut[0].content, /螃蟹/);
+    assert.match(getInjectedCombinedText(warmOut), /螃蟹/);
     assert.equal(warmStats.embedBatchCalls, callsAfterWarm, 'warm cache should issue zero extra embed batches');
   } finally {
     await warmPlugin.shutdown();
@@ -545,7 +546,7 @@ test('A43+A44: 《被时间埋起来的螃蟹》 — 3 phrasings × 5 natural qu
         { role: 'system', content: '{{AgentSoul::慈珩}}' },
         { role: 'user', content: '周末书荒了有什么我爱看的书' }
       ]);
-      assert.match(bookSemOut[0].content, /硬科幻小说/, 'cross-domain semantic recall must surface buried reading preference on Turn 1');
+      assert.match(getInjectedCombinedText(bookSemOut), /硬科幻小说/, 'cross-domain semantic recall must surface buried reading preference on Turn 1');
     } finally {
       await bookPlugin.shutdown();
     }
@@ -671,7 +672,7 @@ test('A47: revoked fact older than 50 inactive changes still triggers anti-resur
       { role: 'system', content: '[[旧日记]] 冬竹子去年说最喜欢吃大闸螃蟹。\n{{AgentSoul::慈珩}}' },
       { role: 'user', content: '晚上吃什么呀' }
     ]);
-    assert.match(out[0].content, /喜欢吃大闸螃蟹」已被撤回/);
+    assert.match(getInjectedCombinedText(out), /喜欢吃大闸螃蟹」已被撤回/);
 
     // Explicit cleanup permanently deletes revoked records; must NOT resurrect
     await plugin.processToolCall({ command: 'manage', action: 'clear_revoked' }, { agentName: '慈珩' });
@@ -680,7 +681,7 @@ test('A47: revoked fact older than 50 inactive changes still triggers anti-resur
       { role: 'system', content: '[[旧日记]] 冬竹子去年说最喜欢吃大闸螃蟹。\n{{AgentSoul::慈珩}}' },
       { role: 'user', content: '晚上吃什么呀' }
     ]);
-    assert.doesNotMatch(outCleared[0].content, /喜欢吃大闸螃蟹」已被撤回/);
+    assert.doesNotMatch(getInjectedCombinedText(outCleared), /喜欢吃大闸螃蟹」已被撤回/);
   } finally {
     await plugin.shutdown();
   }
@@ -747,10 +748,10 @@ test('A49: paused interest is recalled as read-only historical note when queried
       { role: 'system', content: '{{AgentSoul::慈珩}}' },
       { role: 'user', content: '还记得之前琢磨过的古琴泛音调律吗' }
     ]);
-    assert.match(out[0].content, /曾搁置的旧兴趣/);
-    assert.match(out[0].content, /古琴泛音调律/);
-    assert.match(out[0].content, /未恢复活跃/);
-    assert.doesNotMatch(out[0].content, /废旧水彩临摹/);
+    assert.match(getInjectedCombinedText(out), /曾搁置的旧兴趣/);
+    assert.match(getInjectedCombinedText(out), /古琴泛音调律/);
+    assert.match(getInjectedCombinedText(out), /未恢复活跃/);
+    assert.doesNotMatch(getInjectedCombinedText(out), /废旧水彩临摹/);
     assert.equal(store.listInterests('慈珩', { statuses: ['paused'] })[0].id, paused.id);
     assert.equal(store.listInterests('慈珩', { statuses: ['active'] }).length, 0);
     assert.equal(store.listPendingContinuations('慈珩').length, 0);

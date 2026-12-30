@@ -2,6 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { getInjectedCombinedText } = require('./helpers/injected-view');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -350,7 +351,8 @@ test('ADV-05: stale coding ContextBridge.getAggregatedVector("user") never poiso
       { agentName: '慈珩' }
     );
     assert.ok(embedCalls.includes('珩儿，我喜欢吃什么？'), 'must embed new turn query instead of trusting stale aggregated vector');
-    const injectedSystem = String(out[0].content);
+    const injectedSystem = getInjectedCombinedText(out);
+    assert.doesNotMatch(out[0].content, /螃蟹/, 'dynamic fact must stay out of system prefix in default tail mode');
     assert.match(injectedSystem, /螃蟹/, 'must recall buried 螃蟹 preference despite stale coding aggregated vector');
   } finally {
     await plugin.shutdown();

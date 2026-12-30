@@ -839,6 +839,7 @@ export interface RecallDiagnoseResponse {
   readOnly: boolean;
   scene: string;
   budget: number;
+  placement?: "tail" | "inline";
   usedChars: number;
   charCount: number;
   text: string;
@@ -891,6 +892,11 @@ export interface RecallDiagnosticSummary {
   conflictCount: number;
   usedChars: number;
   budget: number;
+  placement?: "tail" | "inline";
+  tailInserted?: boolean;
+  systemPrefixHash?: string;
+  systemPrefixStable?: boolean;
+  systemPrefixStreak?: number;
   trace: RecallDiagnosticTraceItem[];
 }
 

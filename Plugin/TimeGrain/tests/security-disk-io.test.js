@@ -2,6 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { getInjectedCombinedText } = require('./helpers/injected-view');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -181,7 +182,7 @@ test('SEC-03: system/forum wrappers and tool-loop continuations do not inflate t
       ],
       { agentName: '慈珩' }
     );
-    assert.doesNotMatch(bellOut[0].content, /今晚记得早点歇着/);
+    assert.doesNotMatch(getInjectedCombinedText(bellOut), /今晚记得早点歇着/);
     assert.equal(store.ensureMeta('慈珩').turn_count, 0);
     assert.equal(store.listPendingPills('慈珩').length, 1);
 
@@ -194,8 +195,8 @@ test('SEC-03: system/forum wrappers and tool-loop continuations do not inflate t
       ],
       { agentName: '慈珩' }
     );
-    assert.match(realOut[0].content, /今晚记得早点歇着/);
-    assert.match(realOut[0].content, /螃蟹/);
+    assert.match(getInjectedCombinedText(realOut), /今晚记得早点歇着/);
+    assert.match(getInjectedCombinedText(realOut), /螃蟹/);
     assert.equal(store.ensureMeta('慈珩').turn_count, 1);
     assert.equal(store.listPendingPills('慈珩').length, 0);
     const logsAfterReal = store.listInjectionLogs('慈珩', 50).length;
@@ -212,7 +213,7 @@ test('SEC-03: system/forum wrappers and tool-loop continuations do not inflate t
         ],
         { agentName: '慈珩' }
       );
-      assert.match(toolOut[0].content, /螃蟹/, 'must retain real user query relevance across tool steps');
+      assert.match(getInjectedCombinedText(toolOut), /螃蟹/, 'must retain real user query relevance across tool steps');
     }
     for (let i = 0; i < 2; i++) {
       now += 500;
@@ -225,7 +226,7 @@ test('SEC-03: system/forum wrappers and tool-loop continuations do not inflate t
         ],
         { agentName: '慈珩' }
       );
-      assert.match(toolOut[0].content, /螃蟹/);
+      assert.match(getInjectedCombinedText(toolOut), /螃蟹/);
     }
 
     assert.equal(store.ensureMeta('慈珩').turn_count, 1, 'tool continuations must NOT inflate turn_count');

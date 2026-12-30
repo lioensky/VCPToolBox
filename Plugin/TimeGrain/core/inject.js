@@ -2,6 +2,8 @@
 
 const SLOT = '{' + '{TimeGrain}' + '}';
 const SLOT_REGEX = /(?:\{\{(?:TimeGrain|AgentSoul)(?:::\s*([^\}\r\n]+?))?\}\}|\[\[(?:TimeGrain|AgentSoul)::\s*([^\]\r\n]+?)\]\])/g;
+const TIMEGRAIN_SYNTHETIC_SYMBOL = Symbol.for('vcp.timegrain.synthetic');
+const TAIL_BLOCK_HEADER = '[系统提示:]\n【岁月有痕·此刻状态】\n';
 
 function cloneObject(source, updates) {
   const descriptors = Object.getOwnPropertyDescriptors(source);
@@ -207,4 +209,223 @@ function injectContext(messages, contextText, signal, options = {}) {
   };
 }
 
-module.exports = { SLOT, SLOT_REGEX, findSlots, injectContext, sanitizeSlotLiterals };
+function hasCacheControlOnMessage(message) {
+  if (!message || typeof message !== 'object') return false;
+  if (message.cache_control) return true;
+  const content = message.content;
+  if (Array.isArray(content)) {
+    return content.some((part) => part && typeof part === 'object' && Boolean(part.cache_control));
+  }
+  if (content && typeof content === 'object' && content.cache_control) return true;
+  return false;
+}
+
+function findLastCacheControlIndex(messages) {
+  if (!Array.isArray(messages)) return -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (hasCacheControlOnMessage(messages[i])) return i;
+  }
+  return -1;
+}
+
+function attachCacheControlToMessage(message) {
+  if (!message || typeof message !== 'object') return null;
+  const content = message.content;
+  if (typeof content === 'string' && content.trim()) {
+    return cloneObject(message, {
+      content: [{ type: 'text', text: content, cache_control: { type: 'ephemeral' } }]
+    });
+  }
+  if (Array.isArray(content)) {
+    for (let partIndex = content.length - 1; partIndex >= 0; partIndex--) {
+      const part = content[partIndex];
+      if (part?.type !== 'text' || typeof part.text !== 'string' || !part.text.trim()) continue;
+      if (part.cache_control) return message;
+      const updatedParts = new Map();
+      updatedParts.set(String(partIndex), { ...part, cache_control: { type: 'ephemeral' } });
+      return cloneObject(message, { content: cloneArray(content, updatedParts) });
+    }
+    return null;
+  }
+  if (content && typeof content === 'object' && typeof content.text === 'string' && content.text.trim()) {
+    if (content.cache_control) return message;
+    return cloneObject(message, { content: { ...content, cache_control: { type: 'ephemeral' } } });
+  }
+  return null;
+}
+
+function applyEphemeralCacheBreakpoint(messages, insertionIndex) {
+  const passes = [
+    (role) => role === 'user' || role === 'assistant',
+    (role) => role === 'system'
+  ];
+  for (const roleMatch of passes) {
+    for (let index = Math.min(insertionIndex - 1, messages.length - 1); index >= 0; index--) {
+      const message = messages[index];
+      if (!message || !roleMatch(message.role)) continue;
+      const marked = attachCacheControlToMessage(message);
+      if (!marked) continue;
+      if (marked === message) return { messages, cacheIndex: index, applied: false };
+      const replacements = new Map([[String(index), marked]]);
+      return { messages: cloneArray(messages, replacements), cacheIndex: index, applied: true };
+    }
+  }
+  return { messages, cacheIndex: -1, applied: false };
+}
+
+function insertMessagePreservingMeta(source, index, item) {
+  const safeIndex = Math.max(0, Math.min(source.length, index));
+  const result = new Array(source.length + 1);
+  for (let i = 0; i < safeIndex; i++) result[i] = source[i];
+  result[safeIndex] = item;
+  for (let i = safeIndex; i < source.length; i++) result[i + 1] = source[i];
+  for (const key of Reflect.ownKeys(source)) {
+    if (typeof key === 'string' && /^(?:length|\d+)$/.test(key)) continue;
+    Object.defineProperty(result, key, Object.getOwnPropertyDescriptor(source, key));
+  }
+  return result;
+}
+
+function createSyntheticTailMessage(dynamicText) {
+  const msg = {
+    role: 'user',
+    content: `${TAIL_BLOCK_HEADER}${dynamicText}`
+  };
+  Object.defineProperty(msg, TIMEGRAIN_SYNTHETIC_SYMBOL, {
+    value: true,
+    enumerable: false
+  });
+  return msg;
+}
+
+/**
+ * Cache-preserving tail injection:
+ *   1. Replaces trusted role==='system' slot(s) with constant staticText (byte-identical across turns).
+ *   2. Inserts dynamicText as a synthetic [系统提示:] user message anchored before the current real user turn
+ *      (respecting upstream cache_control breakpoints and native tool_calls / tool sequences).
+ *   3. Preserves non-enumerable array metadata (__oneRingMeta), Symbols, frozen objects, and multimodal parts.
+ */
+function injectTailContext(messages, options = {}) {
+  const {
+    staticText = '',
+    dynamicText = '',
+    targetAgentName = '',
+    realUserIndex = -1,
+    cacheBreakpoint = false,
+    signal
+  } = options;
+
+  if (signal?.aborted) {
+    if (typeof signal.throwIfAborted === 'function') signal.throwIfAborted();
+    const err = new Error('Injection aborted');
+    err.name = 'AbortError';
+    throw err;
+  }
+
+  const skip = (reason) => ({
+    messages,
+    injected: false,
+    tailInserted: false,
+    tailIndex: -1,
+    cacheIndex: -1,
+    reason,
+    count: 0
+  });
+
+  if (!Array.isArray(messages) || messages.length === 0) return skip('empty_messages');
+  if (typeof staticText !== 'string' || new RegExp(SLOT_REGEX.source).test(staticText)) {
+    return skip('invalid_context');
+  }
+  if (typeof dynamicText !== 'string' || (dynamicText.trim() && new RegExp(SLOT_REGEX.source).test(dynamicText))) {
+    return skip('invalid_context');
+  }
+
+  const slotResult = injectContext(messages, staticText, signal, {
+    targetAgentName,
+    allowEmpty: true
+  });
+  if (!slotResult.injected) {
+    return {
+      messages: slotResult.messages,
+      injected: false,
+      tailInserted: false,
+      tailIndex: -1,
+      cacheIndex: -1,
+      reason: slotResult.reason,
+      count: 0
+    };
+  }
+
+  let work = slotResult.messages;
+  const trimmedDynamic = dynamicText.trim();
+  if (!trimmedDynamic) {
+    return {
+      messages: work,
+      injected: true,
+      tailInserted: false,
+      tailIndex: -1,
+      cacheIndex: -1,
+      reason: 'ok_static_only',
+      count: slotResult.count
+    };
+  }
+
+  let leadingSystemCount = 0;
+  while (leadingSystemCount < work.length && work[leadingSystemCount]?.role === 'system') {
+    leadingSystemCount += 1;
+  }
+  const lastCacheControlIndex = findLastCacheControlIndex(work);
+  const baseIdx = Number.isInteger(realUserIndex) && realUserIndex >= leadingSystemCount && realUserIndex <= work.length
+    ? realUserIndex
+    : work.length;
+  let insertIndex = Math.max(leadingSystemCount, lastCacheControlIndex + 1, baseIdx);
+
+  // Never split a native assistant(tool_calls) <-> tool sequence.
+  if (work[insertIndex]?.role === 'tool') {
+    let backIdx = insertIndex;
+    while (backIdx > leadingSystemCount && work[backIdx]?.role === 'tool') backIdx -= 1;
+    if (backIdx > leadingSystemCount && Array.isArray(work[backIdx]?.tool_calls) && work[backIdx].tool_calls.length > 0) {
+      backIdx -= 1;
+    }
+    if (backIdx > lastCacheControlIndex && backIdx >= leadingSystemCount) {
+      insertIndex = backIdx;
+    } else {
+      let fwdIdx = insertIndex;
+      while (fwdIdx < work.length && work[fwdIdx]?.role === 'tool') fwdIdx += 1;
+      insertIndex = fwdIdx;
+    }
+  }
+
+  let cacheIndex = lastCacheControlIndex;
+  if (cacheBreakpoint && lastCacheControlIndex === -1 && insertIndex > 0) {
+    const bp = applyEphemeralCacheBreakpoint(work, insertIndex);
+    work = bp.messages;
+    cacheIndex = bp.cacheIndex;
+  }
+
+  const tailMessage = createSyntheticTailMessage(dynamicText);
+  const finalMessages = insertMessagePreservingMeta(work, insertIndex, tailMessage);
+  return {
+    messages: finalMessages,
+    injected: true,
+    tailInserted: true,
+    tailIndex: insertIndex,
+    cacheIndex,
+    reason: 'ok',
+    count: slotResult.count
+  };
+}
+
+module.exports = {
+  SLOT,
+  SLOT_REGEX,
+  TAIL_BLOCK_HEADER,
+  TIMEGRAIN_SYNTHETIC_SYMBOL,
+  findSlots,
+  injectContext,
+  injectTailContext,
+  hasCacheControlOnMessage,
+  applyEphemeralCacheBreakpoint,
+  insertMessagePreservingMeta,
+  sanitizeSlotLiterals
+};

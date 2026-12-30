@@ -1,8 +1,8 @@
 {
   "manifestVersion": "1.0.0",
   "name": "TimeGrain",
-  "version": "1.1.2",
-  "displayName": "TimeGrain 1.1.2 · 岁月有痕",
+  "version": "1.1.3",
+  "displayName": "TimeGrain 1.1.3 · 岁月有痕",
   "icon": "auto_stories",
   "description": "VCP 原生融合精简版数字人格连续性与成长插件：有原因且会衰减的混合情绪、用户认知与纠偏、未完事项与情绪联动解除、单轮即焚药盒、经验成长、个人兴趣与作品档案、四源主动节律（心房/心室/回响/分享）。复用 DailyNote / RiverMemo / OneRing，默认零额外分析模型调用（可选开启闲时反刍与闲暇时光）。",
   "author": "慈珩 & 冬竹子",
@@ -27,6 +27,16 @@
       "type": "integer",
       "description": "动态状态注入区域的字符预算（100~4096）。",
       "default": 1100
+    },
+    "TIMEGRAIN_INJECT_PLACEMENT": {
+      "type": "string",
+      "description": "动态状态注入位置：tail（默认护缓存模式，messages[0] 仅保留恒定静态锚点，动态状态以 [系统提示:] 注入到当轮真实用户消息之前，保护 Prefix Cache）；inline（旧版兼容模式，动态状态原位写入 messages[0]）。",
+      "default": "tail"
+    },
+    "TIMEGRAIN_CACHE_BREAKPOINT": {
+      "type": "boolean",
+      "description": "在 tail 模式下，若上游插件（如 MemoryThinkingTray）尚未标记 cache_control，是否在尾部动态块前最近一条历史消息附加 ephemeral 缓存断点（适用于 Claude / OpenRouter 等需显式断点的接口，默认关闭）。",
+      "default": false
     },
     "TIMEGRAIN_DRIFT_CHECK_TURNS": {
       "type": "integer",

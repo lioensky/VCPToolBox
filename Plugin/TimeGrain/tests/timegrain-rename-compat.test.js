@@ -2,6 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { getInjectedCombinedText } = require('./helpers/injected-view');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -50,7 +51,7 @@ test('TimeGrain 1.0.0 supports both new TimeGrain and legacy AgentSoul placehold
   });
 
   try {
-    assert.equal(plugin.inspect().version, '1.1.2');
+    assert.equal(plugin.inspect().version, '1.1.3');
     assert.equal(plugin.inspect().config.budget, 1050);
 
     // 1. New {{TimeGrain::慈珩}} injects cleanly
@@ -59,7 +60,7 @@ test('TimeGrain 1.0.0 supports both new TimeGrain and legacy AgentSoul placehold
       { role: 'user', content: '今晚喝什么茶好' }
     ], {});
     assert.doesNotMatch(outNew[0].content, /\{\{TimeGrain::慈珩\}\}/);
-    assert.match(outNew[0].content, /桂花乌龙/);
+    assert.match(getInjectedCombinedText(outNew), /桂花乌龙/);
 
     // 2. Legacy {{AgentSoul::观澜}} injects cleanly
     const outLegacy = await plugin.processMessages([
@@ -93,8 +94,8 @@ test('TimeGrain 1.0.0 supports both new TimeGrain and legacy AgentSoul placehold
 
       const ovNew = await (await fetch(`http://127.0.0.1:${port}/admin_api/time-grain/overview`)).json();
       const ovOld = await (await fetch(`http://127.0.0.1:${port}/admin_api/agent-soul-v8/overview`)).json();
-      assert.equal(ovNew.version, '1.1.2');
-      assert.equal(ovOld.version, '1.1.2');
+      assert.equal(ovNew.version, '1.1.3');
+      assert.equal(ovOld.version, '1.1.3');
 
       const cfgRes = await (await fetch(`http://127.0.0.1:${port}/admin_api/time-grain/config`)).json();
       assert.equal(cfgRes.config.TIMEGRAIN_CONTEXT_BUDGET, '960');
@@ -185,7 +186,7 @@ test('TimeGrain 1.0.0 git-pull migration inherits legacy config.env, syncs legac
       { role: 'system', content: '{{AgentSoul::小满}}' },
       { role: 'user', content: '喜欢什么季节' }
     ], {});
-    assert.match(out[0].content, /初秋/);
+    assert.match(getInjectedCombinedText(out), /初秋/);
 
     // Non-orphan safety: intact legacy directory with index.js must NOT archive its manifest
     await intactPlugin.initialize({});
