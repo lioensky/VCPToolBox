@@ -387,7 +387,10 @@ class VCPTavern {
                 if (cleaned !== part.text) part.text = cleaned.trim();
             }
         } else {
-            systemMessage.content = this._updateTextInContent(systemMessage.content, (text) => text.replace(globalCleanupRegex, '').trim());
+            systemMessage.content = this._updateTextInContent(systemMessage.content, (text) => {
+                const cleaned = text.replace(globalCleanupRegex, '');
+                return cleaned !== text ? cleaned.trim() : text;
+            });
         }
 
         // 扫描所有其他消息，清除残留的同名占位符
@@ -404,7 +407,7 @@ class VCPTavern {
             }
             msg.content = this._updateTextInContent(msg.content, (text) => {
                 const cleaned = text.replace(globalCleanupRegex, '');
-                return cleaned.trim();
+                return cleaned !== text ? cleaned.trim() : text;
             });
             
             if (this.debugMode && JSON.stringify(originalContent) !== JSON.stringify(msg.content)) {

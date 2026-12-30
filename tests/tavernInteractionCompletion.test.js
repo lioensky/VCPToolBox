@@ -220,6 +220,37 @@ test('插件：预处理只读、请求隔离、一次提交、取消防抖及�
   await plugin.shutdown();
 });
 
+test('插件：无 editor 路径仅在清除占位符时 trim，保留普通消息首尾空白', async () => {
+  const filename = path.resolve(__dirname, '../Plugin/VCPTavern/VCPTavern.js');
+  const fakeFs = {
+    mkdir: async () => {},
+    readdir: async () => ['daily.json'],
+    readFile: async file => file.endsWith('access_logs.json') ? '{}' : JSON.stringify({ rules: [] }),
+    writeFile: async () => {}
+  };
+  const sandbox = {
+    module: { exports: {} }, __dirname: path.dirname(filename), console,
+    process: { env: {} },
+    require: name => name === 'fs' ? { promises: fakeFs } : name === 'express' ? {} : name === '../../modules/safeFilePath' ? require(path.resolve(__dirname, '../modules/safeFilePath.js')) : require(name)
+  };
+  vm.runInNewContext(fs.readFileSync(filename, 'utf8'), sandbox, { filename });
+  const plugin = sandbox.module.exports;
+  await plugin.initialize({});
+
+  const messages = [
+    { role: 'system', content: [{ type: 'text', text: '\n\nlead system\n' }, { type: 'text', text: '{{VCPTavern::daily}}' }] },
+    { role: 'user', content: '  keep user spaces  ' },
+    { role: 'assistant', content: '\n\n工具回复正文\n' },
+    { role: 'assistant', content: '  with {{VCPTavern::daily}} duplicate  ' }
+  ];
+  const output = await plugin.processMessages(messages, {});
+  assert.equal(output[0].content[0].text, '\n\nlead system\n');
+  assert.equal(output[1].content, '  keep user spaces  ');
+  assert.equal(output[2].content, '\n\n工具回复正文\n');
+  assert.equal(output[3].content, 'with  duplicate');
+  await plugin.shutdown();
+});
+
 const { createInteractionCompletion } = require('../modules/handlers/interactionCompletion');
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
