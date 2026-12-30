@@ -833,10 +833,11 @@ app.use('/AdminPanel', adminAuth('panel'), (req, res) => {
 
 {
     const { createHash } = require('node:crypto');
-    const { loadMemoryThreadConfig } = require('./modules/memoryThreadConfig');
-    const { policy, concurrency, archiveDir, cacheNamespace } = loadMemoryThreadConfig(__dirname);
+    const tuning = require('./modules/memoryThreadConfig').start(__dirname);
+    const { policy, concurrency, archiveDir } = tuning.get();
+    const cacheNamespace = tuning.get;
     const service = require('./modules/memoryThreadBackend').createMemoryThreadBackend({
-        kbm: knowledgeBaseManager,
+        kbm: knowledgeBaseManager, tuning,
         getRagPlugin: () => pluginManager.messagePreprocessors.get('RAGDiaryPlugin'),
         getJevClient: () => require('./modules/jevClient'),
         policy,

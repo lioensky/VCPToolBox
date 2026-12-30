@@ -186,7 +186,17 @@ interface AvailableClustersResponse {
   clusters?: string[];
 }
 
+export interface ThreadSettings {
+  version: string; error: string | null; experiments: string[];
+  fields: Array<{key:string; label:string; group:string; value:number|null; min:number; max:number; step:number}>;
+  values: Record<string, number|string|null>;
+  bins: Record<string, number[]>;
+}
 export const ragApi = {
+  async threadSettings(body?: Pick<ThreadSettings, 'version'|'values'>): Promise<ThreadSettings> {
+    const url = '/admin_api/memory-thread-params';
+    return requestWithUi(body ? {url,method:'POST',body} : {url}, {showLoader:false,suppressErrorMessage:true});
+  },
   async getRagParams(
     uiOptions: RequestUiOptions = DEFAULT_READ_UI_OPTIONS
   ): Promise<RagParams> {

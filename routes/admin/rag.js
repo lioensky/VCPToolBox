@@ -150,6 +150,14 @@ module.exports = function(options) {
     createJsonConfigRoutes('/rag-tags', 'rag_tags.json');
     createJsonConfigRoutes('/tdb-tags', 'tdb_tags.json');
 
+    for (const method of ['get','post']) router[method]('/memory-thread-params', (req,res)=>{
+        const store=require('../../modules/threadTuning').active();
+        res.set('Cache-Control','no-store');
+        if(!store)return res.status(503).json({error:'调查配置暂不可用'});
+        try { res.json(method==='post'?store.save(req.body):store.view()); }
+        catch(e){res.status(e.statusCode||500).json({error:e.statusCode?e.message:'配置写入失败'});}
+    });
+
     router.get('/rag-params', async (req, res) => {
         try {
             const content = await fs.readFile(ragParamsPath, 'utf-8');

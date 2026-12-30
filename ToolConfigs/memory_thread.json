@@ -2,7 +2,44 @@
     "concurrency": 6,
     "archiveDir": "MemoryThreadArchive",
     "localPolicy": {
-        "query:river": { "weak": 0.34, "strong": 0.48 },
-        "chunk:river": { "weak": 0.38, "strong": 0.52 }
-    }
+        "query:river": {
+            "weak": 0.34,
+            "strong": 0.48
+        },
+        "chunk:river": {
+            "weak": 0.38,
+            "strong": 0.52
+        }
+    },
+    "rareDivisor": 8,
+    "minSamples": 12,
+    "mad": 2,
+    "coverage": 0.18,
+    "rareHits": 2,
+    "routeWeight": 0.5,
+    "parentWeight": 0.5,
+    "includeAt": 0.6,
+    "expandAt": 0.7,
+    "rejectLimit": 12,
+    "failureLimit": 3,
+    "jevSeconds": 15,
+    "retries": 2,
+    "clusterAt": 0.92,
+    "centerAt": 0.97,
+    "probeK": 128,
+    "bm25K": 4,
+    "maxCandidates": 4096,
+    "maxCenters": 64,
+    "waveBudget": 24,
+    "reviewBudget": 64,
+    "graySlots": 6,
+    "tokenBudget": 32000,
+    "softSeconds": 55,
+    "ttlSeconds": 300,
+    "sessions": 8,
+    "jobMiB": 96,
+    "totalMiB": 256,
+    "noveltyWeight": 0.25,
+    "docWeight": 0.1,
+    "experiment": "off"
 }

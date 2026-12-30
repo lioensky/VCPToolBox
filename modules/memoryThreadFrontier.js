@@ -10,7 +10,7 @@ function terms(text) {
     return out;
 }
 const median = sorted => sorted[Math.floor(sorted.length / 2)];
-function screenProbe(entries, query, seedText, parent) {
+function screenProbe(entries, query, seedText, parent, cfg = require('./threadTuning').defaults) {
     const groups = new Map();
     for (const item of entries) {
         const key = JSON.stringify([item.row.index, item.edge.mode]);
@@ -29,7 +29,7 @@ function screenProbe(entries, query, seedText, parent) {
         for (const t of new Set(tags)) tagDf.set(t, (tagDf.get(t) || 0) + 1);
         evidence.set(edge, {bodyTerms, tags});
     }
-    const rareLimit = Math.ceil(entries.length / 8);
+    const rareLimit = Math.ceil(entries.length / cfg.rareDivisor);
     for (const group of groups.values()) {
         const scores = group.map(x => x.edge.baseScore ?? x.edge.score).filter(Number.isFinite).sort((a,b) => a-b);
         const mid = median(scores);
@@ -41,7 +41,7 @@ function screenProbe(entries, query, seedText, parent) {
             const bodyAnchor = rare[0];
             const tag = tags.find(t => tagDf.get(t) <= rareLimit);
             const adjacent = Boolean(parent && parent.documentId === row.documentId && parent.index === row.index && parent.revision === row.revision && Number.isInteger(parent.ordinal) && Number.isInteger(row.ordinal) && Math.abs(parent.ordinal-row.ordinal) === 1);
-            const semantic = (edge.baseScore ?? edge.score) > mid + 2 * mad && scores.length >= 12;
+            const semantic = (edge.baseScore ?? edge.score) > mid + cfg.mad * mad && scores.length >= cfg.minSamples;
             const fileHit = edge.fileSource === 'bm25_body';
             const raw = edge.baseScore ?? edge.score;
             const z = Math.min(4, Math.max(0, (raw-mid) / Math.max(.03, 1.4826*mad)));
@@ -49,8 +49,8 @@ function screenProbe(entries, query, seedText, parent) {
             const continuity = Boolean(adjacent && edge.band === 'strong' && raw >= mid);
             edge.quality = raw + 1 / (1 + Math.max(1, edge.rank || 1)) + z + 2*coverage + Math.min(3, rare.length)*.6 + Number(Boolean(tag)) + Number(continuity);
             edge.evidence = { bodyAnchor, rareCount: rare.length, coverage, tag, fileHit, adjacent, semantic, quality: edge.quality };
-            if ((rare.length >= 2 && coverage >= .18) || (bodyAnchor && (tag || semantic)) || continuity || (tag && semantic)) edge.band = 'strong';
-            else if (parent || entries.length >= 12) {
+            if ((rare.length >= cfg.rareHits && coverage >= cfg.coverage) || (bodyAnchor && (tag || semantic)) || continuity || (tag && semantic)) edge.band = 'strong';
+            else if (parent || entries.length >= cfg.minSamples) {
                 if (semantic) { edge.band = 'strong'; return; }
                 edge.band = edge.band === 'strong' || bodyTerms.length || tag ? 'gray' : 'background';
             }
@@ -65,11 +65,11 @@ function cosine(row, prior) {
     // A merely similar stage may have its own leads. Suppress only near-identical directions.
     return aa > 0 && bb > 0 ? ab / Math.sqrt(aa*bb) : 0;
 }
-function redundantCenter(row, prior) { return row.text === prior.text || cosine(row, prior) >= .97; }
-function cluster(items) {
+function redundantCenter(row, prior, threshold=.97) { return row.text === prior.text || cosine(row, prior) >= threshold; }
+function cluster(items,threshold=.92) {
     const groups = [];
     for (const item of items) {
-        const group = groups.find(g => g.rep.node.row.text === item.node.row.text || cosine(g.rep.node.row,item.node.row) >= .92);
+        const group = groups.find(g => g.rep.node.row.text === item.node.row.text || cosine(g.rep.node.row,item.node.row) >= threshold);
         if (group) group.followers.push(item);
         else groups.push({rep:item, followers:[]});
     }

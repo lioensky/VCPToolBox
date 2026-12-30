@@ -21,6 +21,8 @@ pub(super) type Pool = Arc<RwLock<HashMap<i64,Point>>>;
 pub struct ThreadVectors { pub(super) pool: Pool, pub(super) dim: usize }
 #[napi]
 impl ThreadVectors {
+    #[napi]
+    pub fn supports_threshold(&self) -> bool { true }
     #[napi(constructor)]
     pub fn new(dimension: u32) -> Result<Self> {
         if !(1..=8192).contains(&dimension) { return Err(Error::from_reason("invalid thread dimension")); }
@@ -34,7 +36,7 @@ impl ThreadVectors {
 }
 // Group ids denote text equality, independently of vector presence.
 #[derive(Deserialize)]
-pub(super) struct Plan { items: Vec<(i64,u32)>, prior: Vec<(i64,u32)>, centers: bool, observe: bool }
+pub(super) struct Plan { items: Vec<(i64,u32)>, prior: Vec<(i64,u32)>, centers: bool, observe: bool, threshold: Option<f64> }
 pub struct CompareTask { pub(super) pool: Pool, pub(super) plan: Plan }
 impl Task for CompareTask {
     type Output = String;
@@ -45,7 +47,8 @@ impl Task for CompareTask {
         if plan.items.len()>4096 || plan.prior.len()>4096 { return Err(Error::from_reason("thread comparison limit")); }
         let mut reps = plan.prior.clone();
         let mut result = Vec::with_capacity(plan.items.len());
-        let threshold = if plan.centers { 0.97 } else { 0.92 };
+        let threshold = plan.threshold.unwrap_or(if plan.centers { 0.97 } else { 0.92 });
+        if !(0.0..=1.0).contains(&threshold) { return Err(Error::from_reason("invalid thread threshold")); }
         for &(id, text) in &plan.items {
             let mut matched = None;
             let mut best = -1.0_f64;

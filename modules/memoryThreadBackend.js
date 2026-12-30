@@ -10,53 +10,60 @@ function sourceDate(path) {
     return Number.isFinite(+parsed) && parsed.toISOString().slice(0, 10) === date ? date : null;
 }
 
-function createMemoryThreadBackend({ kbm, getRagPlugin, getJevClient, policy, concurrency }) {
-    const engine = createMemoryThread({
-        concurrency,
-        gate: makeLocalGate(policy),
-        review: createJevThreadReviewer(getJevClient),
-        async embed(texts, signal) {
-            const vectors = await getRagPlugin().getBatchEmbeddings(texts, { signal });
-            return vectors.map(vector => vector?.length ? vector : null);
-        },
-        async search({ vector, text, diaries, k, signal, seed, control }) {
-            signal?.throwIfAborted();
-            const files = [];
-            if (seed) {
-                const rag = getRagPlugin();
-                for (let i = 0; i < diaries.length; i += 4) {
-                    signal?.throwIfAborted();
-                    await control?.checkpoint();
-                    const sparse = await rag._getBM25FileCandidates(diaries.slice(i, i + 4), text, '', 4, 'body');
-                    files.push(...sparse.files.filter(f => f.bm25Score > 0));
+function createMemoryThreadBackend({ kbm, getRagPlugin, getJevClient, policy, concurrency, tuning }) {
+    const pool = require('./memoryThread').createReviewPool(concurrency ?? 10);
+    tuning?.onChange(next=>pool.resize(next.concurrency));
+    function build(snapshot) {
+        const cfg = snapshot?.values ?? require('./threadTuning').defaults;
+        return createMemoryThread({
+            ...cfg, cfg, pool, record:snapshot?.record, concurrency:snapshot?.concurrency ?? concurrency,
+            gate: makeLocalGate(snapshot?.policy ?? policy),
+            review: createJevThreadReviewer(getJevClient,cfg),
+            async embed(texts, signal) {
+                const vectors = await getRagPlugin().getBatchEmbeddings(texts, { signal });
+                return vectors.map(vector => vector?.length ? vector : null);
+            },
+            async search({ vector, text, diaries, k, signal, seed, control }) {
+                signal?.throwIfAborted();
+                const files = [];
+                if (seed) {
+                    const rag = getRagPlugin();
+                    for (let i = 0; i < diaries.length; i += 4) {
+                        signal?.throwIfAborted();
+                        await control?.checkpoint();
+                        const sparse = await rag._getBM25FileCandidates(diaries.slice(i, i + 4), text, '', cfg.bm25K, 'body');
+                        files.push(...sparse.files.filter(f => f.bm25Score > 0));
+                    }
                 }
+                signal?.throwIfAborted();
+                await control?.checkpoint();
+                const result = await kbm.executeNativeRiverQuery({ vector, text }, { diaryNames: diaries, topK: k,
+                    ...(files.length ? { hybridPlan: { fileCandidates: files, bm25Mode: 'body' } } : {}) });
+                const engine = result.diagnostics?.degraded ? 'warped_ann' : 'river';
+                return result.results.map((row, i) => ({ id: Number(row.chunkId ?? row.id),
+                    rank: i + 1, score: row.score, engine, baseScore: row.baseScore,
+                    matchedTags: row.matchedTags, fileSource: row.source }));
+            },
+            async hydrate(ids, signal, geometry) {
+                signal?.throwIfAborted();
+                return (await (geometry ? geometry.hydrate(ids) : kbm.hydrateChunksByIds(ids))).map(row => {
+                    if (!Number.isSafeInteger(row.chunkOrdinal) || typeof row.revision !== 'string' || !row.revision) {
+                        throw new Error('MemoryThread requires the updated native chunk metadata');
+                    }
+                    const recordedAt = sourceDate(row.sourceFile);
+                    return { id: row.id, index: row.diaryName, documentId: row.fileId, ordinal: row.chunkOrdinal,
+                        revision: row.revision, path: row.sourceFile, recordedAt,
+                        timePrecision: recordedAt ? 'day' : null, text: row.text, vector: row.vector, retained:row.retained, dimension:kbm.config.dimension };
+                });
             }
-            signal?.throwIfAborted();
-            await control?.checkpoint();
-            const result = await kbm.executeNativeRiverQuery({ vector, text }, { diaryNames: diaries, topK: k,
-                ...(files.length ? { hybridPlan: { fileCandidates: files, bm25Mode: 'body' } } : {}) });
-            const engine = result.diagnostics?.degraded ? 'warped_ann' : 'river';
-            return result.results.map((row, i) => ({ id: Number(row.chunkId ?? row.id),
-                rank: i + 1, score: row.score, engine, baseScore: row.baseScore,
-                matchedTags: row.matchedTags, fileSource: row.source }));
-        },
-        async hydrate(ids, signal, geometry) {
-            signal?.throwIfAborted();
-            return (await (geometry ? geometry.hydrate(ids) : kbm.hydrateChunksByIds(ids))).map(row => {
-                if (!Number.isSafeInteger(row.chunkOrdinal) || typeof row.revision !== 'string' || !row.revision) {
-                    throw new Error('MemoryThread requires the updated native chunk metadata');
-                }
-                const recordedAt = sourceDate(row.sourceFile);
-                return { id: row.id, index: row.diaryName, documentId: row.fileId, ordinal: row.chunkOrdinal,
-                    revision: row.revision, path: row.sourceFile, recordedAt,
-                    timePrecision: recordedAt ? 'day' : null, text: row.text, vector: row.vector, retained:row.retained, dimension:kbm.config.dimension };
-            });
-        }
-    });
+        });
+    }
     return { run(input) {
+        const snapshot=input.control?.snapshot ?? input.threadSnapshot ?? tuning?.get();
+        const engine=build(snapshot);
         if (!input.control) return engine.run(input);
         const native = kbm.nativeKnowledgeRuntime;
-        const geometry = require('./threadGeometry').openGeometry(kbm, input.control.observe);
+        const geometry = require('./threadGeometry').openGeometry(kbm, input.control.observe,snapshot?.values);
         const generation = native.databaseGeneration();
         input.control.guard(() => native.databaseGeneration() === generation);
         return engine.run({ ...input, geometry });

@@ -32,7 +32,7 @@ async function investigate(args, catalog, excluded, run = tool, ctx = {}) {
         if (diaries.some(name => !scope.has(name))) throw new Error('指定的调查范围不存在或已排除');
         job.diaries = diaries;
         await job.control.checkpoint();
-        const input = {query:args.query, diaries, subqueries, tokenBudget:Number(args.tokenBudget ?? 32_000)};
+        const input = {query:args.query, diaries, subqueries, tokenBudget:Number(args.tokenBudget ?? job.cfg.tokenBudget)};
         return run(input,{scope,signal:job.controller.signal,control:job.control});
     });
 }

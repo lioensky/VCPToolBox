@@ -498,6 +498,8 @@
           v-model="knowledgeBaseParams"
         />
 
+        <MemoryThreadControlPanel />
+
         <RiverMemoV3ControlPanel
           v-if="riverMemoParams"
           v-model="riverMemoParams"
@@ -929,6 +931,7 @@ import UiInput from "@/components/ui/UiInput.vue";
 import UiPageActions from "@/components/ui/UiPageActions.vue";
 import UiSelect from "@/components/ui/UiSelect.vue";
 import OrderedCooccurrenceModal from "@/features/rag-tuning/OrderedCooccurrenceModal.vue";
+import MemoryThreadControlPanel from "@/features/rag-tuning/MemoryThreadControlPanel.vue";
 import RiverMemoV3ControlPanel from "@/features/rag-tuning/RiverMemoV3ControlPanel.vue";
 import TagMemoV9ControlPanel from "@/features/rag-tuning/TagMemoV9ControlPanel.vue";
 import WormholeRoutingModal from "@/features/rag-tuning/WormholeRoutingModal.vue";

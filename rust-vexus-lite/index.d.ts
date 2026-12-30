@@ -181,6 +181,7 @@ export declare class VexusColdKnowledge {
   search(vector: Buffer, topK: number): Promise<unknown>
 }
 export declare class ThreadVectors {
+  supportsThreshold(): boolean
   constructor(dimension: number)
   center(id: number): Buffer
 }

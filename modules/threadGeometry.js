@@ -1,8 +1,9 @@
 'use strict';
-function openGeometry(kbm, observe = false) {
+function openGeometry(kbm, observe = false,cfg=require('./threadTuning').defaults) {
     const native = kbm.nativeKnowledgeRuntime;
     if (!native?.openThreadVectors || !native.compareThread || !native.hydrateThread) throw new Error('THREAD_NATIVE_UPGRADE_REQUIRED');
     const ws = native.openThreadVectors(kbm.config.dimension);
+    if (!ws.supportsThreshold?.()) throw new Error('THREAD_NATIVE_UPGRADE_REQUIRED');
     async function compare(rows, prior, centers) {
         if (!rows.length) return [];
         const keys = new Map();
@@ -10,7 +11,7 @@ function openGeometry(kbm, observe = false) {
             if (!keys.has(row.text)) keys.set(row.text, keys.size);
             return [row.id, keys.get(row.text)];
         };
-        const plan = { items: rows.map(encode), prior: prior.map(encode), centers, observe };
+        const plan = { items: rows.map(encode), prior: prior.map(encode), centers, observe, threshold:centers?cfg.centerAt:cfg.clusterAt };
         return JSON.parse(await native.compareThread(ws, JSON.stringify(plan)));
     }
     return {

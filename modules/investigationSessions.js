@@ -2,7 +2,7 @@
 const { randomUUID } = require('node:crypto');
 const human = require('./humanScope');
 const jobs = new Map();
-const ttl = 300_000;
+const tuning=require('./threadTuning');
 const invalid = () => new Error('续取码失效、来源不符或服务已重启；未自动重新调查');
 function owner(ctx) {
     const h = human.current();
@@ -18,7 +18,7 @@ function drop(job) {
 }
 function expire(job) {
     clearTimeout(job.expiry);
-    job.expiry = setTimeout(()=>drop(job), ttl);
+    job.expiry = setTimeout(()=>drop(job), job.cfg.ttlSeconds*1000);
     job.expiry.unref();
 }
 function summary(job, partial = false) {
@@ -37,10 +37,12 @@ function pause(job, reason) {
     return job.final || summary(job);
 }
 function create(input, ctx) {
-    if (jobs.size >= 8) throw new Error('调查会话已满，请完成或取消已有调查');
-    const job = { id:randomUUID(), owner:owner(ctx), diaries:input.diaries, controller:new AbortController(), bytes:0, phase:'init' };
-    const experiment = process.env.VCP_THREAD_EXPERIMENT;
-    job.control = {
+    const snapshot=tuning.active()?.get();
+    const cfg=snapshot?.values ?? tuning.defaults;
+    if (jobs.size >= cfg.sessions || [...jobs.values()].reduce((n,j)=>n+j.bytes,0)>=cfg.totalMiB*1024*1024) throw new Error('调查会话已满，请完成或取消已有调查');
+    const job = { cfg, id:randomUUID(), owner:owner(ctx), diaries:input.diaries, controller:new AbortController(), bytes:0, phase:'init' };
+    const experiment = snapshot ? cfg.experiment : process.env.VCP_THREAD_EXPERIMENT;
+    job.control = { snapshot,
         observe: ['observe','gain','all'].includes(experiment),
         gain: ['gain','all'].includes(experiment),
         windowed: ['window','all'].includes(experiment),
@@ -51,7 +53,7 @@ function create(input, ctx) {
         progress(event) { job.phase = event.type; },
         account(row) {
             job.bytes += 2048 + row.text.length*2 + (row.retained ? 4*row.dimension : row.vector?.byteLength || 0);
-            if (job.bytes > 96*1024*1024 || [...jobs.values()].reduce((n,j)=>n+j.bytes,0)>256*1024*1024) throw new Error('thread-memory-limit');
+            if (job.bytes > cfg.jobMiB*1024*1024 || [...jobs.values()].reduce((n,j)=>n+j.bytes,0)>cfg.totalMiB*1024*1024) throw new Error('thread-memory-limit');
         },
         async checkpoint() {
             job.controller.signal.throwIfAborted();
@@ -72,7 +74,7 @@ function slice(job, ctx, start) {
     clearTimeout(job.expiry);
     job.state = 'running';
     job.reason = null;
-    const ms = ctx.investigationMs ?? 55000;
+    const ms = ctx.investigationMs ?? job.cfg.softSeconds*1000;
     job.deadline = Date.now()+ms;
     return new Promise((resolve,reject)=>{
         const signal = ctx.signal;

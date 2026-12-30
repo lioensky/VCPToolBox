@@ -40,6 +40,11 @@ test('native geometry: SQLite -> retained FP32, greedy parity, export only one s
         assert.equal(rows.length,100); assert.ok(rows.every(r=>r.retained && r.vector===null));
         const {cluster,redundantCenter}=require('../modules/memoryThreadFrontier');
         assert.deepEqual(await g.group(items),cluster(items));
+        const tuned=require('../modules/threadGeometry').openGeometry({dbPath,nativeKnowledgeRuntime:runtime,config:{dimension:2}},false,{clusterAt:.999,centerAt:.999});
+        await tuned.hydrate(ids);
+        assert.deepEqual(await tuned.group(items),cluster(items,.999));
+        assert.notEqual(cluster(items,.999).length,cluster(items).length);
+        assert.equal((await tuned.centers(rows.slice(0,2),[]))[1][0],null);
         const prior=[];
         const expected=items.map(({node:{row}})=>{const match=prior.find(r=>redundantCenter(r,row));if(!match)prior.push(row);return match?.id??null;});
         assert.deepEqual((await g.centers(rows,[])).map(([id])=>id),expected);

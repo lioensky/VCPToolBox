@@ -88,7 +88,8 @@ function mountMemoryThreads(app, { service, authorize, archive, listDiaries, bas
         input.scope = scope;
         await archive?.ready;
         prune();
-        const key = threadCacheKey(principal.owner, cacheNamespace, input);
+        const threadSnapshot = typeof cacheNamespace==='function' ? cacheNamespace() : undefined;
+        const key = threadCacheKey(principal.owner, threadSnapshot?.cacheNamespace ?? cacheNamespace, input);
         const active = () => [...jobs.values()].find(job => job.key === key && !job.ended && job.status !== 'cancelling');
         if (archive && !refresh && !active()) {
             const cached = archive.list().filter(job => job.key === key && job.status === 'complete')
@@ -114,7 +115,7 @@ function mountMemoryThreads(app, { service, authorize, archive, listDiaries, bas
         let checkpoint = null;
         let lastCheckpoint = job.started;
         const warn = error => console.error('[MemoryThread] Archive write failed:', error.code || error.name);
-        Promise.resolve().then(() => service.run({ ...input, signal: job.controller.signal, onProgress(event) {
+        Promise.resolve().then(() => service.run({ ...input, threadSnapshot, signal: job.controller.signal, onProgress(event) {
             emit(job, event);
             if (archive && !checkpoint && Date.now() - lastCheckpoint >= 1000) {
                 lastCheckpoint = Date.now();

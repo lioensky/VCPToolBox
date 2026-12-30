@@ -28,9 +28,9 @@ async function windowed(items, limit, concurrency, worker, consume, checkpoint, 
     return items.slice(0,limit).filter(i=>i.node.attempts).length;
 }
 // Experimental only. Reorder existing centers, never relax inclusion/expansion gates.
-function prioritize(probes, exploredDocs) {
-    const gain = p => p.expand * p.parent.confidence * (1 + 0.25*(p.novelty ?? 0) +
-        (exploredDocs.has(p.parent.row.documentId) ? 0 : 0.1));
+function prioritize(probes, exploredDocs,cfg=require('./threadTuning').defaults) {
+    const gain = p => p.expand * p.parent.confidence * (1 + cfg.noveltyWeight*(p.novelty ?? 0) +
+        (exploredDocs.has(p.parent.row.documentId) ? 0 : cfg.docWeight));
     return probes.sort((a,b)=>gain(b)-gain(a));
 }
 module.exports = { windowed, prioritize };
