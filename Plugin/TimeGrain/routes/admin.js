@@ -17,6 +17,7 @@ const EDITABLE_CONFIG_KEYS = new Set([
   'TIMEGRAIN_CONTEXT_BUDGET',
   'TIMEGRAIN_DRIFT_CHECK_TURNS',
   'TIMEGRAIN_MENTION_COOLDOWN_HOURS',
+  'TIMEGRAIN_ALLOW_GROUP_PRIVATE_CONTEXT',
   'TIMEGRAIN_PROACTIVE_ENABLED',
   'TIMEGRAIN_QUIET_START',
   'TIMEGRAIN_QUIET_END',
@@ -793,7 +794,7 @@ function createTimeGrainRouter(options = {}) {
 
     return res.json({
       status: 'success',
-      version: '1.1.0',
+      version: '1.1.2',
       live,
       contextBudget: inspectData?.config?.budget || getConfiguredBudget(),
       globalProactiveToday: store.countGlobalProactiveToday(now),
@@ -1887,7 +1888,8 @@ function createTimeGrainRouter(options = {}) {
       triggerCue: req.body?.triggerCue || '',
       guidance: req.body?.guidance,
       evidenceNote: req.body?.evidenceNote || '管理端添加',
-      status: req.body?.status === 'active' ? 'active' : 'trial'
+      status: req.body?.status === 'active' ? 'active' : 'trial',
+      allowResurrectRetired: true
     });
     return res.json({ status: 'success', experience: row });
   }));

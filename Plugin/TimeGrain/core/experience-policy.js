@@ -2,8 +2,9 @@
 
 const OPERATIONAL_CLI_RE = /\b(?:git\s+(?:push|pull|commit|checkout|reset|rebase|tag|status|diff|merge|clone)|npm\s+(?:run|install|test|ci|exec)|npx\s+|node\s+(?:--?[a-z]|\S+\.m?js)|pnpm\s+|yarn\s+|docker\s+|curl\s+-|powershell|pwsh|chmod\s+|mkdir\s+|rm\s+-rf|select\s+\*|sqlite3\s+)\b/i;
 const TECH_PROPER_NOUN_RE = /\b(?:node|vue|react|next|nuxt|three|chart|d3|p5|electron|express|nest|solid|svelte|ember|backbone|babylon|pixi|anime|day|moment)\.js\b/gi;
-const OPERATIONAL_PATH_RE = /(?:[A-Za-z]:[\\/]|\/(?:usr|etc|var|home|opt|src|Plugin|routes|modules|services|store)\/|\b[\w.-]+\.(?:m?js|cjs|ts|tsx|vue|py|json|sqlite3?|sql|sh|ps1|bat|env)(?::\d+)?\b)/;
-const OPERATIONAL_PARAM_RE = /\b[A-Z][A-Z0-9_]{4,}\s*=|(?:^|[\s，。；：、（）()'"`]|[^\x00-\x7F])--[a-z0-9][\w-]{2,}(?:=|\b)|\b(?:localhost|127\.0\.0\.1):\d{2,5}\b|\bcommit\s+[0-9a-f]{7,40}\b/i;
+const OPERATIONAL_PATH_RE = /(?:[A-Za-z]:[\\/]|\/(?:usr|etc|var|home|opt|src|Plugin|routes|modules|services|store)\/|(?<![.\w])[A-Za-z0-9_][\w.-]*\.(?:m?js|cjs|ts|tsx|vue|py|json|sqlite3?|sql|sh|ps1|bat|env)(?::\d+)?\b)/;
+const OPERATIONAL_ENV_RE = /(?:^|[\s，。；：、（）()'"`]|[\u0080-\uFFFF])[A-Z][A-Z0-9_]{1,}\s*=\s*[^\s，。；：、（）()'"`]+/;
+const OPERATIONAL_PARAM_RE = /(?:^|[\s，。；：、（）()'"`]|[\u0080-\uFFFF])--[a-z0-9][\w-]{2,}(?:=|\b)|\b(?:localhost|127\.0\.0\.1):\d{2,5}\b|\bcommit\s+[0-9a-f]{7,40}\b/i;
 
 const SOURCE_TOKEN_RE = /\[src:([^\]]+)\]/g;
 const BOILERPLATE_PREFIX_RE = /^(?:闲时反刍(?:自动提炼|印证|再次印证)?|管理端添加|管理端升格|历史经验整理)[:：]?\s*/;
@@ -55,6 +56,7 @@ function assessExperienceAdmission({ scene = 'global', triggerCue = '', guidance
   if (
     OPERATIONAL_CLI_RE.test(combined) ||
     OPERATIONAL_PATH_RE.test(sanitizedForPath) ||
+    OPERATIONAL_ENV_RE.test(combined) ||
     OPERATIONAL_PARAM_RE.test(combined)
   ) {
     return { allowed: false, reason: 'operational_command_or_path' };

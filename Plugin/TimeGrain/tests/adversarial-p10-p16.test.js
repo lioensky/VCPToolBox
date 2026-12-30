@@ -440,7 +440,7 @@ test('ADV-07: proactive-delivery treats mid-flight disconnect/invalid errors as 
           callerSignature: '慈珩',
           startedAt: new Date(day).toISOString(),
           success: true,
-          callContent: { command: 'CreateTopic', maid: '慈珩', topic_name: '测试话题' },
+          callContent: { command: 'CreateTopic', maid: '慈珩', topic_name: '测试话题', initial_message: '正文' },
           returnContent: { topic_id: 'topic_recovered_99', topic_name: '测试话题', agent_name: '慈珩' }
         }
       ]

@@ -168,7 +168,7 @@ function renderSoulContext({
   const filteredExp = experiences
     .map((e) => ({ e, score: expScores.get(e) || 0 }))
     .filter(({ e, score }) => {
-      if (e.status === 'trial' && hasExpQuery && score < 0.18) {
+      if (hasExpQuery && score < 0.18) {
         return false;
       }
       return !e.scene || e.scene === 'global' || e.scene === 'all' || e.scene === scene || score >= 0.35;

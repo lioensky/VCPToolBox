@@ -148,7 +148,7 @@ function injectContext(messages, contextText, signal, options = {}) {
 
   const skip = (reason) => ({ messages, injected: false, reason, count: 0 });
   if (!Array.isArray(messages) || messages.length === 0) return skip('empty_messages');
-  if (typeof contextText !== 'string' || !contextText.trim() || new RegExp(SLOT_REGEX.source).test(contextText)) {
+  if (typeof contextText !== 'string' || (!options?.allowEmpty && !contextText.trim()) || new RegExp(SLOT_REGEX.source).test(contextText)) {
     return skip('invalid_context');
   }
 

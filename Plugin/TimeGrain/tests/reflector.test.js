@@ -509,7 +509,7 @@ test('reflector accepts empty array JSON, paginates same-mtime diaries with comp
       triggerCue: '对方疲惫时',
       guidance: '回答先给结论再展开细节',
       status: 'trial',
-      now: now - 5 * 3600000
+      now: now - 25 * 3600000
     });
     // Seed an existing pending interest proposal for the same topic with different summary wording
     store.addMetabolismProposal({

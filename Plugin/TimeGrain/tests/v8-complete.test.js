@@ -97,7 +97,7 @@ test('metabolism auto-promotes supported trials, queues duplicate facts and stal
   const now = Date.UTC(2026, 11, 20, 12, 0, 0);
   const store = openSoulDb(':memory:', { clock: () => now });
   try {
-    const exp = store.addExperience({ agentId: '慈珩', scene: 'casual', guidance: '累了先听不列清单', now });
+    const exp = store.addExperience({ agentId: '慈珩', scene: 'casual', guidance: '累了先听不列清单', now: now - 25 * HOUR_MS });
     store.db.prepare('UPDATE experiences SET support_count = 2 WHERE id = ?').run(exp.id);
 
     const staleInt = store.addInterest({ agentId: '慈珩', topic: '旧手工笔记', now: now - 40 * 24 * HOUR_MS }).interest;
@@ -441,22 +441,25 @@ test('QL-01/02/05: experience corroboration respects cooldown and promotion neve
     assert.equal(e2.status, 'trial');
     assert.equal(e2.support_count, 2);
 
-    // Metabolism auto-promotes to active without inflating support_count
-    const report = runMetabolism(store, '慈珩', { now: t0 + 3 * HOUR_MS, autoApplyLowRisk: true });
+    // Metabolism auto-promotes to active after >= 24h observation window without inflating support_count
+    const earlyReport = runMetabolism(store, '慈珩', { now: t0 + 3 * HOUR_MS, autoApplyLowRisk: true });
+    assert.equal(earlyReport.autoApplied.some((a) => a.kind === 'promote_experience' && a.id === e1.id), false);
+
+    const report = runMetabolism(store, '慈珩', { now: t0 + 25 * HOUR_MS, autoApplyLowRisk: true });
     assert.ok(report.autoApplied.some((a) => a.kind === 'promote_experience' && a.id === e1.id));
     const afterAuto = store.listExperiences('慈珩', { statuses: ['active'] })[0];
     assert.equal(afterAuto.status, 'active');
     assert.equal(afterAuto.support_count, 2);
 
     // Repeated manual promote stays idempotent at support_count === 2
-    const p1 = store.promoteExperience('慈珩', e1.id, '人工复核', t0 + 4 * HOUR_MS);
-    const p2 = store.promoteExperience('慈珩', e1.id, '再次点击', t0 + 5 * HOUR_MS);
+    const p1 = store.promoteExperience('慈珩', e1.id, '人工复核', t0 + 26 * HOUR_MS);
+    const p2 = store.promoteExperience('慈珩', e1.id, '再次点击', t0 + 27 * HOUR_MS);
     assert.equal(p1.support_count, 2);
     assert.equal(p2.support_count, 2);
 
     // Retired experience cannot be revived by ordinary promote
-    store.retireExperience('慈珩', e1.id, '不再适用', t0 + 6 * HOUR_MS);
-    assert.equal(store.promoteExperience('慈珩', e1.id, '误点', t0 + 7 * HOUR_MS), null);
+    store.retireExperience('慈珩', e1.id, '不再适用', t0 + 28 * HOUR_MS);
+    assert.equal(store.promoteExperience('慈珩', e1.id, '误点', t0 + 29 * HOUR_MS), null);
   } finally {
     store.close();
   }

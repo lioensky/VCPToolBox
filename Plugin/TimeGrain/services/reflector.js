@@ -163,7 +163,7 @@ function getSqliteFileSignature(dbPath) {
 }
 
 function collectOneRingMessages(oneRingDir, agentId, { sinceId = 0, sinceMs = 0, now = Date.now(), limit = 16, maxCharsPerMsg = 450, probeCache = null } = {}) {
-  const result = { messages: [], maxId: sinceId, latestMs: 0, hasMoreMessages: false };
+  const result = { messages: [], maxId: sinceId, latestMs: 0, hasMoreMessages: false, dbReadOk: false };
   if (!oneRingDir || !isSafeAgentName(agentId)) return result;
   const dbPath = path.join(oneRingDir, `${agentId}.db`);
   if (!fs.existsSync(dbPath)) return result;
@@ -256,7 +256,9 @@ function collectOneRingMessages(oneRingDir, agentId, { sinceId = 0, sinceMs = 0,
         content: clean
       });
     }
+    result.dbReadOk = true;
   } catch {
+    result.dbReadOk = false;
     // Non-blocking: missing/busy OneRing DB simply yields no messages.
   } finally {
     try {
@@ -266,7 +268,7 @@ function collectOneRingMessages(oneRingDir, agentId, { sinceId = 0, sinceMs = 0,
     }
   }
   if (probeCache && sinceId > 0 && sig) {
-    if (result.messages.length === 0) {
+    if (result.dbReadOk && result.messages.length === 0 && !result.hasMoreMessages) {
       probeCache.set(agentId, { sinceId, sig });
     } else {
       probeCache.delete(agentId);
@@ -308,16 +310,17 @@ function collectRecentDiaries(dailyNoteRoot, agentId, { sinceMs = 0, sinceFile =
       if (mtimeMs < sinceMs || (mtimeMs === sinceMs && (!sinceFile || name <= sinceFile))) continue;
       entries.push({ name, fullPath, mtimeMs });
     }
-    entries.sort((a, b) => a.mtimeMs - b.mtimeMs || a.name.localeCompare(b.name));
-    const picked = entries.slice(0, maxFiles);
-    result.hasMoreDiaries = entries.length > picked.length;
-    if (picked.length > 0) {
-      result.lastConsumedMtimeMs = picked[picked.length - 1].mtimeMs;
-      result.lastConsumedFile = picked[picked.length - 1].name;
-      result.sliceFirstFile = picked[0].name;
-      result.sliceLastFile = picked[picked.length - 1].name;
-    }
-    for (const item of picked) {
+    entries.sort((a, b) => a.mtimeMs - b.mtimeMs || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    const maxReads = Math.max(maxFiles * 4, maxFiles + 12);
+    let reads = 0;
+    let idx = 0;
+    while (idx < entries.length && result.diaries.length < maxFiles && reads < maxReads) {
+      const item = entries[idx++];
+      reads += 1;
+      if (!result.sliceFirstFile) result.sliceFirstFile = item.name;
+      result.sliceLastFile = item.name;
+      result.lastConsumedMtimeMs = item.mtimeMs;
+      result.lastConsumedFile = item.name;
       const content = clamp(fs.readFileSync(item.fullPath, 'utf8'), maxCharsPerDiary);
       if (!content) continue;
       result.diaries.push({
@@ -326,6 +329,7 @@ function collectRecentDiaries(dailyNoteRoot, agentId, { sinceMs = 0, sinceFile =
         content
       });
     }
+    result.hasMoreDiaries = idx < entries.length;
   } catch {
     // Non-blocking.
   }
@@ -1073,6 +1077,12 @@ function applyReflectionOutput(store, agentId, parsed = {}, { now = Date.now(), 
         status: 'trial',
         now
       });
+      if (!row || row.rejected) {
+        if (row?.reason === 'retired_conflict') {
+          applied.skippedRetiredExperiences = (applied.skippedRetiredExperiences || 0) + 1;
+        }
+        continue;
+      }
       if (existingExpIds.has(row.id)) {
         const prevCount = existingExpSupport.get(row.id) || 1;
         if (row.support_count > prevCount) {
@@ -1290,6 +1300,7 @@ function createReflector({
 
   const runningAgents = new Set();
   const oneRingProbeCache = new Map();
+  const msgScanCursorByAgent = new Map();
   const idleStreakByAgent = new Map();
   const errorStateByAgent = new Map();
   const degradeLevelByAgent = new Map();
@@ -1376,14 +1387,18 @@ function createReflector({
     const currentLevel = degradeLevelByAgent.get(agentId) || 0;
     const msgLimit = currentLevel >= 2 ? 4 : currentLevel === 1 ? 6 : 16;
     const maxCharsPerMsg = currentLevel >= 2 ? 260 : currentLevel === 1 ? 320 : 420;
+    const effectiveMsgSinceId = Math.max(meta.last_reflect_msg_id || 0, msgScanCursorByAgent.get(agentId) || 0);
     const msgBatch = collectOneRingMessages(resolvedOneRingDir, agentId, {
-      sinceId: meta.last_reflect_msg_id || 0,
+      sinceId: effectiveMsgSinceId,
       sinceMs: meta.last_reflect_at || 0,
       now,
       limit: msgLimit,
       maxCharsPerMsg,
       probeCache: force ? null : oneRingProbeCache
     });
+    if (msgBatch.dbReadOk && msgBatch.messages.length === 0 && msgBatch.maxId > effectiveMsgSinceId) {
+      msgScanCursorByAgent.set(agentId, msgBatch.maxId);
+    }
     const diaryCursor = getDiaryCursor(store, agentId, meta);
     const diaryLimit = currentLevel >= 2
       ? 1
@@ -1577,6 +1592,10 @@ function createReflector({
         applied.hasMoreDiaries = sliceHasMoreDiaries;
         applied.hasMoreMessages = sliceHasMoreMessages;
       } else {
+        // Re-check paused state right before writing so mid-flight pause freezes state immediately.
+        if (!force && store.getMeta(agentId)?.paused === 1) {
+          return { status: 'skipped', reason: 'paused_mid_flight' };
+        }
         const commitReflect = store.db.transaction(() => {
           const out = applyReflectionOutput(store, agentId, parsed, { now, dryRun: false, sourceKey: batchSourceKey });
           out.applied.lastDiaryMtimeMs = sliceLastDiaryMtimeMs;
@@ -1706,13 +1725,17 @@ function createReflector({
         continue;
       }
 
+      const effectiveProbeSinceId = Math.max(meta.last_reflect_msg_id || 0, msgScanCursorByAgent.get(agentId) || 0);
       const msgProbe = collectOneRingMessages(resolvedOneRingDir, agentId, {
-        sinceId: meta.last_reflect_msg_id || 0,
+        sinceId: effectiveProbeSinceId,
         sinceMs: meta.last_reflect_at || 0,
         now,
         limit: 12,
         probeCache: oneRingProbeCache
       });
+      if (msgProbe.dbReadOk && msgProbe.messages.length === 0 && msgProbe.maxId > effectiveProbeSinceId) {
+        msgScanCursorByAgent.set(agentId, msgProbe.maxId);
+      }
       const diaryProbeCursor = getDiaryCursor(store, agentId, meta);
       const diaryProbe = collectRecentDiaries(resolvedDailyNoteRoot, agentId, {
         sinceMs: diaryProbeCursor.sinceMs,
@@ -1726,7 +1749,7 @@ function createReflector({
       const hasIdleMessages = msgProbe.messages.length > 0 && latestActivity > 0 && now - latestActivity >= cfg.idleMinutes * MINUTE_MS;
 
       if (!hasNewDiary && !hasIdleMessages) {
-        if (msgProbe.messages.length === 0 && diaryProbe.diaries.length === 0) {
+        if (msgProbe.messages.length === 0 && diaryProbe.diaries.length === 0 && !msgProbe.hasMoreMessages && !diaryProbe.hasMoreDiaries) {
           idleStreakByAgent.set(agentId, streak + 1);
         } else {
           idleStreakByAgent.set(agentId, 0);

@@ -1163,6 +1163,7 @@ Plugin/TimeGrain/config.env
 | `TIMEGRAIN_REFLECT_NUDGE_TURNS` | 8 | 未更新状态时的轻量提醒间隔 |
 | `TIMEGRAIN_MENTION_COOLDOWN_HOURS` | 4 | 同一未完事项的提及冷却小时数 |
 | `TIMEGRAIN_RECALL_DIAGNOSTICS_DETAIL` | false | 注入透视详细召回诊断明细开关 |
+| `TIMEGRAIN_ALLOW_GROUP_PRIVATE_CONTEXT` | false | 群聊场景下是否允许注入私人状态（默认关闭，防止私聊偏好与约定外溢至群聊） |
 | `TIMEGRAIN_DEBUG` | false | 调试输出 |
 
 </details>

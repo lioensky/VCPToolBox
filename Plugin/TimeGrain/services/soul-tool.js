@@ -379,9 +379,18 @@ function createSoulToolHandler({
       guidance,
       evidenceNote: args.note || args.evidenceNote || args.reason || args.summary || '',
       sourceKey,
-      status: args.status === 'active' ? 'active' : 'trial',
+      status: 'trial',
       now
     });
+    if (row?.rejected) {
+      if (row.reason === 'retired_conflict') {
+        return fail('已存在相似的已撤回经验，默认禁止自动复活；如确认重新适用，请使用 action="restore" 显式恢复。', {
+          reason: row.reason,
+          retiredId: row.retiredId
+        });
+      }
+      return fail('经验未通过准入检查。', { reason: row.reason });
+    }
     store.markSoulWrite(agentId, now);
     return ok({ command: 'experience', action: 'added', id: row.id, status: row.status, scene: row.scene });
   }
@@ -858,25 +867,50 @@ function createSoulToolHandler({
       }
     }
 
+    const schedStatus = typeof scheduler?.getStatus === 'function' ? scheduler.getStatus() : null;
+    const atomicCooldownMs = schedStatus && Number.isFinite(Number(schedStatus.agentCooldownHours))
+      ? Math.max(0, Number(schedStatus.agentCooldownHours)) * HOUR_MS
+      : 0;
+    const atomicMaxDailyGlobal = schedStatus && Number.isFinite(Number(schedStatus.maxDailyGlobal))
+      ? Math.max(0, Number(schedStatus.maxDailyGlobal))
+      : 0;
+
     const reserved = store.reserveProactive({
       agentId,
       kind,
       dedupKey,
       refId: workId,
       summary: title,
+      enforceSingleFlight: true,
+      excludeId: inFlightRes?.entryId || null,
+      cooldownMs: atomicCooldownMs,
+      maxDailyGlobal: atomicMaxDailyGlobal,
       now
     });
     if (!reserved.reserved) {
-      return fail('相同分享已预留或处理过，已防止重复创建话题。', { statusReason: 'duplicate' });
+      const reason = reserved.reason || 'duplicate';
+      const msg = reason === 'in_flight'
+        ? '当前成员已有进行中的主动分享，已拦截并发重复创建。'
+        : reason === 'agent_cooldown'
+          ? '成员仍处于主动联系冷却期内，未创建新话题。'
+          : reason === 'global_budget_exhausted'
+            ? '今日全局主动联系额度已用尽，未创建新话题。'
+            : '相同分享已预留或处理过，已防止重复创建话题。';
+      return fail(msg, { statusReason: reason });
     }
 
     const activeLeisureRun = leisure?.getActiveRun?.(agentId) || null;
-    const outcome = await proactiveDeliverer({
-      agentId,
-      topicName: title,
-      initialMessage: message,
-      runId: activeLeisureRun?.activityId || reserved.entry.id || null
-    });
+    let outcome;
+    try {
+      outcome = await proactiveDeliverer({
+        agentId,
+        topicName: title,
+        initialMessage: message,
+        runId: activeLeisureRun?.activityId || reserved.entry.id || null
+      });
+    } catch (err) {
+      outcome = { status: 'unknown', delivered: false, error: String(err?.message || err || 'share_exception').slice(0, 200) };
+    }
     const finishAt = clock();
     store.finishProactive(reserved.entry.id, outcome.status, finishAt, {
       topicId: outcome.topicId || null,
