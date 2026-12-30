@@ -1589,9 +1589,9 @@ async function startHumanListener() {
         pluginManager,
         recordStore: toolCallRecordStore,
         workflowEngine: sharedWorkflowEngine,
-        dispatch(name, args, remoteAddress = null, source = 'human/tool') {
+        dispatch(name, args, remoteAddress = null, source = 'human/tool', executionOptions = {}) {
             if (isServerDraining()) throw new Error('HumanTool action unavailable');
-            return pluginManager.processToolCall(name, args, remoteAddress, source || 'human/tool');
+            return pluginManager.processToolCall(name, args, remoteAddress, source || 'human/tool', executionOptions);
         }
     });
     const protocol = tls ? 'HTTPS' : 'HTTP';

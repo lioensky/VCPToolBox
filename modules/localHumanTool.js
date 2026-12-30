@@ -91,7 +91,13 @@ function createLocalHumanTool({
         return humanScope.run({
             allow: authorized, names, routes,
             policyId: authorized ? hash(JSON.stringify([Boolean(tls), policy, routeSignature])).toString('hex') : null,
-            dispatch: (name, args, meta) => dispatch(name, args, meta.requestIp, `workflow:${meta.runId}:${meta.stepId}`)
+            dispatch: (name, args, meta) => dispatch(
+                name,
+                args,
+                meta.requestIp,
+                `workflow:${meta.runId}:${meta.stepId}`,
+                meta.signal ? { signal: meta.signal, callerSignal: meta.signal } : undefined
+            )
         }, next);
     }
 
@@ -125,8 +131,18 @@ function createLocalHumanTool({
         }
 
         const wantsNormalized = req.get('x-vcp-envelope') === 'normalized' || req.query?.envelope === 'normalized';
+        const reqAbortController = new AbortController();
+        const onResClose = () => {
+            if (!res.writableEnded) {
+                reqAbortController.abort(new Error('HumanTool HTTP client disconnected'));
+            }
+        };
+        res.on('close', onResClose);
         try {
-            const result = await dispatch(name, args, req.socket.remoteAddress);
+            const result = await dispatch(name, args, req.socket.remoteAddress, 'human/tool', {
+                signal: reqAbortController.signal,
+                callerSignal: reqAbortController.signal
+            });
             if (wantsNormalized) {
                 return res.status(200).json({
                     raw: result,
@@ -143,6 +159,8 @@ function createLocalHumanTool({
                 });
             }
             return res.status(500).json({ error: 'Tool execution failed' });
+        } finally {
+            res.off('close', onResClose);
         }
     });
 

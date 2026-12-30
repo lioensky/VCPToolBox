@@ -1347,6 +1347,13 @@ class PluginManager extends EventEmitter {
 
     _executeDirectToolCallWithTimeout(plugin, toolName, serviceModule, pluginSpecificArgs, directContext, markOutcome) {
         const timeoutDuration = plugin.communication?.timeout || 60000;
+        const externalSignal = directContext?.callerSignal;
+        if (externalSignal?.aborted) {
+            const abortError = externalSignal.reason instanceof Error
+                ? externalSignal.reason
+                : Object.assign(new Error(`Plugin "${toolName}" direct tool call aborted.`), { name: 'AbortError', code: 'ABORT_ERR' });
+            return Promise.reject(abortError);
+        }
         const abortController = typeof AbortController === 'function'
             ? new AbortController()
             : null;
@@ -1363,9 +1370,18 @@ class PluginManager extends EventEmitter {
 
         return new Promise((resolve, reject) => {
             let settled = false;
+            let removeExternalAbort = null;
+            const cleanup = () => {
+                clearTimeout(timeoutId);
+                if (removeExternalAbort) {
+                    removeExternalAbort();
+                    removeExternalAbort = null;
+                }
+            };
             const timeoutId = setTimeout(() => {
                 if (settled) return;
                 settled = true;
+                cleanup();
                 const timeoutError = new Error(`Plugin "${toolName}" direct tool call timed out after ${timeoutDuration}ms.`);
                 timeoutError.code = 'DIRECT_TOOL_TIMEOUT';
                 let report;
@@ -1383,17 +1399,36 @@ class PluginManager extends EventEmitter {
                 } else reject(timeoutError);
             }, timeoutDuration);
 
+            if (externalSignal && typeof externalSignal.addEventListener === 'function') {
+                const onExternalAbort = () => {
+                    if (settled) return;
+                    settled = true;
+                    cleanup();
+                    const abortError = externalSignal.reason instanceof Error
+                        ? externalSignal.reason
+                        : Object.assign(new Error(`Plugin "${toolName}" direct tool call aborted.`), { name: 'AbortError', code: 'ABORT_ERR' });
+                    if (abortController) {
+                        try { abortController.abort(abortError); } catch { abortController.abort(); }
+                    }
+                    reject(abortError);
+                };
+                externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+                removeExternalAbort = () => {
+                    try { externalSignal.removeEventListener('abort', onExternalAbort); } catch { /* ignore */ }
+                };
+            }
+
             directCallPromise.then(
                 result => {
                     if (settled) return;
                     settled = true;
-                    clearTimeout(timeoutId);
+                    cleanup();
                     resolve(result);
                 },
                 error => {
                     if (settled) return;
                     settled = true;
-                    clearTimeout(timeoutId);
+                    cleanup();
                     reject(error);
                 }
             );
@@ -1989,6 +2024,14 @@ class PluginManager extends EventEmitter {
             console.log(`[PluginManager executePlugin] Prepared environment for async plugin ${pluginName}.`);
         }
 
+        const externalSignal = executionOptions?.signal || executionOptions?.callerSignal;
+        if (externalSignal?.aborted) {
+            const abortErr = externalSignal.reason instanceof Error
+                ? externalSignal.reason
+                : Object.assign(new Error(`Plugin "${pluginName}" execution aborted.`), { name: 'AbortError', code: 'ABORT_ERR' });
+            throw abortErr;
+        }
+
         return new Promise((resolve, reject) => {
             if (this.debugMode) console.log(`[PluginManager executePlugin Internal] For plugin "${pluginName}", manifest entryPoint command is: "${plugin.entryPoint.command}"`);
             const [command, ...args] = plugin.entryPoint.command.split(' ');
@@ -2008,6 +2051,13 @@ class PluginManager extends EventEmitter {
             let processExited = false;
             let initialResponseSent = false; // Flag for async plugins
             const isAsyncPlugin = plugin.pluginType === 'asynchronous';
+            let removeAbortListener = null;
+            const detachAbort = () => {
+                if (removeAbortListener) {
+                    removeAbortListener();
+                    removeAbortListener = null;
+                }
+            };
 
             // 线性 O(N) 括号深度平衡扫描器：支持嵌套对象、格式化换行与前置杂音日志，零正则回溯
             const extractFirstStatusJsonObject = (text) => {
@@ -2112,8 +2162,30 @@ class PluginManager extends EventEmitter {
             };
 
             const noReplyTimerId = isArcheryNoReply ? setTimeout(() => {
-                resolveArcheryNoReplySilent(`no_response_after_${noReplyGraceMs}ms`);
+                if (resolveArcheryNoReplySilent(`no_response_after_${noReplyGraceMs}ms`)) detachAbort();
             }, noReplyGraceMs) : null;
+
+            if (externalSignal && typeof externalSignal.addEventListener === 'function') {
+                const onAbort = () => {
+                    detachAbort();
+                    if (processExited || (isAsyncPlugin && initialResponseSent)) return;
+                    clearTimeout(timeoutId);
+                    if (noReplyTimerId) clearTimeout(noReplyTimerId);
+                    this._killProcessTree(pluginProcess.pid, pluginName);
+                    const abortErr = externalSignal.reason instanceof Error
+                        ? externalSignal.reason
+                        : Object.assign(new Error(`Plugin "${pluginName}" execution aborted.`), { name: 'AbortError', code: 'ABORT_ERR' });
+                    reject(abortErr);
+                };
+                if (externalSignal.aborted) {
+                    onAbort();
+                } else {
+                    externalSignal.addEventListener('abort', onAbort, { once: true });
+                    removeAbortListener = () => {
+                        try { externalSignal.removeEventListener('abort', onAbort); } catch { /* ignore */ }
+                    };
+                }
+            }
 
             pluginProcess.stdout.setEncoding('utf8');
             pluginProcess.stdout.on('data', (data) => {
@@ -2141,10 +2213,12 @@ class PluginManager extends EventEmitter {
                     outputChunks.length = 0; // 首包已提取，释放缓冲区防止后台长耗时任务 stdout 累积占内存
                     if (isArcheryNoReply && parsedOutput.status === "success") {
                         resolveArcheryNoReplySilent('initial_success_json');
+                        detachAbort();
                         return;
                     }
                     if (this.debugMode) console.log(`[PluginManager executePlugin Internal] Async plugin "${pluginName}" sent initial JSON response. Resolving promise.`);
                     initialResponseSent = true;
+                    detachAbort();
                     resolve(parsedOutput);
                 }
             });
@@ -2157,6 +2231,7 @@ class PluginManager extends EventEmitter {
 
             pluginProcess.on('error', (err) => {
                 processExited = true; clearTimeout(timeoutId);
+                detachAbort();
                 if (noReplyTimerId) clearTimeout(noReplyTimerId);
                 if (!initialResponseSent) { // Only reject if initial response (for async) or any response (for sync) hasn't been sent
                     reject(new Error(`Failed to start plugin "${pluginName}": ${err.message}`));
@@ -2167,6 +2242,7 @@ class PluginManager extends EventEmitter {
 
             pluginProcess.on('exit', (code, signal) => {
                 processExited = true;
+                detachAbort();
                 clearTimeout(timeoutId); // Clear the main timeout once the process exits.
                 if (noReplyTimerId) clearTimeout(noReplyTimerId);
 

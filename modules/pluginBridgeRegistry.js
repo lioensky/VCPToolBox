@@ -245,13 +245,15 @@ function createDefaultExecutionBridgeRegistry() {
                 `Processing distributed tool call for: ${context.toolName} ` +
                 `on server ${targetServerId}`
             );
+            const callerSignal = context.executionOptions?.signal || context.executionOptions?.callerSignal;
             const result = await context.webSocketServer.executeDistributedTool(
                 pinned ? { serverId: pinned, callbackToken: context.executionOptions.nodeCallbackToken } : targetServerId,
                 context.toolName,
                 toolArgs,
                 undefined,
                 context.onDistributedDispatch,
-                context.onDistributedOutcome
+                context.onDistributedOutcome,
+                callerSignal ? { signal: callerSignal } : undefined
             );
             return { result };
         }
@@ -337,8 +339,9 @@ function createDefaultExecutionBridgeRegistry() {
                 );
             }
 
-            if (context.executionOptions?.callerSignal instanceof AbortSignal) {
-                Object.defineProperty(directContext, 'callerSignal', {value:context.executionOptions.callerSignal});
+            const callerSignal = context.executionOptions?.signal || context.executionOptions?.callerSignal;
+            if (callerSignal instanceof AbortSignal) {
+                Object.defineProperty(directContext, 'callerSignal', { value: callerSignal });
             }
             const result = await context.executeDirectWithTimeout(
                 plugin,
