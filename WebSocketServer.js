@@ -62,6 +62,11 @@ let serverConfig = {
 // 用于存储不同类型的客户端
 const clients = new Map(); // VCPLog 等普通客户端
 const distributedServers = new Map(); // 分布式服务器客户端
+const distributedWsByClientId = new Map(); // 分布式服务器 clientId -> ws 索引（O(1) 单点发送）
+const distributedServersByName = new Map(); // serverName -> Set<serverId> 二级索引（万机 O(1) 路由与重名检测）
+const activeToolServers = new Set(); // 当前存在在途工具请求的 serverId 集合（按需原生 ws.ping 探活）
+const instanceToServerId = new Map(); // nodeInstanceId -> serverId（半开连接抢占无缝迁移）
+const disconnectedGraceByInstance = new Map(); // nodeInstanceId -> 30s 闪断重连宽限池
 const chromeControlClients = new Map(); // ChromeControl 客户端
 const chromeObserverClients = new Map(); // 新增：ChromeObserver 客户端
 const adminPanelClients = new Map(); // 新增：管理面板客户端
@@ -70,6 +75,138 @@ const distributedServerIPs = new Map(); // 新增：存储分布式服务器的I
 const waitingControlClients = new Map(); // 新增：存储等待页面更新的ChromeControl客户端 (clientId -> requestId)
 const VCP_ASYNC_RESULTS_DIR = path.join(__dirname, 'VCPAsyncResults');
 const DEFAULT_TIMEZONE = process.env.DEFAULT_TIMEZONE || 'Asia/Shanghai';
+const SHORT_TOOL_TIMEOUT_THRESHOLD_MS = 5 * 1000;
+const DEFAULT_TOOL_WATCHDOG_CONFIG = Object.freeze({
+    sweepIntervalMs: 5 * 1000,
+    pingIntervalMs: 25 * 1000,
+    leaseTimeoutMs: 90 * 1000,
+    reconnectGraceMs: 30 * 1000
+});
+let toolWatchdogConfig = { ...DEFAULT_TOOL_WATCHDOG_CONFIG };
+let toolWatchdogTimer = null;
+
+function normalizeNodeInstanceId(value) {
+    return typeof value === 'string' && /^[A-Za-z0-9_-]{16,128}$/.test(value) ? value : null;
+}
+
+function makeAbortError(reason) {
+    if (reason instanceof Error && reason.name === 'AbortError') return reason;
+    const msg = reason instanceof Error
+        ? reason.message
+        : (typeof reason === 'string' && reason.trim() ? reason.trim() : 'Distributed tool call aborted');
+    const err = new Error(msg);
+    err.name = 'AbortError';
+    err.code = 'ABORT_ERR';
+    return err;
+}
+
+function ensureServerPendingSet(serverEntry) {
+    if (!serverEntry) return null;
+    if (!(serverEntry.pendingRequestIds instanceof Set)) {
+        serverEntry.pendingRequestIds = new Set();
+    }
+    return serverEntry.pendingRequestIds;
+}
+
+function setServerEntryName(serverId, serverEntry, nextName) {
+    if (!serverEntry || !serverId) return;
+    const prevIndexed = serverEntry._indexedName;
+    if (prevIndexed && prevIndexed !== nextName) {
+        const prevSet = distributedServersByName.get(prevIndexed);
+        if (prevSet) {
+            prevSet.delete(serverId);
+            if (prevSet.size === 0) distributedServersByName.delete(prevIndexed);
+        }
+        serverEntry._indexedName = null;
+    }
+    if (nextName) {
+        serverEntry.serverName = nextName;
+        let bucket = distributedServersByName.get(nextName);
+        if (!bucket) {
+            bucket = new Set();
+            distributedServersByName.set(nextName, bucket);
+        }
+        bucket.add(serverId);
+        serverEntry._indexedName = nextName;
+    }
+}
+
+function unindexServerEntry(serverId, serverEntry) {
+    if (!serverId) return;
+    activeToolServers.delete(serverId);
+    if (!serverEntry) return;
+    if (serverEntry.ws?.clientId && distributedWsByClientId.get(serverEntry.ws.clientId) === serverEntry.ws) {
+        distributedWsByClientId.delete(serverEntry.ws.clientId);
+    }
+    if (serverEntry._indexedName) {
+        const bucket = distributedServersByName.get(serverEntry._indexedName);
+        if (bucket) {
+            bucket.delete(serverId);
+            if (bucket.size === 0) distributedServersByName.delete(serverEntry._indexedName);
+        }
+        serverEntry._indexedName = null;
+    }
+    if (serverEntry.nodeInstanceId && instanceToServerId.get(serverEntry.nodeInstanceId) === serverId) {
+        instanceToServerId.delete(serverEntry.nodeInstanceId);
+    }
+}
+
+function attachPendingToServer(serverId, serverEntry, pending, now = Date.now()) {
+    pending.serverId = serverId;
+    pending.server = serverEntry;
+    pending.parkedGrace = null;
+    const set = ensureServerPendingSet(serverEntry);
+    const wasIdle = set.size === 0;
+    set.add(pending.requestId);
+    if (wasIdle) {
+        serverEntry.activeSince = now;
+        serverEntry.lastPingAt = 0;
+    }
+    activeToolServers.add(serverId);
+}
+
+function detachPendingFromServer(pending) {
+    const srv = pending.server;
+    const srvId = pending.serverId;
+    if (srv?.pendingRequestIds) {
+        srv.pendingRequestIds.delete(pending.requestId);
+        if (srv.pendingRequestIds.size === 0 && srvId) {
+            activeToolServers.delete(srvId);
+        }
+    } else if (srvId) {
+        const current = distributedServers.get(srvId);
+        if (!current?.pendingRequestIds?.size) activeToolServers.delete(srvId);
+    }
+}
+
+function stopToolWatchdogIfIdle() {
+    if (pendingToolRequests.size === 0 && activeToolServers.size === 0 && toolWatchdogTimer) {
+        clearTimeout(toolWatchdogTimer);
+        toolWatchdogTimer = null;
+    }
+}
+
+function cleanupPendingRequest(requestId) {
+    const pending = pendingToolRequests.get(requestId);
+    if (!pending) return null;
+    pendingToolRequests.delete(requestId);
+    if (pending.timeout) {
+        clearTimeout(pending.timeout);
+        pending.timeout = null;
+    }
+    if (pending.abortCleanup) {
+        const cleanup = pending.abortCleanup;
+        pending.abortCleanup = null;
+        cleanup();
+    }
+    detachPendingFromServer(pending);
+    if (pending.parkedGrace) {
+        pending.parkedGrace.requests.delete(requestId);
+        pending.parkedGrace = null;
+    }
+    stopToolWatchdogIfIdle();
+    return pending;
+}
 
 function normalizeNodeMetadata(value) {
     if (!value || typeof value !== 'object' || typeof value.appVersion !== 'string' ||
@@ -320,11 +457,18 @@ function initialize(httpServer, config) {
                 if (clientType === 'DistributedServer') {
                     const serverId = `dist-${clientId}`;
                     ws.serverId = serverId;
+                    distributedWsByClientId.set(clientId, ws);
                     distributedServers.set(serverId, {
                         ws,
                         tools: [],
                         capabilities: {},
                         ips: {},
+                        pendingRequestIds: new Set(),
+                        lastHeardAt: Date.now(),
+                        activeSince: 0,
+                        lastPingAt: 0,
+                        nodeInstanceId: null,
+                        _indexedName: null,
                         connectedAt: formatDateTimeForConfiguredTimezone(),
                         lastSeenAt: formatDateTimeForConfiguredTimezone()
                     }); // 初始化ips字段
@@ -396,6 +540,10 @@ function initialize(httpServer, config) {
         ws.isAlive = true;
         ws.on('pong', () => {
             ws.isAlive = true;
+            if (ws.clientType === 'DistributedServer' && ws.serverId) {
+                const srv = distributedServers.get(ws.serverId);
+                if (srv) srv.lastHeardAt = Date.now();
+            }
         });
 
         if (serverConfig.debugMode) {
@@ -438,6 +586,10 @@ function initialize(httpServer, config) {
                 }
             }
             ws.isAlive = true;
+            if (ws.clientType === 'DistributedServer' && ws.serverId) {
+                const srv = distributedServers.get(ws.serverId);
+                if (srv) srv.lastHeardAt = Date.now();
+            }
             const messageString = message.toString();
             
             try {
@@ -585,14 +737,26 @@ function initialize(httpServer, config) {
             }
         });
 
-        ws.on('close', () => {
+        ws.on('close', (code) => {
             if (ws.clientType === 'DistributedServer') {
+                const serverEntry = distributedServers.get(ws.serverId);
                 try {
                     pluginManager?.unregisterAllDistributedTools(ws.serverId);
                 } catch (error) {
                     console.error(`[WebSocketServer] Failed to unregister distributed tools for ${ws.serverId}:`, error);
                 }
-                rejectPendingToolRequestsForServer(ws.serverId);
+                const canParkForGrace = !isDraining
+                    && code !== 1000
+                    && !ws._terminatedByLeaseTimeout
+                    && !ws._replacedBySameInstance
+                    && Boolean(serverEntry?.nodeInstanceId)
+                    && Boolean(serverEntry?.pendingRequestIds?.size);
+                if (canParkForGrace) {
+                    parkPendingRequestsForReconnect(ws.serverId, serverEntry);
+                } else {
+                    rejectPendingToolRequestsForServer(ws.serverId);
+                }
+                unindexServerEntry(ws.serverId, serverEntry);
                 distributedServers.delete(ws.serverId);
                 distributedServerIPs.delete(ws.serverId); // 新增：移除IP信息
                 writeLog(`Distributed Server ${ws.serverId} disconnected. Its tools and IP info have been unregistered.`);
@@ -709,29 +873,33 @@ function broadcast(data, targetClientType = null, abortController = null) {
     }
 
     const messageString = JSON.stringify(data);
-    
-    const clientsToBroadcast = new Map([
-       ...clients,
-       ...Array.from(distributedServers.values()).map(ds => [ds.ws.clientId, ds.ws])
-   ]);
 
-    clientsToBroadcast.forEach(clientWs => {
-        if (clientWs.readyState === WebSocket.OPEN) {
-            if (targetClientType === null || clientWs.clientType === targetClientType) {
-                try {
-                    clientWs.send(messageString);
-                    // 投递成功 → 记入对应设备的 deliveredIds
-                    if (cacheEntryId && clientWs.clientType === 'VCPLog' && clientWs.vcpLogDeviceKey) {
-                        vcpLogReplayManager.recordDelivered(clientWs.vcpLogDeviceKey, cacheEntryId);
-                    }
-                } catch (sendErr) {
-                    if (serverConfig.debugMode) {
-                        console.warn(`[WebSocketServer] broadcast send failed to ${clientWs.clientId}: ${sendErr.message}`);
-                    }
-                }
+    const deliverToSocket = (clientWs) => {
+        if (!clientWs || clientWs.readyState !== WebSocket.OPEN) return;
+        if (targetClientType !== null && clientWs.clientType !== targetClientType) return;
+        try {
+            clientWs.send(messageString);
+            if (cacheEntryId && clientWs.clientType === 'VCPLog' && clientWs.vcpLogDeviceKey) {
+                vcpLogReplayManager.recordDelivered(clientWs.vcpLogDeviceKey, cacheEntryId);
+            }
+        } catch (sendErr) {
+            if (serverConfig.debugMode) {
+                console.warn(`[WebSocketServer] broadcast send failed to ${clientWs.clientId}: ${sendErr.message}`);
             }
         }
-    });
+    };
+
+    // 万机隔离：VCPLog / VCPInfo 仅存于 clients 表，绝不为此拷贝遍历上万台 distributedServers
+    if (targetClientType !== 'DistributedServer') {
+        for (const clientWs of clients.values()) {
+            deliverToSocket(clientWs);
+        }
+    }
+    if (targetClientType === null || targetClientType === 'DistributedServer') {
+        for (const ds of distributedServers.values()) {
+            deliverToSocket(ds.ws);
+        }
+    }
     writeLog(`Broadcasted (Target: ${targetClientType || 'All'}): ${messageString.substring(0, 200)}...`);
 }
 
@@ -742,11 +910,14 @@ function broadcastVCPInfo(data) {
 
 // 发送给特定客户端
 function sendMessageToClient(clientId, data) {
-   // Check all client maps
+   // Check all client maps (O(1) lookup across all client registries)
    const clientWs = clients.get(clientId) ||
-                    (Array.from(distributedServers.values()).find(ds => ds.ws.clientId === clientId) || {}).ws ||
+                    distributedWsByClientId.get(clientId) ||
                     chromeObserverClients.get(clientId) ||
-                    chromeControlClients.get(clientId);
+                    chromeControlClients.get(clientId) ||
+                    (distributedServers.size <= 64
+                        ? (Array.from(distributedServers.values()).find(ds => ds.ws?.clientId === clientId) || {}).ws
+                        : undefined);
 
     if (clientWs && clientWs.readyState === WebSocket.OPEN) {
         clientWs.send(JSON.stringify(data));
@@ -768,6 +939,11 @@ async function beginDrain() {
         clearInterval(heartbeatInterval);
         heartbeatInterval = null;
     }
+    if (toolWatchdogTimer) {
+        clearTimeout(toolWatchdogTimer);
+        toolWatchdogTimer = null;
+    }
+    expireAllReconnectGraces('Server is shutting down');
 
     writeLog('WebSocketServer entered draining mode.');
 
@@ -839,7 +1015,7 @@ async function handleDistributedServerMessage(serverId, message) {
                 // 过滤掉内部工具，不让它们显示在插件列表中
                 const externalTools = message.data.tools.filter(t => t.name !== 'internal_request_file');
                 if (message.data.serverName) {
-                    serverEntry.serverName = message.data.serverName;
+                    setServerEntryName(serverId, serverEntry, message.data.serverName);
                 }
                 const registered = pluginManager.registerDistributedTools(serverId, externalTools, serverEntry.serverName || null);
                 // A registration replaces this connection's entire tool set, including removals.
@@ -849,7 +1025,12 @@ async function handleDistributedServerMessage(serverId, message) {
                     ? { ...message.data.capabilities }
                     : {};
                 serverEntry.nodeMetadata = normalizeNodeMetadata(message.data.nodeMetadata);
+                serverEntry.lastHeardAt = Date.now();
                 serverEntry.lastSeenAt = formatDateTimeForConfiguredTimezone();
+                const nodeInstanceId = normalizeNodeInstanceId(message.data.nodeInstanceId);
+                if (nodeInstanceId) {
+                    rebindInstancePendingRequests(serverId, serverEntry, nodeInstanceId, message.data.inFlightRequestIds);
+                }
                 distributedServers.set(serverId, serverEntry);
                 const build = serverEntry.nodeMetadata;
                 writeLog(`Registered ${externalTools.length} external tools from server ${serverId}${serverEntry.serverName ? ` (${serverEntry.serverName})` : ''}${build ? ` [${build.appMode || 'unknown'} ${build.appVersion}]` : ''}.`);
@@ -866,7 +1047,7 @@ async function handleDistributedServerMessage(serverId, message) {
                distributedServerIPs.set(serverId, ipData);
                
                // 将 serverName 和 IP 信息也存储在主连接对象中，以便通过名字查找和提示词快照读取
-               serverInfo.serverName = ipData.serverName;
+               setServerEntryName(serverId, serverInfo, ipData.serverName);
                serverInfo.ips = {
                    localIPs: ipData.localIPs,
                    publicIP: ipData.publicIP
@@ -913,7 +1094,7 @@ async function handleDistributedServerMessage(serverId, message) {
 
                 if (!serverConfig.distributedMusicPlaylistSyncEnabled) {
                     if (serverInfo) {
-                        serverInfo.serverName = data.serverName;
+                        setServerEntryName(serverId, serverInfo, data.serverName);
                         serverInfo.lastSeenAt = formatDateTimeForConfiguredTimezone();
                         serverInfo.musicPlaylist = {
                             exists: data.exists === true,
@@ -941,7 +1122,7 @@ async function handleDistributedServerMessage(serverId, message) {
 
                 const result = await syncDistributedMusicDiary(data, { logger: console });
                 if (serverInfo) {
-                    serverInfo.serverName = data.serverName;
+                    setServerEntryName(serverId, serverInfo, data.serverName);
                     serverInfo.lastSeenAt = formatDateTimeForConfiguredTimezone();
                     serverInfo.musicPlaylist = {
                         exists: data.exists === true,
@@ -969,17 +1150,18 @@ async function handleDistributedServerMessage(serverId, message) {
             }
             break;
         case 'tool_result': {
-            const pending = pendingToolRequests.get(message.data.requestId);
+            const requestId = message.data?.requestId;
+            const pending = pendingToolRequests.get(requestId);
             if (!pending) break;
 
             // requestId 虽然随机生成，仍不能作为跨节点信任边界；只接受目标
             // serverId 返回的结果，其他节点的同 ID 消息不得完成该 Promise。
             if (pending.serverId !== serverId) {
-                console.warn(`[WebSocketServer] Ignoring tool_result for ${message.data.requestId} from non-target server ${serverId}; expected ${pending.serverId}.`);
+                console.warn(`[WebSocketServer] Ignoring tool_result for ${requestId} from non-target server ${serverId}; expected ${pending.serverId}.`);
                 break;
             }
 
-            clearTimeout(pending.timeout);
+            cleanupPendingRequest(requestId);
             // Audit-only wire metadata. Never inspect user-visible result text.
             if (pending.toolName === 'PowerShellExecutor') {
                 const allowed = message.data.status === 'success'
@@ -992,7 +1174,6 @@ async function handleDistributedServerMessage(serverId, message) {
             } else {
                 pending.reject(new Error(message.data.error || 'Distributed tool execution failed.'));
             }
-            pendingToolRequests.delete(message.data.requestId);
             break;
         }
         case 'plugin_callback_forward':
@@ -1003,38 +1184,291 @@ async function handleDistributedServerMessage(serverId, message) {
     }
 }
 
-function sendCancelToolIfSupported(pending) {
-    const ws = pending.server?.ws;
-    const supportsCancelTool = pending.server?.capabilities?.cancelTool === true;
-    if (!supportsCancelTool || !ws || ws.readyState !== WebSocket.OPEN || pending.cancelSent) {
+function sendCancelToolToSocket(ws, supportsCancelTool, requestId, serverId) {
+    if (!supportsCancelTool || !ws || ws.readyState !== WebSocket.OPEN) {
         return false;
     }
-
     try {
         ws.send(JSON.stringify({
             type: 'cancel_tool',
-            data: { requestId: pending.requestId }
+            data: { requestId }
         }));
-        pending.cancelSent = true;
-        writeLog(`Sent cancel_tool for timed-out request ${pending.requestId} to server ${pending.serverId}.`);
+        writeLog(`Sent cancel_tool for request ${requestId} to server ${serverId}.`);
         return true;
     } catch (error) {
-        console.warn(`[WebSocketServer] Failed to send cancel_tool for ${pending.requestId}:`, error.message);
+        console.warn(`[WebSocketServer] Failed to send cancel_tool for ${requestId}:`, error.message);
         return false;
     }
 }
 
-function rejectPendingToolRequestsForServer(serverId) {
-    for (const [requestId, pending] of pendingToolRequests.entries()) {
-        if (pending.serverId !== serverId) continue;
+function sendCancelToolIfSupported(pending) {
+    if (!pending || pending.cancelSent) return false;
+    const sent = sendCancelToolToSocket(
+        pending.server?.ws,
+        pending.server?.capabilities?.cancelTool === true,
+        pending.requestId,
+        pending.serverId
+    );
+    if (sent) pending.cancelSent = true;
+    return sent;
+}
 
-        clearTimeout(pending.timeout);
-        pendingToolRequests.delete(requestId);
-        pending.reject(new Error(`Distributed server ${serverId} disconnected while executing request ${requestId}.`));
+function rejectPendingToolRequestsForServer(serverId, customReason = null) {
+    const serverEntry = distributedServers.get(serverId);
+    // 万机 O(k) 局部索引优先；仅当合成测试直接注入 pendingToolRequests 未经节点表时回退扫描
+    if (serverEntry?.pendingRequestIds instanceof Set) {
+        const ids = [...serverEntry.pendingRequestIds];
+        serverEntry.pendingRequestIds.clear();
+        activeToolServers.delete(serverId);
+        for (const requestId of ids) {
+            const pending = cleanupPendingRequest(requestId);
+            if (!pending) continue;
+            pending.reject(new Error(customReason || `Distributed server ${serverId} disconnected while executing request ${requestId}.`));
+        }
+        return;
+    }
+    activeToolServers.delete(serverId);
+    for (const [requestId, pending] of [...pendingToolRequests.entries()]) {
+        if (pending.serverId !== serverId) continue;
+        cleanupPendingRequest(requestId);
+        pending.reject(new Error(customReason || `Distributed server ${serverId} disconnected while executing request ${requestId}.`));
     }
 }
 
-async function executeDistributedTool(serverIdOrName, toolName, toolArgs, timeout, onDispatch, onOutcome) {
+function expireReconnectGrace(nodeInstanceId, reasonSuffix = '') {
+    const grace = disconnectedGraceByInstance.get(nodeInstanceId);
+    if (!grace) return;
+    if (grace.timer) clearTimeout(grace.timer);
+    disconnectedGraceByInstance.delete(nodeInstanceId);
+    const suffix = reasonSuffix ? ` (${reasonSuffix})` : '';
+    for (const [requestId, pending] of [...grace.requests.entries()]) {
+        const active = cleanupPendingRequest(requestId) || pending;
+        active.reject(new Error(`Distributed server ${grace.oldServerId} disconnected while executing request ${requestId}${suffix}.`));
+    }
+}
+
+function expireAllReconnectGraces(reasonSuffix = '') {
+    for (const nodeInstanceId of [...disconnectedGraceByInstance.keys()]) {
+        expireReconnectGrace(nodeInstanceId, reasonSuffix);
+    }
+}
+
+function parkPendingRequestsForReconnect(serverId, serverEntry) {
+    const nodeInstanceId = serverEntry?.nodeInstanceId;
+    if (!nodeInstanceId || !serverEntry?.pendingRequestIds?.size) return;
+    const graceMs = Math.max(0, Number(toolWatchdogConfig.reconnectGraceMs) || 0);
+    if (graceMs <= 0) {
+        rejectPendingToolRequestsForServer(serverId);
+        return;
+    }
+    activeToolServers.delete(serverId);
+    let grace = disconnectedGraceByInstance.get(nodeInstanceId);
+    if (!grace) {
+        grace = {
+            nodeInstanceId,
+            oldServerId: serverId,
+            requests: new Map(),
+            cancelledIds: new Set(),
+            timer: null
+        };
+        disconnectedGraceByInstance.set(nodeInstanceId, grace);
+    } else {
+        grace.oldServerId = serverId;
+        if (grace.timer) clearTimeout(grace.timer);
+    }
+    const ids = [...serverEntry.pendingRequestIds];
+    serverEntry.pendingRequestIds.clear();
+    for (const requestId of ids) {
+        const pending = pendingToolRequests.get(requestId);
+        if (!pending) continue;
+        pending.server = null;
+        pending.parkedGrace = grace;
+        grace.requests.set(requestId, pending);
+    }
+    if (grace.requests.size === 0 && grace.cancelledIds.size === 0) {
+        disconnectedGraceByInstance.delete(nodeInstanceId);
+        return;
+    }
+    grace.timer = setTimeout(() => {
+        expireReconnectGrace(nodeInstanceId, 'reconnect grace expired');
+    }, graceMs);
+    grace.timer.unref?.();
+    writeLog(`Parked ${grace.requests.size} in-flight tool request(s) for nodeInstanceId=${nodeInstanceId} (${graceMs}ms grace).`);
+}
+
+function rebindInstancePendingRequests(newServerId, newServerEntry, nodeInstanceId, inFlightRequestIds) {
+    const now = Date.now();
+    newServerEntry.nodeInstanceId = nodeInstanceId;
+
+    // 1. 半开连接抢占迁移：同一 nodeInstanceId 的旧半开连接尚未触发 close 时，先无缝迁走在途请求再销毁旧连接
+    const prevServerId = instanceToServerId.get(nodeInstanceId);
+    if (prevServerId && prevServerId !== newServerId) {
+        const prevEntry = distributedServers.get(prevServerId);
+        if (prevEntry?.pendingRequestIds?.size) {
+            const ids = [...prevEntry.pendingRequestIds];
+            prevEntry.pendingRequestIds.clear();
+            activeToolServers.delete(prevServerId);
+            for (const reqId of ids) {
+                const pending = pendingToolRequests.get(reqId);
+                if (!pending) continue;
+                pending.cancelSent = false;
+                attachPendingToServer(newServerId, newServerEntry, pending, now);
+            }
+        }
+        if (prevEntry?.ws) {
+            prevEntry.ws._replacedBySameInstance = true;
+            try { prevEntry.ws.terminate?.(); } catch { /* ignore */ }
+        }
+    }
+
+    // 2. 30s 离线宽限池恢复绑定
+    const grace = disconnectedGraceByInstance.get(nodeInstanceId);
+    if (grace) {
+        if (grace.timer) clearTimeout(grace.timer);
+        disconnectedGraceByInstance.delete(nodeInstanceId);
+        for (const [reqId, pending] of grace.requests.entries()) {
+            if (pendingToolRequests.get(reqId) !== pending) continue;
+            pending.cancelSent = false;
+            attachPendingToServer(newServerId, newServerEntry, pending, now);
+        }
+        for (const cancelledId of grace.cancelledIds) {
+            sendCancelToolToSocket(
+                newServerEntry.ws,
+                newServerEntry.capabilities?.cancelTool === true,
+                cancelledId,
+                newServerId
+            );
+        }
+    }
+
+    instanceToServerId.set(nodeInstanceId, newServerId);
+
+    // 3. 双向对账：若节点上报的仍在途 requestId 在主服侧早已超时或取消，立即补发 cancel_tool 释放节点进程树
+    if (Array.isArray(inFlightRequestIds) && newServerEntry.capabilities?.cancelTool === true) {
+        const limit = Math.min(inFlightRequestIds.length, 512);
+        for (let i = 0; i < limit; i++) {
+            const reqId = inFlightRequestIds[i];
+            if (typeof reqId === 'string' && reqId && !pendingToolRequests.has(reqId)) {
+                sendCancelToolToSocket(newServerEntry.ws, true, reqId, newServerId);
+            }
+        }
+    }
+
+    if (newServerEntry.pendingRequestIds?.size) {
+        scheduleToolWatchdog();
+    }
+}
+
+function expireTimedOutRequest(requestId) {
+    const pending = cleanupPendingRequest(requestId);
+    if (!pending) return;
+    sendCancelToolIfSupported(pending);
+    pending.reject(Object.assign(
+        new Error(`Request to distributed tool ${pending.toolName} on server ${pending.requestedTarget} timed out after ${pending.effectiveTimeout / 1000}s.`),
+        { code: 'DISTRIBUTED_TOOL_TIMEOUT' }
+    ));
+}
+
+function runToolWatchdogSweep() {
+    toolWatchdogTimer = null;
+    if (pendingToolRequests.size === 0) {
+        activeToolServers.clear();
+        return;
+    }
+    const now = Date.now();
+    const { pingIntervalMs, leaseTimeoutMs } = toolWatchdogConfig;
+
+    // 1. 仅对有在途工具请求的活跃节点做 2 字节原生 ws.ping 探活（空闲万机 0 流量 0 开销）
+    for (const serverId of [...activeToolServers]) {
+        const srv = distributedServers.get(serverId);
+        if (!srv || !srv.pendingRequestIds?.size) {
+            activeToolServers.delete(serverId);
+            continue;
+        }
+        const ws = srv.ws;
+        if (!ws || ws.readyState !== WebSocket.OPEN || typeof ws.ping !== 'function') {
+            continue;
+        }
+        const lastActivity = Math.max(srv.lastHeardAt || 0, srv.activeSince || 0);
+        const quietMs = now - lastActivity;
+        // 至少已发过一次真实 ping 且静默超 leaseTimeoutMs 才判定半开死连接（防系统休眠刚唤醒误杀）
+        if (quietMs >= leaseTimeoutMs && (srv.lastPingAt || 0) >= lastActivity) {
+            ws._terminatedByLeaseTimeout = true;
+            writeLog(`Active distributed server ${serverId} missed native ping lease (${quietMs}ms); terminating dead socket.`);
+            try { ws.terminate(); } catch { /* ignore */ }
+            if (distributedServers.has(serverId)) {
+                rejectPendingToolRequestsForServer(serverId, `Distributed server ${serverId} stopped responding during tool execution.`);
+            }
+            continue;
+        }
+        if (quietMs >= pingIntervalMs && (now - (srv.lastPingAt || 0)) >= pingIntervalMs) {
+            srv.lastPingAt = now;
+            try {
+                ws.ping();
+            } catch {
+                ws._terminatedByLeaseTimeout = true;
+                try { ws.terminate?.(); } catch { /* ignore */ }
+            }
+        }
+    }
+
+    // 2. 统一结算长周期硬截止时间（无需为上万笔长任务各自创建独立长定时器）
+    let nextDeadlineDelay = Infinity;
+    for (const [requestId, pending] of [...pendingToolRequests.entries()]) {
+        if (pending.timeout) continue; // 短超时自带精确定时器
+        const remaining = pending.deadlineAt - now;
+        if (remaining <= 0) {
+            expireTimedOutRequest(requestId);
+        } else if (remaining < nextDeadlineDelay) {
+            nextDeadlineDelay = remaining;
+        }
+    }
+
+    if (pendingToolRequests.size > 0) {
+        scheduleToolWatchdog(nextDeadlineDelay);
+    }
+}
+
+function scheduleToolWatchdog(hintDelayMs = Infinity) {
+    if (toolWatchdogTimer || pendingToolRequests.size === 0) return;
+    const baseStep = Math.max(10, Number(toolWatchdogConfig.sweepIntervalMs) || 5000);
+    const delay = Number.isFinite(hintDelayMs) && hintDelayMs > 0
+        ? Math.max(10, Math.min(baseStep, hintDelayMs))
+        : baseStep;
+    toolWatchdogTimer = setTimeout(runToolWatchdogSweep, delay);
+    toolWatchdogTimer.unref?.();
+}
+
+function lookupServerByName(name) {
+    if (typeof name !== 'string' || !name) return null;
+    const bucket = distributedServersByName.get(name);
+    if (bucket) {
+        for (const candidateId of bucket) {
+            const srv = distributedServers.get(candidateId);
+            if (srv && srv.ws?.readyState === WebSocket.OPEN && srv.serverName === name) {
+                return { serverId: candidateId, server: srv };
+            }
+        }
+    }
+    if (distributedServers.size <= 64) {
+        for (const [candidateServerId, srv] of distributedServers.entries()) {
+            if (srv.serverName === name) {
+                return { serverId: candidateServerId, server: srv };
+            }
+        }
+    }
+    return null;
+}
+
+async function executeDistributedTool(serverIdOrName, toolName, toolArgs, timeout, onDispatch, onOutcome, options = {}) {
+    if (onOutcome && typeof onOutcome === 'object' && (!options || Object.keys(options).length === 0)) {
+        options = onOutcome;
+        onOutcome = undefined;
+    }
+    const signal = options && typeof options === 'object' ? (options.signal || options.callerSignal) : undefined;
+    if (signal?.aborted) {
+        throw makeAbortError(signal.reason);
+    }
     // 优先从插件 manifest 获取超时设置
     // Legacy callers pass an ID or name. A chat can pin a specific connection instead.
     const binding = typeof serverIdOrName === 'object' && serverIdOrName;
@@ -1049,14 +1483,12 @@ async function executeDistributedTool(serverIdOrName, toolName, toolArgs, timeou
     let targetServerId = serverIdOrName;
     let server = distributedServers.get(serverIdOrName); // 优先尝试通过 ID 查找
 
-    // 如果通过 ID 找不到，则遍历并尝试通过 name 查找
+    // 如果通过 ID 找不到，则优先走 O(1) serverName 索引查找
     if (!server && !binding) {
-        for (const [candidateServerId, srv] of distributedServers.entries()) {
-            if (srv.serverName === serverIdOrName) {
-                targetServerId = candidateServerId;
-                server = srv;
-                break;
-            }
+        const matched = lookupServerByName(serverIdOrName);
+        if (matched) {
+            targetServerId = matched.serverId;
+            server = matched.server;
         }
     }
 
@@ -1085,32 +1517,64 @@ async function executeDistributedTool(serverIdOrName, toolName, toolArgs, timeou
     }
 
     return new Promise((resolve, reject) => {
+        const now = Date.now();
         const pending = {
             requestId,
+            toolName,
+            onOutcome,
+            requestedTarget: serverIdOrName,
+            effectiveTimeout,
+            deadlineAt: now + effectiveTimeout,
             serverId: targetServerId,
-            toolName, onOutcome,
             server,
+            parkedGrace: null,
             resolve,
             reject,
             timeout: null,
+            abortCleanup: null,
             cancelSent: false
         };
-        pending.timeout = setTimeout(() => {
-            pendingToolRequests.delete(requestId);
-            sendCancelToolIfSupported(pending);
-            reject(Object.assign(new Error(`Request to distributed tool ${toolName} on server ${serverIdOrName} timed out after ${effectiveTimeout / 1000}s.`), { code: 'DISTRIBUTED_TOOL_TIMEOUT' }));
-        }, effectiveTimeout);
+
+        if (effectiveTimeout <= SHORT_TOOL_TIMEOUT_THRESHOLD_MS) {
+            pending.timeout = setTimeout(() => {
+                expireTimedOutRequest(requestId);
+            }, effectiveTimeout);
+        }
+
+        if (signal && typeof signal.addEventListener === 'function') {
+            const onAbort = () => {
+                const parkedGrace = pending.parkedGrace;
+                const active = cleanupPendingRequest(requestId);
+                if (!active) return;
+                if (parkedGrace) {
+                    parkedGrace.cancelledIds.add(requestId);
+                } else {
+                    sendCancelToolIfSupported(active);
+                }
+                active.reject(makeAbortError(signal.reason));
+            };
+            if (signal.aborted) {
+                if (pending.timeout) clearTimeout(pending.timeout);
+                reject(makeAbortError(signal.reason));
+                return;
+            }
+            signal.addEventListener('abort', onAbort, { once: true });
+            pending.abortCleanup = () => {
+                try { signal.removeEventListener('abort', onAbort); } catch { /* ignore */ }
+            };
+        }
 
         pendingToolRequests.set(requestId, pending);
+        attachPendingToServer(targetServerId, server, pending, now);
 
         try {
             server.ws.send(JSON.stringify(payload));
         } catch (error) {
-            clearTimeout(pending.timeout);
-            pendingToolRequests.delete(requestId);
+            cleanupPendingRequest(requestId);
             reject(error);
             return;
         }
+        scheduleToolWatchdog(effectiveTimeout);
         onDispatch?.(target);
         writeLog(`Sent tool execution request ${requestId} for ${toolName} to server ${target.serverId}.`);
     });
@@ -1149,11 +1613,24 @@ function findServersByReportedIp(ip) {
 
 function hasDuplicateOpenServerName(targetName) {
     if (!targetName) return false;
-    let count = 0;
-    for (const [, info] of distributedServers.entries()) {
-        if (info.ws && info.ws.readyState === WebSocket.OPEN && info.serverName === targetName) {
-            count++;
-            if (count > 1) return true;
+    const bucket = distributedServersByName.get(targetName);
+    if (bucket) {
+        let count = 0;
+        for (const id of bucket) {
+            const info = distributedServers.get(id);
+            if (info?.ws && info.ws.readyState === WebSocket.OPEN && info.serverName === targetName) {
+                if (++count > 1) return true;
+            }
+        }
+        return false;
+    }
+    if (distributedServers.size <= 64) {
+        let count = 0;
+        for (const [, info] of distributedServers.entries()) {
+            if (info.ws && info.ws.readyState === WebSocket.OPEN && info.serverName === targetName) {
+                count++;
+                if (count > 1) return true;
+            }
         }
     }
     return false;
@@ -1301,8 +1778,43 @@ module.exports = {
     // Narrow test hooks for deterministic lifecycle tests; not used by production callers.
     __testing: {
         distributedServers,
+        distributedWsByClientId,
+        distributedServersByName,
+        activeToolServers,
+        instanceToServerId,
+        disconnectedGraceByInstance,
         pendingToolRequests,
         sendCancelToolIfSupported,
-        rejectPendingToolRequestsForServer
+        rejectPendingToolRequestsForServer,
+        runToolWatchdogSweep,
+        configureToolWatchdog(overrides = null) {
+            if (!overrides) {
+                toolWatchdogConfig = { ...DEFAULT_TOOL_WATCHDOG_CONFIG };
+                return toolWatchdogConfig;
+            }
+            toolWatchdogConfig = { ...toolWatchdogConfig, ...overrides };
+            return toolWatchdogConfig;
+        },
+        resetDistributedRuntimeState() {
+            if (toolWatchdogTimer) {
+                clearTimeout(toolWatchdogTimer);
+                toolWatchdogTimer = null;
+            }
+            for (const grace of disconnectedGraceByInstance.values()) {
+                if (grace.timer) clearTimeout(grace.timer);
+            }
+            disconnectedGraceByInstance.clear();
+            instanceToServerId.clear();
+            activeToolServers.clear();
+            distributedWsByClientId.clear();
+            distributedServersByName.clear();
+            for (const pending of pendingToolRequests.values()) {
+                if (pending.timeout) clearTimeout(pending.timeout);
+                pending.abortCleanup?.();
+            }
+            pendingToolRequests.clear();
+            distributedServers.clear();
+            toolWatchdogConfig = { ...DEFAULT_TOOL_WATCHDOG_CONFIG };
+        }
     }
 };

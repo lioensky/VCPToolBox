@@ -1417,7 +1417,8 @@ class WorkflowEngine {
                 toolName,
                 args,
                 execMeta.requestIp || null,
-                `workflow:${execMeta.runId}:${execMeta.stepId}`
+                `workflow:${execMeta.runId}:${execMeta.stepId}`,
+                execMeta.signal ? { signal: execMeta.signal, callerSignal: execMeta.signal } : undefined
             );
         }
         throw new Error(`No pluginManager or toolDispatcher configured to execute "${toolName}".`);
