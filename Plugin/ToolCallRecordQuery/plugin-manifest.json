@@ -2,16 +2,16 @@
   "manifestVersion": "1.0.0",
   "name": "ToolCallRecordQuery",
   "displayName": "工具调用记录查询器",
-  "pluginType": "synchronous",
+  "pluginType": "hybridservice",
   "version": "1.0.0",
   "description": "查询工具调用记录。支持按记录ID、时间范围、调用者署名(maid/valet)、工具名、成功失败状态和全文字段搜索。",
   "author": "VCPToolBox",
   "entryPoint": {
     "type": "nodejs",
-    "command": "node ToolCallRecordQuery.js"
+    "script": "ToolCallRecordQuery.js"
   },
   "communication": {
-    "protocol": "stdio",
+    "protocol": "direct",
     "timeout": 30000
   },
   "configSchema": {

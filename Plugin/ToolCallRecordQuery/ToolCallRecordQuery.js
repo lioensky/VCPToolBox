@@ -7,6 +7,14 @@ const {
 } = require('./toolCallRecordReportFormatter');
 
 const MAX_BATCH_DETAIL_IDS = 20;
+let hostImageOptions;
+exports.initialize = (config = {}, { pluginManager } = {}) => {
+  hostImageOptions = {
+    getKey: () => pluginManager?.getResolvedPluginConfigValue?.('ImageServer', 'Image_Key'),
+    usePublicUrl: config.USE_PUBLIC_URL,
+    projectRoot: config.PROJECT_BASE_PATH
+  };
+};
 
 function parseInput(raw) {
   if (!raw || !raw.trim()) return {};
@@ -58,6 +66,7 @@ function wantsJsonOutput(args = {}) {
 
 function buildFormatterOptions(args = {}) {
   return {
+    hostImageOptions,
     migrateMultimodal: args.migrateMultimodal !== false && args.migrate_multimodal !== false,
     includeRaw: args.includeRaw === true || args.include_raw === true || String(args.includeRaw || args.include_raw || '').toLowerCase() === 'true',
     maxTextChars: args.maxTextChars || args.max_text_chars,
@@ -79,17 +88,9 @@ function runStoreOperationQuietly(operation) {
   }
 }
 
-async function main() {
-  const chunks = [];
-  process.stdin.setEncoding('utf8');
-  for await (const chunk of process.stdin) {
-    chunks.push(chunk);
-  }
-
+function query(args = {}) {
   try {
-    const args = parseInput(chunks.join(''));
-    runStoreOperationQuietly(() => toolCallRecordStore.initialize());
-
+    toolCallRecordStore.initialize();
     const rawId = pickRawId(args);
     const idList = toolCallRecordStore.normalizeIdList(rawId);
     const wantsDetail = args.mode === 'detail' || args.detail === true || String(args.detail || '').toLowerCase() === 'true';
@@ -97,21 +98,20 @@ async function main() {
     if (idList.length > 0 && wantsDetail) {
       if (idList.length === 1) {
         const id = idList[0];
-        const record = runStoreOperationQuietly(() => toolCallRecordStore.getRecordById(id));
+        const record = toolCallRecordStore.getRecordById(id);
         if (!record) {
-          console.log(JSON.stringify({
+          return {
             status: 'success',
             result: {
               content: [{ type: 'text', text: `未找到工具调用记录: ${id}` }],
               query: { id },
               record: null
             }
-          }));
-          return;
+          };
         }
 
         if (wantsJsonOutput(args)) {
-          console.log(JSON.stringify({
+          return {
             status: 'success',
             result: {
               content: [{
@@ -120,32 +120,28 @@ async function main() {
               }],
               record
             }
-          }));
-          return;
+          };
         }
 
         const report = formatDetailReport(record, buildFormatterOptions(args));
-        console.log(JSON.stringify({
+        return {
           status: 'success',
           result: {
             content: [{ type: 'text', text: report.markdown }],
             record: report.record,
             assets: report.assets
           }
-        }));
-        return;
+        };
       }
 
       if (idList.length > MAX_BATCH_DETAIL_IDS) {
-        console.log(JSON.stringify({
+        return {
           status: 'error',
           error: `ToolCallRecordQuery Error: 单次 detail 批量查询最多支持 ${MAX_BATCH_DETAIL_IDS} 个记录ID（当前 ${idList.length} 个），请分批展开。`
-        }));
-        process.exitCode = 1;
-        return;
+        };
       }
 
-      const records = runStoreOperationQuietly(() => toolCallRecordStore.getRecordsByIds(idList));
+      const records = toolCallRecordStore.getRecordsByIds(idList);
       const foundIds = new Set(records.map(record => record.id));
       const missingIds = idList.filter(id => !foundIds.has(id));
 
@@ -158,7 +154,7 @@ async function main() {
           missingIds,
           records
         };
-        console.log(JSON.stringify({
+        return {
           status: 'success',
           result: {
             content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
@@ -166,8 +162,7 @@ async function main() {
             missingIds,
             records
           }
-        }));
-        return;
+        };
       }
 
       const report = formatBatchDetailReport(
@@ -175,7 +170,7 @@ async function main() {
         { requestedIds: idList, missingIds },
         buildFormatterOptions(args)
       );
-      console.log(JSON.stringify({
+      return {
         status: 'success',
         result: {
           content: [{ type: 'text', text: report.markdown }],
@@ -184,28 +179,26 @@ async function main() {
           records: report.records,
           assets: report.assets
         }
-      }));
-      return;
+      };
     }
 
     const query = buildQuery(args, idList);
-    const result = runStoreOperationQuietly(() => toolCallRecordStore.queryRecords(query));
+    const result = toolCallRecordStore.queryRecords(query);
 
     if (wantsJsonOutput(args)) {
       const text = JSON.stringify(result, null, 2);
-      console.log(JSON.stringify({
+      return {
         status: 'success',
         result: {
           content: [{ type: 'text', text }],
           query,
           ...result
         }
-      }));
-      return;
+      };
     }
 
     const report = formatQueryReport(result, query, buildFormatterOptions(args));
-    console.log(JSON.stringify({
+    return {
       status: 'success',
       result: {
         content: [{ type: 'text', text: report.markdown }],
@@ -216,16 +209,36 @@ async function main() {
         records: report.records,
         assets: report.assets
       }
-    }));
+    };
   } catch (error) {
-    console.log(JSON.stringify({
+    return {
       status: 'error',
       error: `ToolCallRecordQuery Error: ${error.message}`
-    }));
+    };
+  }
+}
+
+// Direct hybrid ABI: the host owns the shared database and its lifetime.
+exports.processToolCall = async args => {
+  const response = query(args);
+  if (response.status === 'error') throw new Error(response.error);
+  return response.result;
+};
+
+async function main() {
+  const chunks = [];
+  process.stdin.setEncoding('utf8');
+  for await (const chunk of process.stdin) chunks.push(chunk);
+  try {
+    const response = runStoreOperationQuietly(() => query(parseInput(chunks.join(''))));
+    if (response.status === 'error') process.exitCode = 1;
+    console.log(JSON.stringify(response));
+  } catch (error) {
+    console.log(JSON.stringify({ status: 'error', error: 'ToolCallRecordQuery Error: ' + error.message }));
     process.exitCode = 1;
   } finally {
     toolCallRecordStore.shutdown();
   }
 }
 
-main();
+if (require.main === module) main();

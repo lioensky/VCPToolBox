@@ -15,6 +15,7 @@ const jevToolReview = require('./modules/jevToolReview');
 const { hasFoldMarkers, buildDynamicFoldObject } = require('./modules/foldProtocol');
 const { sanitizeToolResult } = require('./modules/toolResultPrivacyGuard');
 const toolCallRecordStore = require('./modules/toolCallRecordStore');
+const humanScope = require('./modules/humanScope');
 const { assertToolArgsWithinLimit } = require('./modules/payloadLimits');
 const { referencesVault } = require('./modules/protectedToolArgs');
 const trust = require('./modules/trustRuntime');
@@ -1463,6 +1464,7 @@ class PluginManager extends EventEmitter {
 
     async processToolCall(toolName, toolArgs, requestIp = null, sourceNode = null, executionOptions = {}) {
         assertToolArgsWithinLimit(toolArgs);
+        humanScope.assertTool(toolName, toolArgs || {});
         if (referencesVault(toolArgs) || trust.shellInputReferencesVaultDirectory(toolName, toolArgs)) {
             throw new Error('Tool arguments reference a protected resource.');
         }
@@ -1477,7 +1479,9 @@ class PluginManager extends EventEmitter {
         let plugin = this.plugins.get(toolName);
 
         // A bound chat selects its manifest before approval.
-        const target = effectiveExecutionOptions.pinnedServerId;
+        // Policy-aware delegates must stay on the same host and async context.
+        const target = humanScope.current()?.allow && humanScope.isProxy(toolName)
+            ? 'local' : effectiveExecutionOptions.pinnedServerId;
         if (target === 'local') {
             if (plugin?.isDistributed) plugin = null;
         } else if (target) {
@@ -1684,6 +1688,14 @@ class PluginManager extends EventEmitter {
         this.toolLifecycleVcpInfo.emit(lifecycleContext, 'start');
 
         try {
+            if (humanScope.current()?.allow) {
+                humanScope.assertTool(effectiveToolName, pluginSpecificArgs);
+                if ((humanScope.isProxy(effectiveToolName) || humanScope.isProxy(plugin.name)) &&
+                    (effectiveToolName !== plugin.name || plugin.isDistributed ||
+                     plugin.pluginType !== 'hybridservice' || plugin.communication?.protocol !== 'direct')) {
+                    throw humanScope.denied();
+                }
+            }
             const executionResult = await this.executionBridgeRegistry.execute(
                 plugin,
                 pluginSpecificArgs,

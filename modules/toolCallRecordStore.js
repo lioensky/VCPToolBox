@@ -3,6 +3,10 @@ const fs = require('fs');
 const path = require('path');
 const chokidar = require('chokidar');
 const Database = require('better-sqlite3');
+const humanScope = require('./humanScope');
+function recordGuard() {
+  return humanScope.current()?.allow ? ' AND human_record_allowed(tool_name, call_content_json) = 1' : '';
+}
 const { isInternalToolCall } = require('./toolCallRecordInternalFilter');
 
 const PROJECT_ROOT = path.join(__dirname, '..');
@@ -132,6 +136,7 @@ function initDb() {
   if (db) return db;
 
   db = new Database(DB_PATH);
+  db.function('human_record_allowed', (name, raw) => humanScope.canReadRecord(name, raw) ? 1 : 0);
   db.pragma('journal_mode = WAL');
   db.pragma('foreign_keys = ON');
   db.exec(`
@@ -499,6 +504,14 @@ function normalizeQueryOptions(options = {}) {
 function buildWhere(options = {}) {
   const clauses = [];
   const params = {};
+  const scope = humanScope.current();
+  if (scope?.allow) {
+    const names = [...scope.names].map((name, i) => {
+      params['humanName' + i] = name;
+      return '@humanName' + i;
+    });
+    clauses.push(names.length ? '(tool_name IN (' + names.join(',') + ')' + recordGuard() + ')' : '0');
+  }
 
   if (options.id !== undefined && options.id !== null && options.id !== '') {
     const ids = normalizeIdList(options.id);
@@ -660,7 +673,7 @@ function getCardById(id) {
            substr(call_content_json, 1, @cap) AS args,
            substr(return_content_json, 1, @cap) AS result,
            substr(error_text, 1, @cap) AS error
-    FROM tool_call_records WHERE id = @id
+    FROM tool_call_records WHERE id = @id${recordGuard()}
   `).get({ id: String(id), cap: n + 1 });
   if (!row) return null;
   let truncated = false;
@@ -681,7 +694,7 @@ function getCardById(id) {
 
 function getRecordById(id, { includeDistributedTarget = false } = {}) {
   initialize();
-  const row = initDb().prepare('SELECT * FROM tool_call_records WHERE id = ?').get(String(id || ''));
+  const row = initDb().prepare('SELECT * FROM tool_call_records WHERE id = ?' + recordGuard()).get(String(id || ''));
   if (!row) return null;
   const record = rowToRecord(row, { detail: true });
   if (includeDistributedTarget) {
@@ -706,7 +719,7 @@ function getRecordsByIds(rawIds) {
     const chunk = ids.slice(i, i + CHUNK_SIZE);
     const placeholders = chunk.map(() => '?').join(', ');
     const rows = database
-      .prepare(`SELECT * FROM tool_call_records WHERE id IN (${placeholders})`)
+      .prepare(`SELECT * FROM tool_call_records WHERE id IN (${placeholders})${recordGuard()}`)
       .all(...chunk);
     for (const row of rows) {
       byId.set(row.id, rowToRecord(row, { detail: true }));

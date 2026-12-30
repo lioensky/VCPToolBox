@@ -10,6 +10,7 @@ const { referencesVault } = require('./protectedToolArgs');
 const { normalizeToolResultEnvelope, unwrapThrownToolError } = require('./toolResultNormalizer');
 const { buildToolRouteIndex, buildHumanToolCatalog } = require('./humanCatalogBuilder');
 const { WorkflowEngine, WorkflowValidationError } = require('./workflowEngine');
+const humanScope = require('./humanScope');
 
 const hash = value => createHash('sha256').update(value).digest();
 const safeName = /^[A-Za-z][A-Za-z0-9_-]{0,99}$/;
@@ -75,48 +76,24 @@ function createLocalHumanTool({
     if (typeof dispatch !== 'function') throw new TypeError('Missing HumanTool dispatcher');
 
     const getRouteMeta = pluginManager
-        ? (toolName) => buildToolRouteIndex(pluginManager).get(toolName) || null
+        ? (toolName) => humanScope.current()?.routes.get(toolName) || null
         : null;
 
     const authorized = splitPolicy && policy === 'all' ? null : compileAllowlist(policy, getRouteMeta);
     const expected = Buffer.from(tokenHash, 'hex');
 
-    // Guarded tool dispatcher used by both direct /v1/human/tool and workflow steps
-    const guardedDispatch = async (name, args, remoteAddress, stepSource = null) => {
-        if (referencesVault(args)) {
-            const err = new Error('Tool or action not allowed');
-            err.statusCode = 403;
-            throw err;
-        }
-        if (authorized && !authorized(name, args)) {
-            const err = new Error('Tool or action not allowed');
-            err.statusCode = 403;
-            throw err;
-        }
-        return await dispatch(name, args, remoteAddress, stepSource);
-    };
-
-    const activeWorkflowEngine = workflowEngine || (pluginManager ? new WorkflowEngine({
-        pluginManager,
-        recordStore,
-        toolDispatcher: (toolName, toolArgs, execMeta) =>
-            guardedDispatch(toolName, toolArgs, execMeta.requestIp, `workflow:${execMeta.runId}:${execMeta.stepId}`)
-    }) : null);
-
-    // If an external workflowEngine was injected, create a policy-enforcing runner wrapper for HTTP calls
-    const runWorkflowThroughPolicy = async (idOrDef, inputs, options = {}) => {
-        if (!activeWorkflowEngine) {
-            throw new Error('Workflow engine is not available');
-        }
-        if (!authorized) {
-            return await activeWorkflowEngine.runWorkflow(idOrDef, inputs, options);
-        }
-        // Temporarily enforce allowlist on every tool dispatch inside a scoped child engine view
-        const scopedEngine = Object.create(activeWorkflowEngine);
-        scopedEngine.toolDispatcher = (toolName, toolArgs, execMeta) =>
-            guardedDispatch(toolName, toolArgs, execMeta.requestIp, `workflow:${execMeta.runId}:${execMeta.stepId}`);
-        return await scopedEngine.runWorkflow(idOrDef, inputs, options);
-    };
+    const activeWorkflowEngine = workflowEngine || (pluginManager ? new WorkflowEngine({ pluginManager, recordStore }) : null);
+    const names = new Set(authorized ? Object.keys(policy) : []);
+    function enterHumanScope(next) {
+        // One manifest snapshot for catalog, workflow preflight, dispatch and all SQL rows.
+        const routes = authorized && pluginManager ? buildToolRouteIndex(pluginManager) : new Map();
+        const routeSignature = [...names].map(name => [name, routes.get(name)?.directCallable, [...(routes.get(name)?.routeKeys || [])]]);
+        return humanScope.run({
+            allow: authorized, names, routes,
+            policyId: authorized ? hash(JSON.stringify([Boolean(tls), policy, routeSignature])).toString('hex') : null,
+            dispatch: (name, args, meta) => dispatch(name, args, meta.requestIp, `workflow:${meta.runId}:${meta.stepId}`)
+        }, next);
+    }
 
     const app = express();
     app.disable('x-powered-by');
@@ -133,7 +110,7 @@ function createLocalHumanTool({
         if (!isHumanToolToken(token) || !timingSafeEqual(hash(token), expected)) {
             return res.status(401).json({ error: 'Unauthorized' });
         }
-        return next();
+        return enterHumanScope(next);
     });
 
     const jsonParser = express.json({ limit: bodyLimit });
@@ -143,7 +120,9 @@ function createLocalHumanTool({
     app.post('/v1/human/tool', jsonParser, textParser, async (req, res) => {
         const { name, args, error } = normalizeHumanToolRequest(req.body, req.is('application/json'));
         if (error) return res.status(400).json({ error });
-        if (authorized && !authorized(name, args)) return res.status(403).json({ error: 'Tool or action not allowed' });
+        if (!humanScope.current() || (authorized && !authorized(name, args))) {
+            return res.status(403).json({ error: 'Tool or action not allowed' });
+        }
 
         const wantsNormalized = req.get('x-vcp-envelope') === 'normalized' || req.query?.envelope === 'normalized';
         try {
@@ -267,6 +246,7 @@ function createLocalHumanTool({
                 recentRuns: activeWorkflowEngine.listRecentRuns({ workflowId: req.params.workflowId, limit: 10 })
             });
         } catch (err) {
+            if (err?.statusCode === 403) return res.status(404).json({ error: 'Workflow not found' });
             if (err instanceof WorkflowValidationError) {
                 return res.status(400).json({ error: err.message, errors: err.errors });
             }
@@ -285,6 +265,7 @@ function createLocalHumanTool({
             const saved = await activeWorkflowEngine.saveWorkflow(def, { verifyPlugins: Boolean(pluginManager) });
             return res.status(200).json({ success: true, ...saved });
         } catch (err) {
+            if (err?.statusCode === 403) return res.status(403).json({ error: 'Tool or action not allowed' });
             if (err instanceof WorkflowValidationError) {
                 return res.status(400).json({ error: err.message, errors: err.errors });
             }
@@ -299,6 +280,7 @@ function createLocalHumanTool({
             if (!deleted) return res.status(404).json({ error: 'Workflow not found' });
             return res.status(200).json({ success: true, id: req.params.workflowId });
         } catch (err) {
+            if (err?.statusCode === 403) return res.status(404).json({ error: 'Workflow not found' });
             if (err instanceof WorkflowValidationError) {
                 return res.status(400).json({ error: err.message, errors: err.errors });
             }
@@ -308,6 +290,7 @@ function createLocalHumanTool({
 
     app.post('/v1/human/workflows/:workflowId/run', jsonParser, async (req, res) => {
         if (!activeWorkflowEngine) return res.status(503).json({ error: 'Workflow engine unavailable' });
+        if (!humanScope.current()) return res.status(403).json({ error: 'Missing Human policy' });
         const body = req.body && typeof req.body === 'object' ? req.body : {};
         if (referencesVault(body)) {
             return res.status(403).json({ error: 'Forbidden workflow inputs' });
@@ -324,7 +307,7 @@ function createLocalHumanTool({
 
         if (!wantsSse) {
             try {
-                const snapshot = await runWorkflowThroughPolicy(inlineDef, inputs, {
+                const snapshot = await activeWorkflowEngine.runWorkflow(inlineDef, inputs, {
                     callerMaid,
                     pinnedSteps,
                     requestIp: req.socket.remoteAddress
@@ -389,7 +372,7 @@ function createLocalHumanTool({
         };
 
         try {
-            await runWorkflowThroughPolicy(inlineDef, inputs, {
+            await activeWorkflowEngine.runWorkflow(inlineDef, inputs, {
                 callerMaid,
                 pinnedSteps,
                 requestIp: req.socket.remoteAddress,

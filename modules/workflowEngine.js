@@ -1,4 +1,5 @@
 'use strict';
+const humanScope = require('./humanScope');
 
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
@@ -1123,6 +1124,7 @@ class WorkflowEngine {
     }
 
     validateWorkflow(def, options = {}) {
+        humanScope.checkWorkflow(this, def);
         return this.compileTopology(def, options);
     }
 
@@ -1140,6 +1142,7 @@ class WorkflowEngine {
                 const raw = fs.readFileSync(fullPath, 'utf8');
                 const parsed = JSON.parse(raw);
                 const compiled = this.compileTopology(parsed, { verifyPlugins: false });
+                try { humanScope.checkWorkflow(this, parsed); } catch { continue; }
                 out.push({
                     definition: parsed,
                     compiled,
@@ -1172,6 +1175,7 @@ class WorkflowEngine {
         const raw = await fsp.readFile(filePath, 'utf8');
         const definition = JSON.parse(raw);
         const stat = await fsp.stat(filePath);
+        humanScope.checkWorkflow(this, definition);
         // Compile structural DAG topology without rejecting legacy/chaos test plugins already persisted on disk
         const compiled = this.compileTopology(definition, { verifyPlugins: false });
         return {
@@ -1182,11 +1186,16 @@ class WorkflowEngine {
     }
 
     async saveWorkflow(def, { verifyPlugins = true } = {}) {
+        humanScope.checkWorkflow(this, def);
         const compiled = this.compileTopology(def, { verifyPlugins });
         if (!compiled.valid) {
             throw new WorkflowValidationError(compiled.errors);
         }
         await fsp.mkdir(this.workflowsDir, { recursive: true });
+        if (humanScope.current()?.allow) {
+            try { await this.getWorkflow(compiled.id); }
+            catch (err) { if (err.code !== 'ENOENT') throw err; }
+        }
         const normalizedDef = {
             schemaVersion: '1.0',
             ...def,
@@ -1207,6 +1216,7 @@ class WorkflowEngine {
     async deleteWorkflow(id) {
         const filePath = this._workflowFilePath(id);
         try {
+            if (humanScope.current()?.allow) await this.getWorkflow(id);
             await fsp.unlink(filePath);
             return true;
         } catch (err) {
@@ -1394,6 +1404,11 @@ class WorkflowEngine {
     }
 
     async _dispatchSingleTool(toolName, args, execMeta) {
+        const scope = humanScope.current();
+        if (scope) {
+            humanScope.assertTool(toolName, args);
+            return scope.dispatch(toolName, args, execMeta);
+        }
         if (this.toolDispatcher) {
             return await this.toolDispatcher(toolName, args, execMeta);
         }
@@ -2010,6 +2025,7 @@ class WorkflowEngine {
             : { definition: idOrDef, compiled: this.compileTopology(idOrDef, { verifyPlugins: Boolean(this.pluginManager && !this.toolDispatcher) }) };
 
         const { definition: def, compiled } = loaded;
+        humanScope.checkWorkflow(this, def);
         if (!compiled.valid) {
             throw new WorkflowValidationError(compiled.errors);
         }
@@ -2081,6 +2097,7 @@ class WorkflowEngine {
         const snapshot = {
             runId,
             workflowId: compiled.id,
+            ...(humanScope.current()?.allow ? { humanPolicyId: humanScope.current().policyId } : {}),
             workflowName: compiled.name,
             status: 'running',
             callerMaid,
@@ -2498,7 +2515,7 @@ class WorkflowEngine {
 
     cancelRun(runId, reason = 'Cancelled by user') {
         const active = this.activeRuns.get(runId);
-        if (!active || active.commitLocked) return false;
+        if (!active || active.commitLocked || !humanScope.canReadRun(active.snapshot)) return false;
         active.triggerCancel(new Error(reason));
         return true;
     }
@@ -2508,6 +2525,7 @@ class WorkflowEngine {
         return {
             runId: snapshot.runId,
             workflowId: snapshot.workflowId,
+            ...(snapshot.humanPolicyId ? { humanPolicyId: snapshot.humanPolicyId } : {}),
             workflowName: snapshot.workflowName || snapshot.workflowId,
             status: snapshot.status,
             callerMaid: snapshot.callerMaid || null,
@@ -2596,15 +2614,14 @@ class WorkflowEngine {
     }
 
     getRun(runId) {
-        if (this.activeRuns.has(runId)) return this.activeRuns.get(runId).snapshot;
-        const cached = this.recentRuns.get(runId);
-        if (cached && isPlainObject(cached.steps)) return cached;
-        return this._readRunFromDisk(runId);
+        const cached = this.activeRuns.get(runId)?.snapshot || this.recentRuns.get(runId);
+        const run = cached && isPlainObject(cached.steps) ? cached : this._readRunFromDisk(runId);
+        return humanScope.canReadRun(run) ? run : null;
     }
 
     listRecentRuns({ workflowId = null, limit = 20 } = {}) {
         this._ensureRecentRunsHydrated();
-        const all = Array.from(this.recentRuns.values()).reverse();
+        const all = Array.from(this.recentRuns.values()).filter(humanScope.canReadRun).reverse();
         const filtered = workflowId ? all.filter(r => r && r.workflowId === workflowId) : all;
         return filtered
             .slice(0, Math.max(1, Math.min(limit, 100)))

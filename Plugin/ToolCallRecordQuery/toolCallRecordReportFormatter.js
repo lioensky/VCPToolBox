@@ -21,6 +21,7 @@ const EMBEDDED_DATA_IMAGE_URI_PATTERN = /data:(image\/[A-Za-z0-9.+-]+);base64,([
 
 function normalizeOptions(options = {}) {
   return {
+    hostImageOptions: options.hostImageOptions,
     migrateMultimodal: options.migrateMultimodal !== false && options.migrate_multimodal !== false,
     includeRaw: options.includeRaw === true || options.include_raw === true || String(options.includeRaw || options.include_raw || '').toLowerCase() === 'true',
     maxTextChars: normalizeInteger(options.maxTextChars || options.max_text_chars, DEFAULT_OPTIONS.maxTextChars, 500),
@@ -84,13 +85,13 @@ function getImageExtension(mimeType) {
   return 'png';
 }
 
-function buildImageUrl(relativePath) {
+function buildImageUrl(relativePath, host) {
   const normalizedRelativePath = String(relativePath || '').replace(/\\/g, '/');
-  const imageKey = process.env.IMAGESERVER_IMAGE_KEY || IMAGESERVER_IMAGE_KEY;
+  const imageKey = host?.getKey?.() || process.env.IMAGESERVER_IMAGE_KEY || IMAGESERVER_IMAGE_KEY;
   if (!imageKey) {
     return `image/${normalizedRelativePath}`;
   }
-  const usePublicUrl = ['true', '1'].includes(String(process.env.USE_PUBLIC_URL || 'false').trim().toLowerCase());
+  const usePublicUrl = ['true', '1'].includes(String(host?.usePublicUrl ?? process.env.USE_PUBLIC_URL ?? 'false').trim().toLowerCase());
   const httpBase = String(process.env.VarHttpUrl ?? process.env.VAR_HTTP_URL ?? VAR_HTTP_URL ?? '').trim().replace(/\/+$/, '');
   const httpsBase = String(process.env.VarHttpsUrl ?? process.env.VAR_HTTPS_URL ?? VAR_HTTPS_URL ?? '').trim().replace(/\/+$/, '');
   const port = process.env.SERVER_PORT || process.env.PORT || SERVER_PORT;
@@ -103,7 +104,7 @@ function buildImageUrl(relativePath) {
   return `${serverBaseUrl}/pw=${imageKey}/images/${normalizedRelativePath}`;
 }
 
-function persistDataImage(dataUri, recordId, index) {
+function persistDataImage(dataUri, recordId, index, host) {
   const match = String(dataUri || '').trim().match(DATA_IMAGE_URI_PATTERN);
   if (!match) return null;
 
@@ -117,7 +118,7 @@ function persistDataImage(dataUri, recordId, index) {
   const safeRecordId = String(recordId || 'unknown-record').replace(/[^\w.-]+/g, '_').slice(0, 120);
   const fileName = `${String(index).padStart(2, '0')}-${hash}.${extension}`;
   const relativePath = path.join('tool-call-records', safeRecordId, fileName).replace(/\\/g, '/');
-  const absolutePath = path.join(PROJECT_BASE_PATH, 'image', relativePath);
+  const absolutePath = path.join(host?.projectRoot || PROJECT_BASE_PATH, 'image', relativePath);
 
   fs.mkdirSync(path.dirname(absolutePath), { recursive: true });
   if (!fs.existsSync(absolutePath)) {
@@ -130,7 +131,7 @@ function persistDataImage(dataUri, recordId, index) {
     bytes: buffer.length,
     fileName,
     relativePath: `image/${relativePath}`,
-    url: buildImageUrl(relativePath)
+    url: buildImageUrl(relativePath, host)
   };
 }
 
@@ -143,7 +144,7 @@ function migrateMultimodal(value, context) {
     const trimmed = value.trim();
     if (DATA_IMAGE_URI_PATTERN.test(trimmed)) {
       DATA_IMAGE_URI_PATTERN.lastIndex = 0;
-      const asset = persistDataImage(trimmed, context.recordId, ++context.assetIndex);
+      const asset = persistDataImage(trimmed, context.recordId, ++context.assetIndex, context.options.hostImageOptions);
       if (asset) {
         context.assets.push(asset);
         return asset.url;
@@ -153,7 +154,7 @@ function migrateMultimodal(value, context) {
 
     EMBEDDED_DATA_IMAGE_URI_PATTERN.lastIndex = 0;
     return value.replace(EMBEDDED_DATA_IMAGE_URI_PATTERN, (match) => {
-      const asset = persistDataImage(match, context.recordId, ++context.assetIndex);
+      const asset = persistDataImage(match, context.recordId, ++context.assetIndex, context.options.hostImageOptions);
       if (asset) {
         context.assets.push(asset);
         return asset.url;
