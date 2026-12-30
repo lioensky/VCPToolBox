@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onBeforeUnmount, reactive, ref, watch } from 'vue'
 
-type Action = 'enable' | 'disable' | 'connect' | 'cancelSignIn' |
+type Action = 'enable' | 'disable' | 'connect' | 'activate' | 'cancelSignIn' |
   'disconnect' | 'refreshModels' | 'resumeAfterUsageReview' | 'acknowledgePlanUse' |
   'toggleModel' | 'setModelReasoning' | 'setReasoningSummary' | 'testInference'
 
@@ -106,6 +106,7 @@ const snapshot = ref<Snapshot | null>(null)
 const loading = ref(false)
 const offline = ref(false)
 const selections = reactive<Record<string, string>>(Object.create(null))
+const activeSeen: Record<string, string | null> = {}
 const submitting = reactive<Record<string, boolean>>(Object.create(null))
 const actionErrors = reactive<Record<string, string>>(Object.create(null))
 const compatibility = reactive<Record<string, boolean>>(Object.create(null))
@@ -195,7 +196,6 @@ const messages: Record<string, string> = {
   PLAN_STORAGE_PROTECTION_UNAVAILABLE: '本地凭据保护组件不可用，请检查插件依赖。',
   PLAN_STORAGE_UNREADABLE: '无法读取已有授权资料，原有数据未被覆盖。',
   PLAN_STORAGE_BUSY: '账号存储正在使用，请稍后重试。',
-  PLAN_DISCONNECT_BEFORE_SWITCH: '请先断开当前账号，再选择其他账号。',
   PLAN_USAGE_LIMIT: '当前已触发套餐用量限制，额度恢复后下次发消息会自动继续使用（无需手动点恢复），也可前往官方用量设置查看。',
   PLAN_USAGE_UNAVAILABLE: '暂时无法确认用量，请稍后重试。',
   PLAN_REAUTH_REQUIRED: '授权已失效，请重新登录。',
@@ -250,6 +250,15 @@ function busy(row: Provider) {
 
 function available(row: Provider, action: Action) {
   return row.actions.includes(action)
+}
+
+// 下拉框中选中的非当前账号（仍保持登录的可直接切换），或已有账号在用时的“添加其他账号”。
+function switchTarget(row: Provider): { id: string, signedIn: boolean } | null {
+  if (!row.connection) return null
+  const id = selections[row.providerId]
+  if (id === '') return row.connection.signedIn ? { id: '', signedIn: false } : null
+  const account = row.connection.accounts.find(item => item.id === id)
+  return account && !account.active ? { id: account.id, signedIn: account.signedIn } : null
 }
 
 function accountLabel(account: Account) {
@@ -473,8 +482,10 @@ async function refresh() {
     for (const row of data.providers) {
       const accounts = row.connection?.accounts || []
       const active = accounts.find(item => item.active)
-      if (active) selections[row.providerId] = active.id
-      else if (selections[row.providerId] === undefined ||
+      // 当前账号变化时才跟随，避免轮询覆盖下拉框中正在选择的其他账号。
+      if (active && activeSeen[row.providerId] !== active.id) selections[row.providerId] = active.id
+      activeSeen[row.providerId] = active?.id ?? null
+      if (selections[row.providerId] === undefined ||
         (selections[row.providerId] !== '' && !accounts.some(item => item.id === selections[row.providerId]))) {
         selections[row.providerId] = accounts[0]?.id || ''
       }
@@ -537,8 +548,14 @@ async function perform(
 
   const body: Record<string, unknown> = { action }
   if (action === 'connect') {
-    body.profileId = selections[id] || null
+    // 重新授权始终针对当前账号；其余情况登录下拉框所选账号。
+    const active = row.connection?.accounts.find(item => item.active)
+    body.profileId = (extra === true ? active?.id : selections[id]) || null
     body.requestConsent = extra === true
+  }
+  if (action === 'activate') {
+    if (!selections[id]) return
+    body.profileId = selections[id]
   }
   if (action === 'acknowledgePlanUse') {
     const active = row.connection?.accounts.find(item => item.active)
@@ -833,7 +850,7 @@ onBeforeUnmount(() => {
                   <select v-model="selections[row.providerId]"
                           class="vmp-select"
                           aria-label="选择账号"
-                          :disabled="busy(row) || row.connection.signedIn">
+                          :disabled="busy(row)">
                     <option v-for="account in row.connection.accounts"
                             :key="account.id" :value="account.id">
                       {{ accountLabel(account) }}
@@ -842,11 +859,24 @@ onBeforeUnmount(() => {
                   </select>
                 </label>
 
-                <button v-if="available(row, 'connect') && !row.connection.signedIn"
+                <button v-if="available(row, 'connect') && !row.connection.signedIn &&
+                          !(available(row, 'activate') && switchTarget(row)?.signedIn)"
                         type="button" class="vmp-btn vmp-btn--primary" :disabled="busy(row)"
                         @click="perform(row, 'connect')">
                   <span class="material-symbols-outlined" aria-hidden="true">login</span>
                   <span>{{ row.connection.signInLabel || '连接账号' }}</span>
+                </button>
+                <button v-if="available(row, 'activate') && switchTarget(row)?.signedIn"
+                        type="button" class="vmp-btn vmp-btn--primary" :disabled="busy(row)"
+                        @click="perform(row, 'activate')">
+                  <span class="material-symbols-outlined" aria-hidden="true">swap_horiz</span>
+                  <span>切换到此账号</span>
+                </button>
+                <button v-else-if="available(row, 'connect') && row.connection.signedIn && switchTarget(row)"
+                        type="button" class="vmp-btn vmp-btn--primary" :disabled="busy(row)"
+                        @click="perform(row, 'connect')">
+                  <span class="material-symbols-outlined" aria-hidden="true">login</span>
+                  <span>{{ switchTarget(row)?.id ? '登录此账号' : '登录其他账号' }}</span>
                 </button>
                 <button v-if="available(row, 'connect') && row.connection.signedIn && !row.connection.planEnabled"
                         type="button" class="vmp-btn vmp-btn--primary" :disabled="busy(row)"

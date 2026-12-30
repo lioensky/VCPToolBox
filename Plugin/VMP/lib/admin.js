@@ -5,7 +5,7 @@ const PROFILE = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9
 const MODEL = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const REASONING_LEVELS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 const operations = new Set([
-    'enable', 'disable', 'connect', 'cancelSignIn', 'disconnect',
+    'enable', 'disable', 'connect', 'activate', 'cancelSignIn', 'disconnect',
     'refreshModels', 'resumeAfterUsageReview', 'acknowledgePlanUse',
     'toggleModel', 'setModelReasoning', 'setReasoningSummary', 'testInference'
 ]);
@@ -34,7 +34,7 @@ const errors = new Set([
     'PLAN_LOGIN_INVALID_CALLBACK', 'PLAN_LOGIN_GRANT_REJECTED',
     'PLAN_LOGIN_EXCHANGE_FAILED', 'PLAN_LOGIN_REJECTED',
     'PLAN_INVALID_CLIENT', 'PLAN_LOGIN_CONFIGURATION', 'PLAN_IDENTITY_UNCONFIRMED',
-    'PLAN_INVALID_REGISTRATION', 'PLAN_DISCONNECT_BEFORE_SWITCH',
+    'PLAN_INVALID_REGISTRATION',
     'PLAN_OAUTH_NETWORK', 'PLAN_OAUTH_TIMEOUT', 'PLAN_OIDC_DISCOVERY_FAILED',
     'PLAN_REGISTRATION_LIMIT', 'PLAN_REAUTH_REQUIRED', 'PLAN_USAGE_LIMIT',
     'PLAN_USAGE_UNAVAILABLE', 'PLAN_REFRESH_TIME_UNCONFIRMED'
@@ -158,7 +158,7 @@ function providerView(management, entry, operation) {
                 ['temperature', 'top_p', 'top_k', 'max_tokens', 'max_completion_tokens']),
             lastError: state.lastError ? errorCode({ code: state.lastError }) : null
         };
-        for (const action of ['connect', 'cancelSignIn', 'disconnect',
+        for (const action of ['connect', 'activate', 'cancelSignIn', 'disconnect',
             'refreshModels', 'resumeAfterUsageReview', 'acknowledgePlanUse', 'testInference']) {
             if (typeof api[action] === 'function') row.actions.push(action);
         }
@@ -187,7 +187,7 @@ function parseCommand(body) {
     }
     const action = body.action;
     const allowed = action === 'connect' ? ['action', 'profileId', 'requestConsent'] :
-        action === 'acknowledgePlanUse' ? ['action', 'profileId'] :
+        action === 'acknowledgePlanUse' || action === 'activate' ? ['action', 'profileId'] :
         action === 'enable' ? ['action', 'omitSampling', 'showReasoningSummary'] :
         action === 'toggleModel' ? ['action', 'modelId', 'visible'] :
         action === 'setModelReasoning' ? ['action', 'modelId', 'reasoningEffort', 'expandVariants'] :
@@ -229,7 +229,7 @@ function parseCommand(body) {
         }
         if (body.model) options.model = body.model;
     }
-    if (action === 'acknowledgePlanUse') {
+    if (action === 'acknowledgePlanUse' || action === 'activate') {
         if (!Object.hasOwn(body, 'profileId') || typeof body.profileId !== 'string' ||
             !PROFILE.test(body.profileId)) fail('VMP_INVALID_REQUEST');
         options.profileId = body.profileId;
@@ -320,6 +320,9 @@ function createAdminService(management) {
                 break;
             case 'connect':
                 await api.connect(options);
+                break;
+            case 'activate':
+                await api.activate(options);
                 break;
             case 'disconnect':
                 result = await api.disconnect();
