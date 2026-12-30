@@ -345,7 +345,8 @@ class ServerInferredTimelineStrategy {
         }
 
         if (!options.suppressLog && (stats.verifiedBindings.length > 0 || hashMismatch > 0 || missingIndex > 0 || roleMismatch > 0)) {
-            console.log(`[OneRing] Client timestamp hash binding verified=${stats.verifiedBindings.length}/${clientBindings.length} missingIndex=${missingIndex} roleMismatch=${roleMismatch} hashMismatch=${hashMismatch} agent="${agentName}" frontend="${frontendSource}"`);
+            const hasMismatch = hashMismatch > 0 || missingIndex > 0 || roleMismatch > 0;
+            console[hasMismatch ? 'warn' : 'log'](`[OneRing] Client timestamp hash binding verified=${stats.verifiedBindings.length}/${clientBindings.length} missingIndex=${missingIndex} roleMismatch=${roleMismatch} hashMismatch=${hashMismatch} agent="${agentName}" frontend="${frontendSource}"`);
             if (this.debug && hashMismatch > 0) {
                 const mismatchSamples = clientBindings
                     .map(binding => {
@@ -360,7 +361,7 @@ class ServerInferredTimelineStrategy {
                     .filter(Boolean)
                     .slice(0, 5);
                 if (mismatchSamples.length > 0) {
-                    console.log(`[OneRing] Client timestamp hash mismatch samples: ${mismatchSamples.join(' | ')}`);
+                    console.warn(`[OneRing] Client timestamp hash mismatch samples: ${mismatchSamples.join(' | ')}`);
                 }
             }
         }

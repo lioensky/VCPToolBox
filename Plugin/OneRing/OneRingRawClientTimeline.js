@@ -63,7 +63,7 @@ function probeRawClientTimestampBindings(messages, bindingInfo, agentName, front
         }
     }
 
-    console.log(
+    console[stats.rawMatched < stats.total ? 'warn' : 'log'](
         `[OneRingProbe] ${stage} client hash rawProbe agent="${agentName}" frontend="${frontendSource}" ` +
         `rawMatched=${stats.rawMatched}/${stats.total} normalizedMatched=${stats.normalizedMatched}/${stats.total} ` +
         `rawMatchedByRole=user:${stats.rawMatchedByRole.user},assistant:${stats.rawMatchedByRole.assistant} ` +
@@ -71,7 +71,7 @@ function probeRawClientTimestampBindings(messages, bindingInfo, agentName, front
         `missingIndex=${stats.missingIndex} roleMismatch=${stats.roleMismatch}`
     );
     if (stats.samples.length > 0) {
-        console.log(`[OneRingProbe] ${stage} raw mismatch samples: ${stats.samples.join(' | ')}`);
+        console.warn(`[OneRingProbe] ${stage} raw mismatch samples: ${stats.samples.join(' | ')}`);
     }
 }
 
@@ -346,7 +346,7 @@ class RawClientTimelineStrategy {
             stats.samples.push(`idx=${binding.index} role=${binding.role} client=${binding.sentHash.slice(0, 10)} sameRoleCandidates=[${sameRole}]`);
         }
 
-        console.log(
+        console[stats.unmatched > 0 ? 'warn' : 'log'](
             `[OneRingProbe] ${stage} client authoritative hash map agent="${agentName}" frontend="${frontendSource}" ` +
             `rawMatched=${stats.rawMatched}/${stats.total} normalizedMatched=${stats.normalizedMatched}/${stats.total} ` +
             `context=${contextMap.contextRecords.length} sideSkipped=${stats.sideSkipped} conservativeContext=${stats.conservativeContext} ` +
@@ -355,7 +355,7 @@ class RawClientTimelineStrategy {
             `rawMissByRole=user:${stats.rawMissByRole.user},assistant:${stats.rawMissByRole.assistant} unmatched=${stats.unmatched}`
         );
         if (stats.samples.length > 0) {
-            console.log(`[OneRingProbe] ${stage} unmatched hash samples: ${stats.samples.join(' | ')}`);
+            console.warn(`[OneRingProbe] ${stage} unmatched hash samples: ${stats.samples.join(' | ')}`);
         }
     }
 
@@ -417,7 +417,7 @@ class RawClientTimelineStrategy {
                 acc[item.matchMode] = (acc[item.matchMode] || 0) + 1;
                 return acc;
             }, {});
-            console.log(`[OneRing] Client timestamp authoritative hash map verified=${stats.verifiedBindings.length}/${clientBindings.length} context=${contextMap.contextRecords.length} sideSkipped=${contextMap.sideRecords.length} conservativeContext=${matchResult.conservativeContextRecords.length} noticePrefixUserMatched=${matchResult.noticePrefixUserMatched} unmatched=${matchResult.unmatched.length} unrecordable=${unrecordable} matchModes=${JSON.stringify(modeCounts)} agent="${agentName}" frontend="${frontendSource}"`);
+            console[matchResult.unmatched.length > 0 ? 'warn' : 'log'](`[OneRing] Client timestamp authoritative hash map verified=${stats.verifiedBindings.length}/${clientBindings.length} context=${contextMap.contextRecords.length} sideSkipped=${contextMap.sideRecords.length} conservativeContext=${matchResult.conservativeContextRecords.length} noticePrefixUserMatched=${matchResult.noticePrefixUserMatched} unmatched=${matchResult.unmatched.length} unrecordable=${unrecordable} matchModes=${JSON.stringify(modeCounts)} agent="${agentName}" frontend="${frontendSource}"`);
         }
 
         return stats;
