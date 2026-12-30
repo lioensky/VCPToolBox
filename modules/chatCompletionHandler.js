@@ -1590,6 +1590,8 @@ class ChatCompletionHandler {
       if (!vmpReserved) {
         nativeTools = resolveNativeVcpTools(originalBody, vcpchatExtensions, vcpToolUseForbidden);
       } else if (vmpRequestBinding.toolMode === "text-only") {
+        // tool_choice: "none" 只是说明这次不调用工具（话题标题、上下文压缩等辅助请求都这样发），不是原生工具请求：去掉后按普通文字请求处理。
+        if (originalBody.tool_choice === "none") delete originalBody.tool_choice;
         const nativeKeys = ["tools", "tool_choice", "parallel_tool_calls", "functions", "function_call"];
         if (nativeKeys.some(key => Object.hasOwn(originalBody, key)) ||
             (vcpchatExtensions && Object.hasOwn(vcpchatExtensions, "hostedNativeFc"))) {
