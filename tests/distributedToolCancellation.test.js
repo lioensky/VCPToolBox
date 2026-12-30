@@ -138,3 +138,22 @@ test('distributed dispatch records the selected connection and keeps build field
     });
     assert.deepEqual(await execution, { result: 'done' });
 });
+
+test('terminal outcomes stay outside the result; ignore incompatible or unknown codes', async () => {
+    const target = createFakeServer();
+    distributedServers.set('server-a', target.server);
+    for (const [status, outcomeCode, expected] of [
+        ['success', 'backgrounded_on_sync_timeout', 'backgrounded_on_sync_timeout'],
+        ['success', 'backgrounded_explicit', 'backgrounded_explicit'],
+        ['error', 'terminal_blocked', 'terminal_blocked'],
+        ['success', 'approval_timeout', undefined], ['success', undefined, undefined]
+    ]) {
+        let observed;
+        const promise = webSocketServer.executeDistributedTool('server-a', 'PowerShellExecutor', {}, 2000, undefined, code => { observed = code; });
+        const requestId = target.messages.at(-1).data.requestId;
+        await webSocketServer.handleDistributedServerMessage('server-a', { type: 'tool_result', data: { requestId, status, outcomeCode, result: 'plain', error: 'busy' } });
+        if (status === 'error') await assert.rejects(promise, /busy/);
+        else assert.equal(await promise, 'plain');
+        assert.equal(observed, expected);
+    }
+});

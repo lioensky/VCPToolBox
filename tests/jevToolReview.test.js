@@ -171,3 +171,32 @@ test('admin config API persists nested rule switches independently of the global
         assert.deepEqual(await readback.json(), config);
     }
 });
+
+test('approval outcomes close owned records once and annotate caller handles without changing replies', async t => {
+    const manager = require('../Plugin');
+    const store = require('../modules/toolCallRecordStore');
+    const name = 'AuditFixture';
+    const old = manager.webSocketServer;
+    t.after(() => { manager.plugins.delete(name); manager.webSocketServer = old; manager.toolApprovalManager.shutdown(); });
+    manager.plugins.set(name, { name });
+    t.mock.method(jevReview, 'review', async () => null);
+    let mode;
+    t.mock.method(manager.toolApprovalManager, 'getApprovalDecision', () => ({ requiresApproval: mode !== 'direct', notifyAiOnReject: mode !== 'silent' }));
+    t.mock.method(manager.toolApprovalManager, 'getTimeoutMs', () => 15);
+    t.mock.method(manager.executionBridgeRegistry, 'execute', () => manager._executeDirectToolCallWithTimeout({ communication: { timeout: 10 } }, name, { processToolCall: () => new Promise(() => {}) }, {}, {}));
+    const closed = [];
+    t.mock.method(store, 'beginRecord', () => ({ id: 'owned' }));
+    t.mock.method(store, 'finishRecord', (h, result) => { if (h) closed.push([h.outcomeCode, result.success]); });
+    manager.webSocketServer = { broadcast: m => { if (mode !== 'timeout') manager.handleApprovalResponse(m.data.requestId, false); } };
+    for (const [action, code] of [['timeout', 'approval_timeout'], ['reject', 'approval_rejected'], ['silent', 'approval_rejected'], ['direct', 'plugin_timeout']]) {
+        mode = action;
+        for (const handle of [null, { id: 'caller' }]) {
+            closed.length = 0;
+            const run = manager.processToolCall(name, {}, null, null, { toolCallRecordHandle: handle });
+            if (mode === 'silent') assert.equal(await run, undefined);
+            else await assert.rejects(run);
+            if (handle) assert.equal(handle.outcomeCode, code);
+            assert.deepEqual(closed, handle ? [] : [[code, false]]);
+        }
+    }
+});

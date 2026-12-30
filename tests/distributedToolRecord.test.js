@@ -26,7 +26,17 @@ test('distributed target survives record completion and is only returned by admi
     store.shutdown();
     const db = new Database(store.DB_PATH);
     db.exec('ALTER TABLE tool_call_records DROP COLUMN distributed_target_json');
+    db.exec('DROP INDEX idx_tool_call_outcome; ALTER TABLE tool_call_records DROP COLUMN outcome_code');
     db.close();
+    assert.equal(store.getRecordById(legacy.id).outcomeCode, null);
+    const detached = store.beginRecord({ toolName: 'PowerShellExecutor' });
+    detached.outcomeCode = 'backgrounded_on_sync_timeout';
+    store.finishRecord(detached, { success: true });
+    const filtered = store.queryRecords({ outcome_code: detached.outcomeCode, success: true });
+    assert.equal(filtered.total, 1);
+    assert.equal(filtered.records[0].status, 'success');
+    assert.equal(filtered.records[0].outcomeCode, detached.outcomeCode);
+    assert.equal(store.queryRecords({ outcomeCode: detached.outcomeCode, success: false }).total, 0);
 
     assert.equal(store.getRecordById(legacy.id, { includeDistributedTarget: true }).distributedTarget, null);
     const record = store.beginRecord({ toolName: 'demo', args: { command: 'read' } });
@@ -39,6 +49,7 @@ test('distributed target survives record completion and is only returned by admi
     const admin = store.getRecordById(record.id, { includeDistributedTarget: true });
     assert.deepEqual(admin.distributedTarget, target);
     assert.equal(admin.status, 'failure');
+    assert.equal(admin.outcomeCode, 'failed');
     assert.equal(admin.errorText, 'Tool timed out');
     const { distributedTarget, ...visibleRecord } = admin;
     assert.deepEqual(store.getRecordById(record.id), visibleRecord);

@@ -250,7 +250,8 @@ function createDefaultExecutionBridgeRegistry() {
                 context.toolName,
                 toolArgs,
                 undefined,
-                context.onDistributedDispatch
+                context.onDistributedDispatch,
+                context.onDistributedOutcome
             );
             return { result };
         }

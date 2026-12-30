@@ -1345,7 +1345,7 @@ class PluginManager extends EventEmitter {
         return this.serviceModules.get(name)?.module;
     }
 
-    _executeDirectToolCallWithTimeout(plugin, toolName, serviceModule, pluginSpecificArgs, directContext) {
+    _executeDirectToolCallWithTimeout(plugin, toolName, serviceModule, pluginSpecificArgs, directContext, markOutcome) {
         const timeoutDuration = plugin.communication?.timeout || 60000;
         const abortController = typeof AbortController === 'function'
             ? new AbortController()
@@ -1377,8 +1377,10 @@ class PluginManager extends EventEmitter {
                         abortController.abort();
                     }
                 }
-                if (report?.status === 'success' && Array.isArray(report.result?.content)) resolve(report);
-                else reject(timeoutError);
+                if (report?.status === 'success' && Array.isArray(report.result?.content)) {
+                    markOutcome?.('plugin_timeout_snapshot');
+                    resolve(report);
+                } else reject(timeoutError);
             }, timeoutDuration);
 
             directCallPromise.then(
@@ -1480,6 +1482,8 @@ class PluginManager extends EventEmitter {
             ? toolCallRecordStore.beginRecord({ toolName, args: toolArgs || {}, requestIp, sourceNode })
             : null;
 
+        const auditHandle = managedToolCallRecord || executionOptions?.toolCallRecordHandle;
+        const markOutcome = code => { if (auditHandle) auditHandle.outcomeCode = code; };
         let effectiveToolName = toolName;
         let effectiveExecutionOptions = executionOptions ? { ...executionOptions } : {};
         const pluginSpecificArgs = { ...toolArgs };
@@ -1586,11 +1590,13 @@ class PluginManager extends EventEmitter {
                 const timeoutId = setTimeout(() => {
                     if (this.pendingApprovals.has(requestId)) {
                         this.pendingApprovals.delete(requestId);
+                        markOutcome('approval_timeout');
                         reject(new Error(JSON.stringify({ plugin_error: `Manual approval for "${toolName}" timed out after ${timeoutDuration / 60000} minutes.` })));
                     }
                 }, timeoutDuration);
 
                 this.pendingApprovals.set(requestId, {
+                    markRejected: () => markOutcome('approval_rejected'),
                     resolve,
                     reject,
                     timeoutId,
@@ -1598,8 +1604,11 @@ class PluginManager extends EventEmitter {
                 });
             });
 
-            // 发送审核请求到管理面板
-            if (this.webSocketServer) {
+            let silentRecordWritten = false;
+            try {
+                if (!this.webSocketServer) {
+                    throw new Error(JSON.stringify({ plugin_error: 'WebSocketServer not initialized, cannot request manual approval.' }));
+                }
                 const approvalTtlMs = this.toolApprovalManager.getTimeoutMs();
                 const approvalArgs = jevReview ? jevToolReview.approvalArgs(pluginSpecificArgs) : pluginSpecificArgs;
                 const changePreview = buildToolChangePreview(approvalArgs);
@@ -1619,14 +1628,6 @@ class PluginManager extends EventEmitter {
                 };
                 this.webSocketServer.broadcast(approvalRequest, 'VCPLog');
                 console.log(`[PluginManager] 🔔 正在等待工具调用人工审核: ${toolName} (ID: ${requestId})`);
-            } else {
-                const pendingApproval = this.pendingApprovals.get(requestId);
-                if (pendingApproval) clearTimeout(pendingApproval.timeoutId);
-                this.pendingApprovals.delete(requestId);
-                throw new Error(JSON.stringify({ plugin_error: 'WebSocketServer not initialized, cannot request manual approval.' }));
-            }
-
-            try {
                 const approvalResult = await approvalPromise;
                 if (approvalResult && approvalResult.silentRejected === true) {
                     const userFeedback = typeof approvalResult.userFeedback === 'string'
@@ -1649,6 +1650,7 @@ class PluginManager extends EventEmitter {
                         error: silentRejectionRecord.message
                     });
 
+                    silentRecordWritten = true;
                     // 无用户输入：archery 语义生效，静默吞掉回执，AI 完全无感。
                     if (!userFeedback) {
                         if (this.debugMode) {
@@ -1675,6 +1677,15 @@ class PluginManager extends EventEmitter {
                     : '';
                 if (this.debugMode) console.log(`[PluginManager] Tool call for "${toolName}" (ID: ${requestId}) approved.`);
             } catch (error) {
+                const pending = this.pendingApprovals.get(requestId);
+                if (pending) {
+                    clearTimeout(pending.timeoutId);
+                    this.pendingApprovals.delete(requestId);
+                    markOutcome('approval_unavailable');
+                }
+                if (managedToolCallRecord && !silentRecordWritten) {
+                    toolCallRecordStore.finishRecord(managedToolCallRecord, { success: false, error });
+                }
                 if (this.debugMode) console.warn(`[PluginManager] Tool call for "${toolName}" (ID: ${requestId}) rejected: ${error.message}`);
                 throw error;
             }
@@ -1712,6 +1723,7 @@ class PluginManager extends EventEmitter {
                     sourceNode,
                     executionOptions: effectiveExecutionOptions,
                     distributedRouter: this.distributedRouter,
+                    onDistributedOutcome: markOutcome,
                     onDistributedDispatch: target => toolCallRecordStore.recordDistributedTarget(
                         managedToolCallRecord || executionOptions?.toolCallRecordHandle, target
                     ),
@@ -1725,7 +1737,7 @@ class PluginManager extends EventEmitter {
                     },
                     getServiceModule: name => this.getServiceModule(name),
                     getDecryptedAuthCode: () => this._getDecryptedAuthCode(),
-                    executeDirectWithTimeout: (...args) => this._executeDirectToolCallWithTimeout(...args),
+                    executeDirectWithTimeout: (...args) => this._executeDirectToolCallWithTimeout(...args, markOutcome),
                     executeStdio: (...args) => this.executePlugin(...args),
                     triggerSleepDream: (...args) => this._tryTriggerDreamForVCPSleep(...args),
                     filterFuzzyDiff,
@@ -1835,6 +1847,8 @@ class PluginManager extends EventEmitter {
             } catch {
                 e = new Error('Tool output blocked: protection check failed.');
             }
+            if (e?.code === 'DIRECT_TOOL_TIMEOUT' || e?.code === 'STDIO_TOOL_TIMEOUT') markOutcome('plugin_timeout');
+            if (e?.code === 'DISTRIBUTED_TOOL_TIMEOUT') markOutcome('distributed_timeout');
             this.toolLifecycleVcpInfo.emit(lifecycleContext, 'error', { error: e });
             console.error(`[PluginManager processToolCall] Error during execution for plugin ${toolName}:`, e.message);
             let errorObject;
@@ -2063,12 +2077,12 @@ class PluginManager extends EventEmitter {
                     // For async, if initial response not sent by timeout, it's an error for that phase
                     console.error(`[PluginManager executePlugin Internal] Async plugin "${pluginName}" initial response timed out after ${timeoutDuration}ms.`);
                     this._killProcessTree(pluginProcess.pid, pluginName);
-                    reject(new Error(`Plugin "${pluginName}" initial response timed out.`));
+                    reject(Object.assign(new Error(`Plugin "${pluginName}" initial response timed out.`), { code: 'STDIO_TOOL_TIMEOUT' }));
                 } else if (!processExited && !isAsyncPlugin) {
                     // For sync plugins, or if async initial response was sent but process hangs
                     console.error(`[PluginManager executePlugin Internal] Plugin "${pluginName}" execution timed out after ${timeoutDuration}ms.`);
                     this._killProcessTree(pluginProcess.pid, pluginName);
-                    reject(new Error(`Plugin "${pluginName}" execution timed out.`));
+                    reject(Object.assign(new Error(`Plugin "${pluginName}" execution timed out.`), { code: 'STDIO_TOOL_TIMEOUT' }));
                 } else if (!processExited && isAsyncPlugin && initialResponseSent) {
                     // Async plugin's initial response was sent, but the process is still running (e.g. for background tasks)
                     // We let it run, but log if it exceeds the overall timeout.
@@ -2258,6 +2272,7 @@ class PluginManager extends EventEmitter {
 
             const normalizedReason = typeof reason === 'string' ? reason.trim() : '';
 
+            if (!approved) approval.markRejected?.();
             if (approved) {
                 if (this.debugMode && normalizedReason) {
                     console.log(`[PluginManager] Manual approval for ${requestId} included user note: ${normalizedReason.substring(0, 300)}`);

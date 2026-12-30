@@ -156,3 +156,18 @@ test('复合命令兼容不改变白名单具体程度要求和单词边界', ()
     m.config.whitelist = ['PowerShellExecutor:command:[Set]'];
     assert.equal(m.shouldApprove('PowerShellExecutor', { command: 'Set-Location H:/work; node -v' }), true);
 });
+
+test('approval config follows repeated atomic replacement and delete/recreate', { timeout: 9000 }, async t => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vcp-reload-'));
+    const file = path.join(dir, 'toolApprovalConfig.json');
+    fs.writeFileSync(file, '{}');
+    const manager = new ToolApprovalManager(file);
+    t.after(() => { manager.shutdown(); fs.rmSync(dir, { recursive: true, force: true }); });
+    for (const timeoutMinutes of [2, 3, 4]) {
+        if (timeoutMinutes === 4) { fs.unlinkSync(file); await new Promise(done => setTimeout(done, 250)); }
+        fs.writeFileSync(file + '.tmp', JSON.stringify({ timeoutMinutes }));
+        fs.renameSync(file + '.tmp', file);
+        for (let i = 0; i < 60 && manager.config.timeoutMinutes !== timeoutMinutes; i++) await new Promise(done => setTimeout(done, 35));
+        assert.equal(manager.config.timeoutMinutes, timeoutMinutes);
+    }
+});

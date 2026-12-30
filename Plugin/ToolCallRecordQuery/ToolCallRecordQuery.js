@@ -49,6 +49,7 @@ function buildQuery(args, idList = []) {
     callerSignature: args.callerSignature || args.caller || args.maid || args.valet,
     callerType: args.callerType || args.caller_type,
     status: args.status,
+    outcomeCode: args.outcomeCode ?? args.outcome_code,
     success: normalizeBoolean(args.success),
     from: args.from || args.startTime || args.start_time || args.startedAfter,
     to: args.to || args.endTime || args.end_time || args.startedBefore,
@@ -96,10 +97,12 @@ function query(args = {}) {
     const wantsDetail = args.mode === 'detail' || args.detail === true || String(args.detail || '').toLowerCase() === 'true';
 
     if (idList.length > 0 && wantsDetail) {
+      const code = args.outcomeCode ?? args.outcome_code;
+      const matches = record => !code || record?.outcomeCode === String(code);
       if (idList.length === 1) {
         const id = idList[0];
         const record = toolCallRecordStore.getRecordById(id);
-        if (!record) {
+        if (!record || !matches(record)) {
           return {
             status: 'success',
             result: {
@@ -141,7 +144,7 @@ function query(args = {}) {
         };
       }
 
-      const records = toolCallRecordStore.getRecordsByIds(idList);
+      const records = toolCallRecordStore.getRecordsByIds(idList).filter(matches);
       const foundIds = new Set(records.map(record => record.id));
       const missingIds = idList.filter(id => !foundIds.has(id));
 

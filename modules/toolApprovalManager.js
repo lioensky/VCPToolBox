@@ -1,6 +1,6 @@
 const fs = require('fs');
 const path = require('path');
-const chokidar = require('chokidar');
+
 
 const toolMarkerFuzzyMatcher = require('./vcpLoop/toolMarkerFuzzyMatcher');
 
@@ -168,30 +168,24 @@ class ToolApprovalManager {
     }
 
     startWatching() {
-        if (this.watcher) {
-            this.watcher.close();
+        this.shutdown();
+        // Watch the directory, not the inode replaced by atomic saves. Read the
+        // latest contents even when successive replacements have identical size.
+        const file = path.resolve(this.configPath);
+        const directory = path.dirname(file);
+        const report = error => console.error(`[ToolApprovalManager] Watcher error: ${error.message}`);
+        try {
+            this.watcher = fs.watch(directory, (_event, name) => {
+                if (name && path.relative(file, path.resolve(directory, name)) !== '') return;
+                clearTimeout(this.reloadTimer);
+                this.reloadTimer = setTimeout(() => {
+                    if (fs.existsSync(file)) this.loadConfig();
+                }, 75);
+            });
+            this.watcher.on('error', report);
+        } catch (error) {
+            report(error);
         }
-        this.watcher = chokidar.watch(this.configPath, {
-            ignored: [
-                '**/node_modules/**',
-                '**/.git/**',
-                '**/dist/**',
-                '**/target/**',
-                '**/image/**',
-                '**/.*'
-            ],
-            persistent: true,
-            ignoreInitial: true
-        });
-
-        this.watcher.on('change', () => {
-            console.log(`[ToolApprovalManager] Config file changed, reloading...`);
-            this.loadConfig();
-        });
-
-        this.watcher.on('error', (error) => {
-            console.error(`[ToolApprovalManager] Watcher error: ${error.message}`);
-        });
     }
 
     extractCommands(toolArgs = {}) {
@@ -572,6 +566,7 @@ class ToolApprovalManager {
     }
 
     shutdown() {
+        clearTimeout(this.reloadTimer);
         if (this.watcher) {
             this.watcher.close();
             this.watcher = null;

@@ -400,6 +400,7 @@ test('oversized tool args are rejected before recording, scheduling or dispatch'
     );
     const executor = {
         _createErrorResult: (_name, message) => ({ success: false, error: message }),
+        pluginManager: { getPlugin: () => ({}) },
         _scheduleTimedToolCall: () => assert.fail('must not schedule oversized args'),
         _resolveVRefFiles: async () => ['file:///' + 'x'.repeat(100)]
     };
@@ -433,6 +434,7 @@ test('真实工具审核链：普通、富内容、裸数组、短路、异常�
                     shellInputReferencesVaultDirectory: () => false,
                     containsVaultMarker: () => false
                 },
+                humanScope: require('../modules/humanScope'),
                 jevToolReview: { review: async () => null },
                 resolveArgsFileUrls: async () => {},
                 buildToolChangePreview: () => null,

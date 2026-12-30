@@ -174,6 +174,10 @@ function initDb() {
       if (!db.pragma('table_info(tool_call_records)').some(column => column.name === 'distributed_target_json')) {
         db.exec('ALTER TABLE tool_call_records ADD COLUMN distributed_target_json TEXT');
       }
+      if (!db.pragma('table_info(tool_call_records)').some(column => column.name === 'outcome_code')) {
+        db.exec('ALTER TABLE tool_call_records ADD COLUMN outcome_code TEXT');
+      }
+      db.exec('CREATE INDEX IF NOT EXISTS idx_tool_call_outcome ON tool_call_records(outcome_code, started_at_ms) WHERE outcome_code IS NOT NULL');
     }).immediate();
   } catch (error) {
     db.close();
@@ -410,6 +414,7 @@ function finishRecord(recordHandle, { success, result = null, error = null }) {
         duration_ms = @durationMs,
         status = @status,
         success = @success,
+        outcome_code = @outcomeCode,
         return_content_json = @returnContentJson,
         error_text = @errorText,
         has_multimodal = CASE WHEN has_multimodal = 1 OR @hasMultimodal = 1 THEN 1 ELSE 0 END,
@@ -422,6 +427,7 @@ function finishRecord(recordHandle, { success, result = null, error = null }) {
     durationMs,
     status,
     success: success ? 1 : 0,
+    outcomeCode: recordHandle.outcomeCode || (success ? 'completed' : 'failed'),
     returnContentJson: safeJsonStringify(returnContent),
     errorText,
     hasMultimodal: hasReturnMultimodal ? 1 : 0
@@ -576,6 +582,11 @@ function buildWhere(options = {}) {
       params.sourceNode = rawSource;
     }
   }
+  const outcome = options.outcomeCode ?? options.outcome_code;
+  if (outcome) {
+    clauses.push('outcome_code = @outcomeCode');
+    params.outcomeCode = String(outcome);
+  }
   if (options.status) {
     clauses.push('status = @status');
     params.status = String(options.status);
@@ -632,6 +643,7 @@ function rowToRecord(row, { detail = false } = {}) {
     finishedAt: row.finished_at,
     durationMs: row.duration_ms,
     status: row.status,
+    outcomeCode: row.outcome_code ?? null,
     success: row.success === 1,
     callContent: detail ? callContent : preview(callContent, maxChars),
     returnContent: detail ? returnContent : preview(returnContent, maxChars),
@@ -669,7 +681,7 @@ function getCardById(id) {
   initialize();
   const n = Math.min(config.listPayloadPreviewChars, 8192);
   const row = initDb().prepare(`
-    SELECT id, tool_name, status, success, duration_ms, started_at, finished_at,
+    SELECT id, tool_name, status, outcome_code, success, duration_ms, started_at, finished_at,
            substr(call_content_json, 1, @cap) AS args,
            substr(return_content_json, 1, @cap) AS result,
            substr(error_text, 1, @cap) AS error
@@ -685,7 +697,7 @@ function getCardById(id) {
     return chars.slice(0, n).join('') + '…';
   }
   return {
-    id: row.id, toolName: row.tool_name, status: row.status, success: row.success === 1,
+    id: row.id, toolName: row.tool_name, status: row.status, outcomeCode: row.outcome_code ?? null, success: row.success === 1,
     durationMs: row.duration_ms, startedAt: row.started_at, finishedAt: row.finished_at,
     callContent: project(row.args), returnContent: project(row.result),
     errorText: project(row.error, false), truncated

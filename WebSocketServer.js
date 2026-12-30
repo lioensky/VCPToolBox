@@ -980,6 +980,13 @@ async function handleDistributedServerMessage(serverId, message) {
             }
 
             clearTimeout(pending.timeout);
+            // Audit-only wire metadata. Never inspect user-visible result text.
+            if (pending.toolName === 'PowerShellExecutor') {
+                const allowed = message.data.status === 'success'
+                    ? ['backgrounded_on_sync_timeout', 'backgrounded_explicit']
+                    : ['terminal_queue_timeout', 'terminal_queue_full', 'terminal_blocked'];
+                if (allowed.includes(message.data.outcomeCode)) pending.onOutcome?.(message.data.outcomeCode);
+            }
             if (message.data.status === 'success') {
                 pending.resolve(message.data.result);
             } else {
@@ -1027,7 +1034,7 @@ function rejectPendingToolRequestsForServer(serverId) {
     }
 }
 
-async function executeDistributedTool(serverIdOrName, toolName, toolArgs, timeout, onDispatch) {
+async function executeDistributedTool(serverIdOrName, toolName, toolArgs, timeout, onDispatch, onOutcome) {
     // 优先从插件 manifest 获取超时设置
     // Legacy callers pass an ID or name. A chat can pin a specific connection instead.
     const binding = typeof serverIdOrName === 'object' && serverIdOrName;
@@ -1081,6 +1088,7 @@ async function executeDistributedTool(serverIdOrName, toolName, toolArgs, timeou
         const pending = {
             requestId,
             serverId: targetServerId,
+            toolName, onOutcome,
             server,
             resolve,
             reject,
@@ -1090,7 +1098,7 @@ async function executeDistributedTool(serverIdOrName, toolName, toolArgs, timeou
         pending.timeout = setTimeout(() => {
             pendingToolRequests.delete(requestId);
             sendCancelToolIfSupported(pending);
-            reject(new Error(`Request to distributed tool ${toolName} on server ${serverIdOrName} timed out after ${effectiveTimeout / 1000}s.`));
+            reject(Object.assign(new Error(`Request to distributed tool ${toolName} on server ${serverIdOrName} timed out after ${effectiveTimeout / 1000}s.`), { code: 'DISTRIBUTED_TOOL_TIMEOUT' }));
         }, effectiveTimeout);
 
         pendingToolRequests.set(requestId, pending);

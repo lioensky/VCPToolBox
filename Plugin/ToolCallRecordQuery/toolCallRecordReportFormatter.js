@@ -269,6 +269,7 @@ function formatRecordBrief(record, index, options) {
   const assets = record.__migratedAssets || [];
   const lines = [
     `## ${index + 1}. ${record.toolName || 'UnknownTool'} / ${record.status || 'unknown'}`,
+    ...(record.outcomeCode ? [`- 结果分类: ${record.outcomeCode}`] : []),
     `- 记录ID: ${record.id}`,
     `- 调用者: ${record.callerSignature || '未知'}${record.callerType ? ` (${record.callerType})` : ''}`,
     `- 开始: ${record.startedAt || '未知'}`,
@@ -297,6 +298,7 @@ function formatRecordDetailBody(record, options, { headingPrefix = '##', include
     `- 记录ID: ${record.id}`,
     `- 工具: ${record.toolName || 'UnknownTool'}`,
     `- 状态: ${record.status || 'unknown'}`,
+    ...(record.outcomeCode ? [`- 结果分类: ${record.outcomeCode}`] : []),
     `- 成功: ${record.success ? '是' : '否'}`,
     `- 调用者: ${record.callerSignature || '未知'}${record.callerType ? ` (${record.callerType})` : ''}`,
     `- 来源节点: ${record.sourceNode || '未知'}`,
