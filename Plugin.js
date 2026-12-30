@@ -1353,6 +1353,10 @@ class PluginManager extends EventEmitter {
         if (abortController) {
             directContext.signal = abortController.signal;
         }
+        let snapshot;
+        Object.defineProperty(directContext, 'registerTimeoutSnapshot', {
+            configurable: true, value: provider => { if (typeof provider === 'function') snapshot = provider; }
+        });
         const directCallPromise = Promise.resolve().then(() => (
             serviceModule.processToolCall(pluginSpecificArgs, directContext)
         ));
@@ -1364,6 +1368,8 @@ class PluginManager extends EventEmitter {
                 settled = true;
                 const timeoutError = new Error(`Plugin "${toolName}" direct tool call timed out after ${timeoutDuration}ms.`);
                 timeoutError.code = 'DIRECT_TOOL_TIMEOUT';
+                let report;
+                try { report = snapshot?.(); } catch { /* retain ordinary timeout */ }
                 if (abortController) {
                     try {
                         abortController.abort(timeoutError);
@@ -1371,7 +1377,8 @@ class PluginManager extends EventEmitter {
                         abortController.abort();
                     }
                 }
-                reject(timeoutError);
+                if (report?.status === 'success' && Array.isArray(report.result?.content)) resolve(report);
+                else reject(timeoutError);
             }, timeoutDuration);
 
             directCallPromise.then(

@@ -336,6 +336,9 @@ function createDefaultExecutionBridgeRegistry() {
                 );
             }
 
+            if (context.executionOptions?.callerSignal instanceof AbortSignal) {
+                Object.defineProperty(directContext, 'callerSignal', {value:context.executionOptions.callerSignal});
+            }
             const result = await context.executeDirectWithTimeout(
                 plugin,
                 context.toolName,

@@ -645,6 +645,7 @@ class NonStreamHandler {
         const archeryLogs = await Promise.all(archeryCalls.map(async (toolCall, index) => {
           try {
             const result = await toolExecutor.execute(toolCall, clientIp, currentMessagesForNonStreamLoop, {
+            callerSignal: abortController?.signal,
               sourceServerName: this.context.sourceServerName,
               vcpIntentContext: requestPreprocessorConfig?.vcpIntentContext || null
             });
@@ -774,6 +775,7 @@ class NonStreamHandler {
         let toolResults;
         try {
           toolResults = await toolExecutor.executeAll(normalCalls, clientIp, currentMessagesForNonStreamLoop, {
+            callerSignal: abortController?.signal,
             sourceServerName: this.context.sourceServerName,
             vcpIntentContext: requestPreprocessorConfig?.vcpIntentContext || null
           });

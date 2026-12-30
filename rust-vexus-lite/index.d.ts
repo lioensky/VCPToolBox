@@ -180,6 +180,10 @@ export declare class VexusColdKnowledge {
   removeFile(path: string): Promise<unknown>
   search(vector: Buffer, topK: number): Promise<unknown>
 }
+export declare class ThreadVectors {
+  constructor(dimension: number)
+  center(id: number): Buffer
+}
 export declare class NativeKnowledgeRuntime {
   syncRiverFix(dbPath: string, changes?: string | undefined | null): Promise<unknown>
   stageRiverFix(dbPath: string, path: string, expected: number, deleted: boolean, text: string): Promise<unknown>
@@ -340,6 +344,9 @@ export declare class NativeKnowledgeRuntime {
    * SQL 查询在 N-API 后台任务执行，不能在 Node.js 主线程等待 Read Pool。
    */
   hydrateChunksByIds(dbPath: string, chunkIds: Array<number>): Promise<unknown>
+  openThreadVectors(dimension: number): ThreadVectors
+  hydrateThread(dbPath: string, ids: Array<number>, workspace: ThreadVectors): Promise<unknown>
+  compareThread(workspace: ThreadVectors, request: string): Promise<unknown>
   /** 按 Tag ID 批量回填 Tag 名称，供纯 ANN 结果适配旧返回结构。 */
   hydrateTagNamesByIds(dbPath: string, tagIds: Array<number>): Promise<unknown>
   /** 按文件路径批量回填正文和文件元数据，结果使用与 Chunk ID hydrate 相同的 JSON 契约。 */

@@ -76,8 +76,11 @@
           {
             "name": "query",
             "type": "string",
-            "required": true,
-            "description": "要调查的主题。"
+            "required": false,
+            "description": "首查必填，续取不传。"
+          },
+          { "name":"resume", "type":"string", "required":false, "description":"续取码，不能附带原查询参数" },
+          { "name":"action", "type":"string", "required":false, "description":"resume 继续或领取累计结果（默认），status 查询，cancel 取消"
           },
           {
             "name": "subqueries",
@@ -101,10 +104,10 @@
             "name": "tokenBudget",
             "type": "integer",
             "required": false,
-            "description": "返回的原文 token 预算，默认 12000。"
+            "description": "返回的原文 token 预算，默认 32000。"
           }
         ],
-        "description": "command=investigate 调查模式。query 为主查询；subqueries 可选 JSON 数组，元素为字符串或 {text,weight}，最多8条，0<weight<=1。folder 以 | 分隔索引，或 search_all_knowledge_bases=true，全库与手选互斥。按时间返回原块，tokenBudget 默认32000，允许1至200000的整数，用于原文片段的预算筛选，不以 k 截断。",
+        "description": "command=investigate 调查模式。query 为主查询；subqueries 可选 JSON 数组，元素为字符串或 {text,weight}，最多8条，0<weight<=1。folder 以 | 分隔索引，或 search_all_knowledge_bases=true，全库与手选互斥。按时间返回原块，tokenBudget 默认32000，允许1至200000的整数，用于原文片段的预算筛选，不以 k 截断。续取只传 command=investigate, resume=续取码，action=status|resume|cancel。",
         "example": "command=investigate, query=盛欣经营变化, subqueries=[{\"text\":\"迁址与菜单\",\"weight\":0.7}], folder=公共的日常|公共的知识",
         "shortDescription": "执行多子查询加权融合与日记脉络扩展的 V 脉络深度记忆调查"
       },

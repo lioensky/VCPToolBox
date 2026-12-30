@@ -98,14 +98,19 @@ class LightMemoPlugin {
         };
     }
 
-    async processToolCall(args) {
+    async processToolCall(args, context = {}) {
         try {
             if (/^(tagmemo[-_](ab|compare)|v91_compare)$/i.test(String(args.command || args.action || ''))) {
                 throw new RangeError('TagMemo A/B 已退休，请使用 memory_ab');
             }
             if (['investigate', '调查'].includes(String(args.command || args.mode || '').toLowerCase())) {
                 const result = await require('../../modules/lightMemoInvestigation').investigate(args,
-                    () => this.vectorDBManager.listDistinctDiaries(), this.excludedFolders);
+                    () => this.vectorDBManager.listDistinctDiaries(), this.excludedFolders, undefined, {
+                        ...context,
+                        signal: context.callerSignal ? AbortSignal.any([context.signal,context.callerSignal].filter(Boolean)) : context.signal,
+                        registerTimeoutSnapshot: fn => context.registerTimeoutSnapshot?.(
+                            () => this._normalizeToolResult(this._formatInvestigationResults(fn())))
+                    });
                 return this._normalizeToolResult(this._formatInvestigationResults(result));
             }
             const result = this._isMemoryABRequest(args)
@@ -294,19 +299,26 @@ class LightMemoPlugin {
         };
     }
 
-    _formatInvestigationResults({ status, reasons, chunks, truncated, confidenceExclusiveFloor }) {
-        const statusLabel = { complete: '完成', partial: '部分完成', cancelled: '已取消' }[status] ?? status;
+    _formatInvestigationResults({ status, reasons, chunks, truncated, confidenceExclusiveFloor, counts, resume, phase, tokens }) {
+        const statusLabel = { complete: '完成', partial: '部分完成', cancelled: '已取消', failed:'依赖或资源失败', running:'进行中', draining:'收尾中，仅查询状态', paused:'暂停，可显式续取', finished:'已结束，待领取' }[status] ?? status;
         const report = [
             '# LightMemo 调查报告',
             `- 调查状态：${statusLabel}`,
             `- 返回原文片段：${chunks.length} 条`
         ];
+        if (resume) report.push('- 续取码：' + resume, '- command=investigate, resume=' + resume + '；action=status 只查进度，cancel 取消，resume 继续或领取累计报告。暂停保留 5 分钟。');
+        if (phase) report.push('- 阶段：' + phase);
+        if (counts) report.push(`- 候选：${counts.unique}，已派评审：${counts.reviews}/64，在途：${counts.inflight}，待审：${counts.pending}，接纳：${counts.accepted}，拒绝：${counts.rejected}，未知：${counts.unknown}`,
+            `- JEV 已报告输入：${counts.inputTokensReported} Tokens；未报告用量：${counts.reviewsWithoutUsage} 次（含在途），其正文粗估约 ${counts.estimatedMissingTokens} Tokens（字符数÷2，不计模板及重试）`);
+        if (counts?.noveltySamples) report.push('- 扩展中心平均新颖度（观测）：' + (counts.noveltySum/counts.noveltySamples).toFixed(4));
+        if (tokens != null) report.push('- 原文 JSON 本地计量：' + tokens + ' Tokens');
         if (reasons.length) report.push(`- 状态说明：${reasons.join('、')}`);
         if (truncated) {
             report.push(`- 受 Token 预算限制，已省略置信度不高于 ${confidenceExclusiveFloor} 的片段。`);
         }
 
-        if (!chunks.length) {
+        if (!chunks.length && status !== 'complete' && !truncated) report.push('', '本次未返回原文，不代表未找到。');
+        else if (!chunks.length) {
             report.push('', truncated ? '预算筛选后无可返回的原文片段。' : '没有可返回的原文片段。');
         }
         for (const chunk of chunks) {

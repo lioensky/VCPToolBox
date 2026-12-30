@@ -44,9 +44,7 @@ function parseBoolean(value, fallback = true) {
     return fallback;
 }
 
-function sleep(ms) {
-    return new Promise(resolve => setTimeout(resolve, ms));
-}
+
 
 function parseApiKeys(value) {
     const seen = new Set();
@@ -578,6 +576,7 @@ class JevClient {
 
         for (let attempt = 0; attempt <= requestConfig.maxRetries; attempt++) {
             try {
+                if (attempt && options.canRetry && !options.canRetry()) throw lastError;
                 const response = await axios.post(requestConfig.url, body, {
                     headers,
                     timeout: requestConfig.timeoutMs,
@@ -604,6 +603,7 @@ class JevClient {
                 if (
                     !lastError.retryable
                     || attempt >= requestConfig.maxRetries
+                    || (options.canRetry && !options.canRetry())
                     || options.signal?.aborted
                 ) {
                     throw lastError;
@@ -615,7 +615,7 @@ class JevClient {
                 const retryDelayMs = Number.isFinite(retryAfterSeconds)
                     ? Math.max(0, retryAfterSeconds * 1000)
                     : requestConfig.retryBaseDelayMs * (2 ** attempt);
-                await sleep(retryDelayMs);
+                await require('node:timers/promises').setTimeout(retryDelayMs, undefined, {signal:options.signal});
             }
         }
 

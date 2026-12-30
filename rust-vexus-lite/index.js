@@ -310,9 +310,10 @@ if (!nativeBinding) {
   throw new Error(`Failed to load native binding`)
 }
 
-const { VexusColdKnowledge, NativeKnowledgeRuntime, VexusIndex, VexusWatcher } = nativeBinding
+const { VexusColdKnowledge, ThreadVectors, NativeKnowledgeRuntime, VexusIndex, VexusWatcher } = nativeBinding
 
 module.exports.VexusColdKnowledge = VexusColdKnowledge
+module.exports.ThreadVectors = ThreadVectors
 module.exports.NativeKnowledgeRuntime = NativeKnowledgeRuntime
 module.exports.VexusIndex = VexusIndex
 module.exports.VexusWatcher = VexusWatcher

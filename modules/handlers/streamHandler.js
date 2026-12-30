@@ -1370,6 +1370,7 @@ class StreamHandler {
       const archeryLogs = await Promise.all(archeryCalls.map(async (toolCall, index) => {
         try {
           const result = await toolExecutor.execute(toolCall, clientIp, currentMessagesForLoop, {
+            callerSignal: abortController?.signal,
             sourceServerName: this.context.sourceServerName,
             vcpIntentContext: requestPreprocessorConfig?.vcpIntentContext || null
           });
@@ -1507,6 +1508,7 @@ class StreamHandler {
       let toolResults;
       try {
         toolResults = await toolExecutor.executeAll(normalCalls, clientIp, currentMessagesForLoop, {
+            callerSignal: abortController?.signal,
           sourceServerName: this.context.sourceServerName,
           vcpIntentContext: requestPreprocessorConfig?.vcpIntentContext || null
         });

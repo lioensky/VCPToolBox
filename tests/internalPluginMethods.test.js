@@ -1,6 +1,7 @@
 'use strict';
 
 const test = require('node:test');
+test.after(() => require.cache[require.resolve('../Plugin')]?.exports.toolApprovalManager.shutdown());
 const assert = require('node:assert/strict');
 const bridge = require('../Plugin/VCPToolBridge/index.js');
 

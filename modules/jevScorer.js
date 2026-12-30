@@ -125,6 +125,7 @@ async function askNouls(p = {}) {
     }
     const maxRetries = Number.isInteger(p.maxRetries) ? Math.min(2, Math.max(0,p.maxRetries)) : 0;
     const options = { timeoutMs, maxRetries };
+    if (typeof p.canRetry === 'function') options.canRetry = p.canRetry;
     const timeoutSignal = (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function')
         ? AbortSignal.timeout((timeoutMs + 500) * (maxRetries + 1))
         : null;

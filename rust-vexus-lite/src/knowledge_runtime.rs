@@ -1780,8 +1780,13 @@ impl Task for KvVectorListTask {
     }
 }
 
+#[path = "thread_vectors.rs"]
+mod thread_vectors;
+use thread_vectors::{ThreadVectors, CompareTask};
+
 #[derive(Debug)]
 pub struct ChunkHydrateTask {
+    workspace: Option<(thread_vectors::Pool, usize)>,
     pub(crate) db_path: String,
     pub(crate) ids: Vec<i64>,
 }
@@ -1795,6 +1800,7 @@ impl Task for ChunkHydrateTask {
             return Ok("[]".to_string());
         }
 
+        let workspace = self.workspace.clone();
         let requested_ids = self.ids.clone();
         let rows = with_registered_read_napi(&self.db_path, move |connection| {
             let placeholders = std::iter::repeat("?")
@@ -1813,9 +1819,19 @@ impl Task for ChunkHydrateTask {
             })?;
             let mapped = statement
                 .query_map(rusqlite::params_from_iter(requested_ids.iter()), |row| {
-                    let vector: Option<Vec<u8>> = row.get(2)?;
-                    Ok(serde_json::json!({
-                        "id": row.get::<_, i64>(0)?,
+                    let mut vector: Option<Vec<u8>> = row.get(2)?;
+                    let id = row.get::<_, i64>(0)?;
+                    let mut retained = false;
+                    if let Some((pool, dim)) = &workspace {
+                        if let Some(bytes) = vector.take().filter(|v| v.len()==4 * *dim) {
+                            let mut store = pool.write().map_err(|_| rusqlite::Error::InvalidQuery)?;
+                            if store.len() >= 4096 && !store.contains_key(&id) { return Err(rusqlite::Error::InvalidQuery); }
+                            store.insert(id, thread_vectors::Point::new(bytes));
+                            retained = true;
+                        }
+                    }
+                    let mut value = serde_json::json!({
+                        "id": id,
                         "text": row.get::<_, String>(1)?,
                         "vector": vector.map(|bytes|
                             base64::engine::general_purpose::STANDARD.encode(bytes)
@@ -1825,7 +1841,9 @@ impl Task for ChunkHydrateTask {
                         "fileId": row.get::<_, i64>(5)?,
                         "chunkOrdinal": row.get::<_, i64>(6)?,
                         "revision": row.get::<_, Option<String>>(7)?
-                    }))
+                    });
+                    if workspace.is_some() { value["retained"] = retained.into(); }
+                    Ok(value)
                 })
                 .map_err(|error| {
                     Error::from_reason(format!("Query chunk hydrate rows failed: {}", error))
@@ -4172,7 +4190,25 @@ impl NativeKnowledgeRuntime {
             }
         }
 
-        Ok(self.tracked_task(ChunkHydrateTask { db_path, ids }))
+        Ok(self.tracked_task(ChunkHydrateTask { db_path, ids, workspace: None }))
+    }
+
+    #[napi]
+    pub fn open_thread_vectors(&self, dimension: u32) -> Result<ThreadVectors> {
+        ThreadVectors::new(dimension)
+    }
+
+    #[napi]
+    pub fn hydrate_thread(&self, db_path: String, ids: Vec<i64>, workspace: &ThreadVectors) -> Result<AsyncTask<TrackedTask<ChunkHydrateTask>>> {
+        if !self.accepting_queries.load(Ordering::Acquire) || ids.len()>4096 || db_path.trim().is_empty() { return Err(Error::from_reason("invalid thread hydration")); }
+        Ok(self.tracked_task(ChunkHydrateTask { db_path, ids, workspace: Some((workspace.pool.clone(),workspace.dim)) }))
+    }
+
+    #[napi]
+    pub fn compare_thread(&self, workspace: &ThreadVectors, request: String) -> Result<AsyncTask<TrackedTask<CompareTask>>> {
+        if !self.accepting_queries.load(Ordering::Acquire) || request.len()>524288 { return Err(Error::from_reason("invalid thread comparison")); }
+        let plan = serde_json::from_str(&request).map_err(|e| Error::from_reason(e.to_string()))?;
+        Ok(self.tracked_task(CompareTask { pool: workspace.pool.clone(), plan }))
     }
 
     /// 按 Tag ID 批量回填 Tag 名称，供纯 ANN 结果适配旧返回结构。
