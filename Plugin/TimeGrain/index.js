@@ -8,6 +8,7 @@ const { injectContext, findSlots } = require('./core/inject');
 const { resolveRequestIdentity, cleanName } = require('./core/identity');
 const { detectScene, renderSoulContext } = require('./core/context');
 const { parseEnabledAgentsSpec, isAgentAllowedBySpec } = require('./core/agent-scope');
+const { buildAgentAliases } = require('./core/agent-aliases');
 const {
   inspectQueryCleanup,
   buildCleanSearchQuery,
@@ -1385,6 +1386,9 @@ function createTimeGrainPlugin(options = {}) {
       : runtimeConfig.enabledMode === 'list'
         ? runtimeConfig.enabledAgents
         : store.listAgents().map((a) => a.agent_id);
+    const agentAssistantConfigPath = options.agentAssistantConfigPath
+      || path.join(options.projectRoot || path.resolve(__dirname, '..', '..'), 'Plugin', 'AgentAssistant', 'config.json');
+    const aliasMap = buildAgentAliases(names, agentAssistantConfigPath);
 
     const agents = names.map((name) => {
       const meta = store.getMeta(name) || {
@@ -1403,6 +1407,7 @@ function createTimeGrainPlugin(options = {}) {
       const hasPendingContinuation = store.listPendingContinuations(name).length > 0;
       return {
         name,
+        aliases: aliasMap[name] || [name],
         paused: meta.paused === 1,
         turnCount: meta.turn_count || 0,
         lastUserAt: meta.last_user_at ? new Date(meta.last_user_at).toISOString() : null,
