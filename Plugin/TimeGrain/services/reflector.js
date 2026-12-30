@@ -2,7 +2,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { HOUR_MS } = require('../core/affect');
+const { HOUR_MS, intensityAt } = require('../core/affect');
 const { runMetabolism } = require('./metabolism');
 const { assessExperienceAdmission, policyBigramSimilarity } = require('../core/experience-policy');
 const { createMemoryBridge } = require('./memory-bridge');
@@ -191,19 +191,41 @@ function collectOneRingMessages(oneRingDir, agentId, { sinceId = 0, sinceMs = 0,
 
     let rows = [];
     if (sinceId > 0) {
-      const queried = db.prepare(`
-        SELECT id, role, senderName, frontendSource, content, timestamp
-        FROM messages
-        WHERE id > ? AND role IN ('user', 'assistant')
-        ORDER BY id ASC
-        LIMIT ?
-      `).all(sinceId, effectiveLimit + 1);
-      if (queried.length > effectiveLimit) {
-        result.hasMoreMessages = true;
-        rows = queried.slice(0, effectiveLimit);
-      } else {
-        rows = queried;
+      let cursorId = sinceId;
+      const MAX_EMPTY_SCAN_PAGES = 6;
+      for (let page = 0; page < MAX_EMPTY_SCAN_PAGES; page++) {
+        const queried = db.prepare(`
+          SELECT id, role, senderName, frontendSource, content, timestamp
+          FROM messages
+          WHERE id > ? AND role IN ('user', 'assistant')
+          ORDER BY id ASC
+          LIMIT ?
+        `).all(cursorId, effectiveLimit + 1);
+        const pageHasMore = queried.length > effectiveLimit;
+        const pageRows = pageHasMore ? queried.slice(0, effectiveLimit) : queried;
+        result.hasMoreMessages = pageHasMore;
+        if (pageRows.length === 0) break;
+        for (const row of pageRows) {
+          const id = Number(row.id) || 0;
+          if (id > result.maxId) result.maxId = id;
+          cursorId = Math.max(cursorId, id);
+          const tsMs = parseTimestampMs(row.timestamp);
+          if (tsMs > result.latestMs) result.latestMs = tsMs;
+          const clean = clamp(stripToolBlocks(row.content), maxCharsPerMsg);
+          if (!clean) continue;
+          result.messages.push({
+            id,
+            role: row.role,
+            sender: row.senderName || (row.role === 'assistant' ? agentId : '用户'),
+            source: row.frontendSource || 'unknown',
+            timestamp: row.timestamp || '',
+            content: clean
+          });
+        }
+        // Stop once we have real content or reached the end of the table.
+        if (result.messages.length > 0 || !pageHasMore) break;
       }
+      rows = [];
     } else {
       const cutoffMs = sinceMs > 0 ? sinceMs : now - 12 * HOUR_MS;
       const allRecent = db.prepare(`
@@ -461,6 +483,69 @@ function selectRelevantExperiencesForReflect(experiences = [], queryText = '', s
   return out;
 }
 
+function selectRelevantAffectsForReflect(affects = [], now = Date.now(), maxCount = 12) {
+  if (!Array.isArray(affects) || affects.length === 0) return [];
+  const visible = [];
+  for (const a of affects) {
+    if (!a) continue;
+    const hasDecayFields = Number.isFinite(Number(a.started_at)) && Number.isFinite(Number(a.half_life_ms)) && Number(a.half_life_ms) > 0;
+    const strength = hasDecayFields ? intensityAt(a, now) : 0.6;
+    if (strength < 0.10) continue;
+    visible.push({ a, strength });
+  }
+  visible.sort((x, y) => y.strength - x.strength || (Number(y.a.updated_at || y.a.started_at || 0) - Number(x.a.updated_at || x.a.started_at || 0)));
+  return visible.slice(0, maxCount).map((x) => ({
+    id: x.a.id,
+    mood: x.a.mood_label,
+    reason: clamp(x.a.reason, 160),
+    strength: Number(x.strength.toFixed(2))
+  }));
+}
+
+function selectRelevantThreadsForReflect(threads = [], queryText = '', scoreItems = null, now = Date.now(), maxCount = 18) {
+  if (!Array.isArray(threads) || threads.length === 0) return [];
+  const q = String(queryText || '').trim();
+  const scores = q && typeof scoreItems === 'function'
+    ? scoreItems(threads, (t) => ({
+        text: `${t.title || ''} ${t.summary || ''}`,
+        cue: t.title || ''
+      }), q)
+    : new Map();
+  const SOON_MS = 72 * HOUR_MS;
+  const scored = threads.map((t, idx) => {
+    const score = scores.get(t) || 0;
+    const followSoon = t.follow_up_after && Number(t.follow_up_after) <= now + SOON_MS ? 1 : 0;
+    const expireSoon = t.expires_at && Number(t.expires_at) <= now + SOON_MS ? 1 : 0;
+    const urgent = followSoon || expireSoon ? 1 : 0;
+    return { t, idx, score, urgent };
+  });
+  const out = [];
+  const picked = new Set();
+  const push = (t) => {
+    if (out.length >= maxCount || picked.has(t.id)) return;
+    picked.add(t.id);
+    out.push(t);
+  };
+  // 1. Strongly relevant to the current delta messages/diaries
+  for (const x of scored.filter((s) => s.score >= 0.16).sort((a, b) => b.score - a.score || a.idx - b.idx)) {
+    push(x.t);
+  }
+  // 2. Due / expiring soon agreements & follow-ups
+  for (const x of scored.filter((s) => s.urgent === 1).sort((a, b) => a.idx - b.idx)) {
+    push(x.t);
+  }
+  // 3. Most recently updated open threads for remaining slots
+  for (const x of scored.slice().sort((a, b) => (Number(b.t.updated_at || 0) - Number(a.t.updated_at || 0)) || a.idx - b.idx)) {
+    if (out.length >= maxCount) break;
+    push(x.t);
+  }
+  return out.map((t) => ({
+    id: t.id,
+    title: clamp(t.title, 80),
+    summary: clamp(t.summary, 160)
+  }));
+}
+
 function buildReflectPrompt({
   agentId,
   personaExcerpt = '',
@@ -468,13 +553,18 @@ function buildReflectPrompt({
   messages = [],
   diaries = [],
   scoreItems = null,
-  factLimit = 35,
-  experienceLimit = 14
+  now = Date.now(),
+  affectLimit = 10,
+  threadLimit = 14,
+  factLimit = 22,
+  experienceLimit = 12
 }) {
   const batchQueryText = [
     ...messages.map((m) => m.content || ''),
     ...diaries.map((d) => d.content || '')
   ].join('\n').trim();
+  const selectedAffects = selectRelevantAffectsForReflect(currentState.affects || [], now, affectLimit);
+  const selectedThreads = selectRelevantThreadsForReflect(currentState.threads || [], batchQueryText, scoreItems, now, threadLimit);
   const selectedFacts = selectRelevantFactsForReflect(currentState.facts || [], batchQueryText, scoreItems, factLimit);
   const selectedExperiences = selectRelevantExperiencesForReflect(currentState.experiences || [], batchQueryText, scoreItems, experienceLimit);
 
@@ -515,12 +605,12 @@ function buildReflectPrompt({
 }`;
 
   const stateText = JSON.stringify({
-    activeAffects: (currentState.affects || []).map((a) => ({ id: a.id, mood: a.mood_label, reason: a.reason })),
-    openThreads: (currentState.threads || []).map((t) => ({ id: t.id, title: t.title, summary: t.summary })),
-    activeFacts: selectedFacts.map((f) => ({ id: f.id, category: f.category, key: f.key, value: f.value, protected: f.protected === 1 })),
-    experiences: selectedExperiences.map((e) => ({ id: e.id, scene: e.scene, trigger: e.trigger_cue, guidance: e.behavior_guidance, status: e.status })),
+    activeAffects: selectedAffects,
+    openThreads: selectedThreads,
+    activeFacts: selectedFacts.map((f) => ({ id: f.id, category: f.category, key: f.key, value: clamp(f.value, 200), protected: f.protected === 1 })),
+    experiences: selectedExperiences.map((e) => ({ id: e.id, scene: e.scene, trigger: clamp(e.trigger_cue, 80), guidance: clamp(e.behavior_guidance, 160), status: e.status })),
     interests: (currentState.interests || []).map((i) => ({ topic: i.topic, status: i.status }))
-  }, null, 2);
+  });
 
   const msgText = messages.length
     ? messages.map((m) => `[#${m.id} ${m.timestamp} ${m.source}] ${m.sender}：${m.content}`).join('\n')
@@ -659,14 +749,24 @@ function asArray(val, maxLen) {
   return val.slice(0, maxLen);
 }
 
-function isDuplicateAffect(existingActive, mood, reason) {
+function isDuplicateAffect(existingActive, mood, reason, now = Date.now()) {
   const nm = norm(mood);
   const nr = norm(reason);
   return existingActive.some((a) => {
     const am = norm(a.mood_label);
     const ar = norm(a.reason);
-    if (nm && am && nm === am) return true;
-    if (nr && ar && nr.length >= 6 && ar.length >= 6 && (ar.includes(nr) || nr.includes(ar))) return true;
+    const sameReason = Boolean(nr && ar && nr.length >= 6 && ar.length >= 6 && (ar.includes(nr) || nr.includes(ar)));
+    if (sameReason) return true;
+    if (nm && am && nm === am) {
+      const hasDecay = Number.isFinite(Number(a.started_at)) && Number.isFinite(Number(a.half_life_ms)) && Number(a.half_life_ms) > 0;
+      const strength = hasDecay ? intensityAt(a, now) : 0.6;
+      // Already faded below display threshold -> never block a brand-new event with the same mood word.
+      if (strength < 0.15) return false;
+      // Distinct new reason after >= 6h -> treat as a fresh emotional event rather than duplicate.
+      const ageMs = hasDecay ? Math.max(0, now - Number(a.started_at)) : 0;
+      if (nr && ar && ageMs >= 6 * HOUR_MS) return false;
+      return true;
+    }
     return false;
   });
 }
@@ -739,7 +839,7 @@ function applyReflectionOutput(store, agentId, parsed = {}, { now = Date.now(), 
   for (const item of asArray(parsed.affects, 2)) {
     const mood = String(item?.mood || '').trim();
     const reason = String(item?.reason || '').trim();
-    if (!mood || isDuplicateAffect(activeAffects, mood, reason)) continue;
+    if (!mood || isDuplicateAffect(activeAffects, mood, reason, now)) continue;
     const rawIntensity = Number(item?.intensity);
     const intensity = Number.isFinite(rawIntensity) ? Math.max(0.25, Math.min(0.85, rawIntensity)) : 0.55;
     if (dryRun) {
@@ -1304,6 +1404,15 @@ function createReflector({
     });
 
     if (msgBatch.messages.length === 0 && diaryBatch.diaries.length === 0) {
+      // Advance OneRing cursor past pure tool-only / empty messages so they never jam subsequent real turns.
+      if (!dryRun && msgBatch.maxId > (meta.last_reflect_msg_id || 0) && store?.db) {
+        try {
+          store.db.prepare('UPDATE agent_meta SET last_reflect_msg_id = ?, updated_at = ? WHERE agent_id = ?')
+            .run(msgBatch.maxId, now, agentId);
+        } catch {
+          // Non-fatal cursor advance fallback.
+        }
+      }
       return { status: 'skipped', reason: 'no_new_input', inputMessages: 0, inputDiaries: 0 };
     }
 
@@ -1316,9 +1425,40 @@ function createReflector({
     let sliceLastDiaryFile = diaryBatch.lastConsumedFile;
     let batchSig = makeBatchSig(activeMessages, activeDiaries);
 
+    let isHalfOpenProbe = false;
     if (!force && errState?.haltedSig && errState.haltedSig === batchSig) {
-      errorStateByAgent.set(agentId, { ...errState, backoffUntil: now + 60 * MINUTE_MS });
-      return { status: 'skipped', reason: 'circuit_open_same_batch' };
+      const hasNewerBeyondWindow = diaryBatch.latestMtimeMs > (errState.haltedLatestDiaryMtimeMs || 0);
+      const probeReady = Boolean(errState.firstShortCircuitAt) && now >= (errState.nextProbeAt || Infinity);
+      if (hasNewerBeyondWindow || probeReady) {
+        isHalfOpenProbe = true;
+      } else {
+        const nextProbeWaitMs = 60 * MINUTE_MS;
+        errorStateByAgent.set(agentId, {
+          ...errState,
+          firstShortCircuitAt: errState.firstShortCircuitAt || now,
+          backoffUntil: now + nextProbeWaitMs,
+          nextProbeAt: now + nextProbeWaitMs
+        });
+        return { status: 'skipped', reason: 'circuit_open_same_batch' };
+      }
+    }
+
+    if (isHalfOpenProbe) {
+      // Half-open recovery probe uses a compact degraded slice so a recovered upstream can drain backlog cleanly.
+      const probeMsgs = activeMessages.slice(0, Math.min(4, activeMessages.length));
+      const probeDiaries = activeDiaries.slice(0, Math.min(1, activeDiaries.length));
+      if (probeMsgs.length > 0 || probeDiaries.length > 0) {
+        sliceHasMoreMessages = Boolean(sliceHasMoreMessages || probeMsgs.length < activeMessages.length);
+        sliceHasMoreDiaries = Boolean(sliceHasMoreDiaries || probeDiaries.length < activeDiaries.length);
+        sliceMaxMsgId = probeMsgs.length < activeMessages.length
+          ? (probeMsgs.length > 0 ? probeMsgs[probeMsgs.length - 1].id : (meta.last_reflect_msg_id || 0))
+          : sliceMaxMsgId;
+        sliceLastDiaryMtimeMs = probeDiaries.length > 0 ? probeDiaries[probeDiaries.length - 1].mtimeMs : diaryCursor.sinceMs;
+        sliceLastDiaryFile = probeDiaries.length > 0 ? probeDiaries[probeDiaries.length - 1].fileName : diaryCursor.sinceFile;
+        activeMessages = probeMsgs;
+        activeDiaries = probeDiaries;
+        degradeLevelByAgent.set(agentId, 2);
+      }
     }
 
     idleStreakByAgent.set(agentId, 0);
@@ -1349,7 +1489,7 @@ function createReflector({
       }
       const personaExcerpt = readPersonaExcerpt(resolvedAgentDir, agentId);
 
-      const executeSlice = async (msgs, diaries, factLimit, experienceLimit) => {
+      const executeSlice = async (msgs, diaries, factLimit, experienceLimit, affectLimit = 12, threadLimit = 18) => {
         const { systemPrompt, userPrompt } = buildReflectPrompt({
           agentId,
           personaExcerpt,
@@ -1357,6 +1497,9 @@ function createReflector({
           messages: msgs,
           diaries,
           scoreItems: effectiveBridge.scoreItemsForTurn,
+          now,
+          affectLimit,
+          threadLimit,
           factLimit,
           experienceLimit
         });
@@ -1372,11 +1515,14 @@ function createReflector({
         return parseReflectJson(rawOutput);
       };
 
-      const initialFactLimit = currentLevel >= 2 ? 14 : currentLevel === 1 ? 20 : 35;
-      const initialExpLimit = currentLevel >= 2 ? 8 : currentLevel === 1 ? 10 : 14;
+      const effLevel = isHalfOpenProbe ? 2 : currentLevel;
+      const initialFactLimit = effLevel >= 2 ? 12 : effLevel === 1 ? 16 : 22;
+      const initialExpLimit = effLevel >= 2 ? 8 : effLevel === 1 ? 10 : 12;
+      const initialAffectLimit = effLevel >= 2 ? 6 : effLevel === 1 ? 8 : 10;
+      const initialThreadLimit = effLevel >= 2 ? 8 : effLevel === 1 ? 11 : 14;
       let parsed;
       try {
-        parsed = await executeSlice(activeMessages, activeDiaries, initialFactLimit, initialExpLimit);
+        parsed = await executeSlice(activeMessages, activeDiaries, initialFactLimit, initialExpLimit, initialAffectLimit, initialThreadLimit);
       } catch (sliceErr) {
         const canSplit = msgBatch.messages.length > 4 || diaryBatch.diaries.length > 1;
         if (!isOverloadOrTruncateError(sliceErr) || !canSplit) {
@@ -1485,14 +1631,18 @@ function createReflector({
         }
         const prev = errorStateByAgent.get(agentId);
         const sameBatch = prev && prev.batchSig === batchSig;
-        const count = sameBatch ? prev.count + 1 : 1;
+        const count = sameBatch ? prev.count + 1 : (isHalfOpenProbe ? Math.max(3, (prev?.count || 2) + 1) : 1);
         const backoffMin = Math.min(360, cfg.errorBackoffMinutes * Math.pow(2, Math.min(4, count - 1)));
         const haltedSig = count >= 3 ? batchSig : null;
+        const probeCooldownMin = isHalfOpenProbe ? Math.min(360, backoffMin) : 60;
         errorStateByAgent.set(agentId, {
           count,
           backoffUntil: now + backoffMin * MINUTE_MS,
           batchSig,
-          haltedSig
+          haltedSig,
+          haltedLatestDiaryMtimeMs: Math.max(diaryBatch.latestMtimeMs || 0, prev?.haltedLatestDiaryMtimeMs || 0),
+          firstShortCircuitAt: isHalfOpenProbe ? (prev?.firstShortCircuitAt || now) : null,
+          nextProbeAt: isHalfOpenProbe ? now + probeCooldownMin * MINUTE_MS : null
         });
         store.recordReflection({
           agentId,

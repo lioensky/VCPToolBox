@@ -1,6 +1,6 @@
 <div align="center">
 
-# TimeGrain 1.0.0 · 岁月有痕
+# TimeGrain 1.1.0 · 岁月有痕
 
 **VCP 原生 Agent 人格连续性、情感状态与持续成长插件**
 
@@ -29,8 +29,8 @@ TimeGrain 是一个生长于 [VCPToolBox](https://github.com/lioensky/VCPToolBox
 
 我们希望，那些在漫长相处中逐渐产生的细微变化，能够有一个安放的地方。
 
-![TimeGrain 1.0.0 管理面板总览](./docs/images/01-overview.png)
-*<p align="center">岁月有痕 · TimeGrain 1.0.0 管理面板总览（演示数据）</p>*
+![TimeGrain 1.1.0 管理面板总览](./docs/images/01-overview.png)
+*<p align="center">岁月有痕 · TimeGrain 1.1.0 一屏融合三维双股五线谱东方浑天星冕总览（演示数据）</p>*
 
 | 🌿 心境延续 | 📖 记忆协同 | 🌱 持续成长 | ☕ 闲暇时光 |
 |:---:|:---:|:---:|:---:|
@@ -273,7 +273,19 @@ TimeGrain 围绕三个核心问题展开设计：
 | 闲暇时光 | 在获得授权后自主探索、创作或休息 |
 | 主动节律 | 根据约定、作品、灵感与联络情况发起交流 |
 | 新陈代谢 | 整理重复认知及逐渐失效的状态记录 |
-| 管理面板 | 查看、编辑、预览与管理各成员的动态状态 |
+| 管理面板 | 一屏融合三维心境星冕、全家岁月画卷与全链路透明诊断 |
+
+<details open>
+<summary><b>✨ TimeGrain 1.1.0 升级亮点</b></summary>
+
+<br>
+
+- **三维双股五线谱东方浑天星冕（管理端 & 侧边栏双端真 3D）**：升级 WebGL 真三维渲染（自动支持 2.5D Canvas 降级），天枢核心以两组反向交织的 5 线谱律动环绕，每颗情绪星体经实时心电脉冲弦牵引核心，支持积极暖色 / 消极冷色分区、交互式拖拽旋转、`+6h / +12h / +24h` 衰减推演与主情绪接棒预报。
+- **一屏融合总览与「全家岁月画卷」**：顶栏即时汇总在线状态、全家主动联络 / 闲暇额度（带触发成员标注）与屋里脉搏；新增「全家岁月画卷」按日聚合全体成员主动联络与闲暇探索足迹，关联真实工具调用回执逐笔验真，无需反复切页。
+- **1100 字紧预算高相关习惯保底与反刍大幅减负**：高相关相处经验在 1100 字符动态预算内优先保留专属展示位，避免随认知增多被挤出上下文；闲时反刍自动过滤已自然淡去的情绪，基础状态输入平均缩减约 70%，并加入半开熔断探测与纯工具消息游标独立推进。
+- **长期成长质量与数据健壮性加固**：修复大体积日记 40,000 字扫描截断与跨块错拼；严格隔离临时状态与长期偏好；已衰减的同名旧情绪不再阻塞新事件沉淀；统一主动交流最终投递门禁与同标题不同正文对账防误认；旧版数据库仅在首次初始化自动迁移，绝不覆写已有新版数据库。
+
+</details>
 
 ---
 
@@ -460,8 +472,8 @@ TimeGrain 不使用单一好感度数值概括一位 Agent 的全部心情，也
 
 每一份心境都有自己的产生原因、强度、时间与变化过程。
 
-![全息心域星盘与24小时半衰期星轨推演](./docs/images/02-affect.png)
-*<p align="center">全息心域星盘 · 多种心境并存与 24 小时指数半衰期星轨推演</p>*
+![三维双股五线谱浑天星冕与半衰期接棒推演](./docs/images/02-affect.png)
+*<p align="center">三维双股五线谱浑天星冕 · 多种心境并存、心电脉冲弦与 +6h 半衰期接棒推演</p>*
 
 **主要特性**
 
@@ -705,8 +717,8 @@ TimeGrain 的新陈代谢机制用于整理逐渐失效的状态、处理重复�
 
 我们希望，VCP 所赋予 Agent 的丰富能力，也能够在任务以外的地方派上用场。
 
-![闲暇时光、工具生态发现与续约安排](./docs/images/04-leisure.png)
-*<p align="center">闲暇时光 · 无界漫游开关、可用工具生态发现与待续约好奇</p>*
+![全家岁月画卷与真实工具回执时间线](./docs/images/04-leisure.png)
+*<p align="center">全家岁月画卷 · 全员共享额度与带真实工具调用回执的自主探索时间线</p>*
 
 ### 从一点好奇开始
 
@@ -892,9 +904,9 @@ TimeGrain 只是试着让前一次经历中产生的念头，有机会抵达下�
 
 ### 运行环境
 
-TimeGrain 1.0.0 面向 VCPToolBox 原生插件环境开发。插件通过官方四参数 `registerRoutes` 钩子挂载管理路由与状态接口，并提供 `configSchema` 供插件管理页面渲染配置表单，无需修改 VCPToolBox 后端核心源码。
+TimeGrain 1.1.0 面向 VCPToolBox 原生插件环境开发。插件通过官方四参数 `registerRoutes` 钩子挂载管理路由与状态接口，并提供 `configSchema` 供插件管理页面渲染配置表单，无需修改 VCPToolBox 后端核心源码。
 
-完整的八页签可视化管理面板基于 `AdminPanel-Vue` 实现。若当前宿主已集成相应页面，启用插件后即可使用；仅使用核心状态与成长功能时，不强制安装可视化管理面板。
+完整的一屏融合三维星冕与可视化管理面板基于 `AdminPanel-Vue` 实现。若当前宿主已集成相应页面，启用插件后即可使用；仅使用核心状态与成长功能时，不强制安装可视化管理面板。
 
 | 组件 | 需求 |
 |---|---|
@@ -1057,15 +1069,15 @@ TimeGrain 最终提供给 Agent 的，并不是一份需要自行解读的数据
 
 它以 `renderer` 插件形式挂载在右侧栏首页「工具」区域上方，无需修改 VCPChat 核心源码。通过 **VCP 插件管理器 → Renderer 渲染层插件** 即可统一启用或停用。
 
-- **侧栏内联星盘**：随当前聊天成员自动切换，支持 `[此刻]`、`[+6h]`、`[+12h]`、`[+24h]` 快捷预览余韵变化，并展示活跃心境与近期牵挂。
-- **窗内全息星舱**：点击左上角光球或星盘右下角「星舱」按钮，在聊天窗口内展开双栏星盘视图，切换不同成员，或一键前往对应的管理页面。
-- **自动静默退让**：当服务端未启用 TimeGrain 1.0.0 或暂时不可达时自动隐藏，不打扰正常对话界面。
+- **紧凑心境名牌（折叠态）**：内置迷你三维旋转五线谱心律徽章与实时流光心电条，随当前聊天成员自动切换，一眼感知她此刻的主导情绪与冷暖节奏。
+- **同源真三维双股五线谱星仪（展开态）**：点击名牌即可在侧栏就地展开与管理端同款 WebGL 真三维星仪（支持 2.5D Canvas 自动降级），可拖拽旋转、拨动 `[此刻]`、`[+6h]`、`[+12h]`、`[+24h]` 预览衰减，同时一览未完事项、临近纪念日与近期闲暇；收起或切离时主动释放 WebGL 上下文，零闲置显存。
+- **自动静默退让**：当服务端未启用 TimeGrain 1.1.0 或暂时不可达时自动隐藏，不打扰正常对话界面。
 
-![VCPChat 右侧栏 TimeGrainSideCard 内联星盘](./docs/images/07-vcpchat-sidecard.png)
-*<p align="center">VCPChat 右侧栏首页 · 内联全息心域星盘与实时心境条</p>*
+![VCPChat 右侧栏 TimeGrainSideCard 紧凑心境名牌](./docs/images/07-vcpchat-sidecard.png)
+*<p align="center">VCPChat 右侧栏首页 · 迷你三维五线谱徽章与实时流光心电条</p>*
 
-![VCPChat 窗内双栏全息星舱视图](./docs/images/08-vcpchat-cockpit.png)
-*<p align="center">窗内全息星舱 · 支持成员切换、星轨推演与直达管理端</p>*
+![VCPChat 侧栏展开真三维双股五线谱星仪](./docs/images/08-vcpchat-sidecard-3d.png)
+*<p align="center">侧栏展开视图 · 真三维双股五线谱星仪、未完事项与纪念日提醒</p>*
 
 ---
 
@@ -1255,10 +1267,11 @@ TimeGrain/
 │   ├── identity.js        # 成员身份与请求类型识别
 │   └── inject.js          # 占位符与状态注入
 ├── services/
+│   ├── activity-footprint.js # P19 全家岁月画卷与宿主工具回执证据聚合
 │   ├── memory-bridge.js   # VCP 原生语义能力桥接
 │   ├── proactive-delivery.js # 正式主动新话题受管投递与回执核验
 │   ├── soul-tool.js       # 统一工具入口
-│   ├── reflector.js       # 闲时反刍
+│   ├── reflector.js       # 闲时反刍（含有效状态瘦身与半开熔断）
 │   ├── leisure.js         # 闲暇时光
 │   ├── scheduler.js       # 主动节律
 │   ├── event-hooks.js     # 事件联动
@@ -1280,7 +1293,17 @@ TimeGrain/
 VCPToolBox/AdminPanel-Vue/src/
 ├── features/
 │   └── timeGrain/
-│       └── TimeGrainPagination.vue
+│       ├── armillaryEngine.ts             # WebGL 三维双股五线谱浑天星冕渲染引擎
+│       ├── jadeCore.ts                    # 2.5D Canvas 降级与天枢核心脉动
+│       ├── TimeGrainArmillaryCockpit.vue  # 三栏悬浮星冕 HUD 与星轨推演控制台
+│       ├── TimeGrainFootprintsPanel.vue   # 全家岁月画卷与工具回执证据链
+│       ├── TimeGrainMemoryBond.vue        # 认知、牵挂、纪念日与关系羁绊抽屉
+│       ├── TimeGrainExperienceCard.vue    # 沉淀习惯星阶与体检预览
+│       ├── TimeGrainLifeGallery.vue       # 个人兴趣、作品抽屉与闲暇书签
+│       ├── TimeGrainEngineDrawer.vue      # 注入透视、反刍战报与全局引擎配置
+│       ├── TimeGrainPagination.vue
+│       ├── timeGrainShared.ts
+│       └── timeGrainShared.css
 ├── views/TimeGrainManager.vue
 ├── components/dashboard/contrib/TimeGrainCard.vue
 └── api/timeGrain.ts
@@ -1290,6 +1313,9 @@ VCPToolBox/AdminPanel-Vue/src/
 
 ```text
 VCPChat/VCPDistributedServer/Plugin/TimeGrainSideCard/
+├── docs/images/
+│   ├── 07-vcpchat-sidecard.png
+│   └── 08-vcpchat-sidecard-3d.png
 ├── plugin-manifest.json         # 插件清单；停用状态下后缀为 .block
 ├── README.md
 ├── plugin.css
@@ -1302,14 +1328,17 @@ VCPChat/VCPDistributedServer/Plugin/TimeGrainSideCard/
 integrations/
 ├── README.md
 ├── vcptoolbox-admin/
-│   └── AdminPanel-Vue/src/
-│       ├── api/timeGrain.ts
-│       ├── components/dashboard/contrib/TimeGrainCard.vue
-│       ├── features/
-│       │   └── timeGrain/
-│       │       └── TimeGrainPagination.vue
-│       └── views/TimeGrainManager.vue
+│   └── AdminPanel-Vue/
+│       ├── src/
+│       │   ├── api/timeGrain.ts
+│       │   ├── components/dashboard/contrib/TimeGrainCard.vue
+│       │   ├── features/timeGrain/*
+│       │   └── views/TimeGrainManager.vue
+│       └── tests/
+│           ├── timeGrainArmillaryV3.test.ts
+│           └── timeGrainArmillaryV4.test.ts
 └── vcpchat-plugin/TimeGrainSideCard/
+    ├── docs/images/*
     ├── plugin-manifest.json
     ├── README.md
     ├── plugin.css
@@ -1408,9 +1437,9 @@ node --test Plugin/TimeGrain/tests/*.test.js
 
 <br>
 
-TimeGrain 1.0.0 完整保留了向下兼容能力：
+TimeGrain 1.1.0 完整保留了向下兼容能力：
 
-- 自动识别旧版 `agentsoul.sqlite`（`AS80` 应用标识）与新版 `timegrain.sqlite`（`TG10`）；启动时若检测到旧版 `Plugin/AgentSoulV8/` 残留数据或 `config.env`，会自动增量同步数据库与作品目录、继承旧版配置（自动映射为 `TIMEGRAIN_*`），并将 `git pull` 后缺失入口文件的残留旧清单静默归档为 `plugin-manifest.json.migrated`。
+- 自动识别旧版 `agentsoul.sqlite`（`AS80` 应用标识）与新版 `timegrain.sqlite`（`TG10`）；仅在尚未建立新版 `timegrain.sqlite` 的首次初始化时，自动迁移旧版 `Plugin/AgentSoulV8/` 的数据库、作品目录与配置（自动映射为 `TIMEGRAIN_*`），已有新版数据库时绝不覆写，并将 `git pull` 后缺失入口文件的残留旧清单静默归档为 `plugin-manifest.json.migrated`。
 - 同时兼容 `{{TimeGrain::成员名}}` 与旧版 `{{AgentSoul::成员名}}` 占位符、`TIMEGRAIN_*` 与 `AGENTSOUL_*` 环境变量。
 - 状态与管理接口双轨挂载 `/v1/timegrain/status`（兼容 `/v1/agentsoul/status`）与 `/admin_api/time-grain/*`（兼容 `/admin_api/agent-soul-v8/*`）。
 - 若此前已在官方仓库启用过旧版插件，`git pull` 更新后只需在插件管理页面启用一次 `TimeGrain`（及 VCPChat 中的 `TimeGrainSideCard`），原有数据库、作品、配置与人设占位符即可无缝接续。
@@ -1561,6 +1590,6 @@ TimeGrain 提供持续状态及工具机制。Agent 能否自然理解这些状�
 
 <br>
 
-[回到顶部](#timegrain-100--岁月有痕)
+[回到顶部](#timegrain-110--岁月有痕)
 
 </div>

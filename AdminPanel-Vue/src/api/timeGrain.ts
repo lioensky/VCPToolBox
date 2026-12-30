@@ -1,5 +1,102 @@
 import { requestWithUi } from "./requestWithUi";
 
+export interface MoodRootItem {
+  kind: string;
+  label: string;
+  valence: number;
+  arousal: number;
+}
+
+export interface MoodTensionPair {
+  key: string;
+  fromId: string;
+  toId: string;
+  fromLabel: string;
+  toLabel: string;
+  strength: number;
+  isShySweet: boolean;
+}
+
+export interface MoodHandoverItem {
+  atHours: number;
+  fromId: string;
+  fromLabel: string;
+  toId: string;
+  toLabel: string;
+  intensity: number;
+}
+
+export interface MoodShortTagItem {
+  label: string;
+  starId: string;
+  polarity: "warm" | "cool" | "neutral";
+  color: string;
+  pct: number;
+  stage: "active" | "echo" | string;
+}
+
+export interface MoodSpectrumSnapshot {
+  headline: string;
+  humanHeadline?: string;
+  chipSummary?: string;
+  shortTags?: MoodShortTagItem[];
+  narrative: string;
+  primary: {
+    id: string;
+    label: string;
+    kind: string;
+    intensity: number;
+    color: string;
+  } | null;
+  companions: Array<{
+    id: string;
+    label: string;
+    phrase: string;
+    intensity: number;
+    color: string;
+  }>;
+  tension: {
+    kind: string;
+    label: string;
+    pairs: MoodTensionPair[];
+  };
+  energy: {
+    kind: string;
+    label: string;
+    familyLabel: string;
+    avgValence: number;
+    avgArousal: number;
+  };
+  echoLine: string;
+  handovers: MoodHandoverItem[];
+}
+
+export interface AstrolabeNodeDto {
+  id: string;
+  kind: string;
+  label: string;
+  moodLabel: string;
+  shortLabel?: string;
+  reason: string;
+  initAtNow: number;
+  intensity: number;
+  halfLifeH: number;
+  halfLifeHours?: number;
+  valence: number;
+  arousal: number;
+  zDepth?: number;
+  zAxis?: number;
+  axisTag?: string;
+  roots?: MoodRootItem[];
+  color?: string;
+  angle?: number;
+  stage: "active" | "echo";
+  status?: string;
+  startedAt?: number | null;
+  updatedAt?: number | null;
+  source?: string;
+}
+
 export interface MultimodalMood {
   dominantMood: string;
   dominantKind: string;
@@ -10,6 +107,7 @@ export interface MultimodalMood {
   negative: number;
   mixed: boolean;
   warmthHint: "warm" | "soft_concerned" | "calm" | "neutral";
+  spectrum?: MoodSpectrumSnapshot;
 }
 
 export interface SkipLogItem {
@@ -118,6 +216,242 @@ export interface FamilyPulseItem {
   expires_at: number;
 }
 
+export interface TodayProactiveCandidate {
+  id: string;
+  agentId: string;
+  kind: string;
+  createdAt: number;
+  candidateTopicId: string | null;
+  candidateRecordId: string | null;
+}
+
+export interface TodayProactiveQuotaItem {
+  id: string;
+  agentId: string;
+  kind: string;
+  kindLabel: string;
+  status: "sent" | "reserved" | "unknown" | "simulated" | "failed" | string;
+  createdAt: number;
+  sentAt: number | null;
+  topicId: string | null;
+  recordId: string | null;
+  topicName: string | null;
+  summary: string;
+}
+
+export interface TodaySummary {
+  dayStartMs: number;
+  proactiveQuota: {
+    used: number;
+    max: number;
+    label: string;
+    scheduledCount: number;
+    confirmedCreatedCount: number;
+    reservedCount: number;
+    unknownCount: number;
+    simulatedCount: number;
+    explicitSkippedCount: number;
+    noDeliveryDetectedCount: number;
+    candidateUnlinkedCount: number;
+    evidenceUnavailableCount: number;
+    failedCount: number;
+    unlinkedCandidates: TodayProactiveCandidate[];
+    quotaItems?: TodayProactiveQuotaItem[];
+  };
+  leisureQuota: {
+    used: number;
+    max: number;
+    label: string;
+    autoRunCount: number;
+    completedCount: number;
+    restAfterActivityCount: number;
+    explicitRestCount: number;
+    noDetectedActivityCount: number;
+    errorCount: number;
+    autonomousRecordCount: number;
+    agentIds?: string[];
+    autoAgentIds?: string[];
+    quotaItems?: Array<{
+      id: string;
+      agentId: string;
+      triggerKind: string;
+      status: string;
+      createdAt: number;
+      summary: string;
+    }>;
+  };
+}
+
+export interface FootprintActionDetail {
+  queries?: string[];
+  keywords?: string[];
+  site?: string;
+  searchMode?: string;
+  resultCount?: number;
+  empty?: boolean;
+  results?: Array<{ title: string; host: string }>;
+  formatDegraded?: boolean;
+  host?: string;
+  mode?: string;
+  pageTitle?: string;
+  fetched?: boolean;
+  archivedFileName?: string;
+  archivedFolder?: string;
+  videoId?: string;
+  subtitleOnly?: boolean;
+  board?: string;
+  diaryAction?: string;
+  folder?: string;
+  fileName?: string;
+  notebookKind?: string;
+  indexStatus?: string;
+  title?: string;
+  receiptMissing?: boolean;
+  notation?: string;
+  theme?: string;
+  magic?: string;
+  origin?: string;
+  musicAction?: string;
+  songname?: string;
+  stageMode?: string;
+  missingSong?: boolean;
+  postUid?: string;
+  floor?: number;
+  topicName?: string;
+  topicId?: string;
+  mergedRecordIds?: string[];
+  stage?: string;
+  topic?: string;
+  objectId?: string;
+}
+
+export interface FootprintActionView {
+  recordId: string | null;
+  actorId: string | null;
+  callerConflict?: boolean;
+  tool: string;
+  command: string | null;
+  category: string;
+  categoryLabel: string;
+  isAuxiliary: boolean;
+  startedAt: string | null;
+  startedAtMs: number;
+  finishedAt: string | null;
+  durationMs: number | null;
+  sourceNode: string | null;
+  executionStatus: "running" | "success" | "failure" | "unknown";
+  association: "direct" | "window_candidate" | "unknown";
+  associationLabel: string;
+  hostRecordState?: string;
+  summary: string;
+  detail: FootprintActionDetail;
+}
+
+export interface FootprintOutcomeView {
+  kind: "diary" | "work" | "interest" | "thread" | "continuation" | "forum" | "share" | "diary_mtime_hint";
+  action: string;
+  id?: string | null;
+  folder?: string;
+  fileName?: string;
+  title: string;
+  notebookKind?: string;
+  indexStatus?: string;
+  topicId?: string;
+  postUid?: string;
+  floor?: number | null;
+  stage?: string;
+  state?: string;
+  verified: boolean;
+  previewable: boolean;
+  recordId?: string | null;
+  association: string;
+  associationLabel: string;
+  relation: string;
+  relationLabel: string;
+  at?: number;
+}
+
+export interface ActivityExperienceItem {
+  id: string;
+  agentId: string;
+  triggerKind: string;
+  mode: string;
+  status: string;
+  settlementReason: string;
+  settlementReasonLabel: string;
+  headline: string;
+  summary: string;
+  error: string;
+  createdAt: number;
+  createdAtIso: string;
+  occurredAt: number;
+  occurredAtIso: string;
+  isLegacy: boolean;
+  serendipity: boolean;
+  explicitRest: boolean;
+  quotedRestMarker: boolean;
+  unauthorizedShareAttempt: boolean;
+  concurrentUserTurn: boolean;
+  recordSource: string;
+  coverage: string;
+  associationLevel: string;
+  toolUsedLegacy: string;
+  exploredTopics: string[];
+  fetchedCount: number;
+  searchResultCandidateCount: number;
+  categories: string[];
+  categoryLabels: string[];
+  actions: FootprintActionView[];
+  primaryActionsCount: number;
+  auxiliaryActionsCount: number;
+  outcomes: FootprintOutcomeView[];
+  selfReports: Array<{ id: string | null; summary: string; mode: string; at: number }>;
+  sourceLogs: Array<{ id: string; triggerKind: string; mode: string; status: string; createdAt: number; summary: string }>;
+  verifiedTopicId: string | null;
+  toolCallRecordVerified: boolean;
+  diaryChangedHint: boolean;
+  possibleRelatedActivityId: string | null;
+}
+
+export interface FootprintsQueryParams {
+  agent?: string;
+  category?: string;
+  q?: string;
+  from?: string;
+  to?: string;
+  includeUnlinked?: boolean;
+  limit?: number;
+  offset?: number;
+}
+
+export interface FootprintsListResponse {
+  status: string;
+  recordSourceStatus: string;
+  total: number;
+  limit: number;
+  offset: number;
+  hasMore: boolean;
+  items: ActivityExperienceItem[];
+  unlinkedVisibleActions: FootprintActionView[];
+  emptyState: "record_store_disabled" | "record_query_error" | "no_filter_match" | "no_activity_in_range" | null;
+}
+
+export interface OutcomePreviewResponse {
+  status: string;
+  state: "ok" | "withdrawn" | "missing" | "reference_only";
+  kind: string;
+  title?: string;
+  folder?: string;
+  fileName?: string;
+  stage?: string;
+  originKind?: string;
+  verified?: boolean;
+  content?: string;
+  message?: string;
+  truncated?: boolean;
+  meta?: Record<string, unknown>;
+}
+
 export interface OverviewResponse {
   status: string;
   version: string;
@@ -126,6 +460,7 @@ export interface OverviewResponse {
   globalProactiveToday: number;
   maxGlobalDailyProactive: number;
   proactiveEnabled: boolean;
+  todaySummary?: TodaySummary;
   reflector?: ReflectorStatus;
   leisure?: LeisureStatus;
   recentSkips?: SkipLogItem[];
@@ -356,6 +691,7 @@ export interface AgentDetailResponse {
     echo: SoulAffectView[];
     mixed: boolean;
     raw?: SoulAffectRawRow[];
+    astrolabe?: AstrolabeNodeDto[];
   };
   facts: SoulFactRow[];
   threads: SoulThreadRow[];
@@ -369,6 +705,7 @@ export interface AgentDetailResponse {
   reflector?: ReflectorStatus;
   leisure?: LeisureStatus;
   leisureLogs?: LeisureLogRow[];
+  leisureExperiences?: ActivityExperienceItem[];
   pendingContinuations?: LeisureContinuationRow[];
   reflectionLogs?: ReflectionLogItem[];
   injectionLogs: SoulInjectionLogRow[];
@@ -624,6 +961,28 @@ function normalizeConfigKeys(raw: Record<string, string> = {}): Record<string, s
 
 export const timeGrainApi = {
   getOverview: (signal?: AbortSignal) => get<OverviewResponse>(`${BASE}/overview`, signal),
+  getFootprints: (params: FootprintsQueryParams = {}, signal?: AbortSignal) => {
+    const qs = new URLSearchParams();
+    if (params.agent) qs.set("agent", params.agent);
+    if (params.category && params.category !== "all") qs.set("category", params.category);
+    if (params.q) qs.set("q", params.q);
+    if (params.from) qs.set("from", params.from);
+    if (params.to) qs.set("to", params.to);
+    if (params.includeUnlinked !== undefined) qs.set("includeUnlinked", String(params.includeUnlinked));
+    if (params.limit !== undefined) qs.set("limit", String(params.limit));
+    if (params.offset !== undefined) qs.set("offset", String(params.offset));
+    const queryStr = qs.toString();
+    return get<FootprintsListResponse>(`${BASE}/footprints${queryStr ? `?${queryStr}` : ""}`, signal);
+  },
+  getFootprintDetail: (id: string, signal?: AbortSignal) =>
+    get<{ status: string; item: ActivityExperienceItem }>(`${BASE}/footprints/${enc(id)}`, signal),
+  getOutcomePreview: (agentName: string, params: { kind: string; id?: string; folder?: string; file?: string }) => {
+    const qs = new URLSearchParams({ kind: params.kind });
+    if (params.id) qs.set("id", params.id);
+    if (params.folder) qs.set("folder", params.folder);
+    if (params.file) qs.set("file", params.file);
+    return get<OutcomePreviewResponse>(`${BASE}/agent/${enc(agentName)}/outcome-preview?${qs.toString()}`);
+  },
   getAgent: (name: string, signal?: AbortSignal) => get<AgentDetailResponse>(`${BASE}/agent/${enc(name)}`, signal),
   getContextPreview: (name: string, scene: "casual" | "technical") =>
     get<{ status: string; text: string; scene: string; charCount: number; budget?: number; renderedFactCount?: number; coveredFactCount?: number; recallDiagnostics?: RecallDiagnosticSummary[] }>(`${BASE}/context/${enc(name)}?scene=${scene}`),

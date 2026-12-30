@@ -262,8 +262,398 @@ function createTimeGrainRouter(options = {}) {
     const reflectorMod = require(path.join(pluginRoot, 'services', 'reflector'));
     const leisureMod = require(path.join(pluginRoot, 'services', 'leisure'));
     const schedulerMod = require(path.join(pluginRoot, 'services', 'scheduler'));
+    const deliveryMod = require(path.join(pluginRoot, 'services', 'proactive-delivery'));
+    const footprintMod = require(path.join(pluginRoot, 'services', 'activity-footprint'));
     const workDrawerMod = require(path.join(pluginRoot, 'store', 'work-drawer'));
-    return { coreAffect, coreContext, dbMod, metabolismMod, reflectorMod, leisureMod, schedulerMod, workDrawerMod };
+    return { coreAffect, coreContext, dbMod, metabolismMod, reflectorMod, leisureMod, schedulerMod, deliveryMod, footprintMod, workDrawerMod };
+  }
+
+  function resolveVisibleAgentNames(store) {
+    const env = readEnvMap(configEnvPath);
+    const enabledSpec = parseEnabledAgentsSpec(pickEnv(env, 'ENABLED_AGENTS'));
+    const scannedSlots = scanAgentSlots(agentDir);
+    const slottedAgents = scannedSlots
+      .filter((e) => e.hasSlot)
+      .map((e) => e.name)
+      .sort((a, b) => a.localeCompare(b, 'zh-CN'));
+    let names;
+    if (enabledSpec.mode === 'none') {
+      names = [];
+    } else if (enabledSpec.mode === 'list') {
+      names = enabledSpec.agents;
+    } else if (scannedSlots.length > 0) {
+      names = slottedAgents;
+    } else {
+      names = store.listAllKnownAgents([]);
+    }
+    return { env, enabledSpec, names };
+  }
+
+  function getHostRecordStore(plugin) {
+    if (options.toolCallRecordStore) return options.toolCallRecordStore;
+    if (plugin?.getToolCallRecordStore) {
+      const s = plugin.getToolCallRecordStore();
+      if (s) return s;
+    }
+    const { deliveryMod } = loadDeps();
+    return deliveryMod.loadHostToolCallRecordStore(projectRoot);
+  }
+
+  function dayStartMs(now) {
+    const d = new Date(now);
+    d.setHours(0, 0, 0, 0);
+    return d.getTime();
+  }
+
+  const PROACTIVE_KIND_LABELS = Object.freeze({
+    heartbeat: '主动问候',
+    echo: '惦记回响',
+    share: '作品分享',
+    spark: '灵光分享',
+    leisure_share: '闲暇分享'
+  });
+
+  function formatProactiveLogAsExperience(row, { liveRec = null, deliveryMod, footprintMod, dbMod, recordSourceStatus = 'available' }) {
+    const parseTags = dbMod.parseProactiveMetaTags || (() => ({}));
+    const stripTags = dbMod.stripReservedProactiveTags || ((s) => String(s || '').replace(/\s*\[(?:topic|tcr|reason|cand_topic|cand_tcr|err):[^\]]*\]/gi, '').trim());
+    const tags = parseTags(row.summary);
+    const cleanSummary = footprintMod.sanitizeText(stripTags(row.summary), 100);
+    const kindLabel = PROACTIVE_KIND_LABELS[row.kind] || '主动联系';
+    const chk = liveRec ? deliveryMod.verifyCreateTopicRecord(liveRec, row.agent_id) : null;
+    const topicId = tags.topicId || chk?.topicId || null;
+    const topicName = chk?.topicName ? footprintMod.sanitizeText(chk.topicName, 72) : null;
+    const occurredAt = row.sent_at || row.created_at;
+
+    let status = 'ok';
+    let settlementReason = 'evidence_unavailable';
+    let settlementReasonLabel = '结果待核对';
+    let headline = `主动联系状态待核对（${kindLabel}）`;
+    if (row.status === 'sent') {
+      status = 'shared';
+      settlementReason = 'completed';
+      settlementReasonLabel = '已发起新话题';
+      headline = topicName
+        ? `主动发起新话题《${topicName}》（${kindLabel}）`
+        : `主动发起新话题（${kindLabel}）`;
+    } else if (row.status === 'failed') {
+      status = 'error';
+      settlementReason = 'error';
+      settlementReasonLabel = '投递未成功';
+      headline = topicName
+        ? `主动发起新话题《${topicName}》未成功（${kindLabel}）`
+        : `主动联系投递未成功（${kindLabel}）`;
+    }
+
+    const actions = [];
+    if (liveRec) {
+      const normalized = footprintMod.normalizeAndExtractAction(liveRec, {
+        expectedAgentId: row.agent_id,
+        association: 'direct'
+      });
+      if (normalized) actions.push(normalized);
+    }
+
+    const outcomes = (row.status === 'sent' && topicId)
+      ? [{
+          kind: 'share',
+          action: 'created',
+          topicId,
+          title: topicName || '新话题',
+          verified: true,
+          previewable: false,
+          recordId: tags.recordId || liveRec?.id || null,
+          association: 'direct',
+          associationLabel: '直接证据关联',
+          relation: 'direct_event',
+          relationLabel: '同轮直接记录',
+          at: occurredAt
+        }]
+      : [];
+
+    return {
+      id: row.id,
+      agentId: row.agent_id,
+      triggerKind: `proactive_${row.kind || 'contact'}`,
+      mode: 'share',
+      status,
+      settlementReason,
+      settlementReasonLabel,
+      headline,
+      summary: cleanSummary || headline,
+      error: row.status === 'failed' && tags.error ? footprintMod.sanitizeText(tags.error, 160) : '',
+      createdAt: row.created_at,
+      createdAtIso: new Date(row.created_at).toISOString(),
+      occurredAt,
+      occurredAtIso: new Date(occurredAt).toISOString(),
+      isLegacy: false,
+      serendipity: false,
+      explicitRest: false,
+      quotedRestMarker: false,
+      unauthorizedShareAttempt: false,
+      concurrentUserTurn: false,
+      recordSource: recordSourceStatus,
+      coverage: liveRec ? 'complete' : 'summary_only',
+      associationLevel: (liveRec || tags.recordId) ? 'direct' : 'none',
+      toolUsedLegacy: '',
+      exploredTopics: topicName ? [topicName] : [],
+      fetchedCount: 0,
+      searchResultCandidateCount: 0,
+      categories: ['share'],
+      categoryLabels: ['主动分享'],
+      actions,
+      primaryActionsCount: actions.filter((a) => !a.isAuxiliary).length,
+      auxiliaryActionsCount: actions.filter((a) => a.isAuxiliary).length,
+      outcomes,
+      selfReports: [],
+      sourceLogs: [{
+        id: row.id,
+        triggerKind: `proactive_${row.kind || 'contact'}`,
+        mode: 'share',
+        status: row.status,
+        createdAt: row.created_at,
+        summary: cleanSummary
+      }],
+      verifiedTopicId: topicId,
+      toolCallRecordVerified: Boolean(liveRec || tags.recordId),
+      diaryChangedHint: false,
+      possibleRelatedActivityId: null
+    };
+  }
+
+  function buildTodaySummary(store, visibleNames, now, { maxProactive, maxLeisure, recStore = null }) {
+    const start = dayStartMs(now);
+    const pLogs = typeof store.listProactiveLogs === 'function'
+      ? store.listProactiveLogs({ agentIds: visibleNames, fromMs: start, limit: 500 }).rows
+      : [];
+    const { dbMod, deliveryMod, footprintMod } = loadDeps();
+    const parseTags = dbMod.parseProactiveMetaTags || (() => ({}));
+    const stripTags = dbMod.stripReservedProactiveTags || ((s) => String(s || '').replace(/\s*\[(?:topic|tcr|reason|cand_topic|cand_tcr|err):[^\]]*\]/gi, '').trim());
+
+    const quotaRows = pLogs.filter((r) => ['sent', 'reserved', 'unknown', 'simulated', 'failed'].includes(r.status));
+    const tcrIds = Array.from(new Set(
+      quotaRows.map((r) => parseTags(r.summary).recordId).filter(Boolean)
+    )).slice(0, 20);
+    const recById = new Map();
+    if (recStore && typeof recStore.getRecordsByIds === 'function' && tcrIds.length > 0) {
+      try {
+        const fetched = recStore.getRecordsByIds(tcrIds);
+        for (const rec of (Array.isArray(fetched) ? fetched : [])) {
+          if (rec && rec.id) recById.set(String(rec.id), rec);
+        }
+      } catch {
+        // Non-fatal: still return agentId/kind/summary without live topicName
+      }
+    }
+
+    const proactive = {
+      used: store.countGlobalProactiveToday(now),
+      max: maxProactive,
+      label: '主动联系额度（全家共享）',
+      scheduledCount: pLogs.length,
+      confirmedCreatedCount: 0,
+      reservedCount: 0,
+      unknownCount: 0,
+      simulatedCount: 0,
+      explicitSkippedCount: 0,
+      noDeliveryDetectedCount: 0,
+      candidateUnlinkedCount: 0,
+      evidenceUnavailableCount: 0,
+      failedCount: 0,
+      unlinkedCandidates: [],
+      quotaItems: []
+    };
+    for (const row of pLogs) {
+      const tags = parseTags(row.summary);
+      if (row.status === 'sent') proactive.confirmedCreatedCount += 1;
+      else if (row.status === 'reserved') proactive.reservedCount += 1;
+      else if (row.status === 'unknown') proactive.unknownCount += 1;
+      else if (row.status === 'simulated') proactive.simulatedCount += 1;
+      else if (row.status === 'failed') proactive.failedCount += 1;
+      else if (row.status === 'skipped') {
+        if (tags.reason === 'explicit_skip') proactive.explicitSkippedCount += 1;
+        else if (tags.reason === 'candidate_unlinked') {
+          proactive.candidateUnlinkedCount += 1;
+          proactive.unlinkedCandidates.push({
+            id: row.id,
+            agentId: row.agent_id,
+            kind: row.kind,
+            createdAt: row.created_at,
+            candidateTopicId: tags.candidateTopicId || null,
+            candidateRecordId: tags.candidateRecordId || null
+          });
+        } else if (tags.reason === 'record_store_disabled' || tags.reason === 'record_query_error' || tags.reason === 'incomplete_evidence') {
+          proactive.evidenceUnavailableCount += 1;
+        } else {
+          proactive.noDeliveryDetectedCount += 1;
+        }
+      }
+
+      if (['sent', 'reserved', 'unknown', 'simulated', 'failed'].includes(row.status)) {
+        const liveRec = tags.recordId ? recById.get(String(tags.recordId)) || null : null;
+        const chk = liveRec ? deliveryMod.verifyCreateTopicRecord(liveRec, row.agent_id) : null;
+        const cleanTopicName = chk?.topicName ? footprintMod.sanitizeText(chk.topicName, 72) : null;
+        const cleanSummary = footprintMod.sanitizeText(stripTags(row.summary), 100);
+        proactive.quotaItems.push({
+          id: row.id,
+          agentId: row.agent_id,
+          kind: row.kind,
+          kindLabel: PROACTIVE_KIND_LABELS[row.kind] || '主动联系',
+          status: row.status,
+          createdAt: row.created_at,
+          sentAt: row.sent_at || null,
+          topicId: tags.topicId || chk?.topicId || null,
+          recordId: tags.recordId || null,
+          topicName: cleanTopicName || null,
+          summary: cleanSummary
+        });
+      }
+    }
+
+    const lLogs = typeof store.queryLeisureLogs === 'function'
+      ? store.queryLeisureLogs({ agentIds: visibleNames, excludeBaseline: true, fromMs: start, limit: 500 }).rows
+      : store.listLeisureLogs(null, 100).filter((r) => r.created_at >= start && r.trigger_kind !== 'baseline' && visibleNames.includes(r.agent_id));
+    const leisure = {
+      used: store.countGlobalLeisureToday(now),
+      max: maxLeisure,
+      label: '自动闲暇额度（全家共享）',
+      autoRunCount: 0,
+      completedCount: 0,
+      restAfterActivityCount: 0,
+      explicitRestCount: 0,
+      noDetectedActivityCount: 0,
+      errorCount: 0,
+      autonomousRecordCount: 0,
+      agentIds: [],
+      autoAgentIds: [],
+      quotaItems: []
+    };
+    const leisureSeenAgents = new Set();
+    const leisureAutoSeenAgents = new Set();
+    const AUTO_QUOTA_STATUSES = new Set(['ok', 'rest', 'explored', 'created', 'shared', 'unknown']);
+    const sortedLLogs = lLogs.slice().sort((a, b) => (b.created_at || 0) - (a.created_at || 0));
+    for (const row of sortedLLogs) {
+      let ev = {};
+      try { ev = JSON.parse(row.evidence_json || '{}') || {}; } catch { ev = {}; }
+      const isAuto = row.trigger_kind === 'floor' || row.trigger_kind === 'continuation';
+      if (row.trigger_kind === 'autonomous') {
+        leisure.autonomousRecordCount += 1;
+        if (row.agent_id && !leisureSeenAgents.has(row.agent_id)) {
+          leisureSeenAgents.add(row.agent_id);
+          leisure.agentIds.push(row.agent_id);
+        }
+        leisure.quotaItems.push({
+          id: row.id,
+          agentId: row.agent_id,
+          triggerKind: row.trigger_kind,
+          status: row.status,
+          createdAt: row.created_at,
+          summary: footprintMod.sanitizeText(row.summary || '', 80)
+        });
+        continue;
+      }
+      if (isAuto) {
+        leisure.autoRunCount += 1;
+        if (row.agent_id && !leisureSeenAgents.has(row.agent_id)) {
+          leisureSeenAgents.add(row.agent_id);
+          leisure.agentIds.push(row.agent_id);
+        }
+        if (row.agent_id && AUTO_QUOTA_STATUSES.has(row.status) && !leisureAutoSeenAgents.has(row.agent_id)) {
+          leisureAutoSeenAgents.add(row.agent_id);
+          leisure.autoAgentIds.push(row.agent_id);
+        }
+        leisure.quotaItems.push({
+          id: row.id,
+          agentId: row.agent_id,
+          triggerKind: row.trigger_kind,
+          status: row.status,
+          createdAt: row.created_at,
+          summary: footprintMod.sanitizeText(row.summary || '', 80)
+        });
+      }
+      if (row.status === 'error') leisure.errorCount += 1;
+      else if (ev.settlementReason === 'rest_after_activity') leisure.restAfterActivityCount += 1;
+      else if (row.status === 'rest') {
+        if (ev.settlementReason === 'explicit_rest' || ev.explicitRest) leisure.explicitRestCount += 1;
+        else leisure.noDetectedActivityCount += 1;
+      } else {
+        leisure.completedCount += 1;
+      }
+    }
+    return { dayStartMs: start, proactiveQuota: proactive, leisureQuota: leisure };
+  }
+
+  function groupAndFormatLogs(rows, { footprintMod, hostRecords = [], recordSourceStatus = 'available' }) {
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    const childMap = new Map();
+    const attachedChildIds = new Set();
+
+    for (const row of rows) {
+      let ev = {};
+      try { ev = JSON.parse(row.evidence_json || '{}') || {}; } catch { ev = {}; }
+      if (ev.parentActivityId && ev.parentActivityId !== row.id && byId.has(ev.parentActivityId)) {
+        if (!childMap.has(ev.parentActivityId)) childMap.set(ev.parentActivityId, []);
+        childMap.get(ev.parentActivityId).push(row);
+        attachedChildIds.add(row.id);
+      }
+    }
+
+    const claimedHostRecordIds = new Set();
+    const items = [];
+    for (const row of rows) {
+      if (attachedChildIds.has(row.id)) continue;
+      let ev = {};
+      try { ev = JSON.parse(row.evidence_json || '{}') || {}; } catch { ev = {}; }
+      const hasV1 = Number(ev.activityEvidenceVersion) >= 1 && Array.isArray(ev.actions);
+      if (hasV1) {
+        for (const a of ev.actions) {
+          if (a?.recordId) claimedHostRecordIds.add(String(a.recordId));
+        }
+      }
+      let enrichedActions = null;
+      if (!hasV1 && hostRecords.length > 0) {
+        const winStart = row.created_at - 180000;
+        const winEnd = row.created_at + 10000;
+        enrichedActions = hostRecords
+          .filter((r) => {
+            const ts = r._startedAtMs || 0;
+            return ts >= winStart && ts <= winEnd;
+          })
+          .map((r) => footprintMod.normalizeAndExtractAction(r, { expectedAgentId: row.agent_id, association: 'window_candidate' }))
+          .filter(Boolean);
+        for (const a of enrichedActions) {
+          if (a.recordId) claimedHostRecordIds.add(a.recordId);
+        }
+      }
+      const item = footprintMod.formatLeisureLogAsExperience(row, {
+        groupedChildLogs: childMap.get(row.id) || [],
+        enrichedActions,
+        recordSourceStatus
+      });
+      items.push(item);
+    }
+
+    // Mark merely time-adjacent (<=5s) ungrouped logs as possibleRelatedActivityId WITHOUT merging (A71).
+    for (const item of items) {
+      if (item.triggerKind === 'autonomous') {
+        const near = items.find((other) =>
+          other !== item &&
+          other.agentId === item.agentId &&
+          (other.triggerKind === 'floor' || other.triggerKind === 'continuation') &&
+          Math.abs(other.createdAt - item.createdAt) <= 5000
+        );
+        if (near) item.possibleRelatedActivityId = near.id;
+      }
+    }
+
+    return { items, claimedHostRecordIds };
+  }
+
+  function isSafeSingleSegment(val) {
+    const s = String(val || '');
+    if (!s || s.length > 180) return false;
+    if (s.includes('\0') || s.includes('..') || s.includes('/') || s.includes('\\') || s.includes(':')) return false;
+    const { workDrawerMod } = loadDeps();
+    return !workDrawerMod.isWindowsReservedName(s);
   }
 
   function resolveRuntime() {
@@ -327,23 +717,7 @@ function createTimeGrainRouter(options = {}) {
     const { coreAffect, leisureMod, schedulerMod } = loadDeps();
     const { finiteNum } = schedulerMod;
     const now = Date.now();
-    const env = readEnvMap(configEnvPath);
-    const enabledSpec = parseEnabledAgentsSpec(pickEnv(env, 'ENABLED_AGENTS'));
-    const scannedSlots = scanAgentSlots(agentDir);
-    const slottedAgents = scannedSlots
-      .filter((e) => e.hasSlot)
-      .map((e) => e.name)
-      .sort((a, b) => a.localeCompare(b, 'zh-CN'));
-    let names;
-    if (enabledSpec.mode === 'none') {
-      names = [];
-    } else if (enabledSpec.mode === 'list') {
-      names = enabledSpec.agents;
-    } else if (scannedSlots.length > 0) {
-      names = slottedAgents;
-    } else {
-      names = store.listAllKnownAgents([]);
-    }
+    const { env, enabledSpec, names } = resolveVisibleAgentNames(store);
     const agents = names.map((name) => {
       const meta = store.getMeta(name) || {
         paused: 0,
@@ -409,21 +783,491 @@ function createTimeGrainRouter(options = {}) {
       lastTickStatus: 'offline'
     };
 
+    const maxProactive = scheduler ? scheduler.config.maxDailyGlobal : proactiveStatus.maxDailyGlobal;
+    const maxLeisure = leisureStatus.maxDailyGlobal ?? 2;
+    const todaySummary = buildTodaySummary(store, names, now, {
+      maxProactive,
+      maxLeisure,
+      recStore: getHostRecordStore(plugin)
+    });
+
     return res.json({
       status: 'success',
-      version: '1.0.0',
+      version: '1.1.0',
       live,
       contextBudget: inspectData?.config?.budget || getConfiguredBudget(),
       globalProactiveToday: store.countGlobalProactiveToday(now),
-      maxGlobalDailyProactive: scheduler ? scheduler.config.maxDailyGlobal : proactiveStatus.maxDailyGlobal,
+      maxGlobalDailyProactive: maxProactive,
       proactiveEnabled: Boolean(scheduler?.config?.enabled),
       proactiveStatus,
+      todaySummary,
       reflector: reflector ? reflector.getStatus(null) : { enabled: false, model: '未配置', running: false },
       leisure: leisureStatus,
       recentSkips: inspectData?.recentSkips || [],
       familyPulse: store.listFamilyPulse(null, now, 10),
       agents
     });
+  }));
+
+  // --- P19: Global Footprints & Experience Timeline (read-only, bounded, strictly scoped) ---
+  subRouter.get('/footprints', safeHandler(async (req, res) => {
+    const { store, plugin } = resolveRuntime();
+    const { deliveryMod, footprintMod, workDrawerMod } = loadDeps();
+    const { names } = resolveVisibleAgentNames(store);
+    const visibleSet = new Set(names);
+
+    const agentParam = String(req.query?.agent || '').trim();
+    if (agentParam) {
+      if (!workDrawerMod.isSafeAgentName(agentParam) || !visibleSet.has(agentParam)) {
+        return res.json({
+          status: 'success',
+          recordSourceStatus: 'available',
+          total: 0,
+          limit: 20,
+          offset: 0,
+          hasMore: false,
+          items: [],
+          unlinkedVisibleActions: [],
+          emptyState: 'no_filter_match'
+        });
+      }
+    }
+    const targetAgents = agentParam ? [agentParam] : names;
+    const categoryParam = String(req.query?.category || '').trim().toLowerCase();
+    const queryParam = String(req.query?.q || '').trim().slice(0, 100);
+    const includeUnlinked = String(req.query?.includeUnlinked ?? 'true').toLowerCase() !== 'false';
+    const limit = Math.max(1, Math.min(50, Math.floor(Number(req.query?.limit) || 20)));
+    const offset = Math.max(0, Math.floor(Number(req.query?.offset) || 0));
+
+    const parseBoundaryMs = (raw, isEnd = false) => {
+      if (!raw) return null;
+      const s = String(raw).trim();
+      if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+        const ms = Date.parse(`${s}T${isEnd ? '23:59:59.999' : '00:00:00.000'}`);
+        return Number.isFinite(ms) ? ms : null;
+      }
+      const n = Number(s);
+      if (Number.isFinite(n) && n > 0) return Math.floor(n);
+      const ms = Date.parse(s);
+      return Number.isFinite(ms) ? ms : null;
+    };
+    const fromMs = parseBoundaryMs(req.query?.from, false);
+    const toMs = parseBoundaryMs(req.query?.to, true);
+    if (fromMs !== null && toMs !== null && fromMs > toMs) {
+      return res.json({
+        status: 'success',
+        recordSourceStatus: 'available',
+        total: 0,
+        limit,
+        offset,
+        hasMore: false,
+        items: [],
+        unlinkedVisibleActions: [],
+        emptyState: 'no_filter_match'
+      });
+    }
+
+    const rawRows = typeof store.queryLeisureLogs === 'function'
+      ? store.queryLeisureLogs({
+          agentIds: targetAgents,
+          excludeBaseline: true,
+          fromMs,
+          toMs,
+          limit: 500
+        }).rows
+      : store.listLeisureLogs(agentParam || null, 100).filter((r) => r.trigger_kind !== 'baseline' && targetAgents.includes(r.agent_id));
+
+    // Single bounded host record fetch (zero per-row N+1 queries, A77)
+    const needsLegacyEnrich = rawRows.some((r) => {
+      try {
+        const ev = JSON.parse(r.evidence_json || '{}') || {};
+        return !(Number(ev.activityEvidenceVersion) >= 1 && Array.isArray(ev.actions));
+      } catch {
+        return true;
+      }
+    });
+    const recStore = getHostRecordStore(plugin);
+    let recordSourceStatus = 'disabled';
+    let hostRecords = [];
+    if (recStore && (needsLegacyEnrich || includeUnlinked || queryParam)) {
+      const now = Date.now();
+      const queryFrom = fromMs ?? (rawRows.length > 0 ? Math.min(...rawRows.map((r) => r.created_at)) - 180000 : now - 7 * 86400000);
+      const queryTo = toMs ?? now + 60000;
+      const hq = deliveryMod.queryHostToolCallRecords(recStore, {
+        agentId: agentParam || null,
+        sinceMs: queryFrom,
+        untilMs: queryTo,
+        includeFailed: true,
+        limit: 200
+      });
+      recordSourceStatus = hq.sourceStatus || (hq.available ? 'available' : 'disabled');
+      if (hq.available) {
+        hostRecords = hq.records
+          .map((r) => ({ ...r, _startedAtMs: deliveryMod.parseRecordTimestampMs(r) }))
+          .filter((r) => {
+            const unpacked = deliveryMod.unwrapToolCallArgs(r.callContent ?? r.call_content);
+            const caller = deliveryMod.extractVerifiedCaller(r, unpacked.ok ? unpacked.args : {});
+            if (caller.conflict || !caller.caller) return false;
+            return targetAgents.includes(caller.caller);
+          });
+      }
+    } else if (recStore && (typeof recStore.getStatus !== 'function' || recStore.getStatus()?.enabled === true)) {
+      recordSourceStatus = 'available';
+    }
+
+    const { items: allItems, claimedHostRecordIds } = groupAndFormatLogs(rawRows, {
+      footprintMod,
+      hostRecords,
+      recordSourceStatus
+    });
+
+    // Include confirmed/unknown/failed proactive_log entries in the chronicle (never duplicate leisure_share already in allItems).
+    const { dbMod } = loadDeps();
+    const parseTags = dbMod.parseProactiveMetaTags || (() => ({}));
+    const pRows = typeof store.listProactiveLogs === 'function'
+      ? store.listProactiveLogs({
+          agentIds: targetAgents,
+          fromMs,
+          toMs,
+          statuses: ['sent', 'unknown', 'failed'],
+          limit: 200
+        }).rows
+      : [];
+    if (pRows.length > 0) {
+      const existingTopicIds = new Set(allItems.map((it) => it.verifiedTopicId).filter(Boolean));
+      const hostRecById = new Map(hostRecords.filter((r) => r && r.id).map((r) => [String(r.id), r]));
+      const missingTcrIds = Array.from(new Set(
+        pRows
+          .map((r) => parseTags(r.summary).recordId)
+          .filter((rid) => rid && !hostRecById.has(String(rid)))
+      )).slice(0, 20);
+      if (recStore && typeof recStore.getRecordsByIds === 'function' && missingTcrIds.length > 0) {
+        try {
+          const fetched = recStore.getRecordsByIds(missingTcrIds);
+          for (const rec of (Array.isArray(fetched) ? fetched : [])) {
+            if (rec && rec.id) hostRecById.set(String(rec.id), rec);
+          }
+        } catch {
+          // non-fatal
+        }
+      }
+
+      for (const pRow of pRows) {
+        const tags = parseTags(pRow.summary);
+        if (tags.recordId) claimedHostRecordIds.add(String(tags.recordId));
+        if (tags.topicId && existingTopicIds.has(tags.topicId)) continue;
+        if (tags.recordId && allItems.some((it) => it.actions?.some((a) => a.recordId === tags.recordId))) continue;
+        let liveRec = tags.recordId ? hostRecById.get(String(tags.recordId)) || null : null;
+        if (!liveRec && tags.topicId) {
+          for (const hr of hostRecords) {
+            const chk = deliveryMod.verifyCreateTopicRecord(hr, pRow.agent_id);
+            if (chk.verified && chk.topicId === tags.topicId) {
+              liveRec = hr;
+              if (hr.id) claimedHostRecordIds.add(String(hr.id));
+              break;
+            }
+          }
+        }
+        allItems.push(formatProactiveLogAsExperience(pRow, {
+          liveRec,
+          deliveryMod,
+          footprintMod,
+          dbMod,
+          recordSourceStatus
+        }));
+      }
+    }
+
+    const filtered = allItems.filter((item) => {
+      if (categoryParam && categoryParam !== 'all') {
+        const hasCat = item.categories.includes(categoryParam)
+          || item.actions.some((a) => a.category === categoryParam)
+          || (categoryParam === 'rest' && item.status === 'rest');
+        if (!hasCat) return false;
+      }
+      if (queryParam && !footprintMod.matchesSearchKeyword(item, queryParam)) {
+        return false;
+      }
+      return true;
+    });
+
+    filtered.sort((a, b) => (b.occurredAt - a.occurredAt) || String(b.id).localeCompare(String(a.id)));
+    const paged = filtered.slice(offset, offset + limit);
+
+    let unlinkedVisibleActions = [];
+    if (includeUnlinked && hostRecords.length > 0) {
+      unlinkedVisibleActions = hostRecords
+        .filter((r) => !r.id || !claimedHostRecordIds.has(String(r.id)))
+        .map((r) => footprintMod.normalizeAndExtractAction(r, { association: 'unknown' }))
+        .filter((a) => {
+          if (!a || !a.actorId || !visibleSet.has(a.actorId)) return false;
+          if (a.isAuxiliary && !queryParam) return false;
+          if (categoryParam && categoryParam !== 'all' && a.category !== categoryParam) return false;
+          if (queryParam && !footprintMod.matchesActionKeyword(a, queryParam)) return false;
+          return true;
+        })
+        .sort((a, b) => (b.startedAtMs - a.startedAtMs) || String(b.recordId || '').localeCompare(String(a.recordId || '')))
+        .slice(0, 30);
+    }
+
+    let emptyState = null;
+    if (filtered.length === 0 && unlinkedVisibleActions.length === 0) {
+      if (recordSourceStatus === 'disabled' && rawRows.length === 0) emptyState = 'record_store_disabled';
+      else if (recordSourceStatus === 'query_error' && rawRows.length === 0) emptyState = 'record_query_error';
+      else if (rawRows.length > 0 || categoryParam || queryParam || agentParam) emptyState = 'no_filter_match';
+      else emptyState = 'no_activity_in_range';
+    }
+
+    return res.json({
+      status: 'success',
+      recordSourceStatus,
+      total: filtered.length,
+      limit,
+      offset,
+      hasMore: offset + paged.length < filtered.length,
+      items: paged,
+      unlinkedVisibleActions,
+      emptyState
+    });
+  }));
+
+  subRouter.get('/footprints/:id', safeHandler(async (req, res) => {
+    const id = String(req.params.id || '').trim();
+    const { store, plugin } = resolveRuntime();
+    const { deliveryMod, footprintMod } = loadDeps();
+    const { names } = resolveVisibleAgentNames(store);
+    const row = typeof store.getLeisureLogById === 'function' ? store.getLeisureLogById(id) : null;
+    if (!row || !names.includes(row.agent_id)) {
+      const pRow = typeof store.getProactiveLogById === 'function' ? store.getProactiveLogById(id) : null;
+      if (!pRow || !names.includes(pRow.agent_id)) {
+        return res.status(404).json({ status: 'error', error: '未找到对应的活动记录' });
+      }
+      const { dbMod } = loadDeps();
+      const parseTags = dbMod.parseProactiveMetaTags || (() => ({}));
+      const tags = parseTags(pRow.summary);
+      const recStore = getHostRecordStore(plugin);
+      let liveRec = null;
+      let recordSourceStatus = 'available';
+      if (recStore && typeof recStore.getRecordsByIds === 'function' && tags.recordId) {
+        try {
+          const fetched = recStore.getRecordsByIds([String(tags.recordId)]);
+          liveRec = Array.isArray(fetched) && fetched[0] ? fetched[0] : null;
+        } catch {
+          recordSourceStatus = 'query_error';
+        }
+      }
+      const item = formatProactiveLogAsExperience(pRow, {
+        liveRec,
+        deliveryMod,
+        footprintMod,
+        dbMod,
+        recordSourceStatus
+      });
+      return res.json({ status: 'success', item });
+    }
+    const item = footprintMod.formatLeisureLogAsExperience(row, { recordSourceStatus: 'available' });
+
+    // Optional bounded host refresh via getRecordsByIds (max 40 IDs, mapped strictly by ID)
+    const recStore = getHostRecordStore(plugin);
+    const recordIds = Array.from(new Set(item.actions.map((a) => a.recordId).filter(Boolean))).slice(0, 40);
+    if (recStore && typeof recStore.getRecordsByIds === 'function' && recordIds.length > 0) {
+      try {
+        const fetched = recStore.getRecordsByIds(recordIds);
+        const byId = new Map((Array.isArray(fetched) ? fetched : []).filter((r) => r && r.id).map((r) => [String(r.id), r]));
+        item.actions = item.actions.map((act) => {
+          if (!act.recordId) return act;
+          const liveRec = byId.get(String(act.recordId));
+          if (!liveRec) return { ...act, hostRecordState: 'expired_in_host' };
+          const refreshed = footprintMod.normalizeAndExtractAction(liveRec, {
+            expectedAgentId: row.agent_id,
+            association: act.association
+          });
+          return refreshed ? { ...refreshed, hostRecordState: 'present' } : { ...act, hostRecordState: 'unavailable' };
+        });
+      } catch {
+        item.recordSource = 'query_error';
+      }
+    }
+
+    // Re-check current work statuses so withdrawn works never look active
+    if (item.outcomes.some((o) => o.kind === 'work' && o.id)) {
+      const workMap = new Map(store.listWorks(row.agent_id, { includeWithdrawn: true }).map((w) => [w.id, w]));
+      item.outcomes = item.outcomes.map((o) => {
+        if (o.kind !== 'work' || !o.id) return o;
+        const w = workMap.get(o.id);
+        if (!w) return { ...o, state: 'missing', previewable: false };
+        if (w.status === 'withdrawn') return { ...o, state: 'withdrawn', previewable: false };
+        return { ...o, state: 'active', stage: w.stage, title: w.title };
+      });
+    }
+
+    return res.json({ status: 'success', item });
+  }));
+
+  subRouter.get('/agent/:name/outcome-preview', safeHandler(async (req, res) => {
+    const agentId = decodeAgent(req);
+    const { store, plugin } = resolveRuntime();
+    const { names } = resolveVisibleAgentNames(store);
+    if (!names.includes(agentId)) {
+      return res.status(403).json({ status: 'error', error: '当前成员不在管理端可见范围内' });
+    }
+    const { workDrawerMod, footprintMod } = loadDeps();
+    const kind = String(req.query?.kind || '').trim().toLowerCase();
+
+    if (kind === 'work') {
+      const id = String(req.query?.id || '').trim();
+      const work = store.listWorks(agentId, { includeWithdrawn: true }).find((w) => w.id === id);
+      if (!work) return res.status(404).json({ status: 'error', error: '未找到该作品' });
+      if (work.status === 'withdrawn') {
+        return res.json({ status: 'success', state: 'withdrawn', kind: 'work', title: work.title, message: '该作品已被撤回，不再展示正文内容。' });
+      }
+      const worksRoot = plugin?.getWorksRoot?.() || options.worksDir || path.join(pluginRoot, 'data', 'works');
+      const drawer = work.artifact_path ? workDrawerMod.readWorkDrawerFile({ worksRoot, agentId, targetPath: work.artifact_path }) : null;
+      const rawText = drawer?.content ?? work.content_text ?? work.summary ?? '';
+      const truncated = rawText.length > 6000;
+      return res.json({
+        status: 'success',
+        state: 'ok',
+        kind: 'work',
+        title: work.title,
+        stage: work.stage,
+        originKind: work.origin_kind,
+        verified: work.verified === 1,
+        content: rawText.slice(0, 6000),
+        truncated
+      });
+    }
+
+    if (kind === 'diary') {
+      const folder = String(req.query?.folder || '').trim();
+      const file = String(req.query?.file || '').trim();
+      if (!isSafeSingleSegment(folder) || !isSafeSingleSegment(file) || !/\.(?:txt|md)$/i.test(file)) {
+        return res.status(400).json({ status: 'error', error: '非法的日记目录或文件名' });
+      }
+      const personalFolders = new Set([agentId, `${agentId}的知识`, `${agentId}的梦`, `${agentId}timeline`]);
+      const sharedFolders = new Set(['公共的知识', '公共的日常', 'VCP论坛', '已整理']);
+      const isPersonal = personalFolders.has(folder);
+      const isShared = sharedFolders.has(folder);
+      if (!isPersonal && !isShared) {
+        return res.status(403).json({ status: 'error', error: '该目录不在允许的日记访问范围内' });
+      }
+      const resolvedRoot = path.resolve(dailyNoteRoot);
+      const folderPath = path.resolve(resolvedRoot, folder);
+      const targetPath = path.resolve(folderPath, file);
+      if (!folderPath.startsWith(resolvedRoot + path.sep) || !targetPath.startsWith(folderPath + path.sep)) {
+        return res.status(403).json({ status: 'error', error: '拒绝访问越界路径' });
+      }
+      if (!fs.existsSync(resolvedRoot) || !fs.existsSync(folderPath)) {
+        return res.json({ status: 'success', state: 'missing', kind: 'diary', folder, fileName: file, message: '目标日记文件不存在或已被移除。' });
+      }
+      const folderStat = fs.lstatSync(folderPath);
+      if (folderStat.isSymbolicLink() || !folderStat.isDirectory()) {
+        return res.status(403).json({ status: 'error', error: '拒绝读取符号链接或异常日记目录' });
+      }
+      if (!fs.existsSync(targetPath)) {
+        return res.json({ status: 'success', state: 'missing', kind: 'diary', folder, fileName: file, message: '目标日记文件不存在或已被移除。' });
+      }
+      const stat = fs.lstatSync(targetPath);
+      if (stat.isSymbolicLink() || !stat.isFile()) {
+        return res.status(403).json({ status: 'error', error: '拒绝读取非常规文件或符号链接' });
+      }
+      const realRoot = fs.realpathSync(resolvedRoot);
+      const realTarget = fs.realpathSync(targetPath);
+      const rel = path.relative(realRoot, realTarget);
+      if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+        return res.status(403).json({ status: 'error', error: '拒绝访问越界路径' });
+      }
+      const MAX_PREVIEW_BYTES = 24 * 1024;
+      const fd = fs.openSync(targetPath, 'r');
+      let rawContent = '';
+      let hitByteCap = false;
+      try {
+        const readCap = Math.min(MAX_PREVIEW_BYTES, Math.max(1, stat.size || MAX_PREVIEW_BYTES));
+        const buf = Buffer.allocUnsafe(readCap);
+        const bytesRead = fs.readSync(fd, buf, 0, buf.length, 0);
+        hitByteCap = (stat.size || 0) > bytesRead;
+        rawContent = buf.subarray(0, bytesRead).toString('utf8');
+      } finally {
+        fs.closeSync(fd);
+      }
+      if (isShared) {
+        const firstLine = rawContent.split(/\r?\n/, 1)[0] || '';
+        const authorMatch = /^\[[^\]]+\]\s*-\s*(.+)$/.exec(firstLine.trim());
+        if (!authorMatch || authorMatch[1].trim() !== agentId) {
+          return res.status(403).json({ status: 'error', error: '共享目录中仅允许预览本人署名的日记内容' });
+        }
+      }
+      const maxChars = 4000;
+      const truncated = hitByteCap || rawContent.length > maxChars;
+      return res.json({
+        status: 'success',
+        state: 'ok',
+        kind: 'diary',
+        folder,
+        fileName: file,
+        content: rawContent.slice(0, maxChars),
+        truncated
+      });
+    }
+
+    if (kind === 'interest') {
+      const id = String(req.query?.id || '').trim();
+      const item = store.listInterests(agentId, { statuses: ['active', 'paused', 'archived'] }).find((x) => x.id === id);
+      if (!item) return res.json({ status: 'success', state: 'missing', kind: 'interest', message: '未找到该兴趣记录。' });
+      return res.json({
+        status: 'success',
+        state: 'ok',
+        kind: 'interest',
+        title: item.topic,
+        content: [
+          item.question ? `原问题：${item.question}` : '',
+          item.progress_note ? `进度：${item.progress_note}` : '',
+          item.next_step ? `下一步：${item.next_step}` : ''
+        ].filter(Boolean).join('\n'),
+        meta: { status: item.status }
+      });
+    }
+
+    if (kind === 'thread') {
+      const id = String(req.query?.id || '').trim();
+      const item = store.listThreads(agentId, { statuses: ['open', 'deferred', 'resolved', 'no_follow_up', 'dismissed'] }).find((x) => x.id === id);
+      if (!item) return res.json({ status: 'success', state: 'missing', kind: 'thread', message: '未找到该惦记事项。' });
+      return res.json({
+        status: 'success',
+        state: 'ok',
+        kind: 'thread',
+        title: item.title,
+        content: item.summary || '（无额外摘要）',
+        meta: { status: item.status, threadKind: item.kind }
+      });
+    }
+
+    if (kind === 'continuation') {
+      const id = String(req.query?.id || '').trim();
+      const row = store.db.prepare('SELECT * FROM leisure_continuations WHERE id = ? AND agent_id = ?').get(id, agentId);
+      if (!row) return res.json({ status: 'success', state: 'missing', kind: 'continuation', message: '未找到该待续书签。' });
+      return res.json({
+        status: 'success',
+        state: 'ok',
+        kind: 'continuation',
+        title: row.topic,
+        content: row.note || '（无额外备注）',
+        meta: { status: row.status, chainDepth: row.chain_depth }
+      });
+    }
+
+    if (kind === 'forum' || kind === 'topic') {
+      const refId = footprintMod.sanitizeText(req.query?.id || '', 64);
+      return res.json({
+        status: 'success',
+        state: 'reference_only',
+        kind,
+        title: kind === 'forum' ? '论坛互动引用' : '主动话题引用',
+        content: refId ? `引用标识：${refId}（请前往对应客户端窗口查看完整正文）` : '请前往对应客户端窗口查看完整正文。'
+      });
+    }
+
+    return res.status(400).json({ status: 'error', error: `不支持的成果预览类型：${kind}` });
   }));
 
   subRouter.get('/agent/:name', safeHandler(async (req, res) => {
@@ -458,6 +1302,12 @@ function createTimeGrainRouter(options = {}) {
           }
         }).getStatus(agentId, now);
     const proactiveStatus = liveScheduler?.getStatus ? liveScheduler.getStatus(agentId, now) : null;
+    const rawLeisureLogs = store.listLeisureLogs(agentId, 20);
+    const { footprintMod } = loadDeps();
+    const { items: leisureExperiences } = groupAndFormatLogs(
+      rawLeisureLogs.filter((r) => r.trigger_kind !== 'baseline'),
+      { footprintMod, hostRecords: [], recordSourceStatus: 'available' }
+    );
 
     return res.json({
       status: 'success',
@@ -478,7 +1328,8 @@ function createTimeGrainRouter(options = {}) {
       reflector: reflectorStatus,
       leisure: leisureStatus,
       proactiveStatus,
-      leisureLogs: store.listLeisureLogs(agentId, 20),
+      leisureLogs: rawLeisureLogs,
+      leisureExperiences,
       pendingContinuations: store.listPendingContinuations(agentId),
       multimodal: coreAffect.getMultimodalMoodSnapshot(allAffects, now),
       affects: {
@@ -516,7 +1367,22 @@ function createTimeGrainRouter(options = {}) {
       experiences: store.listExperiences(agentId, { statuses: ['active', 'trial', 'retired'] }),
       interests: store.listInterests(agentId, { statuses: ['active', 'paused', 'archived'] }),
       works: store.listWorks(agentId, { includeWithdrawn: true }),
-      milestones: store.listMilestones(agentId),
+      milestones: (() => {
+        const today = new Date(now);
+        today.setHours(0, 0, 0, 0);
+        return store.listMilestones(agentId).map((m) => {
+          const parts = String(m.event_date || '').split('-').map(Number);
+          if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) return m;
+          const target = m.annual === 1
+            ? new Date(today.getFullYear(), parts[1] - 1, parts[2])
+            : new Date(parts[0], parts[1] - 1, parts[2]);
+          if (m.annual === 1 && target.getTime() < today.getTime() - 86400000) {
+            target.setFullYear(today.getFullYear() + 1);
+          }
+          const daysUntil = Math.round((target.getTime() - today.getTime()) / 86400000);
+          return Number.isFinite(daysUntil) ? { ...m, daysUntil } : m;
+        });
+      })(),
       upcomingMilestones: store.getUpcomingMilestones(agentId, now),
       metabolismProposals: store.listMetabolismProposals(agentId, { statuses: ['pending', 'approved', 'dismissed'] }),
       reflectionLogs: store.listReflectionLogs(agentId, 12),
@@ -580,7 +1446,21 @@ function createTimeGrainRouter(options = {}) {
     const queryText = String(body.queryText || '').replace(/\0/g, '').trim().slice(0, 2000);
     const rawScene = String(body.scene || '').replace(/\0/g, '').trim();
     const scene = rawScene === 'technical' || rawScene === 'casual' ? rawScene : '';
-    const systemText = String(body.systemText || '').replace(/\0/g, '').slice(0, 8000);
+    const MAX_DIAG_SYSTEM_CHARS = 512 * 1024;
+    const systemText = String(body.systemText || '').replace(/\0/g, '').slice(0, MAX_DIAG_SYSTEM_CHARS);
+    let systemMessages = null;
+    if (Array.isArray(body.systemMessages)) {
+      let rem = MAX_DIAG_SYSTEM_CHARS;
+      systemMessages = [];
+      for (const item of body.systemMessages.slice(0, 32)) {
+        if (rem <= 0) break;
+        const s = String(item ?? '').replace(/\0/g, '').slice(0, rem);
+        if (s.length > 0) {
+          systemMessages.push(s);
+          rem -= s.length;
+        }
+      }
+    }
     const { store, plugin } = resolveRuntime();
 
     if (plugin?.diagnoseRecall) {
@@ -588,6 +1468,7 @@ function createTimeGrainRouter(options = {}) {
         queryText,
         scene,
         systemText,
+        systemMessages,
         allowSemanticSystemConflict: false
       });
       return res.json(diag);
@@ -606,9 +1487,11 @@ function createTimeGrainRouter(options = {}) {
     const facts = paused ? [] : store.getActiveFactsForScene(agentId, resolvedScene, now);
     const inactiveFacts = paused ? [] : store.listInactiveFacts(agentId, { scene: resolvedScene, now });
     const closedThreads = paused ? [] : store.listThreads(agentId, { statuses: ['resolved', 'no_follow_up'], now });
-    const ragContext = paused ? null : cogMod.extractRecalledDiaryContext(systemText);
+    const diarySource = systemMessages && systemMessages.length > 0 ? systemMessages : systemText;
+    const hasDiarySource = Array.isArray(diarySource) ? diarySource.length > 0 : Boolean(diarySource);
+    const ragContext = paused ? null : cogMod.extractRecalledDiaryContext(diarySource);
     const bridge = memMod.createMemoryBridge(null);
-    const staleConflicts = paused || !systemText ? [] : bridge.detectStaleDiaryConflicts(systemText, inactiveFacts, closedThreads, { activeFacts: facts });
+    const staleConflicts = paused || !hasDiarySource ? [] : bridge.detectStaleDiaryConflicts(ragContext, inactiveFacts, closedThreads, { activeFacts: facts });
     const rendered = coreContext.renderSoulContext({
       scene: resolvedScene,
       pills: paused ? [] : store.listPendingPills(agentId),
@@ -644,9 +1527,19 @@ function createTimeGrainRouter(options = {}) {
       },
       vectorPrep: { mode: 'no_bridge', elapsedMs: 0, queryVectorReady: false, queryVectorSource: 'none', totalCandidates: facts.length, cachedBefore: 0, readyAfter: 0, warmedCount: 0, batchesIssued: 0 },
       ragCollaboration: {
-        hasExplicitRagBlocks: ragContext?.hasExplicitRagBlocks || false,
+        hasExplicitRagBlocks: Boolean(ragContext?.hasExplicitRagBlocks),
         ragBlockCount: ragContext?.ragBlockCount || 0,
-        ragTopicGroups: ragContext ? Array.from(ragContext.ragTopicGroups || []) : []
+        ragTopicGroups: ragContext ? Array.from(ragContext.ragTopicGroups || []) : [],
+        ragDiaryBooks: Array.isArray(ragContext?.ragDiaryBooks) ? [...ragContext.ragDiaryBooks] : [],
+        segmentCount: ragContext?.segmentCount || 0,
+        malformedBlockCount: ragContext?.malformedBlockCount || 0,
+        oversizedBlockCount: ragContext?.oversizedBlockCount || 0,
+        truncatedBlockCount: ragContext?.truncatedBlockCount || 0,
+        omittedBlockCount: ragContext?.omittedBlockCount || 0,
+        scanTruncated: Boolean(ragContext?.scanTruncated),
+        fallbackUsed: Boolean(ragContext?.fallbackUsed),
+        degraded: Boolean(ragContext?.degraded),
+        degradedReasons: Array.isArray(ragContext?.degradedReasons) ? [...ragContext.degradedReasons] : []
       },
       renderedFactCount: rendered.renderedFactCount,
       coveredFactCount: rendered.coveredFactCount,
@@ -1256,6 +2149,16 @@ function createTimeGrainRouter(options = {}) {
       }
     }
   }
+  router.close = () => {
+    if (fallbackStore) {
+      try {
+        fallbackStore.close();
+      } catch {
+        // ignore close error
+      }
+      fallbackStore = null;
+    }
+  };
   return router;
 }
 

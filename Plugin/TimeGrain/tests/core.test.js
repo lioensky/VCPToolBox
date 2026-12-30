@@ -10,6 +10,8 @@ const {
   projectAffects,
   buildAstrolabeNodes,
   ASTROLABE_PALETTE,
+  WARM_PALETTE,
+  COOL_PALETTE,
   getMultimodalMoodSnapshot,
   HOUR_MS
 } = require('../core/affect');
@@ -239,7 +241,9 @@ test('projectAffects re-infers legacy custom rows, deduplicates duplicate labels
   assert.equal(nodes.length, 6);
   assert.equal(nodes[0].moodLabel, '酣畅');
   assert.equal(nodes[0].color, ASTROLABE_PALETTE[0]);
-  assert.equal(nodes[5].color, ASTROLABE_PALETTE[5]);
+  assert.ok(WARM_PALETTE.includes(nodes[0].color));
+  assert.ok(COOL_PALETTE.includes(nodes.find((n) => n.moodLabel === '刺痛').color));
+  assert.ok([...WARM_PALETTE, ...COOL_PALETTE].includes(nodes[5].color));
 
   const byAngle = nodes.slice().sort((a, b) => a.angle - b.angle);
   const minGap = (29.5 * Math.PI) / 180;

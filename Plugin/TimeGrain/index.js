@@ -21,7 +21,13 @@ const { createScheduler, finiteNum } = require('./services/scheduler');
 const { createEventHooks } = require('./services/event-hooks');
 const { createReflector } = require('./services/reflector');
 const { createLeisureEngine, loadToolCallRecordStore, queryRecentToolCalls } = require('./services/leisure');
-const { extractCreateTopicBlock, verifyCreateTopicRecord, executeManagedCreateTopic } = require('./services/proactive-delivery');
+const {
+  extractCreateTopicBlock,
+  verifyCreateTopicRecord,
+  executeManagedCreateTopic,
+  inspectControlMarker,
+  queryHostToolCallRecords
+} = require('./services/proactive-delivery');
 const { runMetabolism, applyMetabolismProposal } = require('./services/metabolism');
 const createTimeGrainRouter = require('./routes/admin');
 
@@ -55,40 +61,46 @@ async function syncLegacyV8DataIfNewer(pluginDir, targetDbPath, legacyPluginDir 
   const legacyDbPath = path.join(legacyDir, 'agentsoul.sqlite');
   if (!fs.existsSync(legacyDbPath)) return false;
 
-  const legacyMtime = getFileMtimeMax(legacyDbPath);
-  const targetMtime = getFileMtimeMax(targetDbPath);
-  const shouldSyncDb = !fs.existsSync(targetDbPath) || legacyMtime > targetMtime + 100;
-  if (shouldSyncDb) {
+  // One-time initial migration ONLY: never overwrite an already-initialized timegrain.sqlite
+  // even if legacy agentsoul.sqlite has a newer mtime (prevents wiping newer TimeGrain state).
+  const targetExists = fs.existsSync(targetDbPath);
+  let syncedDb = false;
+  if (!targetExists) {
     fs.mkdirSync(path.dirname(targetDbPath), { recursive: true });
     const Database = require('better-sqlite3');
     const src = new Database(legacyDbPath, { readonly: true, fileMustExist: true });
     try {
       await src.backup(targetDbPath);
-      console.log(`[TimeGrain] Synced newer legacy SQLite from ${legacyDbPath} -> ${targetDbPath}`);
+      syncedDb = true;
+      console.log(`[TimeGrain] Initial legacy SQLite migration completed: ${legacyDbPath} -> ${targetDbPath}`);
     } finally {
       src.close();
+    }
+  } else {
+    const legacyMtime = getFileMtimeMax(legacyDbPath);
+    const targetMtime = getFileMtimeMax(targetDbPath);
+    if (legacyMtime > targetMtime + 100) {
+      console.warn(`[TimeGrain] Skipped overwriting existing ${targetDbPath} with legacy ${legacyDbPath} (already initialized).`);
     }
   }
 
   const legacyWorks = path.join(legacyDir, 'works');
   const targetWorks = path.join(path.dirname(targetDbPath), 'works');
   if (fs.existsSync(legacyWorks)) {
-    const copyMissingOrNewer = (srcDir, dstDir) => {
+    const copyMissingOnly = (srcDir, dstDir) => {
       fs.mkdirSync(dstDir, { recursive: true });
       for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
         const s = path.join(srcDir, entry.name);
         const d = path.join(dstDir, entry.name);
-        if (entry.isDirectory()) copyMissingOrNewer(s, d);
-        else if (entry.isFile()) {
-          const sm = fs.statSync(s).mtimeMs;
-          const dm = fs.existsSync(d) ? fs.statSync(d).mtimeMs : 0;
-          if (!fs.existsSync(d) || sm > dm + 100) fs.copyFileSync(s, d);
+        if (entry.isDirectory()) copyMissingOnly(s, d);
+        else if (entry.isFile() && !fs.existsSync(d)) {
+          fs.copyFileSync(s, d);
         }
       }
     };
-    copyMissingOrNewer(legacyWorks, targetWorks);
+    copyMissingOnly(legacyWorks, targetWorks);
   }
-  return shouldSyncDb;
+  return syncedDb;
 }
 
 function migrateLegacyV8Environment(legacyDir, targetConfigEnvPath) {
@@ -176,20 +188,49 @@ function loadEnvFile(envPath) {
 
 const QUIET_SKIP_RE = /\[\[QuietSkip\]\]/i;
 
+function hasDirectRunBinding(result, rec, chk, reservationId, { isClaimedByOther = null } = {}) {
+  if (reservationId && chk?.runId && chk.runId === reservationId) return true;
+  if (chk?.sourceNode === 'TimeGrain') {
+    if (typeof isClaimedByOther === 'function' && isClaimedByOther(chk, 'proactive', reservationId)) {
+      return false;
+    }
+    return true;
+  }
+  if (result && typeof result === 'object') {
+    const ids = [];
+    if (result.recordId) ids.push(String(result.recordId).trim());
+    if (result.tool_call_record_id) ids.push(String(result.tool_call_record_id).trim());
+    if (Array.isArray(result.toolCallRecordIds)) {
+      for (const x of result.toolCallRecordIds) if (x) ids.push(String(x).trim());
+    }
+    if (Array.isArray(result.recordIds)) {
+      for (const x of result.recordIds) if (x) ids.push(String(x).trim());
+    }
+    if (rec?.id && ids.includes(String(rec.id).trim())) return true;
+    const directTopic = String(result.topicId || result.topic_id || '').trim();
+    if (directTopic && chk?.topicId && directTopic === chk.topicId) return true;
+  }
+  return false;
+}
+
 function createVcpAgentDispatcher(
   dependencies = {},
   {
     projectRoot = '',
     toolCallRecordStore = null,
     proactiveDeliverer = null,
+    checkDeliveryGate = null,
     consumeManagedShareReceipt = null,
+    getInFlightReservation = null,
+    claimShareArtifact = null,
+    isShareClaimedByOther = null,
     clock = Date.now
   } = {}
 ) {
-  return async ({ agentId, prompt }) => {
+  return async ({ agentId, prompt, reservationId = null }) => {
     const agentAssistant = dependencies?.pluginManager?.getServiceModule?.('AgentAssistant');
     if (!agentAssistant || typeof agentAssistant.processToolCall !== 'function') {
-      return { status: 'failed', delivered: false, error: 'agent_assistant_unavailable' };
+      return { status: 'failed', delivered: false, reason: 'agent_assistant_unavailable', error: 'agent_assistant_unavailable' };
     }
     const startedAt = clock();
     const fullPrompt = `${prompt}\n\n（若真有想说的话，正式联系主人统一开独立新话题：可调用 TimeGrain(command="share", title="话题标题", message="正文")，或直接输出 <<<[CREATE_TOPIC]>>>{"topic_name":"话题标题","initial_message":"正文"}<<<[END_CREATE_TOPIC]>>>，或调用 TopicSponsor(command="CreateTopic")；若此刻没什么可说的，安静回复 [[QuietSkip]] 即可，不必勉强发送。）`;
@@ -200,62 +241,167 @@ function createVcpAgentDispatcher(
       temporary_contact: 'true'
     });
     const endNow = clock();
-    if (result && typeof result === 'object' && result.status === 'error') {
-      return { status: 'failed', delivered: false, error: String(result.error || result.message || 'dispatch_error') };
-    }
-    const text = typeof result === 'string' ? result : String(result?.result || result?.message || '');
-    if (QUIET_SKIP_RE.test(text)) {
-      return { status: 'skipped', delivered: false };
-    }
+    const isDispatchError = Boolean(result && typeof result === 'object' && result.status === 'error');
+    const text = isDispatchError ? '' : (typeof result === 'string' ? result : String(result?.result || result?.message || ''));
+    const skipMarker = inspectControlMarker(text, 'QuietSkip');
 
-    // 1. Same-turn verified receipt produced via AgentSoul(command="share") — zero double-send!
-    const managedReceipt = typeof consumeManagedShareReceipt === 'function'
-      ? consumeManagedShareReceipt(agentId, startedAt - 1000)
-      : null;
-    if (managedReceipt) {
+    // Priority 1: Verified managed share receipt (always wins over QuietSkip / text blocks!)
+    const inFlightRes = typeof getInFlightReservation === 'function' ? getInFlightReservation(agentId) : null;
+    const ownerId = reservationId || inFlightRes?.entryId || null;
+    const managedReceipt = (inFlightRes?.receipt && (inFlightRes.receipt.status === 'sent' || inFlightRes.receipt.status === 'unknown'))
+      ? inFlightRes.receipt
+      : (typeof consumeManagedShareReceipt === 'function'
+          ? consumeManagedShareReceipt(agentId, { ownerKind: 'proactive', ownerId, sinceMs: startedAt - 1000 })
+          : null);
+    if (managedReceipt && (managedReceipt.status === 'sent' || managedReceipt.status === 'unknown')) {
       return {
-        status: managedReceipt.status || (managedReceipt.delivered ? 'sent' : 'failed'),
-        delivered: Boolean(managedReceipt.delivered),
+        status: managedReceipt.status,
+        delivered: managedReceipt.status === 'sent',
         topicId: managedReceipt.topicId || null,
         recordId: managedReceipt.recordId || null,
+        sentAt: managedReceipt.sentAt || managedReceipt.at || endNow,
+        reason: managedReceipt.status === 'sent' ? 'managed_share_receipt' : 'managed_share_unknown',
         error: managedReceipt.error || null
       };
     }
 
-    // 2. Structured CreateTopic intent block -> single managed execution
-    const block = extractCreateTopicBlock(text);
-    if (block && typeof proactiveDeliverer === 'function') {
-      return proactiveDeliverer({
-        agentId,
-        topicName: block.topicName,
-        initialMessage: block.initialMessage
-      });
-    }
-
-    // 3. Verify direct TopicSponsor(CreateTopic) record if toolCallRecordStore is enabled
+    // Priority 2: Inspect host TopicSponsor records (including failed/running to explain evidence accurately)
     const recStore = toolCallRecordStore || loadToolCallRecordStore(projectRoot);
-    const toolQuery = queryRecentToolCalls(recStore, {
+    const toolQuery = queryHostToolCallRecords(recStore, {
       agentId,
       sinceMs: startedAt - 2000,
-      untilMs: endNow + 1000
+      untilMs: endNow + 1000,
+      includeFailed: true,
+      toolNames: ['TopicSponsor']
     });
+    let candidateCheck = null;
+    let sawTopicAttempt = false;
+    let sawFailedAttempt = false;
+    let sawIncompleteEvidence = false;
     if (toolQuery.available) {
       for (const rec of toolQuery.records) {
+        const tn = String(rec?.toolName || rec?.tool_name || '').toLowerCase();
+        if (tn !== 'topicsponsor') continue;
         const chk = verifyCreateTopicRecord(rec, agentId);
+        if (chk.verified && typeof isShareClaimedByOther === 'function' && isShareClaimedByOther(chk, 'proactive', ownerId)) {
+          continue;
+        }
+        sawTopicAttempt = true;
         if (chk.verified) {
+          if (hasDirectRunBinding(result, rec, chk, ownerId, { isClaimedByOther: isShareClaimedByOther })) {
+            return {
+              status: 'sent',
+              delivered: true,
+              topicId: chk.topicId,
+              recordId: chk.recordId || null,
+              sentAt: chk.startedAtMs || endNow,
+              reason: 'verified_direct_record'
+            };
+          }
+          if (!candidateCheck) candidateCheck = chk;
+        } else if (chk.reason === 'record_failed') {
+          sawFailedAttempt = true;
+        } else if (['missing_payload', 'invalid_call_content', 'invalid_nested_arguments', 'payload_field_conflict', 'missing_or_error_return', 'missing_topic_id', 'record_not_succeeded', 'caller_identity_conflict'].includes(chk.reason)) {
+          sawIncompleteEvidence = true;
+        }
+      }
+    }
+
+    // If an explicit managed share failed this turn, keep diagnostic context if nothing else delivered.
+    if (isDispatchError) {
+      return {
+        status: 'failed',
+        delivered: false,
+        reason: 'dispatch_error',
+        error: String(result.error || result.message || 'dispatch_error')
+      };
+    }
+
+    // If unlinked candidate exists (e.g. same caller within window, no direct binding) and no explicit block,
+    // surface as candidate_unlinked WITHOUT claiming sent or deducting proactive quota (R43 / A84).
+    const block = extractCreateTopicBlock(text);
+    if (candidateCheck && !block) {
+      return {
+        status: 'skipped',
+        delivered: false,
+        reason: 'candidate_unlinked',
+        candidateTopicId: candidateCheck.topicId || null,
+        candidateRecordId: candidateCheck.recordId || null
+      };
+    }
+
+    // Priority 3: Explicit structured CreateTopic block -> final delivery gate check + single managed execution
+    if (block && !skipMarker.explicit && typeof proactiveDeliverer === 'function') {
+      if (typeof checkDeliveryGate === 'function') {
+        const gate = checkDeliveryGate(agentId);
+        if (gate && gate.allowed === false) {
           return {
-            status: 'sent',
-            delivered: true,
-            topicId: chk.topicId,
-            recordId: chk.recordId || null
+            status: 'skipped',
+            delivered: false,
+            reason: `delivery_gate_${gate.reason || 'blocked'}`
           };
         }
       }
-      return { status: 'skipped', delivered: false };
+      const delivered = await proactiveDeliverer({
+        agentId,
+        topicName: block.topicName,
+        initialMessage: block.initialMessage,
+        runId: ownerId
+      });
+      if (delivered?.status === 'sent' && typeof claimShareArtifact === 'function') {
+        claimShareArtifact({
+          agentId,
+          recordId: delivered.recordId || null,
+          topicId: delivered.topicId || null,
+          ownerKind: 'proactive',
+          ownerId,
+          at: delivered.sentAt || endNow
+        });
+      }
+      return {
+        ...delivered,
+        reason: delivered?.status === 'sent' ? 'managed_block' : (delivered?.reason || 'managed_block_' + (delivered?.status || 'failed'))
+      };
     }
 
-    // D09 / R22: Never blindly treat missing receipt / unavailable record store as delivered.
-    return { status: 'skipped', delivered: false, error: 'no_verified_create_topic_receipt' };
+    // Priority 4: Distinguish explicit skip vs quoted marker vs evidence gap vs failed attempt vs zero match (R44 / A86)
+    if (skipMarker.explicit) {
+      return { status: 'skipped', delivered: false, reason: 'explicit_skip' };
+    }
+    if (managedReceipt && managedReceipt.status === 'failed') {
+      return {
+        status: 'failed',
+        delivered: false,
+        reason: 'managed_share_failed',
+        error: managedReceipt.error || null
+      };
+    }
+    if (toolQuery.sourceStatus === 'disabled') {
+      return { status: 'skipped', delivered: false, reason: 'record_store_disabled', error: 'no_verified_create_topic_receipt' };
+    }
+    if (toolQuery.sourceStatus === 'query_error') {
+      return { status: 'skipped', delivered: false, reason: 'record_query_error', error: toolQuery.error || 'record_query_error' };
+    }
+    if (sawFailedAttempt) {
+      return { status: 'failed', delivered: false, reason: 'delivery_attempt_failed' };
+    }
+    if (sawIncompleteEvidence) {
+      return { status: 'skipped', delivered: false, reason: 'incomplete_evidence' };
+    }
+    if (sawTopicAttempt && candidateCheck) {
+      return {
+        status: 'skipped',
+        delivered: false,
+        reason: 'candidate_unlinked',
+        candidateTopicId: candidateCheck.topicId || null,
+        candidateRecordId: candidateCheck.recordId || null
+      };
+    }
+    return {
+      status: 'skipped',
+      delivered: false,
+      reason: skipMarker.quotedOnly ? 'no_delivery_detected_quoted_skip' : 'no_delivery_detected'
+    };
   };
 }
 
@@ -387,30 +533,94 @@ function createTimeGrainPlugin(options = {}) {
 
     const projectRoot = options.projectRoot || path.resolve(__dirname, '..', '..');
     const managedShareReceipts = new Map();
+    const claimedShareRegistry = new Map();
+    const MAX_CLAIMED_SHARE_ENTRIES = 200;
+    const trimClaimedShareRegistry = () => {
+      while (claimedShareRegistry.size > MAX_CLAIMED_SHARE_ENTRIES) {
+        const oldestKey = claimedShareRegistry.keys().next().value;
+        if (!oldestKey) break;
+        claimedShareRegistry.delete(oldestKey);
+      }
+    };
+    const claimShareArtifact = ({ agentId, recordId = null, topicId = null, ownerKind = null, ownerId = null, at = clock() } = {}) => {
+      if (!ownerKind && !ownerId) return;
+      const entry = {
+        agentId: agentId || null,
+        ownerKind: ownerKind || null,
+        ownerId: ownerId || null,
+        at: at || clock()
+      };
+      if (recordId) claimedShareRegistry.set(`rec:${String(recordId).trim()}`, entry);
+      if (topicId) claimedShareRegistry.set(`top:${String(topicId).trim()}`, entry);
+      trimClaimedShareRegistry();
+    };
+    const isShareClaimedByOther = (ref, expectedOwnerKind = null, expectedOwnerId = null) => {
+      if (!ref || typeof ref !== 'object') return false;
+      const keys = [];
+      if (ref.recordId) keys.push(`rec:${String(ref.recordId).trim()}`);
+      if (ref.topicId) keys.push(`top:${String(ref.topicId).trim()}`);
+      for (const k of keys) {
+        const claim = claimedShareRegistry.get(k);
+        if (!claim) continue;
+        if (expectedOwnerKind && claim.ownerKind && claim.ownerKind !== expectedOwnerKind) return true;
+        if (expectedOwnerId && claim.ownerId && claim.ownerId !== expectedOwnerId) return true;
+      }
+      return false;
+    };
     const recordManagedShareReceipt = (agentId, receipt) => {
       if (!agentId || !receipt) return;
+      const item = {
+        ...receipt,
+        ownerKind: receipt.ownerKind || null,
+        ownerId: receipt.ownerId || null,
+        at: receipt.at || clock()
+      };
+      claimShareArtifact({
+        agentId,
+        recordId: item.recordId || null,
+        topicId: item.topicId || null,
+        ownerKind: item.ownerKind,
+        ownerId: item.ownerId,
+        at: item.at
+      });
       const list = managedShareReceipts.get(agentId) || [];
-      list.push(receipt);
-      if (list.length > 10) list.splice(0, list.length - 10);
+      list.push(item);
+      if (list.length > 20) list.splice(0, list.length - 20);
       managedShareReceipts.set(agentId, list);
     };
-    const consumeManagedShareReceipt = (agentId, sinceMs = 0) => {
+    const consumeManagedShareReceipt = (agentId, sinceMsOrOpts = 0) => {
       const list = managedShareReceipts.get(agentId);
       if (!list || list.length === 0) return null;
-      const idx = list.findIndex((r) => (r?.at || 0) >= sinceMs);
+      const isObj = sinceMsOrOpts && typeof sinceMsOrOpts === 'object';
+      const sinceMs = isObj ? (Number(sinceMsOrOpts.sinceMs) || 0) : (Number(sinceMsOrOpts) || 0);
+      const ownerKind = isObj ? (sinceMsOrOpts.ownerKind || null) : null;
+      const ownerId = isObj ? (sinceMsOrOpts.ownerId || null) : null;
+      let idx = -1;
+      if (ownerId) {
+        idx = list.findIndex((r) => r?.ownerId && r.ownerId === ownerId);
+      }
+      if (idx === -1) {
+        idx = list.findIndex((r) => {
+          if (ownerId && r?.ownerId && r.ownerId !== ownerId) return false;
+          if (ownerKind && r?.ownerKind && r.ownerKind !== ownerKind) return false;
+          return (r?.at || 0) >= sinceMs;
+        });
+      }
       if (idx === -1) return null;
       const [picked] = list.splice(idx, 1);
       return picked;
     };
     const proactiveDeliverer = options.proactiveDeliverer || (
       dependencies?.pluginManager
-        ? ({ agentId, topicName, initialMessage }) => executeManagedCreateTopic({
+        ? ({ agentId, topicName, initialMessage, runId = null }) => executeManagedCreateTopic({
             pluginManager: dependencies.pluginManager,
             toolCallRecordStore: options.toolCallRecordStore || null,
             projectRoot,
             agentId,
             topicName,
             initialMessage,
+            runId,
+            isClaimedByOther: (ref) => isShareClaimedByOther(ref, 'proactive', runId),
             clock
           })
         : null
@@ -421,6 +631,7 @@ function createTimeGrainPlugin(options = {}) {
       store,
       clock,
       rng: options.rng,
+      isExternalBusy: (agentId) => Boolean(leisure?.isAgentRunning?.(agentId) || reflector?.getStatus?.(agentId)?.running),
       onProactiveSent: (payload) => eventHooks?.onProactiveSent?.(payload),
       dispatcher: options.dispatcher || (
         dependencies?.pluginManager
@@ -428,7 +639,11 @@ function createTimeGrainPlugin(options = {}) {
               projectRoot,
               toolCallRecordStore: options.toolCallRecordStore || null,
               proactiveDeliverer,
+              checkDeliveryGate: (aid) => scheduler?.checkShareGate?.(aid, clock(), { ignoreInFlight: true }) || { allowed: true },
               consumeManagedShareReceipt,
+              getInFlightReservation: (aid) => scheduler?.getInFlightReservation?.(aid) || null,
+              claimShareArtifact,
+              isShareClaimedByOther,
               clock
             })
           : null
@@ -460,7 +675,7 @@ function createTimeGrainPlugin(options = {}) {
       dailyNoteRoot: options.dailyNoteRoot || defaultDailyNoteRoot,
       agentDir: options.agentDir || null,
       llmCaller: options.reflectorLlmCaller || null,
-      isExternalBusy: (agentId) => Boolean(leisure?.getStatus?.(null)?.runningAgents?.includes(agentId)),
+      isExternalBusy: (agentId) => Boolean(leisure?.getStatus?.(null)?.runningAgents?.includes(agentId) || scheduler?.getInFlightReservation?.(agentId)),
       config: {
         enabled: runtimeConfig.reflectEnabled,
         model: pickCfg(cfg, 'REFLECT_MODEL') || '',
@@ -482,8 +697,9 @@ function createTimeGrainPlugin(options = {}) {
       projectRoot,
       dailyNoteRoot: options.dailyNoteRoot || defaultDailyNoteRoot,
       availableToolsOverride: options.availableToolsOverride || null,
-      isExternalBusy: (agentId) => Boolean(reflector?.getStatus?.(agentId)?.running),
+      isExternalBusy: (agentId) => Boolean(reflector?.getStatus?.(agentId)?.running || scheduler?.getInFlightReservation?.(agentId)),
       consumeManagedShareReceipt,
+      isShareClaimedByOther,
       clock,
       rng: options.rng,
       config: {
@@ -525,7 +741,7 @@ function createTimeGrainPlugin(options = {}) {
     console.log(
       `[TimeGrain] Initialized. db=${dbPath}, agents=${enabledSpec.mode === 'none' ? 'none' : enabledSpec.mode === 'list' ? enabledAgents.join(',') : 'all'}, contextBridge=${memoryBridge.hasContextBridge}, proactive=${runtimeConfig.proactiveEnabled}`
     );
-    return { status: 'initialized', version: '1.0.0' };
+    return { status: 'initialized', version: '1.1.0' };
   }
 
   async function processMessages(messages, requestConfig = {}) {
@@ -569,7 +785,7 @@ function createTimeGrainPlugin(options = {}) {
       const paused = meta.paused === 1;
       const requestId = `req_${now}_${++reqSeq}`;
       const diagCollector = { stages: Object.create(null) };
-      const ragContext = paused ? null : extractRecalledDiaryContext(identity.systemText);
+      const ragContext = paused ? null : extractRecalledDiaryContext(identity.systemSegments || identity.systemText);
 
       const pills = identity.isRealUserDirect && !paused
         ? store.listPendingPills(agentId).filter((p) => !inFlightPills.has(p.id))
@@ -627,8 +843,8 @@ function createTimeGrainPlugin(options = {}) {
         const staleConflicts = paused
           ? []
           : memoryBridge.hasSemanticBridge
-            ? await memoryBridge.detectSemanticDiaryConflicts(identity.systemText, inactiveFacts, closedThreads, { queryText: searchQuery, activeFacts: facts })
-            : memoryBridge.detectStaleDiaryConflicts(identity.systemText, inactiveFacts, closedThreads, { activeFacts: facts });
+            ? await memoryBridge.detectSemanticDiaryConflicts(ragContext, inactiveFacts, closedThreads, { queryText: searchQuery, activeFacts: facts })
+            : memoryBridge.detectStaleDiaryConflicts(ragContext, inactiveFacts, closedThreads, { activeFacts: facts });
 
         const needDriftCheck =
           identity.isRealUserDirect &&
@@ -702,11 +918,7 @@ function createTimeGrainPlugin(options = {}) {
           strippedWrappers: queryCleanup.strippedWrappers,
           ...(includePrivateText ? { queryPreview: searchQuery.slice(0, 200) } : {}),
           vectorPrep,
-          ragCollaboration: ragContext ? {
-            hasExplicitRagBlocks: ragContext.hasExplicitRagBlocks,
-            ragBlockCount: ragContext.ragBlockCount,
-            ragTopicGroups: Array.from(ragContext.ragTopicGroups || [])
-          } : { hasExplicitRagBlocks: false, ragBlockCount: 0, ragTopicGroups: [] },
+          ragCollaboration: summarizeRagCollaboration(ragContext),
           stages: diagCollector.stages,
           candidateCount: factDiag.candidateCount,
           renderedFactCount: factDiag.renderedFactCount,
@@ -835,7 +1047,42 @@ function createTimeGrainPlugin(options = {}) {
     return list.slice(-safeLimit).reverse();
   }
 
-  async function diagnoseRecall(agentId, { queryText = '', scene = '', systemText = '', allowSemanticSystemConflict = true } = {}) {
+  function summarizeRagCollaboration(ragContext) {
+    if (!ragContext) {
+      return {
+        hasExplicitRagBlocks: false,
+        ragBlockCount: 0,
+        ragTopicGroups: [],
+        ragDiaryBooks: [],
+        segmentCount: 0,
+        malformedBlockCount: 0,
+        oversizedBlockCount: 0,
+        truncatedBlockCount: 0,
+        omittedBlockCount: 0,
+        scanTruncated: false,
+        fallbackUsed: false,
+        degraded: false,
+        degradedReasons: []
+      };
+    }
+    return {
+      hasExplicitRagBlocks: Boolean(ragContext.hasExplicitRagBlocks),
+      ragBlockCount: ragContext.ragBlockCount || 0,
+      ragTopicGroups: Array.from(ragContext.ragTopicGroups || []),
+      ragDiaryBooks: Array.isArray(ragContext.ragDiaryBooks) ? [...ragContext.ragDiaryBooks] : [],
+      segmentCount: ragContext.segmentCount || 0,
+      malformedBlockCount: ragContext.malformedBlockCount || 0,
+      oversizedBlockCount: ragContext.oversizedBlockCount || 0,
+      truncatedBlockCount: ragContext.truncatedBlockCount || 0,
+      omittedBlockCount: ragContext.omittedBlockCount || 0,
+      scanTruncated: Boolean(ragContext.scanTruncated),
+      fallbackUsed: Boolean(ragContext.fallbackUsed),
+      degraded: Boolean(ragContext.degraded),
+      degradedReasons: Array.isArray(ragContext.degradedReasons) ? [...ragContext.degradedReasons] : []
+    };
+  }
+
+  async function diagnoseRecall(agentId, { queryText = '', scene = '', systemText = '', systemMessages = null, messages = null, allowSemanticSystemConflict = true } = {}) {
     if (!store) return { status: 'error', error: 'TimeGrain 尚未初始化' };
     const now = clock();
     const meta = store.getMeta(agentId);
@@ -853,7 +1100,11 @@ function createTimeGrainPlugin(options = {}) {
     const interests = paused ? [] : store.listInterests(agentId, { statuses: ['active'] });
     const pausedInterests = paused ? [] : store.listInterests(agentId, { statuses: ['paused'] });
     const threads = paused ? [] : store.listThreads(agentId, { statuses: ['open'], now });
-    const ragContext = paused ? null : extractRecalledDiaryContext(systemText);
+    const diarySource = Array.isArray(systemMessages)
+      ? systemMessages
+      : (Array.isArray(messages) ? messages : systemText);
+    const hasDiarySource = Array.isArray(diarySource) ? diarySource.length > 0 : Boolean(diarySource);
+    const ragContext = paused ? null : extractRecalledDiaryContext(diarySource);
     const diagCollector = { stages: Object.create(null) };
 
     let vectorPrep = {
@@ -875,11 +1126,11 @@ function createTimeGrainPlugin(options = {}) {
       });
     }
 
-    const staleConflicts = paused || !systemText
+    const staleConflicts = paused || !hasDiarySource
       ? []
       : (allowSemanticSystemConflict && memoryBridge?.hasSemanticBridge)
-        ? await memoryBridge.detectSemanticDiaryConflicts(systemText, inactiveFacts, closedThreads, { queryText: cleanQuery, activeFacts: facts })
-        : (memoryBridge ? memoryBridge.detectStaleDiaryConflicts(systemText, inactiveFacts, closedThreads, { activeFacts: facts }) : []);
+        ? await memoryBridge.detectSemanticDiaryConflicts(ragContext, inactiveFacts, closedThreads, { queryText: cleanQuery, activeFacts: facts })
+        : (memoryBridge ? memoryBridge.detectStaleDiaryConflicts(ragContext, inactiveFacts, closedThreads, { activeFacts: facts }) : []);
 
     const rendered = renderSoulContext({
       scene: resolvedScene,
@@ -920,11 +1171,7 @@ function createTimeGrainPlugin(options = {}) {
         searchQuery: cleanQuery
       },
       vectorPrep,
-      ragCollaboration: ragContext ? {
-        hasExplicitRagBlocks: ragContext.hasExplicitRagBlocks,
-        ragBlockCount: ragContext.ragBlockCount,
-        ragTopicGroups: Array.from(ragContext.ragTopicGroups || [])
-      } : { hasExplicitRagBlocks: false, ragBlockCount: 0, ragTopicGroups: [] },
+      ragCollaboration: summarizeRagCollaboration(ragContext),
       stages: diagCollector.stages,
       renderedFactCount: rendered.renderedFactCount,
       coveredFactCount: rendered.coveredFactCount,
@@ -1041,7 +1288,7 @@ function createTimeGrainPlugin(options = {}) {
   function inspect() {
     return {
       initialized,
-      version: '1.0.0',
+      version: '1.1.0',
       hasContextBridge: Boolean(memoryBridge?.hasContextBridge),
       hasSemanticBridge: Boolean(memoryBridge?.hasSemanticBridge),
       config: { ...runtimeConfig },
@@ -1114,7 +1361,7 @@ function createTimeGrainPlugin(options = {}) {
       const openThreads = store.listThreads(focusId, { statuses: ['open'], now });
       const pendingPills = store.listPendingPills(focusId);
       const milestones = store.getUpcomingMilestones(focusId, now);
-      const latestLeisure = store.listLeisureLogs(focusId, 1)[0] || null;
+      const latestLeisure = store.listLeisureLogs(focusId, 5).find((r) => r.trigger_kind !== 'baseline') || null;
       const latestWork = store.listWorks(focusId, { includeWithdrawn: false })[0] || null;
       focus = {
         agentId: focusId,
@@ -1140,7 +1387,9 @@ function createTimeGrainPlugin(options = {}) {
           id: m.id,
           title: m.title,
           event_date: m.event_date,
-          daysDiff: m.daysDiff
+          annual: m.annual,
+          daysUntil: m.daysUntil,
+          daysDiff: m.daysUntil
         })),
         latestLeisure,
         latestWork
@@ -1149,7 +1398,7 @@ function createTimeGrainPlugin(options = {}) {
 
     return {
       status: 'success',
-      version: '1.0.0',
+      version: '1.1.0',
       timestamp: new Date(now).toISOString(),
       agents,
       focus

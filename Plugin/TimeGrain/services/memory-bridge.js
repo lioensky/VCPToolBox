@@ -668,20 +668,77 @@ function createMemoryBridge(contextBridge = null, bridgeOptions = {}) {
     });
   }
 
-  function detectStaleDiaryConflicts(systemText, inactiveFacts = [], closedThreads = [], options = {}) {
-    if (!systemText || typeof systemText !== 'string') return [];
-    const { diaryText } = extractRecalledDiaryContext(systemText);
+  const MAX_SEMANTIC_DIARY_CHUNKS = 6;
+  const MAX_SEMANTIC_BLOCK_SCAN_CHARS = 16384;
+
+  function overlapRatioPreLowered(lowerHay, candidateValue) {
+    const keywords = extractKeywords(candidateValue);
+    if (keywords.length < 1) return 0;
+    let totalWeight = 0;
+    let hitWeight = 0;
+    for (const kw of keywords) {
+      const w = tokenWeight(kw);
+      totalWeight += w;
+      if (lowerHay.includes(kw)) hitWeight += w;
+    }
+    return totalWeight > 0 ? hitWeight / totalWeight : 0;
+  }
+
+  function sampleSemanticDiaryChunks(ragCtx) {
+    const blocks = Array.isArray(ragCtx?.blocks)
+      ? ragCtx.blocks.filter((b) => b && typeof b.body === 'string' && b.body.length > 0)
+      : [];
+    if (blocks.length === 0) {
+      return String(ragCtx?.diaryText || '')
+        .slice(0, 32768)
+        .split(/\n{2,}/)
+        .map((c) => c.trim())
+        .filter((c) => c.length >= 12 && c.length <= 600 && !c.startsWith('【相处底线】'))
+        .slice(0, MAX_SEMANTIC_DIARY_CHUNKS);
+    }
+    const perBlock = blocks.map((b) =>
+      b.body
+        .slice(0, MAX_SEMANTIC_BLOCK_SCAN_CHARS)
+        .split(/\n{2,}/)
+        .map((c) => c.trim())
+        .filter((c) => c.length >= 12 && c.length <= 600 && !c.startsWith('【相处底线】'))
+    );
+    const picked = [];
+    let round = 0;
+    while (picked.length < MAX_SEMANTIC_DIARY_CHUNKS) {
+      let addedAny = false;
+      for (let i = 0; i < perBlock.length && picked.length < MAX_SEMANTIC_DIARY_CHUNKS; i++) {
+        if (round < perBlock[i].length) {
+          picked.push(perBlock[i][round]);
+          addedAny = true;
+        }
+      }
+      if (!addedAny) break;
+      round += 1;
+    }
+    return picked;
+  }
+
+  function detectStaleDiaryConflicts(diaryInput, inactiveFacts = [], closedThreads = [], options = {}) {
+    if (!diaryInput) return [];
+    const ragCtx = extractRecalledDiaryContext(diaryInput);
+    const { diaryText } = ragCtx;
     if (!diaryText) return [];
 
     const effectiveInactiveFacts = filterReAdoptedInactiveFacts(inactiveFacts, options?.activeFacts);
     const conflicts = [];
     const seen = new Set();
+    let diaryLower = null;
+    const getLower = () => {
+      if (diaryLower === null) diaryLower = diaryText.toLowerCase();
+      return diaryLower;
+    };
 
     for (const fact of effectiveInactiveFacts) {
       const value = String(fact?.value || '').trim();
       if (value.length < 2) continue;
       const exact = diaryText.includes(value);
-      const fuzzy = !exact && value.length >= 6 && overlapRatio(diaryText, value) >= 0.72 && diaryText.includes(String(fact.key || ''));
+      const fuzzy = !exact && value.length >= 6 && overlapRatioPreLowered(getLower(), value) >= 0.72 && diaryText.includes(String(fact.key || ''));
       if (exact || fuzzy) {
         const msg = fact.status === 'superseded'
           ? `旧记忆中的「${fact.key}：${value}」已更新，请以当前为准，勿沿用旧值。`
@@ -697,7 +754,7 @@ function createMemoryBridge(contextBridge = null, bridgeOptions = {}) {
       const title = String(thread?.title || '').trim();
       if (title.length < 2) continue;
       const exact = diaryText.includes(title);
-      const fuzzy = !exact && title.length >= 5 && overlapRatio(diaryText, title) >= 0.75;
+      const fuzzy = !exact && title.length >= 5 && overlapRatioPreLowered(getLower(), title) >= 0.75;
       if (exact || fuzzy) {
         const msg = thread.status === 'resolved'
           ? `旧记录提及的「${title}」已经解决，不必再当作未完事项追问。`
@@ -712,23 +769,21 @@ function createMemoryBridge(contextBridge = null, bridgeOptions = {}) {
     return conflicts.slice(0, 3);
   }
 
-  async function detectSemanticDiaryConflicts(systemText, inactiveFacts = [], closedThreads = [], { threshold = 0.78, timeoutMs = 350, queryText = '', activeFacts = null } = {}) {
+  async function detectSemanticDiaryConflicts(diaryInput, inactiveFacts = [], closedThreads = [], { threshold = 0.78, timeoutMs = 350, queryText = '', activeFacts = null } = {}) {
+    if (!diaryInput) return [];
+    const ragCtx = extractRecalledDiaryContext(diaryInput);
     const effectiveInactiveFacts = filterReAdoptedInactiveFacts(inactiveFacts, activeFacts);
-    const lexical = detectStaleDiaryConflicts(systemText, effectiveInactiveFacts, closedThreads);
+    const lexical = detectStaleDiaryConflicts(ragCtx, effectiveInactiveFacts, closedThreads);
     if (lexical.length >= 3 || !hasSemanticBridge) {
       return lexical;
     }
 
-    const { diaryText } = extractRecalledDiaryContext(systemText);
+    const { diaryText } = ragCtx;
     if (!diaryText) return lexical;
 
     let timer = null;
     try {
-      const diaryChunks = diaryText
-        .split(/\n{2,}/)
-        .map((c) => c.trim())
-        .filter((c) => c.length >= 12 && c.length <= 600 && !c.startsWith('【相处底线】'))
-        .slice(0, 6);
+      const diaryChunks = sampleSemanticDiaryChunks(ragCtx);
       if (!diaryChunks.length) return lexical;
 
       const relevanceHay = `${diaryText}\n${String(queryText || '')}`.trim();

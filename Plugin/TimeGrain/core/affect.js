@@ -37,7 +37,14 @@ const EMOTION_DEFS = Object.freeze([
   ['tension', '焦灼', -0.75, 0.74, 3.5],
   ['vigilance', '警醒', -0.22, 0.66, 4.5],
   ['sting', '刺痛', -0.82, 0.66, 4],
-  ['heaviness', '沉重', -0.68, 0.30, 6]
+  ['heaviness', '沉重', -0.68, 0.30, 6],
+  // P20 nuanced companion roots (existing 30 roots untouched)
+  ['affection', '眷恋', 0.88, 0.42, 7],
+  ['playful', '促狭', 0.78, 0.58, 2.5],
+  ['trust', '信赖', 0.90, 0.28, 8],
+  ['bittersweet', '百感交集', 0.12, 0.54, 5],
+  ['reluctance', '不舍', -0.35, 0.44, 6],
+  ['sheepish', '理亏', -0.18, 0.48, 2]
 ]);
 
 const BY_KIND = Object.freeze(Object.fromEntries(EMOTION_DEFS.map((d) => [d[0], d])));
@@ -152,7 +159,15 @@ const ALIAS_TO_KIND = Object.freeze({
   举棋不定: 'uncertainty', 忐忑不定: 'uncertainty', 悬而未决: 'uncertainty', 不确定: 'uncertainty',
   拿不准: 'uncertainty', 犯嘀咕: 'uncertainty', 犹豫: 'uncertainty', 恍惚: 'uncertainty',
   打鼓: 'uncertainty', 纠结: 'uncertainty', 迷茫: 'uncertainty', 困惑: 'uncertainty',
-  茫然: 'uncertainty', 踌躇: 'uncertainty', 等待: 'uncertainty'
+  茫然: 'uncertainty', 踌躇: 'uncertainty', 等待: 'uncertainty',
+
+  // P20 companion aliases (zero overrides of existing entries)
+  依恋: 'affection', 宠溺: 'affection', 粘人: 'affection', 心头柔软: 'affection', 亲爱: 'affection',
+  促狭: 'playful', 小促狭: 'playful', 打趣: 'playful', 逗弄: 'playful', 坏笑: 'playful',
+  信赖: 'trust', 被托底: 'trust', 归属感: 'trust', 托底: 'trust', 安心依赖: 'trust',
+  百感交集: 'bittersweet', 悲喜交加: 'bittersweet', 喜极而泣: 'bittersweet', 五味杂陈: 'bittersweet',
+  恋恋不舍: 'reluctance', 不舍: 'reluctance', 怅然不舍: 'reluctance', 依依不舍: 'reluctance',
+  理亏: 'sheepish', 露怯: 'sheepish', 嘴硬: 'sheepish', 小理亏: 'sheepish', 心口发虚: 'sheepish'
 });
 
 const SORTED_ALIASES = Object.freeze(
@@ -160,6 +175,110 @@ const SORTED_ALIASES = Object.freeze(
 );
 const DE_GUARD_WORDS = ['得意', '舍不得', '懂得', '值得', '哭笑不得', '求不得'];
 const ASTROLABE_PALETTE = Object.freeze(['#f59e0b', '#38bdf8', '#fb7185', '#34d399', '#a78bfa', '#f97316']);
+const WARM_PALETTE = Object.freeze(['#f59e0b', '#fb923c', '#fb7185', '#fbbf24', '#f97316']);
+const COOL_PALETTE = Object.freeze(['#38bdf8', '#60a5fa', '#818cf8', '#94a3b8']);
+const SHY_PALETTE = Object.freeze(['#f472b6', '#fb7185', '#fda4af']);
+const NEUTRAL_PALETTE = Object.freeze(['#2dd4bf', '#5eead4']);
+const SHY_KINDS = new Set(['embarrassment', 'sheepish']);
+
+// P20.2 true 3D Z-axis: +Z = partner-facing / warmth / outward presence, -Z = inward / solitary / reflective craft
+const KIND_Z_AXIS = Object.freeze({
+  affection: 0.92, concern: 0.85, warmth: 0.82, trust: 0.78, reluctance: 0.76,
+  gratitude: 0.74, playful: 0.68, pride: 0.64, delight: 0.62, admiration: 0.58,
+  joy: 0.56, anger: 0.54, amusement: 0.52, vigor: 0.48, resonance: 0.46,
+  hope: 0.44, bittersweet: 0.40,
+  embarrassment: 0.32, satisfaction: 0.28, sheepish: 0.24, relief: 0.20, surprise: 0.14,
+  disappointment: -0.16, regret: -0.22, tension: -0.28, irritation: -0.36, sting: -0.42,
+  frustration: -0.46, sadness: -0.50, uncertainty: -0.54, vigilance: -0.58, heaviness: -0.64,
+  curiosity: -0.68, serenity: -0.74, clarity: -0.80, focus: -0.86
+});
+
+const PARTNER_CUE_RE = /(?:主人|对方|他干等|夸|来信|第一封信|陪你|哄|挂念|心疼)/;
+const SOLITARY_CUE_RE = /(?:检索|查资料|源码|单测|复盘|闲暇|论坛|重构)/;
+
+function pickEmotionColor(valence, arousal, kind, counters = null) {
+  const bucket = counters && typeof counters === 'object' ? counters : { warm: 0, cool: 0, shy: 0, neutral: 0 };
+  if (kind && SHY_KINDS.has(kind)) {
+    const c = SHY_PALETTE[bucket.shy % SHY_PALETTE.length];
+    bucket.shy += 1;
+    return c;
+  }
+  const v = Number(valence) || 0;
+  if (v > 0.12) {
+    const c = WARM_PALETTE[bucket.warm % WARM_PALETTE.length];
+    bucket.warm += 1;
+    return c;
+  }
+  if (v < -0.12) {
+    const c = COOL_PALETTE[bucket.cool % COOL_PALETTE.length];
+    bucket.cool += 1;
+    return c;
+  }
+  const c = NEUTRAL_PALETTE[bucket.neutral % NEUTRAL_PALETTE.length];
+  bucket.neutral += 1;
+  return c;
+}
+
+function computeEmotionZAxis(kind, label = '', reason = '') {
+  const base = Object.hasOwn(KIND_Z_AXIS, kind) ? KIND_Z_AXIS[kind] : 0;
+  const text = `${String(label || '')} ${String(reason || '')}`;
+  let z = base;
+  if (PARTNER_CUE_RE.test(text)) z = clampValence(z + 0.28, z);
+  else if (SOLITARY_CUE_RE.test(text)) z = clampValence(z - 0.16, z);
+  return round2(Math.max(-0.92, Math.min(0.96, z)));
+}
+
+function deriveAxisTag(kind, zAxis, valence) {
+  if (kind && SHY_KINDS.has(kind)) return '微敛';
+  if (zAxis >= 0.35) return '牵系';
+  if (zAxis <= -0.32) return '独思';
+  return (Number(valence) || 0) >= 0 ? '舒展' : '内省';
+}
+
+const SINGLE_CHAR_MOOD_EXPAND = Object.freeze({ 暖: '暖心', 甜: '甜丝丝' });
+
+function extractShortMoodWords(label, fallbackKind = '') {
+  const text = String(label || '').trim();
+  if (!text) return fallbackKind && Object.hasOwn(BY_KIND, fallbackKind) ? [BY_KIND[fallbackKind][1]] : [];
+  if (Object.hasOwn(BY_KIND, text.toLowerCase())) return [BY_KIND[text.toLowerCase()][1]];
+  if (Object.hasOwn(ALIAS_TO_KIND, text)) {
+    const pretty = Object.hasOwn(SINGLE_CHAR_MOOD_EXPAND, text) ? SINGLE_CHAR_MOOD_EXPAND[text] : text;
+    return [pretty];
+  }
+
+  const used = new Array(text.length).fill(false);
+  const hits = [];
+  for (const [alias, kind] of SORTED_ALIASES) {
+    let from = 0;
+    while (from <= text.length - alias.length) {
+      const idx = text.indexOf(alias, from);
+      if (idx === -1) break;
+      let overlaps = false;
+      for (let i = idx; i < idx + alias.length; i++) {
+        if (used[i]) { overlaps = true; break; }
+      }
+      if (!overlaps) {
+        for (let i = idx; i < idx + alias.length; i++) used[i] = true;
+        const word = Object.hasOwn(SINGLE_CHAR_MOOD_EXPAND, alias) ? SINGLE_CHAR_MOOD_EXPAND[alias] : alias;
+        hits.push({ pos: idx, word, kind });
+      }
+      from = idx + 1;
+    }
+  }
+  hits.sort((a, b) => a.pos - b.pos);
+  const words = [];
+  const seen = new Set();
+  for (const h of hits) {
+    if (h.kind === 'uncertainty' && hits.length > 1) continue;
+    if (seen.has(h.word)) continue;
+    seen.add(h.word);
+    words.push(h.word);
+    if (words.length >= 2) break;
+  }
+  if (words.length > 0) return words;
+  if (text.length <= 4) return [text];
+  return fallbackKind && Object.hasOwn(BY_KIND, fallbackKind) ? [BY_KIND[fallbackKind][1]] : [text.slice(0, 4)];
+}
 
 const LEVELS = Object.freeze({ slight: 0.25, moderate: 0.55, strong: 0.85 });
 
@@ -216,6 +335,24 @@ function scanMoodRoots(segment) {
   return matches;
 }
 
+function mergeRootDefs(...lists) {
+  const out = [];
+  const seen = new Set();
+  for (const list of lists) {
+    for (const item of list || []) {
+      if (!item || !item.kind || seen.has(item.kind)) continue;
+      seen.add(item.kind);
+      out.push({
+        kind: item.kind,
+        label: item.label,
+        valence: item.valence,
+        arousal: item.arousal
+      });
+    }
+  }
+  return out;
+}
+
 function blendMatches(matches) {
   if (!matches || matches.length === 0) return null;
   const deduped = [];
@@ -226,6 +363,7 @@ function blendMatches(matches) {
     seen.add(kind);
     deduped.push(m.def);
   }
+  const roots = deduped.map((d) => ({ kind: d[0], label: d[1], valence: d[2], arousal: d[3] }));
   const primary = deduped[deduped.length - 1];
   if (deduped.length === 1) {
     return {
@@ -233,7 +371,8 @@ function blendMatches(matches) {
       label: primary[1],
       valence: primary[2],
       arousal: primary[3],
-      defaultHours: primary[4]
+      defaultHours: primary[4],
+      roots
     };
   }
   const sumV = deduped.reduce((s, d) => s + d[2], 0);
@@ -244,7 +383,8 @@ function blendMatches(matches) {
     label: primary[1],
     valence: round2(sumV / deduped.length),
     arousal: round2(sumA / deduped.length),
-    defaultHours: round2(sumH / deduped.length)
+    defaultHours: round2(sumH / deduped.length),
+    roots
   };
 }
 
@@ -271,11 +411,27 @@ function resolveSegmentMeta(label) {
   const lower = label.toLowerCase();
   if (Object.hasOwn(BY_KIND, lower)) {
     const d = BY_KIND[lower];
-    return { kind: d[0], label: d[1], valence: d[2], arousal: d[3], defaultHours: d[4], exactKind: true };
+    return {
+      kind: d[0],
+      label: d[1],
+      valence: d[2],
+      arousal: d[3],
+      defaultHours: d[4],
+      roots: [{ kind: d[0], label: d[1], valence: d[2], arousal: d[3] }],
+      exactKind: true
+    };
   }
   if (Object.hasOwn(ALIAS_TO_KIND, label)) {
     const d = BY_KIND[ALIAS_TO_KIND[label]];
-    return { kind: d[0], label: d[1], valence: d[2], arousal: d[3], defaultHours: d[4], exactKind: false };
+    return {
+      kind: d[0],
+      label: d[1],
+      valence: d[2],
+      arousal: d[3],
+      defaultHours: d[4],
+      roots: [{ kind: d[0], label: d[1], valence: d[2], arousal: d[3] }],
+      exactKind: false
+    };
   }
 
   // Attributive '的' head check first so causal prefixes don't hijack head emotion
@@ -284,7 +440,9 @@ function resolveSegmentMeta(label) {
     if (head) {
       const headMatches = scanMoodRoots(head);
       if (headMatches.length > 0) {
-        return { ...blendMatches(headMatches), exactKind: false };
+        const res = blendMatches(headMatches);
+        const fullBlend = blendMatches(scanMoodRoots(label));
+        return { ...res, roots: mergeRootDefs(res.roots, fullBlend?.roots).slice(0, 3), exactKind: false };
       }
     }
   }
@@ -295,7 +453,9 @@ function resolveSegmentMeta(label) {
     const right = label.slice(deIdx + 1).trim();
     const rightMatches = scanMoodRoots(right);
     if (rightMatches.length > 0) {
-      return { ...blendMatches(rightMatches), exactKind: false };
+      const res = blendMatches(rightMatches);
+      const fullBlend = blendMatches(scanMoodRoots(label));
+      return { ...res, roots: mergeRootDefs(res.roots, fullBlend?.roots).slice(0, 3), exactKind: false };
     }
   }
 
@@ -311,6 +471,7 @@ function resolveSegmentMeta(label) {
         valence: round2(0.25 * leftRes.valence + 0.75 * rightRes.valence),
         arousal: round2(0.25 * leftRes.arousal + 0.75 * rightRes.arousal),
         defaultHours: rightRes.defaultHours,
+        roots: mergeRootDefs(leftRes.roots, rightRes.roots).slice(0, 3),
         exactKind: false
       };
     }
@@ -322,6 +483,23 @@ function resolveSegmentMeta(label) {
     return { ...blendMatches(allMatches), exactKind: false };
   }
   return null;
+}
+
+function extractCompoundRoots(label, fallbackCoords = null) {
+  const cleaned = String(label || '').trim();
+  const resolved = cleaned ? resolveSegmentMeta(cleaned) : null;
+  if (resolved?.roots?.length) return resolved.roots.slice(0, 3);
+  if (fallbackCoords && fallbackCoords.kind && Object.hasOwn(BY_KIND, fallbackCoords.kind)) {
+    const d = BY_KIND[fallbackCoords.kind];
+    return [{ kind: d[0], label: d[1], valence: d[2], arousal: d[3] }];
+  }
+  return [];
+}
+
+function computeZDepth(intensity) {
+  const v = clamp01(intensity, 0);
+  if (v >= 0.30) return round2(0.08 + 0.28 * clamp01((v - 0.30) / 0.70, 0));
+  return round2(-0.32 + 0.22 * clamp01((v - 0.10) / 0.20, 0));
 }
 
 /**
@@ -356,7 +534,7 @@ function resolveEmotionMeta(rawMood, customHalfLifeHours, explicitCoords = null)
     : defaultHours;
   const halfLifeMs = Math.max(60000, Math.min(MAX_HALF_LIFE_MS, Math.round(hours * HOUR_MS)));
 
-  return { kind, moodLabel, valence, arousal, halfLifeMs };
+  return { kind, moodLabel, valence, arousal, halfLifeMs, roots: resolved?.roots || [] };
 }
 
 /**
@@ -437,15 +615,21 @@ function projectAffects(records, now) {
     if (intensity < 0.10) continue;
     const moodLabel = item.mood_label ?? item.moodLabel ?? item.kind;
     const coords = inferAffectCoords(moodLabel, item.valence, item.arousal, item.kind);
+    const reason = (item.reason || '').trim();
+    const zAxis = computeEmotionZAxis(coords.kind, moodLabel, reason);
     candidates.push({
       id: item.id,
       kind: coords.kind,
       moodLabel,
-      reason: (item.reason || '').trim(),
+      reason,
       threadId: item.thread_id ?? item.threadId ?? null,
       valence: coords.valence,
       arousal: coords.arousal,
       intensity,
+      zDepth: computeZDepth(intensity),
+      zAxis,
+      axisTag: deriveAxisTag(coords.kind, zAxis, coords.valence),
+      roots: extractCompoundRoots(moodLabel, coords),
       stage: intensity >= 0.30 ? 'active' : 'echo',
       status: item.status,
       startedAt: Number(item.started_at ?? item.startedAt) || null,
@@ -492,19 +676,25 @@ function buildAstrolabeNodes(records, now = Date.now(), maxStars = 6) {
     const hlHours = Number.isFinite(hlMs) && hlMs > 0
       ? Math.max(0.5, hlMs / HOUR_MS)
       : Math.max(0.5, Number(row.halfLifeHours) || DEFAULT_HALF_LIFE_HOURS);
+    const reason = String(row.reason || '').trim();
+    const zAxis = computeEmotionZAxis(coords.kind, label, reason);
     candidates.push({
       id: row.id,
       kind: coords.kind,
       label,
       moodLabel: label,
       shortLabel: label.length > 5 ? `${label.slice(0, 5)}…` : label,
-      reason: String(row.reason || '').trim(),
+      reason,
       initAtNow: Math.max(0, Math.min(1, initAtNow)),
       intensity: Math.max(0, Math.min(1, initAtNow)),
       halfLifeH: Number(hlHours.toFixed(1)),
       halfLifeHours: Number(hlHours.toFixed(1)),
       valence: coords.valence,
       arousal: coords.arousal,
+      zDepth: computeZDepth(initAtNow),
+      zAxis,
+      axisTag: deriveAxisTag(coords.kind, zAxis, coords.valence),
+      roots: extractCompoundRoots(label, coords),
       stage: initAtNow >= 0.30 ? 'active' : 'echo',
       status: row.status || (initAtNow >= 0.30 ? 'active' : 'resolved'),
       startedAt: Number(row.started_at ?? row.startedAt) || null,
@@ -524,11 +714,12 @@ function buildAstrolabeNodes(records, now = Date.now(), maxStars = 6) {
     if (picked.length >= Math.max(1, maxStars)) break;
   }
 
+  const colorCounters = { warm: 0, cool: 0, shy: 0, neutral: 0 };
   const angled = picked.map((item, idx) => {
     const vNorm = Math.abs(item.valence) >= 0.06 ? item.valence : (idx % 2 === 0 ? 0.28 : -0.28);
     return {
       ...item,
-      color: ASTROLABE_PALETTE[idx % ASTROLABE_PALETTE.length],
+      color: pickEmotionColor(item.valence, item.arousal, item.kind, colorCounters),
       angle: Math.atan2(-(item.arousal - 0.5) * 1.18, vNorm)
     };
   });
@@ -551,6 +742,282 @@ function buildAstrolabeNodes(records, now = Date.now(), maxStars = 6) {
   }
 
   return angled;
+}
+
+function valueAtHours(node, h) {
+  return Math.max(0, Math.min(1, node.initAtNow * Math.pow(0.5, h / Math.max(0.5, node.halfLifeH))));
+}
+
+function detectMoodHandovers(nodes, horizonHours = 24) {
+  if (!Array.isArray(nodes) || nodes.length < 2 || horizonHours <= 0.1) return [];
+  const candidates = [];
+  for (let i = 0; i < nodes.length; i++) {
+    for (let j = i + 1; j < nodes.length; j++) {
+      const a = nodes[i];
+      const b = nodes[j];
+      const rateDiff = (1 / Math.max(0.5, a.halfLifeH)) - (1 / Math.max(0.5, b.halfLifeH));
+      if (Math.abs(rateDiff) < 1e-6 || a.initAtNow <= 0.01 || b.initAtNow <= 0.01) continue;
+      const t = Math.log2(a.initAtNow / b.initAtNow) / rateDiff;
+      if (!Number.isFinite(t) || t <= 0.1 || t > horizonHours) continue;
+      const valAtT = valueAtHours(a, t);
+      if (valAtT < 0.10) continue;
+      // Determine which star leads just before vs just after t
+      const before = nodes.map((n) => ({ n, v: valueAtHours(n, Math.max(0, t - 0.02)) })).sort((x, y) => y.v - x.v);
+      const after = nodes.map((n) => ({ n, v: valueAtHours(n, t + 0.02) })).sort((x, y) => y.v - x.v);
+      const prevLead = before[0]?.n;
+      const nextLead = after[0]?.n;
+      if (!prevLead || !nextLead || prevLead.id === nextLead.id) continue;
+      if ((prevLead.id === a.id && nextLead.id === b.id) || (prevLead.id === b.id && nextLead.id === a.id)) {
+        candidates.push({
+          atHours: round2(t),
+          fromId: prevLead.id,
+          fromLabel: prevLead.label,
+          toId: nextLead.id,
+          toLabel: nextLead.label,
+          intensity: round2(valAtT)
+        });
+      }
+    }
+  }
+  candidates.sort((x, y) => x.atHours - y.atHours);
+  const deduped = [];
+  const seen = new Set();
+  for (const c of candidates) {
+    const key = `${c.fromId}->${c.toId}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    deduped.push(c);
+    if (deduped.length >= 3) break;
+  }
+  return deduped;
+}
+
+/**
+ * Deterministic 5-layer Mood Spectrum (P20) — zero LLM calls.
+ * Preserves coexisting positive/negative tension instead of canceling them into neutral calm.
+ */
+function synthesizeMoodSpectrum(records, now = Date.now(), horizonHours = 24) {
+  const nodes = buildAstrolabeNodes(records, now, 6);
+  if (nodes.length === 0) {
+    return {
+      headline: '澄明安然',
+      humanHeadline: '心镜澄明，此刻风平浪静',
+      chipSummary: '澄明安然',
+      shortTags: [],
+      narrative: '此刻心绪平和，尚无明显波澜',
+      primary: null,
+      companions: [],
+      tension: { kind: 'calm', label: '波澜轻缓', pairs: [] },
+      energy: { kind: 'calm', label: '平和舒缓', familyLabel: '心境平和', avgValence: 0, avgArousal: 0.3 },
+      echoLine: '',
+      handovers: []
+    };
+  }
+
+  const activeNodes = nodes.filter((n) => n.intensity >= 0.30);
+  const echoNodes = nodes.filter((n) => n.intensity >= 0.10 && n.intensity < 0.30);
+  const totalW = nodes.reduce((s, n) => s + n.intensity, 0) || 1;
+  const avgValence = round2(nodes.reduce((s, n) => s + n.valence * n.intensity, 0) / totalW);
+  const avgArousal = round2(nodes.reduce((s, n) => s + n.arousal * n.intensity, 0) / totalW);
+
+  let headline = nodes[0].label;
+  let companionPool = [];
+  if (activeNodes.length >= 2) {
+    if (activeNodes[1].intensity >= activeNodes[0].intensity * 0.48) {
+      headline = `${activeNodes[0].label} · ${activeNodes[1].label}`;
+      companionPool = activeNodes.slice(2, 4);
+    } else {
+      headline = activeNodes[0].label;
+      companionPool = activeNodes.slice(1, 4);
+    }
+  } else if (activeNodes.length === 1) {
+    headline = activeNodes[0].label;
+    companionPool = echoNodes.slice(0, 2);
+  } else {
+    headline = `${echoNodes[0].label} · 余温`;
+    companionPool = echoNodes.slice(1, 3);
+  }
+
+  const companions = companionPool.map((n) => ({
+    id: n.id,
+    label: n.label,
+    phrase: n.intensity < 0.42 ? `一丝${n.label}` : `伴着${n.label}`,
+    intensity: round2(n.intensity),
+    color: n.color
+  }));
+
+  // Tension pairs across distinct coexisting stars
+  const tensionPairs = [];
+  for (let i = 0; i < nodes.length; i++) {
+    for (let j = i + 1; j < nodes.length; j++) {
+      const a = nodes[i];
+      const b = nodes[j];
+      if (a.intensity < 0.15 || b.intensity < 0.15) continue;
+      let posNode = null;
+      let negNode = null;
+      if (a.valence >= 0.18 && b.valence <= -0.15) { posNode = a; negNode = b; }
+      else if (b.valence >= 0.18 && a.valence <= -0.15) { posNode = b; negNode = a; }
+      if (!posNode || !negNode) continue;
+      tensionPairs.push({
+        key: `${posNode.id}::${negNode.id}`,
+        fromId: posNode.id,
+        toId: negNode.id,
+        fromLabel: posNode.label,
+        toLabel: negNode.label,
+        strength: round2(Math.min(posNode.intensity, negNode.intensity)),
+        isShySweet: SHY_KINDS.has(negNode.kind)
+      });
+    }
+  }
+  tensionPairs.sort((x, y) => y.strength - x.strength);
+
+  // Also check single compound phrase roots for internal polarity
+  let singleHasNonShyOpposite = false;
+  let singleHasShySweet = false;
+  for (const n of activeNodes) {
+    const roots = Array.isArray(n.roots) ? n.roots : [];
+    if (roots.length < 2) continue;
+    const hasPos = roots.some((r) => r.valence >= 0.18);
+    const hasNonShyNeg = roots.some((r) => r.valence <= -0.15 && !SHY_KINDS.has(r.kind));
+    const hasShyNeg = roots.some((r) => SHY_KINDS.has(r.kind));
+    if (hasPos && hasNonShyNeg) singleHasNonShyOpposite = true;
+    else if (hasPos && hasShyNeg) singleHasShySweet = true;
+  }
+
+  const nonShyPairs = tensionPairs.filter((p) => !p.isShySweet);
+  const hasBittersweetRoot = activeNodes.some((n) => n.kind === 'bittersweet');
+  let tension;
+  if (nonShyPairs.some((p) => p.strength >= 0.32) || hasBittersweetRoot) {
+    tension = { kind: 'polar', label: '百感交集', pairs: tensionPairs };
+  } else if (nonShyPairs.length > 0 || singleHasNonShyOpposite) {
+    tension = { kind: 'woven', label: '正负交织', pairs: tensionPairs };
+  } else if (tensionPairs.some((p) => p.isShySweet) || singleHasShySweet) {
+    tension = { kind: 'shy_sweet', label: '欢喜微羞', pairs: tensionPairs };
+  } else if (activeNodes.length >= 2) {
+    tension = { kind: 'layered', label: '多绪交织', pairs: tensionPairs };
+  } else if (activeNodes.length === 1) {
+    tension = { kind: 'focused', label: '心绪明朗', pairs: tensionPairs };
+  } else {
+    tension = { kind: 'linger', label: '余韵轻漾', pairs: tensionPairs };
+  }
+
+  const energyKind = avgArousal >= 0.72 ? 'high' : avgArousal >= 0.54 ? 'lively' : avgArousal >= 0.34 ? 'warm_flow' : 'quiet';
+  const energyLabel = energyKind === 'high' ? '激昂澎湃' : energyKind === 'lively' ? '轻快跃动' : energyKind === 'warm_flow' ? '温润流转' : '沉静安宁';
+
+  let familyLabel = '澄明 · 平衡';
+  if (tension.kind === 'polar') familyLabel = '百感交集';
+  else if (tension.kind === 'shy_sweet') familyLabel = '欢喜 · 微羞';
+  else if (nodes[0] && SHY_KINDS.has(nodes[0].kind)) familyLabel = '羞涩 · 微澜';
+  else if (tension.kind === 'woven') familyLabel = '悲欣 · 交织';
+  else if (avgValence >= 0.12 && avgArousal >= 0.50) familyLabel = '欢愉 · 跃动';
+  else if (avgValence >= 0.12) familyLabel = '温润 · 安宁';
+  else if (avgValence <= -0.12 && avgArousal >= 0.52) familyLabel = '紧绷 · 悬心';
+  else if (avgValence <= -0.12) familyLabel = '低回 · 牵挂';
+
+  const echoLine = echoNodes.length > 0
+    ? `余温：${echoNodes.slice(0, 2).map((e) => `${e.label}（${Math.round(e.intensity * 100)}%）`).join('、')}仍在慢慢淡去`
+    : '';
+  const handovers = detectMoodHandovers(nodes, horizonHours);
+
+  const parts = [];
+  if (companions.length > 0) parts.push(`夹着${companions.map((c) => c.phrase).join('、')}`);
+  parts.push(tension.label);
+  parts.push(energyLabel);
+  if (handovers.length > 0) parts.push(`约 +${handovers[0].atHours}h「${handovers[0].toLabel}」接棒主心境`);
+  else if (echoLine) parts.push(echoLine);
+
+  // Intuitive short mood tags (up to 5 unique tags) & human-readable summaries (zero boilerplate repetition)
+  const shortTags = [];
+  const seenWords = new Set();
+  for (const n of nodes) {
+    const words = extractShortMoodWords(n.label, n.kind);
+    const polarity = SHY_KINDS.has(n.kind)
+      ? 'warm'
+      : n.valence > 0.12
+        ? 'warm'
+        : n.valence < -0.12
+          ? 'cool'
+          : 'neutral';
+    for (const w of words) {
+      if (seenWords.has(w)) continue;
+      seenWords.add(w);
+      shortTags.push({
+        label: w,
+        starId: n.id,
+        polarity,
+        color: n.color,
+        pct: Math.round(n.intensity * 100),
+        stage: n.stage || (n.intensity >= 0.30 ? 'active' : 'echo')
+      });
+      if (shortTags.length >= 5) break;
+    }
+    if (shortTags.length >= 5) break;
+  }
+
+  const warmTags = shortTags.filter((t) => t.polarity === 'warm');
+  const coolTags = shortTags.filter((t) => t.polarity === 'cool');
+  const warmWeight = nodes.filter((n) => n.valence > 0.12 || SHY_KINDS.has(n.kind)).reduce((s, n) => s + n.intensity, 0);
+  const coolWeight = nodes.filter((n) => n.valence < -0.12 && !SHY_KINDS.has(n.kind)).reduce((s, n) => s + n.intensity, 0);
+
+  let chipSummary = '';
+  if (warmTags.length > 0 && coolTags.length > 0) {
+    if (warmWeight >= coolWeight) {
+      const lead = warmTags.slice(0, 2).map((t) => t.label);
+      chipSummary = `${lead.join(' · ')} · 一丝${coolTags[0].label}`;
+    } else {
+      chipSummary = `${coolTags[0].label} · 伴着${warmTags[0].label}`;
+    }
+  } else {
+    const picks = shortTags.slice(0, 3).map((t) => t.label);
+    chipSummary = picks.length > 0 ? picks.join(' · ') : headline;
+  }
+  if (echoNodes.length > 0 && activeNodes.length === 0 && !chipSummary.includes('余温')) {
+    chipSummary = `${chipSummary}（余温）`;
+  }
+
+  let humanHeadline = headline;
+  const allActiveConcise = activeNodes.length > 0 && activeNodes.slice(0, 2).every((n) => n.label.length <= 6);
+  if (allActiveConcise && activeNodes.length <= 2) {
+    humanHeadline = headline;
+  } else if (warmTags.length > 0 && coolTags.length > 0) {
+    const wText = warmTags.slice(0, 2).map((t) => t.label).join('与');
+    const cText = coolTags.slice(0, 2).map((t) => t.label).join('、');
+    if (Math.abs(warmWeight - coolWeight) < 0.25 && warmWeight >= 0.4 && coolWeight >= 0.4) {
+      humanHeadline = `一边是${wText}，一边是${cText}，两头都在心上`;
+    } else if (warmWeight > coolWeight) {
+      humanHeadline = `${wText}占了上风，心里还记挂着一丝${coolTags[0].label}`;
+    } else {
+      humanHeadline = `心里正为${cText}揪着，好在还有${wText}托底`;
+    }
+  } else if (shortTags.length > 0) {
+    humanHeadline = shortTags.slice(0, 3).map((t) => t.label).join(' · ');
+  }
+
+  return {
+    headline,
+    humanHeadline,
+    chipSummary,
+    shortTags,
+    narrative: parts.join(' · '),
+    primary: {
+      id: nodes[0].id,
+      label: nodes[0].label,
+      kind: nodes[0].kind,
+      intensity: round2(nodes[0].intensity),
+      color: nodes[0].color
+    },
+    companions,
+    tension,
+    energy: {
+      kind: energyKind,
+      label: energyLabel,
+      familyLabel,
+      avgValence,
+      avgArousal
+    },
+    echoLine,
+    handovers
+  };
 }
 
 /**
@@ -584,7 +1051,8 @@ function getMultimodalMoodSnapshot(records, now) {
     positive: Number(proj.positive.toFixed(2)),
     negative: Number(proj.negative.toFixed(2)),
     mixed: proj.mixed,
-    warmthHint
+    warmthHint,
+    spectrum: synthesizeMoodSpectrum(records, now, 24)
   };
 }
 
@@ -594,12 +1062,21 @@ module.exports = {
   DEFAULT_RESIDUAL_RESOLVED,
   EMOTION_DEFS,
   ASTROLABE_PALETTE,
+  WARM_PALETTE,
+  COOL_PALETTE,
+  SHY_PALETTE,
+  NEUTRAL_PALETTE,
   clamp01,
+  pickEmotionColor,
+  computeEmotionZAxis,
+  extractShortMoodWords,
   resolveEmotionMeta,
   inferAffectCoords,
+  extractCompoundRoots,
   intensityAt,
   combine,
   projectAffects,
   buildAstrolabeNodes,
+  synthesizeMoodSpectrum,
   getMultimodalMoodSnapshot
 };

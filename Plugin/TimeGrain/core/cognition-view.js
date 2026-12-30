@@ -4,14 +4,22 @@ const HOST_WRAPPER_PREFIX_RE = /^(?:\[(?:系统提示|系统消息|System Notice
 const LEADING_SYSTEM_NOTICE_ENVELOPE_RE = /^\s*\[系统通知\]\r?\n[\s\S]{1,1600}?\r?\n\[系统通知结束\](?:\s+|$)/;
 const TRAILING_ONERING_TAIL_RE = /^\[OneRing通知:[^\r\n\]]{1,320}?于\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?发送于[^\r\n\]]{1,120}\]\s*$/;
 const MAX_SEARCH_QUERY_CHARS = 1200;
-const MAX_DIARY_SCAN_CHARS = 40000;
+const MAX_DIARY_SCAN_TOTAL_CHARS = 512 * 1024;
+const MAX_DIARY_SCAN_CHARS = MAX_DIARY_SCAN_TOTAL_CHARS;
+const MAX_EXTRACTED_DIARY_CHARS = 128 * 1024;
+const MAX_SINGLE_DIARY_BLOCK_CHARS = 100000;
+const MAX_FALLBACK_DIARY_CHARS = 24000;
 const MAX_GROUPED_ITEMS_PER_LINE = 4;
 const MAX_GROUPED_LINE_CHARS = 180;
 const BROAD_GENERIC_PREF_KEY_RE = /^(?:偏好|个人偏好|日常偏好|生活偏好|喜好|个人喜好|爱好|个人爱好|习惯|日常习惯|其他|备注|preference|preferences|habit|habits|general|misc|other|note|notes)$/i;
 const CONTROL_CHARS_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g;
 const FORGED_BLOCK_HEADER_RE = /【(单轮提醒|此刻心境|还惦记着的事|临近的日子|关于对方|近期沉淀的习惯|最近在琢磨的事|曾搁置的旧兴趣|留给稍后的小书签|屋里近况|轻声自省|轻声提醒|记录速查|相处底线)/g;
 
-const VCP_RAG_BLOCK_RE = /<!--\s*VCP_RAG_BLOCK_START(?:\s+(\{[\s\S]*?\}))?\s*-->([\s\S]*?)<!--\s*VCP_RAG_BLOCK_END\s*-->/g;
+const VCP_RAG_TOKEN_RE = /<!--\s*(VCP_RAG_BLOCK_START|VCP_RAG_BLOCK_END)(?:\s+(\{[\s\S]*?\}))?\s*-->/g;
+const TRUSTED_SEGMENT_MARK = Symbol('timegrain.trustedDiarySegment');
+const LEGACY_DIARY_HEADER_RE = /\[\[历史日记\]\]|【日记记忆】|\[检索引擎:\s*RiverMemo/i;
+const STRONG_DIARY_MARKER_RE = /\[\[历史日记\]\]|【日记记忆】|\[检索引擎:\s*RiverMemo|日记|DailyNote|去年日记|历史记录/i;
+const LONG_PROMPT_DIARY_GUARD_RE = /\[\[历史日记\]\]|【日记记忆】|\[检索引擎:\s*RiverMemo|\[vcp-memory-recall/i;
 const CODE_FENCE_RE = /```[\s\S]*?```/g;
 const ONERING_MEMO_SECTION_RE = /\[OneRingMemo\s+短期摘要[\s\S]*?(?=(?:\n(?:<!--\s*VCP_RAG_BLOCK_START|\[\[历史日记\]\]|\[检索引擎:\s*RiverMemo|【此刻心境】|【记录速查】|————agent的灵魂————))|$)/g;
 const ONERING_RECENT_FLOW_RE = /\[最近\s*\d+\s*条跨端流水\][\s\S]*?(?=(?:\n(?:<!--\s*VCP_RAG_BLOCK_START|\[\[历史日记\]\]|\[检索引擎:\s*RiverMemo|【此刻心境】|【记录速查】|————agent的灵魂————))|$)/g;
@@ -201,98 +209,429 @@ function buildCleanSearchQuery(rawUserText = '') {
   return inspectQueryCleanup(rawUserText).searchQuery;
 }
 
+function extractMsgText(content) {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content
+      .filter((p) => p?.type === 'text' && typeof p.text === 'string')
+      .map((p) => p.text)
+      .join('\n');
+  }
+  return '';
+}
+
+function normalizeDiaryInputSegments(input, options = {}) {
+  const isExtraTrusted = typeof options?.isTrustedDiaryMessage === 'function'
+    ? options.isTrustedDiaryMessage
+    : null;
+  if (typeof input === 'string') {
+    return input.length > 0
+      ? [{ messageIndex: 0, role: 'system', source: 'string', text: input }]
+      : [];
+  }
+  if (Array.isArray(input)) {
+    const out = [];
+    for (let i = 0; i < input.length; i++) {
+      const el = input[i];
+      if (typeof el === 'string') {
+        if (el.length > 0) {
+          out.push({ messageIndex: i, role: 'system', source: 'segment', text: el });
+        }
+        continue;
+      }
+      if (!el || typeof el !== 'object') continue;
+      const hasContentProp = Object.prototype.hasOwnProperty.call(el, 'content');
+      if (hasContentProp) {
+        const isSys = el.role === 'system';
+        const isTrusted = !isSys && Boolean(isExtraTrusted && isExtraTrusted(el) === true);
+        if (!isSys && !isTrusted) continue;
+        const text = extractMsgText(el.content);
+        if (text.length > 0) {
+          out.push({
+            messageIndex: Number.isInteger(el.messageIndex) ? el.messageIndex : i,
+            role: String(el.role || 'system'),
+            source: isSys ? 'system' : 'trusted_extra',
+            text
+          });
+        }
+      } else if (typeof el.text === 'string' && el.text.length > 0) {
+        const isSys = !el.role || el.role === 'system';
+        const isStampedTrusted = el[TRUSTED_SEGMENT_MARK] === true;
+        const isTrusted = !isSys && (isStampedTrusted || Boolean(isExtraTrusted && isExtraTrusted(el) === true));
+        if (!isSys && !isTrusted) continue;
+        out.push({
+          messageIndex: Number.isInteger(el.messageIndex) ? el.messageIndex : i,
+          role: String(el.role || 'system'),
+          source: el.source || (isSys ? 'system' : 'trusted_extra'),
+          text: el.text
+        });
+      }
+    }
+    return out;
+  }
+  if (input && typeof input === 'object') {
+    if (Array.isArray(input.systemSegments)) return normalizeDiaryInputSegments(input.systemSegments, options);
+    if (Array.isArray(input.systemMessages)) return normalizeDiaryInputSegments(input.systemMessages, options);
+    if (Array.isArray(input.messages)) return normalizeDiaryInputSegments(input.messages, options);
+    if (typeof input.systemText === 'string') return normalizeDiaryInputSegments(input.systemText, options);
+  }
+  return [];
+}
+
+function cutContiguousPrefix(text, maxChars) {
+  if (text.length <= maxChars) return text;
+  let cut = maxChars;
+  // Avoid splitting a UTF-16 surrogate pair
+  if (cut > 0) {
+    const code = text.charCodeAt(cut - 1);
+    if (code >= 0xD800 && code <= 0xDBFF) cut -= 1;
+  }
+  const minLineBreak = Math.floor(cut * 0.8);
+  const lastNl = text.lastIndexOf('\n', cut);
+  if (lastNl >= minLineBreak) cut = lastNl;
+  return text.slice(0, cut).trimEnd();
+}
+
+function removeRanges(text, ranges) {
+  if (!ranges || ranges.length === 0) return text;
+  const sorted = ranges.slice().sort((a, b) => a[0] - b[0]);
+  const merged = [];
+  for (const [s, e] of sorted) {
+    const start = Math.max(0, s);
+    const end = Math.max(start, e);
+    if (merged.length === 0 || start > merged[merged.length - 1][1]) {
+      merged.push([start, end]);
+    } else if (end > merged[merged.length - 1][1]) {
+      merged[merged.length - 1][1] = end;
+    }
+  }
+  let out = '';
+  let cursor = 0;
+  for (const [s, e] of merged) {
+    if (s > cursor) out += text.slice(cursor, s);
+    cursor = Math.max(cursor, e);
+  }
+  if (cursor < text.length) out += text.slice(cursor);
+  return out;
+}
+
+function parsePositiveBudget(val, fallback) {
+  const n = Number(val);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback;
+}
+
 /**
- * Extracts actual recalled diary blocks from systemText while excluding
- * OneRingMemo 24h timeline summaries and fenced code blocks.
- * Preserves backward compatibility with unit test markers like [[历史日记]].
+ * Extracts actual recalled diary blocks per independent trusted message boundary.
+ * - Never concatenates separate messages before matching VCP_RAG_BLOCK delimiters.
+ * - Never splices head+tail before parsing (eliminates middle-block loss and cross-block chimeras).
+ * - Separates scan budget, total extraction budget, and single-block budget with explicit degradation flags.
+ * - Accepts already-extracted context objects idempotently to avoid redundant multi-pass scanning.
  */
-function extractRecalledDiaryContext(systemText = '') {
+function extractRecalledDiaryContext(input = '', options = {}) {
+  if (input && typeof input === 'object' && input.__isExtractedDiaryContext === true) {
+    return input;
+  }
+
+  const maxScanChars = parsePositiveBudget(options?.maxScanChars, MAX_DIARY_SCAN_TOTAL_CHARS);
+  const maxTotalDiaryChars = parsePositiveBudget(options?.maxTotalDiaryChars, MAX_EXTRACTED_DIARY_CHARS);
+  const maxSingleBlockChars = parsePositiveBudget(options?.maxSingleBlockChars, MAX_SINGLE_DIARY_BLOCK_CHARS);
+  const maxFallbackChars = parsePositiveBudget(options?.maxFallbackChars, MAX_FALLBACK_DIARY_CHARS);
+
+  const segments = normalizeDiaryInputSegments(input, options);
   const empty = {
+    __isExtractedDiaryContext: true,
     diaryText: '',
     hasExplicitRagBlocks: false,
     ragBlockCount: 0,
     ragTopicGroups: new Set(),
-    ragDiaryBooks: []
+    ragDiaryBooks: [],
+    blocks: [],
+    segmentCount: segments.length,
+    scannedChars: 0,
+    extractedChars: 0,
+    malformedBlockCount: 0,
+    oversizedBlockCount: 0,
+    truncatedBlockCount: 0,
+    omittedBlockCount: 0,
+    scanTruncated: false,
+    fallbackUsed: false,
+    degraded: false,
+    degradedReasons: []
   };
-  if (!systemText || typeof systemText !== 'string') return empty;
+  if (segments.length === 0) return empty;
 
-  const boundedSystem = systemText.length > MAX_DIARY_SCAN_CHARS
-    ? `${systemText.slice(0, 20000)}\n${systemText.slice(-20000)}`
-    : systemText;
-  const noCode = boundedSystem.replace(CODE_FENCE_RE, '\n');
-
-  // Primary path: explicit RAGDiaryPlugin block delimiters
   const explicitChunks = [];
+  const blocks = [];
   const ragDiaryBooks = [];
   const ragTopicGroups = new Set();
-  VCP_RAG_BLOCK_RE.lastIndex = 0;
-  let match;
-  while ((match = VCP_RAG_BLOCK_RE.exec(noCode)) !== null) {
-    const metaJson = match[1];
-    const body = String(match[2] || '').trim();
-    if (metaJson) {
-      try {
-        const meta = JSON.parse(metaJson);
-        if (meta?.diaryBook) ragDiaryBooks.push(String(meta.diaryBook));
-        else if (meta?.diaryName) ragDiaryBooks.push(String(meta.diaryName));
-        if (Array.isArray(meta?.semanticGroups)) {
-          for (const g of meta.semanticGroups) {
-            const sg = String(g || '').toLowerCase();
-            for (const def of TOPIC_DEFS) {
-              if (def.ragRe.test(sg)) ragTopicGroups.add(def.group);
+  const degradedReasonSet = new Set();
+  const preparedForFallback = [];
+
+  let scannedChars = 0;
+  let extractedChars = 0;
+  let malformedBlockCount = 0;
+  let oversizedBlockCount = 0;
+  let truncatedBlockCount = 0;
+  let omittedBlockCount = 0;
+  let scanTruncated = false;
+
+  for (let sIdx = 0; sIdx < segments.length; sIdx++) {
+    const seg = segments[sIdx];
+    const remainingScan = maxScanChars - scannedChars;
+    if (remainingScan <= 0) {
+      scanTruncated = true;
+      degradedReasonSet.add('scan_ceiling_reached');
+      break;
+    }
+
+    let workingText = seg.text;
+    if (workingText.length > remainingScan) {
+      workingText = workingText.slice(0, remainingScan);
+      scanTruncated = true;
+      degradedReasonSet.add('scan_ceiling_reached');
+    }
+    scannedChars += workingText.length;
+
+    const noCode = workingText.includes('```')
+      ? workingText.replace(CODE_FENCE_RE, '\n')
+      : workingText;
+
+    const brokenSpans = [];
+    let segMalformed = 0;
+    const hasRagToken = noCode.includes('VCP_RAG_BLOCK_');
+
+    if (hasRagToken) {
+      VCP_RAG_TOKEN_RE.lastIndex = 0;
+      let openStart = null;
+      let match;
+      while ((match = VCP_RAG_TOKEN_RE.exec(noCode)) !== null) {
+        const tokenType = match[1];
+        if (tokenType === 'VCP_RAG_BLOCK_START') {
+          if (openStart !== null) {
+            segMalformed += 1;
+            malformedBlockCount += 1;
+            brokenSpans.push([openStart.tokenStart, match.index]);
+          }
+          openStart = {
+            tokenStart: match.index,
+            bodyStart: match.index + match[0].length,
+            metaJson: match[2] || null
+          };
+        } else if (tokenType === 'VCP_RAG_BLOCK_END') {
+          if (openStart === null) {
+            segMalformed += 1;
+            malformedBlockCount += 1;
+            brokenSpans.push([0, match.index + match[0].length]);
+          } else {
+            const rawBody = noCode.slice(openStart.bodyStart, match.index).trim();
+            let diaryBook = null;
+            let semanticGroups = [];
+            const blockTopicGroups = new Set();
+
+            if (openStart.metaJson) {
+              try {
+                const meta = JSON.parse(openStart.metaJson);
+                if (meta?.diaryBook) diaryBook = String(meta.diaryBook);
+                else if (meta?.diaryName) diaryBook = String(meta.diaryName);
+                if (diaryBook) ragDiaryBooks.push(diaryBook);
+                if (Array.isArray(meta?.semanticGroups)) {
+                  semanticGroups = meta.semanticGroups.map((g) => String(g || ''));
+                  for (const sg of semanticGroups) {
+                    const lowerSg = sg.toLowerCase();
+                    for (const def of TOPIC_DEFS) {
+                      if (def.ragRe.test(lowerSg)) {
+                        blockTopicGroups.add(def.group);
+                        ragTopicGroups.add(def.group);
+                      }
+                    }
+                  }
+                }
+              } catch {
+                // Ignore malformed comment metadata safely
+              }
             }
+
+            if (rawBody) {
+              for (const def of TOPIC_DEFS) {
+                if (def.ragRe.test(rawBody)) {
+                  blockTopicGroups.add(def.group);
+                  ragTopicGroups.add(def.group);
+                }
+              }
+
+              const remTotal = Math.max(0, maxTotalDiaryChars - extractedChars);
+              if (remTotal === 0) {
+                omittedBlockCount += 1;
+                truncatedBlockCount += 1;
+                degradedReasonSet.add('total_diary_budget_exhausted');
+                blocks.push({
+                  messageIndex: seg.messageIndex,
+                  source: seg.source,
+                  diaryBook,
+                  semanticGroups,
+                  topicGroups: Array.from(blockTopicGroups),
+                  body: '',
+                  originalLength: rawBody.length,
+                  keptLength: 0,
+                  isComplete: false,
+                  truncated: true,
+                  omitted: true,
+                  truncationStrategy: 'omitted_over_total_budget',
+                  truncationReason: 'total_diary_budget_exhausted'
+                });
+              } else {
+                const cap = Math.min(maxSingleBlockChars, remTotal);
+                let keptBody = rawBody;
+                let isComplete = true;
+                let truncated = false;
+                let truncationStrategy = 'none';
+                let truncationReason = null;
+
+                if (rawBody.length > cap) {
+                  keptBody = cutContiguousPrefix(rawBody, cap);
+                  isComplete = false;
+                  truncated = true;
+                  truncationStrategy = 'contiguous_prefix';
+                  const isSingleOver = rawBody.length > maxSingleBlockChars;
+                  truncationReason = isSingleOver
+                    ? 'single_block_exceeded_budget'
+                    : 'total_diary_budget_exhausted';
+                  if (isSingleOver) oversizedBlockCount += 1;
+                  truncatedBlockCount += 1;
+                  degradedReasonSet.add(truncationReason);
+                }
+
+                extractedChars += keptBody.length;
+                explicitChunks.push(keptBody);
+                blocks.push({
+                  messageIndex: seg.messageIndex,
+                  source: seg.source,
+                  diaryBook,
+                  semanticGroups,
+                  topicGroups: Array.from(blockTopicGroups),
+                  body: keptBody,
+                  originalLength: rawBody.length,
+                  keptLength: keptBody.length,
+                  isComplete,
+                  truncated,
+                  omitted: false,
+                  truncationStrategy,
+                  truncationReason
+                });
+              }
+            }
+            openStart = null;
           }
         }
-      } catch {
-        // Ignore malformed comment metadata safely
+      }
+
+      if (openStart !== null) {
+        segMalformed += 1;
+        malformedBlockCount += 1;
+        brokenSpans.push([openStart.tokenStart, noCode.length]);
+      }
+      if (segMalformed > 0) {
+        degradedReasonSet.add('malformed_rag_marker');
       }
     }
-    if (body) {
-      explicitChunks.push(body);
-      for (const def of TOPIC_DEFS) {
-        if (def.ragRe.test(body)) ragTopicGroups.add(def.group);
-      }
-    }
+
+    preparedForFallback.push({
+      seg,
+      noCode,
+      segMalformed,
+      brokenSpans
+    });
   }
 
-  if (explicitChunks.length > 0) {
+  if (blocks.length > 0) {
     return {
+      __isExtractedDiaryContext: true,
       diaryText: explicitChunks.join('\n\n'),
       hasExplicitRagBlocks: true,
-      ragBlockCount: explicitChunks.length,
+      ragBlockCount: blocks.length,
       ragTopicGroups,
-      ragDiaryBooks: Array.from(new Set(ragDiaryBooks))
+      ragDiaryBooks: Array.from(new Set(ragDiaryBooks)),
+      blocks,
+      segmentCount: segments.length,
+      scannedChars,
+      extractedChars,
+      malformedBlockCount,
+      oversizedBlockCount,
+      truncatedBlockCount,
+      omittedBlockCount,
+      scanTruncated,
+      fallbackUsed: false,
+      degraded: degradedReasonSet.size > 0,
+      degradedReasons: Array.from(degradedReasonSet)
     };
   }
 
-  // Secondary path: strip OneRingMemo / OneRingSystem / static baseline sections
-  const hadOneRingMemo = /\[OneRingMemo\s+短期摘要|\[最近\s*\d+\s*条跨端流水\]/.test(noCode);
-  let cleaned = noCode
-    .replace(ONERING_MEMO_SECTION_RE, '\n')
-    .replace(ONERING_RECENT_FLOW_RE, '\n')
-    .replace(ONERING_SYSTEM_LINE_RE, '\n')
-    .replace(BASELINE_SECTION_RE, '\n')
-    .trim();
+  // Secondary path: quarantined legacy fallback (ONLY when zero explicit VCP_RAG_BLOCKs matched)
+  const fallbackChunks = [];
+  let fallbackUsed = false;
+  let hasExplicitRiverMemo = false;
+  let fallbackExtracted = 0;
 
-  // If systemText only contained OneRingMemo and no explicit diary markers outside it, do not treat prompt chrome as diary.
-  const hasDiaryMarker = /\[\[历史日记\]\]|\[检索引擎:\s*RiverMemo|日记|DailyNote|去年日记|历史记录/i.test(cleaned);
-  if (hadOneRingMemo && !hasDiaryMarker) {
-    return empty;
-  }
+  for (const item of preparedForFallback) {
+    const remFallback = maxFallbackChars - fallbackExtracted;
+    if (remFallback <= 0) break;
 
-  const hasExplicitRiverMemo = /\[检索引擎:\s*RiverMemo/i.test(cleaned);
-  if (hasExplicitRiverMemo) {
-    for (const def of TOPIC_DEFS) {
-      if (def.ragRe.test(cleaned)) ragTopicGroups.add(def.group);
+    let candidate = item.noCode;
+    if (item.segMalformed > 0) {
+      candidate = removeRanges(candidate, item.brokenSpans);
+      // Never let broken VCP_RAG_BLOCK fragments leak through loose fallback matching
+      if (!LEGACY_DIARY_HEADER_RE.test(candidate)) continue;
     }
+
+    const hadOneRingMemo = /\[OneRingMemo\s+短期摘要|\[最近\s*\d+\s*条跨端流水\]/.test(candidate);
+    const cleaned = candidate
+      .replace(ONERING_MEMO_SECTION_RE, '\n')
+      .replace(ONERING_RECENT_FLOW_RE, '\n')
+      .replace(ONERING_SYSTEM_LINE_RE, '\n')
+      .replace(BASELINE_SECTION_RE, '\n')
+      .trim();
+
+    if (!cleaned) continue;
+    if (hadOneRingMemo && !STRONG_DIARY_MARKER_RE.test(cleaned)) continue;
+    // Skip oversized non-RAG persona prompts without explicit diary markers
+    if (cleaned.length > 4000 && !LONG_PROMPT_DIARY_GUARD_RE.test(cleaned)) continue;
+
+    let kept = cleaned;
+    if (kept.length > remFallback) {
+      kept = cutContiguousPrefix(kept, remFallback);
+      truncatedBlockCount += 1;
+      degradedReasonSet.add('fallback_budget_exceeded');
+    }
+    if (/\[检索引擎:\s*RiverMemo/i.test(kept)) {
+      hasExplicitRiverMemo = true;
+      for (const def of TOPIC_DEFS) {
+        if (def.ragRe.test(kept)) ragTopicGroups.add(def.group);
+      }
+    }
+    fallbackExtracted += kept.length;
+    fallbackChunks.push(kept);
+    fallbackUsed = true;
   }
 
   return {
-    diaryText: cleaned,
+    __isExtractedDiaryContext: true,
+    diaryText: fallbackChunks.join('\n\n'),
     hasExplicitRagBlocks: hasExplicitRiverMemo,
-    ragBlockCount: hasExplicitRiverMemo ? 1 : 0,
+    ragBlockCount: hasExplicitRiverMemo ? fallbackChunks.length : 0,
     ragTopicGroups,
-    ragDiaryBooks: []
+    ragDiaryBooks: [],
+    blocks: [],
+    segmentCount: segments.length,
+    scannedChars,
+    extractedChars: fallbackExtracted,
+    malformedBlockCount,
+    oversizedBlockCount,
+    truncatedBlockCount,
+    omittedBlockCount,
+    scanTruncated,
+    fallbackUsed,
+    degraded: degradedReasonSet.size > 0,
+    degradedReasons: Array.from(degradedReasonSet)
   };
 }
 
@@ -859,6 +1198,12 @@ function finalizeFactDiagnostics(records = [], fittedEntries = [], skippedEntrie
 
 module.exports = {
   TOPIC_DEFS,
+  TRUSTED_SEGMENT_MARK,
+  MAX_DIARY_SCAN_CHARS,
+  MAX_DIARY_SCAN_TOTAL_CHARS,
+  MAX_EXTRACTED_DIARY_CHARS,
+  MAX_SINGLE_DIARY_BLOCK_CHARS,
+  MAX_FALLBACK_DIARY_CHARS,
   inspectQueryCleanup,
   buildCleanSearchQuery,
   extractRecalledDiaryContext,

@@ -11,7 +11,7 @@ export const cardMeta: CardMeta = {
   minSize: { desktopCols: 3, tabletCols: 3, rows: 8 },
   maxSize: { desktopCols: 12, tabletCols: 6, rows: 24 },
   author: "慈珩 & 冬竹子",
-  version: "2.0.0",
+  version: "2.1.0",
 };
 </script>
 
@@ -55,8 +55,8 @@ onUnmounted(() => lifetime.abort());
     <div class="card-head">
       <div>
         <strong class="card-title">岁月有痕 · 家人近况</strong>
-        <span v-if="overview" class="card-meta">
-          今日主动 {{ overview.globalProactiveToday }}/{{ overview.maxGlobalDailyProactive }}
+        <span v-if="overview" class="card-meta" title="全家共享每日上限，不等于实际收到消息数">
+          主动联系额度 {{ overview.globalProactiveToday }}/{{ overview.maxGlobalDailyProactive }}
         </span>
       </div>
       <div class="card-actions">
@@ -82,7 +82,7 @@ onUnmounted(() => lifetime.abort());
           <span v-if="m.pendingPillsCount > 0" class="pill">药×{{ m.pendingPillsCount }}</span>
         </div>
         <div class="item-sub">
-          {{ m.multimodal.dominantMood }} · 惦记 {{ m.openThreadsCount }} · 认知 {{ m.factsCount }}
+          {{ m.multimodal.spectrum?.chipSummary || m.multimodal.dominantMood }} · 惦记 {{ m.openThreadsCount }} · 认知 {{ m.factsCount }}
         </div>
       </div>
     </div>

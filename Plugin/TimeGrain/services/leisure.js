@@ -1,5 +1,6 @@
 'use strict';
 
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { HOUR_MS, projectAffects } = require('../core/affect');
@@ -8,8 +9,15 @@ const { parseEnabledAgentsSpec, isAgentAllowedBySpec } = require('../core/agent-
 const {
   loadHostToolCallRecordStore,
   queryHostToolCallRecords,
-  verifyCreateTopicRecord
+  verifyCreateTopicRecord,
+  inspectControlMarker,
+  isRecordSucceeded
 } = require('./proactive-delivery');
+const {
+  normalizeAndExtractAction,
+  correlateExperienceChain,
+  buildActivityEvidence
+} = require('./activity-footprint');
 const { isSafeAgentName } = require('../store/work-drawer');
 
 const SAFE_OFFICIAL_VABILITIES = Object.freeze([
@@ -36,10 +44,13 @@ const KNOWN_TOOLS = Object.freeze([
   { name: 'ScriptoriumCollaborator', group: 'create', label: '共笔文坊/白板' },
   { name: 'MediaRenderer', group: 'create', label: '多媒体渲染' },
   { name: 'ChartController', group: 'create', label: '交互图表' },
+  { name: 'SuperDice', group: 'create', label: '超级骰子' },
   { name: 'VCPSuperDice', group: 'create', label: '物理掷骰' },
   { name: 'TarotDivination', group: 'create', label: '塔罗星象' },
+  { name: 'MusicController', group: 'create', label: '音乐播放器' },
   { name: 'TopicSponsor', group: 'share', label: '主动发话题' },
-  { name: 'AgentMessage', group: 'share', label: '成员间留言' }
+  { name: 'AgentMessage', group: 'share', label: '成员间留言' },
+  { name: 'VCPForum', group: 'share', label: 'VCP 论坛' }
 ]);
 
 const LEISURE_REST_RE = /\[\[LeisureRest\]\]/i;
@@ -134,8 +145,8 @@ function loadToolCallRecordStore(projectRoot) {
   return loadHostToolCallRecordStore(projectRoot);
 }
 
-function queryRecentToolCalls(recordStore, { agentId, sinceMs, untilMs }) {
-  return queryHostToolCallRecords(recordStore, { agentId, sinceMs, untilMs });
+function queryRecentToolCalls(recordStore, { agentId, sinceMs, untilMs, includeFailed = false, limit = 50 }) {
+  return queryHostToolCallRecords(recordStore, { agentId, sinceMs, untilMs, includeFailed, limit });
 }
 
 /**
@@ -156,6 +167,7 @@ function createLeisureEngine({
   availableToolsOverride = null,
   isExternalBusy = null,
   consumeManagedShareReceipt = null,
+  isShareClaimedByOther = null,
   clock = Date.now,
   rng = Math.random,
   config = {}
@@ -188,9 +200,23 @@ function createLeisureEngine({
   let lastError = null;
   let nextPlannedTickAt = 0;
   const inFlight = new Set();
+  const activeRunByAgent = new Map();
   const activeContinuationDepthByAgent = new Map();
   const activeContinuationByAgent = new Map();
   const errorStateByAgent = new Map();
+
+  function getActiveRun(agentId) {
+    return activeRunByAgent.get(agentId) || null;
+  }
+
+  function recordActiveRunEvent(agentId, event) {
+    const run = activeRunByAgent.get(agentId);
+    if (!run || !event) return false;
+    if (run.directEvents.length < 40) {
+      run.directEvents.push({ ...event, at: event.at || clock() });
+    }
+    return true;
+  }
 
   function recordDispatchFailure(agentId, nowMs) {
     const prev = errorStateByAgent.get(agentId) || { count: 0, backoffUntil: 0 };
@@ -532,6 +558,13 @@ function createLeisureEngine({
       });
     }
     const startedAt = now;
+    const activityId = `lsr_${crypto.randomBytes(6).toString('hex')}`;
+    activeRunByAgent.set(agentId, {
+      activityId,
+      triggerKind,
+      startedAt,
+      directEvents: []
+    });
     const before = snapshotCounts(agentId, now);
     const prompt = buildLeisurePrompt({
       agentId,
@@ -547,20 +580,35 @@ function createLeisureEngine({
     store.markLeisureWake(agentId, now);
 
     try {
-      const rawResult = await invokeDispatch({ agentId, prompt, triggerKind });
+      const rawResult = await invokeDispatch({ agentId, prompt, triggerKind, activityId });
       const endNow = clock();
       const text = extractResultText(rawResult);
-      const explicitRest = LEISURE_REST_RE.test(text);
+      const restMarker = inspectControlMarker(text, 'LeisureRest');
+      const explicitRest = restMarker.explicit;
+      const quotedRestMarker = restMarker.quotedOnly;
 
       if (rawResult && typeof rawResult === 'object' && (rawResult.status === 'error' || rawResult.skipped)) {
         const reason = rawResult.error || rawResult.reason || 'dispatch_failed';
         recordDispatchFailure(agentId, endNow);
         const log = store.recordLeisureRun({
+          id: activityId,
           agentId,
           triggerKind,
           mode: 'rest',
           summary: `未能唤醒：${reason}`,
-          evidence: { reason, serendipity: useSerendipity },
+          evidence: {
+            reason,
+            serendipity: useSerendipity,
+            activityEvidenceVersion: 1,
+            activityId,
+            sourceKind: triggerKind,
+            outcome: 'error',
+            settlementReason: 'error',
+            recordSource: 'unavailable',
+            coverage: 'unavailable',
+            actions: [],
+            outcomes: []
+          },
           status: 'error',
           error: reason,
           now: endNow
@@ -569,12 +617,39 @@ function createLeisureEngine({
       }
 
       const after = snapshotCounts(agentId, endNow);
+      const afterMeta = store.getMeta(agentId) || {};
+      const concurrentUserTurn = (afterMeta.last_user_at || 0) >= startedAt && (afterMeta.last_user_at || 0) <= endNow;
+
       const recStore = toolCallRecordStore || loadToolCallRecordStore(projectRoot);
-      const toolQuery = queryRecentToolCalls(recStore, {
+      let toolQuery = queryHostToolCallRecords(recStore, {
         agentId,
         sinceMs: startedAt - 2000,
-        untilMs: endNow + 1000
+        untilMs: endNow + 1000,
+        includeFailed: true,
+        limit: 100
       });
+      let allRecords = [...(toolQuery.records || [])];
+      let queryTruncated = Boolean(toolQuery.truncated);
+      // Bounded pagination (max 300 records per run) so heavy sessions don't silently drop actions.
+      let pageOffset = 100;
+      while (toolQuery.available && toolQuery.truncated && pageOffset < 300) {
+        const nextPage = queryHostToolCallRecords(recStore, {
+          agentId,
+          sinceMs: startedAt - 2000,
+          untilMs: endNow + 1000,
+          includeFailed: true,
+          limit: 100,
+          offset: pageOffset
+        });
+        if (!nextPage.available || nextPage.records.length === 0) break;
+        allRecords.push(...nextPage.records);
+        queryTruncated = Boolean(nextPage.truncated);
+        pageOffset += 100;
+      }
+
+      const succeededRecords = allRecords.filter((r) => isRecordSucceeded(r));
+      const succeededTools = Array.from(new Set(succeededRecords.map((r) => String(r?.toolName || r?.tool_name || '').trim()).filter(Boolean)));
+      const recordSourceStatus = toolQuery.sourceStatus || (toolQuery.available ? 'available' : 'disabled');
 
       const newWorks = Math.max(0, after.works - before.works);
       const updatedWork = after.workUpdatedMax > before.workUpdatedMax;
@@ -585,23 +660,75 @@ function createLeisureEngine({
       const toolRecordedLogs = after.leisureLogs.filter((l) => !beforeLogIds.has(l.id));
       const explicitValidLog = toolRecordedLogs.find((l) => ['explored', 'created', 'shared', 'ok'].includes(l.status));
 
-      const searchToolUsed = toolQuery.tools.some((t) => EXPLORE_TOOL_RE.test(t));
-      const createToolUsed = toolQuery.tools.some((t) => CREATE_TOOL_RE.test(t));
+      const searchToolUsed = succeededTools.some((t) => EXPLORE_TOOL_RE.test(t));
+      const createToolUsed = succeededTools.some((t) => CREATE_TOOL_RE.test(t));
       const managedReceipt = typeof consumeManagedShareReceipt === 'function'
-        ? consumeManagedShareReceipt(agentId, startedAt - 1000)
+        ? consumeManagedShareReceipt(agentId, { ownerKind: 'leisure', ownerId: activityId, sinceMs: startedAt - 1000 })
         : null;
-      const verifiedDirectTopic = toolQuery.records
+      const verifiedDirectTopics = succeededRecords
         .map((r) => verifyCreateTopicRecord(r, agentId))
-        .find((chk) => chk.verified) || null;
-      const anyShareAttempted = toolQuery.tools.some((t) => SHARE_TOOL_RE.test(t));
+        .filter((chk) => {
+          if (!chk.verified) return false;
+          if (typeof isShareClaimedByOther === 'function' && isShareClaimedByOther(chk, 'leisure', activityId)) {
+            return false;
+          }
+          return true;
+        });
+      const directBoundTopic = verifiedDirectTopics.find((chk) =>
+        (managedReceipt?.recordId && chk.recordId === managedReceipt.recordId) ||
+        (managedReceipt?.topicId && chk.topicId === managedReceipt.topicId) ||
+        Boolean(chk.runId && chk.runId === activityId)
+      ) || null;
+      const candidateTopic = !directBoundTopic && verifiedDirectTopics.length > 0 ? verifiedDirectTopics[0] : null;
+      const anyShareAttempted = allRecords.some((r) => {
+        const tn = String(r?.toolName || r?.tool_name || '');
+        if (!SHARE_TOOL_RE.test(tn)) return false;
+        if (tn.toLowerCase() === 'topicsponsor' && typeof isShareClaimedByOther === 'function' && isShareClaimedByOther({ recordId: r?.id }, 'leisure', activityId)) {
+          return false;
+        }
+        return true;
+      });
       const unauthorizedShareAttempt = anyShareAttempted && !eligibility.effectiveShareEnabled;
       const allowedShareUsed = Boolean(
         eligibility.effectiveShareEnabled && (
           (managedReceipt && managedReceipt.status === 'sent') ||
-          verifiedDirectTopic
+          directBoundTopic
         )
       );
-      const verifiedTopicId = managedReceipt?.topicId || verifiedDirectTopic?.topicId || null;
+      const verifiedTopicId = managedReceipt?.topicId || directBoundTopic?.topicId || null;
+
+      // Normalize every tool call record into safe ActionViews & build correlated experience chain.
+      const runCtx = activeRunByAgent.get(agentId) || { directEvents: [] };
+      const normalizedActions = allRecords
+        .map((r) => {
+          const tn = String(r?.toolName || r?.tool_name || '').toLowerCase();
+          const claimedByOther = (tn === 'topicsponsor' || tn === 'timegrain')
+            && typeof isShareClaimedByOther === 'function'
+            && isShareClaimedByOther({ recordId: r?.id }, 'leisure', activityId);
+          if (claimedByOther && tn === 'topicsponsor') return null;
+          const hasDirectMarker = !claimedByOther && Boolean(
+            (managedReceipt?.recordId && r?.id === managedReceipt.recordId) ||
+            (directBoundTopic?.recordId && r?.id === directBoundTopic.recordId) ||
+            (tn === 'timegrain' && r?.sourceNode === 'TimeGrain')
+          );
+          return normalizeAndExtractAction(r, {
+            expectedAgentId: agentId,
+            association: hasDirectMarker ? 'direct' : 'window_candidate'
+          });
+        })
+        .filter(Boolean);
+
+      const chain = correlateExperienceChain({
+        actions: normalizedActions,
+        directEvents: runCtx.directEvents,
+        managedReceipt: eligibility.effectiveShareEnabled ? managedReceipt : null,
+        diaryChangedFallback: diaryChanged,
+        concurrentUserTurn,
+        agentId
+      });
+
+      const hasDiaryReceipt = chain.outcomes.some((o) => o.kind === 'diary' && o.verified);
+      const hasObservablePrimaryAction = chain.actions.some((a) => !a.isAuxiliary && a.executionStatus === 'success');
 
       const hasValidActivity =
         newWorks > 0 ||
@@ -609,6 +736,7 @@ function createLeisureEngine({
         newThreads > 0 ||
         newInterests > 0 ||
         diaryChanged ||
+        hasDiaryReceipt ||
         Boolean(explicitValidLog) ||
         searchToolUsed ||
         createToolUsed ||
@@ -617,50 +745,88 @@ function createLeisureEngine({
 
       let mode = 'rest';
       let status = 'rest';
-      let summary = explicitRest ? '安静歇了一会儿' : '这次没有产生新的探索或创作';
+      let settlementReason = 'no_detected_activity';
+      let summary = '本次唤醒未检出活动（未收到明确休息指令）';
 
       if (explicitRest && !hasValidActivity) {
         mode = 'rest';
         status = 'rest';
+        settlementReason = hasObservablePrimaryAction ? 'rest_after_activity' : 'explicit_rest';
+        summary = hasObservablePrimaryAction ? '进行了一些消遣或操作后休息' : '明确选择安静休息';
+      } else if (!hasValidActivity) {
+        mode = 'rest';
+        status = 'rest';
+        if (hasObservablePrimaryAction) {
+          settlementReason = 'rest_after_activity';
+          summary = '进行了一些消遣或操作后休息';
+        } else if (!toolQuery.available) {
+          settlementReason = 'evidence_unavailable';
+          summary = '未检出本地变更（宿主调用记录源未启用或异常）';
+        } else {
+          settlementReason = 'no_detected_activity';
+          summary = quotedRestMarker ? '本次唤醒未检出活动（正文中仅引用休息标记）' : '本次唤醒未检出活动（未收到明确休息指令）';
+        }
       } else if (newWorks > 0 || updatedWork || createToolUsed) {
         mode = 'create';
         status = 'created';
+        settlementReason = explicitRest ? 'rest_after_activity' : 'completed';
         summary = explicitValidLog?.summary || (createToolUsed ? '完成了一次小创作' : `推进了作品/草稿（新增 ${newWorks} 项）`);
       } else if (explicitValidLog) {
         mode = explicitValidLog.mode || 'explore';
         status = explicitValidLog.status === 'shared' ? 'shared' : explicitValidLog.status === 'created' ? 'created' : 'explored';
+        settlementReason = explicitRest ? 'rest_after_activity' : 'completed';
         summary = explicitValidLog.summary || '完成了一次自主探索';
-      } else if (diaryChanged || searchToolUsed || newThreads > 0 || newInterests > 0) {
+      } else if (diaryChanged || hasDiaryReceipt || searchToolUsed || newThreads > 0 || newInterests > 0) {
         mode = 'explore';
         status = 'explored';
+        settlementReason = explicitRest ? 'rest_after_activity' : 'completed';
         summary = searchToolUsed
-          ? `自主探索（调用 ${toolQuery.tools.filter((t) => EXPLORE_TOOL_RE.test(t)).join(' / ')}）`
-          : diaryChanged
+          ? `自主探索（调用 ${succeededTools.filter((t) => EXPLORE_TOOL_RE.test(t)).join(' / ')}）`
+          : (hasDiaryReceipt || diaryChanged)
             ? '写下了一段新的日记'
             : `记下了新的好奇或兴趣（新增 ${newThreads + newInterests} 项）`;
       } else if (allowedShareUsed) {
         mode = 'share';
         status = 'shared';
+        settlementReason = explicitRest ? 'rest_after_activity' : 'completed';
         summary = '主动创建新话题发起了一次分享';
+      }
+
+      const activityEvidence = buildActivityEvidence({
+        activityId,
+        sourceKind: triggerKind,
+        outcome: status,
+        settlementReason,
+        recordSourceStatus,
+        truncated: queryTruncated,
+        concurrentUserTurn,
+        chain,
+        fallbackSummary: summary
+      });
+      // Use deterministic human-readable headline when real actions/outcomes were extracted (D15 / A98).
+      if (chain.actions.some((a) => !a.isAuxiliary) || chain.outcomes.some((o) => o.verified)) {
+        summary = activityEvidence.headline;
       }
 
       if (status !== 'rest') {
         store.markLeisureActivity(agentId, endNow);
       }
 
-      // Only record proactive_log if direct TopicSponsor(CreateTopic) was used without managed AgentSoul(share).
-      if (allowedShareUsed && !managedReceipt && verifiedDirectTopic) {
+      // Only record proactive_log if direct-bound TopicSponsor(CreateTopic) was used without managed TimeGrain(share).
+      if (allowedShareUsed && !managedReceipt && directBoundTopic) {
         const res = store.reserveProactive({
           agentId,
           kind: 'leisure_share',
-          dedupKey: `leisure_share:${agentId}:${dateKey(endNow)}:${startedAt}`,
+          dedupKey: `leisure_share:${agentId}:${dateKey(endNow)}:${activityId}`,
           summary,
           now: endNow
         });
         if (res.reserved) {
           store.finishProactive(res.entry.id, 'sent', endNow, {
             topicId: verifiedTopicId,
-            recordId: verifiedDirectTopic.recordId || null
+            recordId: directBoundTopic.recordId || null,
+            sentAt: directBoundTopic.startedAtMs || endNow,
+            reason: 'verified_direct_record'
           });
         }
       }
@@ -670,24 +836,29 @@ function createLeisureEngine({
       }
 
       const log = store.recordLeisureRun({
+        id: activityId,
         agentId,
         triggerKind,
         mode,
         summary,
-        toolUsed: toolQuery.tools.join(', '),
+        toolUsed: succeededTools.join(', '),
         evidence: {
+          ...activityEvidence,
           newWorks,
           updatedWork,
           newThreads,
           newInterests,
           diaryChanged,
           explicitRest,
+          quotedRestMarker,
           serendipity: useSerendipity,
           createToolUsed,
           unauthorizedShareAttempt,
           verifiedTopicId,
+          candidateTopicId: candidateTopic?.topicId || null,
+          candidateRecordId: candidateTopic?.recordId || null,
           toolCallRecordVerified: toolQuery.available || Boolean(managedReceipt),
-          toolNames: toolQuery.tools,
+          toolNames: succeededTools,
           continuationId: continuation?.id || null
         },
         status,
@@ -701,6 +872,7 @@ function createLeisureEngine({
       recordDispatchFailure(agentId, endNow);
       lastError = { at: endNow, message: String(err?.message || err).slice(0, 200) };
       const log = store.recordLeisureRun({
+        id: activityId,
         agentId,
         triggerKind,
         mode: 'rest',
@@ -711,6 +883,7 @@ function createLeisureEngine({
       });
       return { status: 'error', agentId, triggerKind, error: err?.message || String(err), log };
     } finally {
+      activeRunByAgent.delete(agentId);
       activeContinuationDepthByAgent.delete(agentId);
       activeContinuationByAgent.delete(agentId);
       inFlight.delete(agentId);
@@ -1002,6 +1175,8 @@ function createLeisureEngine({
     checkEligibility,
     checkSharePermission,
     isAgentRunning,
+    getActiveRun,
+    recordActiveRunEvent,
     getActiveContinuationDepth,
     getActiveContinuation,
     buildLeisurePrompt,
