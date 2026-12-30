@@ -93,7 +93,7 @@ test('full lifecycle: affect with reason, thread resolve cascade, no_follow_up, 
 
     // Turn 1: should inject pill, reason-bearing affect, both threads, updated preference, experience, and anti-resurrection against stale diary
     const staleDiarySystem = '[[历史日记]] 冬竹子以前说过回复风格是多用长段落详细分析。\n{{AgentSoul}}';
-    const turn1 = await plugin.processMessages(makeMessages(staleDiarySystem, '今天有点累，想随便聊聊'));
+    const turn1 = await plugin.processMessages(makeMessages(staleDiarySystem, '今天排查有点烦躁，想吐槽聊聊'));
     const sys1 = turn1[0].content;
     assert.match(sys1, /这次回复控制在三句以内/);
     assert.match(sys1, /冬竹子等 fetch failed 等烦了/);

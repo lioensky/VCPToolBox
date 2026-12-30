@@ -1539,9 +1539,41 @@ function openSoulDb(filename = ':memory:', { clock = Date.now, allowedArtifactRo
   function appendEvidenceNote(existing, extra) {
     const cleanExtra = String(extra || '').trim();
     const cleanExisting = String(existing || '').trim();
-    if (!cleanExtra || cleanExisting.includes(cleanExtra)) return cleanExisting;
-    const joined = [cleanExisting, cleanExtra].filter(Boolean).join('；');
-    return joined.length > 400 ? `${joined.slice(0, 399)}…` : joined;
+    if (!cleanExtra) return cleanExisting;
+    const tokenOrder = [];
+    const seenTokens = new Set();
+    const collectTokens = (text) => {
+      for (const tok of extractSourceTokens(text)) {
+        if (!seenTokens.has(tok)) {
+          seenTokens.add(tok);
+          tokenOrder.push(tok);
+        }
+      }
+    };
+    collectTokens(cleanExisting);
+    collectTokens(cleanExtra);
+    const keptTokens = tokenOrder.slice(-12);
+    const tokenSuffix = keptTokens.length > 0 ? keptTokens.map((t) => `[src:${t}]`).join(' ') : '';
+
+    const stripTokens = (text) => String(text || '').replace(/\[src:[^\]]+\]/g, ' ').replace(/\s+/g, ' ').trim();
+    const proseExisting = stripTokens(cleanExisting);
+    const proseExtra = stripTokens(cleanExtra);
+    const proseParts = [];
+    if (proseExisting) proseParts.push(proseExisting);
+    if (proseExtra && !proseExisting.includes(proseExtra)) proseParts.push(proseExtra);
+    const joinedProse = proseParts.join('；');
+
+    if (!tokenSuffix) {
+      return joinedProse.length > 400 ? `${joinedProse.slice(0, 399)}…` : joinedProse;
+    }
+    if (!joinedProse) {
+      return tokenSuffix;
+    }
+    const maxProseBudget = Math.max(80, 400 - tokenSuffix.length - 1);
+    const finalProse = joinedProse.length > maxProseBudget
+      ? `${joinedProse.slice(0, maxProseBudget - 1)}…`
+      : joinedProse;
+    return `${finalProse} ${tokenSuffix}`;
   }
 
   function supportExperience(agentId, expId, { evidenceNote = '', sourceKey = '', minIntervalMs = 2 * HOUR_MS, now = nowMs() } = {}) {
@@ -1606,6 +1638,7 @@ function openSoulDb(filename = ':memory:', { clock = Date.now, allowedArtifactRo
     sourceKey = '',
     status = 'trial',
     enforceAdmission = false,
+    allowResurrectRetired = false,
     minSupportIntervalMs = 2 * HOUR_MS,
     now = nowMs()
   }) {
@@ -1638,6 +1671,24 @@ function openSoulDb(filename = ':memory:', { clock = Date.now, allowedArtifactRo
         now
       });
       return supported.experience;
+    }
+    if (!allowResurrectRetired) {
+      const retired = db.prepare("SELECT * FROM experiences WHERE agent_id = ? AND status = 'retired' ORDER BY updated_at DESC").all(agentId);
+      const retiredMatch = retired.find((row) => {
+        if (hasOppositeExperiencePolarity(row.behavior_guidance, cleanGuidance)) return false;
+        const sceneOk = row.scene === scene || row.scene === 'global' || scene === 'global';
+        if (!sceneOk) return false;
+        return guidanceSimilarity(row.behavior_guidance, cleanGuidance) >= 0.75;
+      });
+      if (retiredMatch) {
+        return {
+          rejected: true,
+          reason: 'retired_conflict',
+          retiredId: retiredMatch.id,
+          retiredGuidance: retiredMatch.behavior_guidance,
+          counterNote: retiredMatch.counter_note || ''
+        };
+      }
     }
     const id = makeId('exp');
     const storedNote = attachSourceToken(String(evidenceNote || '').slice(0, 1000), sourceKey).slice(0, 1200);
@@ -1909,8 +1960,71 @@ function openSoulDb(filename = ':memory:', { clock = Date.now, allowedArtifactRo
   }
 
   // --- Proactive Log & Budget (R5 / P11 / P13) ---
-  function reserveProactive({ agentId, kind, dedupKey, refId = null, summary = '', now = nowMs() }) {
-    try {
+  function hasActiveReservedProactive(agentId, now = nowMs(), { staleMs = 15 * 60000, excludeId = null } = {}) {
+    if (!agentId) return false;
+    const cutoff = now - Math.max(60000, Number(staleMs) || 15 * 60000);
+    const row = excludeId
+      ? db.prepare(`
+          SELECT id FROM proactive_log
+          WHERE agent_id = ? AND status = 'reserved' AND created_at > ? AND id != ?
+          LIMIT 1
+        `).get(agentId, cutoff, excludeId)
+      : db.prepare(`
+          SELECT id FROM proactive_log
+          WHERE agent_id = ? AND status = 'reserved' AND created_at > ?
+          LIMIT 1
+        `).get(agentId, cutoff);
+    return Boolean(row);
+  }
+
+  function reserveProactive({
+    agentId,
+    kind,
+    dedupKey,
+    refId = null,
+    summary = '',
+    enforceSingleFlight = false,
+    excludeId = null,
+    cooldownMs = 0,
+    maxDailyGlobal = 0,
+    staleReservedMs = 15 * 60000,
+    now = nowMs()
+  }) {
+    const runReserve = db.transaction(() => {
+      if (enforceSingleFlight) {
+        const staleCutoff = now - Math.max(60000, Number(staleReservedMs) || 15 * 60000);
+        db.prepare(`
+          UPDATE proactive_log SET status = 'expired'
+          WHERE agent_id = ? AND status = 'reserved' AND created_at <= ?
+        `).run(agentId, staleCutoff);
+        const activeReserved = excludeId
+          ? db.prepare(`
+              SELECT id FROM proactive_log
+              WHERE agent_id = ? AND status = 'reserved' AND created_at > ? AND id != ?
+              LIMIT 1
+            `).get(agentId, staleCutoff, excludeId)
+          : db.prepare(`
+              SELECT id FROM proactive_log
+              WHERE agent_id = ? AND status = 'reserved' AND created_at > ?
+              LIMIT 1
+            `).get(agentId, staleCutoff);
+        if (activeReserved) {
+          return { reserved: false, reason: 'in_flight' };
+        }
+        if (cooldownMs > 0) {
+          const metaRow = db.prepare('SELECT last_proactive_at FROM agent_meta WHERE agent_id = ?').get(agentId);
+          const lastAt = Number(metaRow?.last_proactive_at || 0);
+          if (lastAt > 0 && now - lastAt < cooldownMs) {
+            return { reserved: false, reason: 'agent_cooldown' };
+          }
+        }
+        if (maxDailyGlobal > 0) {
+          const usedToday = countGlobalProactiveToday(now);
+          if (usedToday >= maxDailyGlobal) {
+            return { reserved: false, reason: 'global_budget_exhausted' };
+          }
+        }
+      }
       const id = makeId('pro');
       const cleanSummary = stripReservedProactiveTags(summary).slice(0, 240);
       db.prepare(`
@@ -1918,6 +2032,9 @@ function openSoulDb(filename = ':memory:', { clock = Date.now, allowedArtifactRo
         VALUES (?, ?, ?, ?, ?, 'reserved', ?, ?, NULL)
       `).run(id, agentId, kind, dedupKey, refId, cleanSummary, now);
       return { reserved: true, entry: db.prepare('SELECT * FROM proactive_log WHERE id = ?').get(id) };
+    });
+    try {
+      return runReserve();
     } catch (err) {
       if (String(err.message || '').includes('UNIQUE constraint')) {
         return { reserved: false, reason: 'duplicate' };
@@ -2401,6 +2518,7 @@ function openSoulDb(filename = ':memory:', { clock = Date.now, allowedArtifactRo
     markWorkShared,
     listWorks,
     reserveProactive,
+    hasActiveReservedProactive,
     finishProactive,
     getProactiveLogById,
     listProactiveLogs,

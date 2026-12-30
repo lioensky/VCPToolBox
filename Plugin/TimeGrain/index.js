@@ -188,14 +188,22 @@ function loadEnvFile(envPath) {
 
 const QUIET_SKIP_RE = /\[\[QuietSkip\]\]/i;
 
-function hasDirectRunBinding(result, rec, chk, reservationId, { isClaimedByOther = null } = {}) {
-  if (reservationId && chk?.runId && chk.runId === reservationId) return true;
-  if (chk?.sourceNode === 'TimeGrain') {
-    if (typeof isClaimedByOther === 'function' && isClaimedByOther(chk, 'proactive', reservationId)) {
-      return false;
-    }
-    return true;
+function hasDirectRunBinding(result, rec, chk, reservationId, { isClaimedByOther = null, expectedTopicName = '', expectedMessage = '' } = {}) {
+  // Explicit runId conflict ALWAYS rejects first (even if sourceNode === 'TimeGrain').
+  if (reservationId && chk?.runId && chk.runId !== reservationId) {
+    return false;
   }
+  if (typeof isClaimedByOther === 'function' && isClaimedByOther(chk, 'proactive', reservationId)) {
+    return false;
+  }
+  const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+  if (expectedTopicName && chk?.topicName && chk.topicName !== expectedTopicName) {
+    return false;
+  }
+  if (expectedMessage && chk?.initialMessage && norm(chk.initialMessage) !== norm(expectedMessage)) {
+    return false;
+  }
+  if (reservationId && chk?.runId && chk.runId === reservationId) return true;
   if (result && typeof result === 'object') {
     const ids = [];
     if (result.recordId) ids.push(String(result.recordId).trim());
@@ -209,6 +217,15 @@ function hasDirectRunBinding(result, rec, chk, reservationId, { isClaimedByOther
     if (rec?.id && ids.includes(String(rec.id).trim())) return true;
     const directTopic = String(result.topicId || result.topic_id || '').trim();
     if (directTopic && chk?.topicId && directTopic === chk.topicId) return true;
+  }
+  if (chk?.sourceNode === 'TimeGrain' && !chk?.runId) {
+    if (expectedTopicName || expectedMessage) {
+      return Boolean(
+        (!expectedTopicName || chk?.topicName === expectedTopicName) &&
+        (!expectedMessage || (chk?.initialMessage && norm(chk.initialMessage) === norm(expectedMessage)))
+      );
+    }
+    return true;
   }
   return false;
 }
@@ -265,6 +282,8 @@ function createVcpAgentDispatcher(
       };
     }
 
+    const structuredHint = extractCreateTopicBlock(text);
+
     // Priority 2: Inspect host TopicSponsor records (including failed/running to explain evidence accurately)
     const recStore = toolCallRecordStore || loadToolCallRecordStore(projectRoot);
     const toolQuery = queryHostToolCallRecords(recStore, {
@@ -286,9 +305,16 @@ function createVcpAgentDispatcher(
         if (chk.verified && typeof isShareClaimedByOther === 'function' && isShareClaimedByOther(chk, 'proactive', ownerId)) {
           continue;
         }
+        if (chk.verified && ownerId && chk.runId && chk.runId !== ownerId) {
+          continue;
+        }
         sawTopicAttempt = true;
         if (chk.verified) {
-          if (hasDirectRunBinding(result, rec, chk, ownerId, { isClaimedByOther: isShareClaimedByOther })) {
+          if (hasDirectRunBinding(result, rec, chk, ownerId, {
+            isClaimedByOther: isShareClaimedByOther,
+            expectedTopicName: structuredHint?.topicName || '',
+            expectedMessage: structuredHint?.initialMessage || ''
+          })) {
             return {
               status: 'sent',
               delivered: true,
@@ -435,6 +461,9 @@ function createTimeGrainPlugin(options = {}) {
   const recentRecallDiagnostics = new Map(); // agentId -> bounded array (max 20)
   const inFlightPills = new Set();
   const lastLoggedInjectionByAgent = new Map();
+  const recentTurnRenderCache = new Map(); // agentId -> { key, renderedText, renderedAt }
+  const lastMutationAtByAgent = new Map(); // agentId -> timestamp of last mutating tool call
+  const TOOL_CONTINUATION_CACHE_TTL_MS = 120 * 1000;
   let reqSeq = 0;
   const clock = typeof options.clock === 'function' ? options.clock : Date.now;
 
@@ -522,7 +551,8 @@ function createTimeGrainPlugin(options = {}) {
       mentionCooldownHours: Math.max(0, toNum(pickCfg(cfg, 'MENTION_COOLDOWN_HOURS'), 4)),
       proactiveEnabled: toBool(pickCfg(cfg, 'PROACTIVE_ENABLED'), false),
       leisureEnabled: toBool(pickCfg(cfg, 'LEISURE_ENABLED'), false),
-      detailedRecallDiagnostics: toBool(pickCfg(cfg, 'RECALL_DIAGNOSTICS_DETAIL'), false)
+      detailedRecallDiagnostics: toBool(pickCfg(cfg, 'RECALL_DIAGNOSTICS_DETAIL'), false),
+      allowGroupPrivateContext: toBool(pickCfg(cfg, 'ALLOW_GROUP_PRIVATE_CONTEXT'), false)
     };
 
     const worksRoot = options.worksDir || (dbPath !== ':memory:' ? path.join(path.dirname(dbPath), 'works') : null);
@@ -741,7 +771,7 @@ function createTimeGrainPlugin(options = {}) {
     console.log(
       `[TimeGrain] Initialized. db=${dbPath}, agents=${enabledSpec.mode === 'none' ? 'none' : enabledSpec.mode === 'list' ? enabledAgents.join(',') : 'all'}, contextBridge=${memoryBridge.hasContextBridge}, proactive=${runtimeConfig.proactiveEnabled}`
     );
-    return { status: 'initialized', version: '1.1.0' };
+    return { status: 'initialized', version: '1.1.2' };
   }
 
   async function processMessages(messages, requestConfig = {}) {
@@ -783,6 +813,36 @@ function createTimeGrainPlugin(options = {}) {
         : (identity.searchQuery ?? queryCleanup.searchQuery ?? buildCleanSearchQuery(effectiveUserText));
       const scene = detectScene(searchQuery || (queryCleanup.strippedWrappers?.length > 0 ? '' : effectiveUserText));
       const paused = meta.paused === 1;
+      const isGroupRestricted = Boolean(identity.isGroup && !runtimeConfig.allowGroupPrivateContext);
+      if (isGroupRestricted) {
+        const cleared = injectContext(messages, '', requestConfig?.signal, { targetAgentName: agentId, allowEmpty: true });
+        recordSkip({ agentId, reason: 'group_private_blocked', scene, detail: identity.conversationId || 'group' });
+        if (runtimeConfig.debug) {
+          console.log(`[TimeGrain] group privacy guard active for ${agentId}; skipped private context injection`);
+        }
+        return cleared.injected ? cleared.messages : messages;
+      }
+
+      const contCacheKey = `${agentId}|${identity.conversationId || ''}|${searchQuery}`;
+      if (identity.isToolContinuation && !paused) {
+        const cached = recentTurnRenderCache.get(agentId);
+        const lastMutAt = lastMutationAtByAgent.get(agentId) || 0;
+        const metaUpdatedAt = Number(meta.updated_at || 0);
+        if (
+          cached &&
+          cached.key === contCacheKey &&
+          now - cached.renderedAt <= TOOL_CONTINUATION_CACHE_TTL_MS &&
+          lastMutAt <= cached.renderedAt &&
+          metaUpdatedAt <= cached.renderedAt
+        ) {
+          const reused = injectContext(messages, cached.renderedText, requestConfig?.signal, { targetAgentName: agentId });
+          if (runtimeConfig.debug) {
+            console.log(`[TimeGrain] Reused same-turn context for ${agentId} on tool continuation`);
+          }
+          return reused.injected ? reused.messages : messages;
+        }
+      }
+
       const requestId = `req_${now}_${++reqSeq}`;
       const diagCollector = { stages: Object.create(null) };
       const ragContext = paused ? null : extractRecalledDiaryContext(identity.systemSegments || identity.systemText);
@@ -896,6 +956,14 @@ function createTimeGrainPlugin(options = {}) {
           return messages;
         }
 
+        if (!paused) {
+          recentTurnRenderCache.set(agentId, {
+            key: contCacheKey,
+            renderedText: rendered.text,
+            renderedAt: now
+          });
+        }
+
         const factDiag = rendered.factDiagnostics || {
           renderedFactCount: rendered.renderedFactCount || 0,
           coveredFactCount: rendered.coveredFactCount || 0,
@@ -905,49 +973,51 @@ function createTimeGrainPlugin(options = {}) {
           trace: []
         };
         const includePrivateText = Boolean(runtimeConfig.detailedRecallDiagnostics);
-        recordRecallDiagnostic(agentId, {
-          requestId,
-          timestamp: now,
-          conversationId: identity.conversationId,
-          conversationIdSource: identity.conversationIdSource || 'unknown',
-          isGenuineUserTurn: Boolean(identity.isRealUserDirect),
-          scene,
-          paused,
-          rawQueryLength: queryCleanup.rawLength,
-          cleanQueryLength: queryCleanup.cleanLength,
-          strippedWrappers: queryCleanup.strippedWrappers,
-          ...(includePrivateText ? { queryPreview: searchQuery.slice(0, 200) } : {}),
-          vectorPrep,
-          ragCollaboration: summarizeRagCollaboration(ragContext),
-          stages: diagCollector.stages,
-          candidateCount: factDiag.candidateCount,
-          renderedFactCount: factDiag.renderedFactCount,
-          coveredFactCount: factDiag.coveredFactCount,
-          groupedCount: factDiag.groupedCount,
-          conflictCount: staleConflicts.length,
-          usedChars: rendered.usedChars,
-          budget: runtimeConfig.budget,
-          includedKeys: rendered.includedKeys,
-          trace: factDiag.trace.map((item) => ({
-            id: item.id,
-            key: includePrivateText ? item.key : undefined,
-            category: item.category,
-            scope: item.scope,
-            topicGroup: item.topicGroup,
-            isTemp: item.isTemp,
-            isOperationalLog: item.isOperationalLog,
-            lex: item.lex,
-            sem: item.sem,
-            fused: item.fused,
-            channel: item.channel,
-            ragTopicCueHit: item.ragTopicCueHit,
-            associationSource: item.associationSource,
-            rank: item.rank,
-            selected: item.selected,
-            absorbedInto: item.absorbedInto,
-            dropReason: item.dropReason
-          }))
-        });
+        if (!identity.isToolContinuation) {
+          recordRecallDiagnostic(agentId, {
+            requestId,
+            timestamp: now,
+            conversationId: identity.conversationId,
+            conversationIdSource: identity.conversationIdSource || 'unknown',
+            isGenuineUserTurn: Boolean(identity.isRealUserDirect),
+            scene,
+            paused,
+            rawQueryLength: queryCleanup.rawLength,
+            cleanQueryLength: queryCleanup.cleanLength,
+            strippedWrappers: queryCleanup.strippedWrappers,
+            ...(includePrivateText ? { queryPreview: searchQuery.slice(0, 200) } : {}),
+            vectorPrep,
+            ragCollaboration: summarizeRagCollaboration(ragContext),
+            stages: diagCollector.stages,
+            candidateCount: factDiag.candidateCount,
+            renderedFactCount: factDiag.renderedFactCount,
+            coveredFactCount: factDiag.coveredFactCount,
+            groupedCount: factDiag.groupedCount,
+            conflictCount: staleConflicts.length,
+            usedChars: rendered.usedChars,
+            budget: runtimeConfig.budget,
+            includedKeys: rendered.includedKeys,
+            trace: factDiag.trace.map((item) => ({
+              id: item.id,
+              key: includePrivateText ? item.key : undefined,
+              category: item.category,
+              scope: item.scope,
+              topicGroup: item.topicGroup,
+              isTemp: item.isTemp,
+              isOperationalLog: item.isOperationalLog,
+              lex: item.lex,
+              sem: item.sem,
+              fused: item.fused,
+              channel: item.channel,
+              ragTopicCueHit: item.ragTopicCueHit,
+              associationSource: item.associationSource,
+              rank: item.rank,
+              selected: item.selected,
+              absorbedInto: item.absorbedInto,
+              dropReason: item.dropReason
+            }))
+          });
+        }
 
         const injSig = `${identity.conversationId}|${scene}|${rendered.consumedPillIds.join(',')}|${rendered.text}`;
         const prevInj = lastLoggedInjectionByAgent.get(agentId);
@@ -1010,7 +1080,14 @@ function createTimeGrainPlugin(options = {}) {
     if (!callerAgent || store?.getMeta(callerAgent)?.paused !== 1) {
       reflector?.notifyActivity?.(callerAgent || null);
     }
-    return toolHandler.processToolCall(args, directContext);
+    const res = await toolHandler.processToolCall(args, directContext);
+    const cmd = String(args?.command || '').trim().toLowerCase();
+    const act = String(args?.action || '').trim().toLowerCase();
+    const isReadOnlyCall = cmd === 'inspect' || ['list', 'status', 'read_work'].includes(act);
+    if (callerAgent && !isReadOnlyCall && res?.status !== 'error') {
+      lastMutationAtByAgent.set(callerAgent, clock());
+    }
+    return res;
   }
 
   async function shutdown() {
@@ -1037,6 +1114,8 @@ function createTimeGrainPlugin(options = {}) {
     recentSkips.length = 0;
     recentRecallDiagnostics.clear();
     lastLoggedInjectionByAgent.clear();
+    recentTurnRenderCache.clear();
+    lastMutationAtByAgent.clear();
     initialized = false;
   }
 
@@ -1288,7 +1367,7 @@ function createTimeGrainPlugin(options = {}) {
   function inspect() {
     return {
       initialized,
-      version: '1.1.0',
+      version: '1.1.2',
       hasContextBridge: Boolean(memoryBridge?.hasContextBridge),
       hasSemanticBridge: Boolean(memoryBridge?.hasSemanticBridge),
       config: { ...runtimeConfig },
@@ -1398,7 +1477,7 @@ function createTimeGrainPlugin(options = {}) {
 
     return {
       status: 'success',
-      version: '1.1.0',
+      version: '1.1.2',
       timestamp: new Date(now).toISOString(),
       agents,
       focus

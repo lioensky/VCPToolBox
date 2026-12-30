@@ -1,8 +1,8 @@
 {
   "manifestVersion": "1.0.0",
   "name": "TimeGrain",
-  "version": "1.1.0",
-  "displayName": "TimeGrain 1.1.0 · 岁月有痕",
+  "version": "1.1.2",
+  "displayName": "TimeGrain 1.1.2 · 岁月有痕",
   "icon": "auto_stories",
   "description": "VCP 原生融合精简版数字人格连续性与成长插件：有原因且会衰减的混合情绪、用户认知与纠偏、未完事项与情绪联动解除、单轮即焚药盒、经验成长、个人兴趣与作品档案、四源主动节律（心房/心室/回响/分享）。复用 DailyNote / RiverMemo / OneRing，默认零额外分析模型调用（可选开启闲时反刍与闲暇时光）。",
   "author": "慈珩 & 冬竹子",
@@ -86,6 +86,11 @@
     "TIMEGRAIN_RECALL_DIAGNOSTICS_DETAIL": {
       "type": "boolean",
       "description": "是否在注入透视的召回诊断中保留详细条目明细（默认关闭，仅保存在受限内存中）。",
+      "default": false
+    },
+    "TIMEGRAIN_ALLOW_GROUP_PRIVATE_CONTEXT": {
+      "type": "boolean",
+      "description": "群聊场景下是否允许注入成员私人心境、认知与未完事项（默认关闭，保护私聊隐私不外溢至群聊）。",
       "default": false
     },
     "TIMEGRAIN_REFLECT_ENABLED": {

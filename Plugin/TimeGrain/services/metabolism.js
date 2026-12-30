@@ -55,7 +55,7 @@ function bigramSimilarity(a, b) {
  * - Low-risk actions auto-apply (expired open threads -> deferred; well-supported trial experience -> active).
  * - Sensitive or ambiguous actions are queued into metabolism_proposals for user approval (never auto-delete protected facts).
  */
-function runMetabolism(store, agentId, { now = Date.now(), autoApplyLowRisk = true } = {}) {
+function runMetabolism(store, agentId, { now = Date.now(), autoApplyLowRisk = true, minTrialAgeMs = 24 * HOUR_MS } = {}) {
   const autoApplied = [];
   const proposals = [];
 
@@ -80,10 +80,14 @@ function runMetabolism(store, agentId, { now = Date.now(), autoApplyLowRisk = tr
     }
   }
 
-  // 2. Trial experiences with support_count >= 2 -> promote (low-risk)
+  // 2. Trial experiences with support_count >= 2 and min observation age (>= 24h by default) -> promote (low-risk)
+  const effectiveMinTrialAgeMs = Number.isFinite(Number(minTrialAgeMs))
+    ? Math.max(0, Number(minTrialAgeMs))
+    : 24 * HOUR_MS;
   const trials = store.listExperiences(agentId, { statuses: ['trial'] });
   for (const exp of trials) {
-    if (exp.support_count >= 2) {
+    const ageMs = now - (Number(exp.created_at) || 0);
+    if (exp.support_count >= 2 && ageMs >= effectiveMinTrialAgeMs) {
       if (autoApplyLowRisk) {
         store.promoteExperience(agentId, exp.id, '代谢整理自动升格', now);
         autoApplied.push({ kind: 'promote_experience', id: exp.id, guidance: exp.behavior_guidance });

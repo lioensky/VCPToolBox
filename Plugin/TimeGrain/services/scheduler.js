@@ -270,6 +270,10 @@ function createScheduler({
     if (cfg.busyChatMinutes > 0 && (meta?.last_user_at || 0) > 0 && now - meta.last_user_at < cfg.busyChatMinutes * 60000) {
       return { allowed: false, reason: 'busy_chat' };
     }
+    const excludeReservedId = inFlightReservations.get(agentId)?.entryId || null;
+    if (!ignoreInFlight && typeof store.hasActiveReservedProactive === 'function' && store.hasActiveReservedProactive(agentId, now, { excludeId: excludeReservedId })) {
+      return { allowed: false, reason: 'in_flight' };
+    }
     const cooldownMs = cfg.agentCooldownHours * HOUR_MS;
     if (cooldownMs > 0 && (meta?.last_proactive_at || 0) > 0 && now - meta.last_proactive_at < cooldownMs) {
       return { allowed: false, reason: 'agent_cooldown' };
@@ -315,6 +319,9 @@ function createScheduler({
       const actions = [];
       for (const meta of allAgents) {
         if (remaining <= 0 || tickRemaining <= 0) break;
+        if (!dryRun && !cfg.enabled) break;
+        const freshMeta = store.getMeta(meta.agent_id);
+        if (freshMeta && freshMeta.paused === 1) continue;
         if (!dryRun && typeof isExternalBusy === 'function' && isExternalBusy(meta.agent_id)) {
           continue;
         }

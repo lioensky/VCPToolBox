@@ -50,7 +50,7 @@ test('TimeGrain 1.0.0 supports both new TimeGrain and legacy AgentSoul placehold
   });
 
   try {
-    assert.equal(plugin.inspect().version, '1.1.0');
+    assert.equal(plugin.inspect().version, '1.1.2');
     assert.equal(plugin.inspect().config.budget, 1050);
 
     // 1. New {{TimeGrain::慈珩}} injects cleanly
@@ -93,8 +93,8 @@ test('TimeGrain 1.0.0 supports both new TimeGrain and legacy AgentSoul placehold
 
       const ovNew = await (await fetch(`http://127.0.0.1:${port}/admin_api/time-grain/overview`)).json();
       const ovOld = await (await fetch(`http://127.0.0.1:${port}/admin_api/agent-soul-v8/overview`)).json();
-      assert.equal(ovNew.version, '1.1.0');
-      assert.equal(ovOld.version, '1.1.0');
+      assert.equal(ovNew.version, '1.1.2');
+      assert.equal(ovOld.version, '1.1.2');
 
       const cfgRes = await (await fetch(`http://127.0.0.1:${port}/admin_api/time-grain/config`)).json();
       assert.equal(cfgRes.config.TIMEGRAIN_CONTEXT_BUDGET, '960');

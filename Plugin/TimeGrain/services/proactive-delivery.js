@@ -436,9 +436,16 @@ async function executeManagedCreateTopic({
       if (check.startedAtMs && check.startedAtMs < startedAt - 500) continue;
       if (typeof isClaimedByOther === 'function' && isClaimedByOther(check)) continue;
       if (runId && check.runId && check.runId !== runId) continue;
+      const hasExplicitRunMatch = Boolean(runId && check.runId && check.runId === runId);
       if (check.topicName && check.topicName !== cleanTopic) continue;
-      // Prevent false reconciliation when another topic shares the same title but has a different body.
-      if (expectedNormMsg && check.initialMessage && normBody(check.initialMessage) !== expectedNormMsg) continue;
+      // Require strong attribution on timeout: either explicit matching runId (without body conflict),
+      // OR verified matching initial_message body; missing body without runId stays 'unknown'.
+      if (!hasExplicitRunMatch) {
+        if (!expectedNormMsg || !check.initialMessage) continue;
+        if (normBody(check.initialMessage) !== expectedNormMsg) continue;
+      } else if (expectedNormMsg && check.initialMessage && normBody(check.initialMessage) !== expectedNormMsg) {
+        continue;
+      }
       return {
         status: 'sent',
         delivered: true,
