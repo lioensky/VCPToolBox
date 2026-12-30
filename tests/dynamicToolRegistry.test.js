@@ -1310,9 +1310,8 @@ test('config file watcher canonicalizes Windows 8.3 short paths and survives hot
     });
 
     const canonicalToolConfigsDir = fsSync.realpathSync.native(path.join(longRoot, 'ToolConfigs'));
-    const canonicalPrivateDir = fsSync.realpathSync.native(privateConfigDir);
-    assert.equal(watchedDirs.includes(canonicalToolConfigsDir), true);
-    assert.equal(watchedDirs.includes(canonicalPrivateDir), true);
+    // Only the public tool configuration is watched. Vault-backed settings are loaded separately.
+    assert.deepEqual(watchedDirs, [canonicalToolConfigsDir]);
     for (const dir of watchedDirs) {
       assert.equal(dir.includes('~'), false, `watched directory should not retain 8.3 short segment: ${dir}`);
     }
