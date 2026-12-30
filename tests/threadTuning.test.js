@@ -29,10 +29,20 @@ test('external JSON: reject partial file, publish corrected version, isolate cou
 test('HTTP commit, stale writer and invalid pair; suspended direct keeps original settings',async t=>{
     const {store,file}=setup(t,tuning.start);
     const express=require('express'),app=express();
-    app.use(express.json(),require('../routes/admin/rag')({}));
+    app.use('/admin_api',express.json(),require('../routes/admin/rag')({}));
     const server=await new Promise(resolve=>{const s=app.listen(0,'127.0.0.1',()=>resolve(s));});
     t.after(()=>server.close());
-    const url=`http://127.0.0.1:${server.address().port}/memory-thread-params`;
+    const panel=express(), localAdminRouter=express.Router();
+    panel.use(express.json());
+    localAdminRouter.use('/memory-thread-params',(_req,res)=>res.sendStatus(503));
+    const src=fs.readFileSync(require.resolve('../adminServer.js'),'utf8');
+    const helper=src.slice(src.indexOf('function proxyTagConsistencyRequest('),src.indexOf('app.post("/admin_api/rag-tag-consistency/preview"'));
+    const mount='app.use("/admin_api", localAdminRouter);';
+    const overrides=src.slice(src.indexOf('// MemoryThread configuration and counters'),src.indexOf(mount)+mount.length);
+    require('node:vm').runInNewContext(helper+overrides,{app:panel,localAdminRouter,http:require('node:http'),MAIN_PORT:server.address().port,console});
+    const proxy=await new Promise(resolve=>{const s=panel.listen(0,'127.0.0.1',()=>resolve(s));});
+    t.after(()=>proxy.close());
+    const url='http://127.0.0.1:'+proxy.address().port+'/admin_api/memory-thread-params';
     const before=await (await fetch(url)).json();
     const post=values=>fetch(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({version:before.version,values})});
     const sess=require('../modules/investigationSessions');

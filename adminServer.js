@@ -898,6 +898,13 @@ app.post("/admin_api/server/restart", async (req, res) => {
   restartReq.end();
 });
 
+// MemoryThread configuration and counters belong to the main process.
+for (const method of ['get','post']) {
+  app[method]('/admin_api/memory-thread-params', (req,res) => {
+    res.set('Cache-Control','no-store');
+    proxyTagConsistencyRequest(req,res,'memory-thread-params',10000);
+  });
+}
 app.use("/admin_api", localAdminRouter);
 
 // ============================================================
