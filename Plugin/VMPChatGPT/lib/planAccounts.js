@@ -194,10 +194,9 @@ function createPlanAccounts({
             const signal = controller.signal;
             try {
                 const start = await store.transaction(state => {
+                    // Another signed-in profile keeps its stored session and
+                    // can be selected again later without a browser sign-in.
                     const previous = selected(state);
-                    if (previous && previous.id !== profileId) {
-                        throw failure('PLAN_DISCONNECT_BEFORE_SWITCH');
-                    }
                     const registration = profileId === null ? null :
                         state.profiles.find(profile => profile.id === profileId);
                     if (profileId !== null && !registration) {
@@ -263,6 +262,68 @@ function createPlanAccounts({
                 if (loginController === controller) loginController = null;
                 notify();
             }
+        });
+    }
+
+    // Selects a profile that is still signed in. No browser is opened and the
+    // previous profile keeps its session. A session that cannot be used leaves
+    // the current selection untouched and asks for a new sign-in instead.
+    function activate({ profileId } = {}) {
+        return exclusive(async () => {
+            if (!initialized) throw failure('PLAN_ACCOUNT_NOT_READY');
+            if (typeof profileId !== 'string') throw failure('PLAN_INVALID_REGISTRATION');
+            const result = await store.transaction(async state => {
+                if (state.activeId !== view.activeId ||
+                    (selected(state)?.session?.activationId ?? null) !== publishedActivation) {
+                    throw failure('PLAN_ACCOUNT_CHANGED');
+                }
+                const profile = state.profiles.find(item => item.id === profileId);
+                if (!profile) throw failure('PLAN_INVALID_REGISTRATION');
+                if (profile.id === state.activeId) return { unchanged: true };
+                let session = profile.session;
+                if (!session) return { code: 'PLAN_REAUTH_REQUIRED' };
+
+                // Same renewal rules as acquire(): refresh only when due and
+                // permitted; an expired session with an unknown refresh time
+                // is not used.
+                const now = Date.now();
+                const refreshAt = parseEarliestRefreshMs(session.earliestRefreshAt);
+                const permitted = !Number.isNaN(refreshAt) &&
+                    (refreshAt === null || now >= refreshAt);
+                if (!permitted && now >= session.expiresAt) {
+                    return { code: 'PLAN_REFRESH_TIME_UNCONFIRMED' };
+                }
+                if (permitted && session.expiresAt - now <= 60000) {
+                    try {
+                        session = await oauthImpl.refreshSession(
+                            session, AbortSignal.timeout(65000)
+                        );
+                    } catch (error) {
+                        if (error?.code !== 'PLAN_REFRESH_TERMINATED' &&
+                            error?.code !== 'PLAN_REFRESH_REPLACEMENT_INVALID') throw error;
+                        profile.session = null;
+                        return { code: 'PLAN_REAUTH_REQUIRED', snapshot: snapshotOf(state) };
+                    }
+                    profile.email = session.email ?? profile.email;
+                }
+                // A new activation id retires requests bound to the previous
+                // profile, exactly as a fresh sign-in does.
+                profile.session = { ...session, activationId: randomUUID() };
+                state.activeId = profile.id;
+                return { snapshot: snapshotOf(state) };
+            });
+
+            if (closed) throw failure('PLAN_ACCOUNT_CLOSED');
+            if (result.code) {
+                // The selection did not move, so the live connection stays.
+                if (result.snapshot) {
+                    view = result.snapshot.view;
+                    notify();
+                }
+                throw failure(result.code);
+            }
+            if (!result.unchanged) publish(result.snapshot);
+            return status();
         });
     }
 
@@ -582,7 +643,7 @@ function createPlanAccounts({
     }
 
     return Object.freeze({
-        initialize, status, connect, cancelSignIn, disconnect,
+        initialize, status, connect, activate, cancelSignIn, disconnect,
         acknowledgePlanUse, resumeAfterUsageReview, connection, close
     });
 }

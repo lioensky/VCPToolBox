@@ -231,6 +231,10 @@ async function attachVmp({ version, ProviderError, onChange, omitSampling = true
                     await accounts().connect({ profileId, requestConsent });
                     return status();
                 },
+                async activate({ profileId } = {}) {
+                    await accounts().activate({ profileId });
+                    return status();
+                },
                 acknowledgePlanUse: options => accounts().acknowledgePlanUse(options),
                 cancelSignIn: () => accounts().cancelSignIn(),
                 disconnect: () => accounts().disconnect(),
