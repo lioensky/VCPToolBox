@@ -75,9 +75,16 @@ function response(stream, text) {
         : { ok: true, arrayBuffer: async () => Buffer.from(JSON.stringify({ choices })) };
 }
 
-for (const stream of [false, true]) {
+const { parseRagRefreshToolList } = require('../modules/ragRefreshPolicy');
+test('RAG refresh tool list: missing, all, empty and exact names', () => {
+    assert.equal(parseRagRefreshToolList(), null);
+    assert.equal(parseRagRefreshToolList(' ALL '), null);
+    assert.equal(parseRagRefreshToolList('').size, 0);
+    assert.deepEqual([...parseRagRefreshToolList('Demo, Calculator，Demo')], ['Demo', 'Calculator']);
+});
+for (const filtered of [false, true]) for (const stream of [false, true]) {
     for (const scenario of ['text', 'json-file', 'scalar', 'multimodal', 'translated', 'audio-only', 'archery', 'batch-text', 'batch-media', 'batch-archery']) {
-        test(`actual upstream request stream=${stream} receipt=${scenario}`, async () => {
+        test(`actual upstream request stream=${stream} receipt=${scenario} filtered=${filtered}`, async () => {
             const archery = scenario === 'archery' || scenario === 'batch-archery';
             const batch = scenario.startsWith('batch-');
             const history = roleDivider.process([{ role: 'assistant', content: wrapper }]);
@@ -86,6 +93,8 @@ for (const stream of [false, true]) {
             let executorHistory;
             let translatedInput;
             let ragText;
+            let refreshCount = 0;
+            const policy = ({ 'batch-text': 'Calculator', 'batch-media': 'Demo', text: 'DemoX', scalar: '', 'json-file': 'Demo' })[scenario] ?? 'all';
             const header = { type: 'text', text: '<!-- VCP_TOOL_PAYLOAD -->\nResults:' };
             const footer = { type: 'text', text: '<!-- VCP_TOOL_PAYLOAD_END -->' };
             const first = { type: 'text', text: payload };
@@ -117,8 +126,10 @@ for (const stream of [false, true]) {
                         return [{ ...translatedInput, content: [header, first, description, audio, last] }];
                     }
                 },
-                RAGMemoRefresh: true,
+                RAGMemoRefresh: !filtered || scenario !== 'audio-only',
+                ragRefreshTools: parseRagRefreshToolList(filtered ? policy : 'all'),
                 _refreshRagBlocksIfNeeded: async (messages, data) => {
+                    refreshCount++;
                     ragText = data.toolResultsText;
                     return messages;
                 },
@@ -143,7 +154,7 @@ for (const stream of [false, true]) {
                         return batch ? [result, second] : [result];
                     }
                 },
-                isToolResultError: () => false,
+                isToolResultError: () => filtered && scenario === 'json-file',
                 fetchWithRetry: async (_url, options) => {
                     upstream = JSON.parse(options.body);
                     return response(stream, 'done');
@@ -188,8 +199,12 @@ for (const stream of [false, true]) {
             } else {
                 assert.equal(translatedInput, undefined);
             }
-            if (!archery) {
-                assert.deepEqual(JSON.parse(ragText), [...content, ...(batch ? [scalar] : [])].map(part =>
+            const skip = archery || (filtered && ['audio-only', 'text', 'scalar', 'json-file'].includes(scenario));
+            assert.equal(refreshCount, skip ? 0 : 1);
+            if (!skip) {
+                const selected = !filtered && batch ? [...content, scalar]
+                    : filtered && scenario === 'batch-text' ? [scalar] : content;
+                assert.deepEqual(JSON.parse(ragText), selected.map(part =>
                     part === image ? { ...part, image_url: { ...part.image_url, url: '[Omitted]' } } : part));
             }
         });

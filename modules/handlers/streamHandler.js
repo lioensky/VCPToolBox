@@ -5,6 +5,7 @@ const contextBudget = require('../contextBudget.js');
 const finalContextStore = require('../finalContextStore.js');
 const roleDivider = require('../roleDivider.js');
 const { formatToolResultBatch, projectToolBatchForUpstream, buildToolPayloadMessage } = require('../toolResultBatch.js');
+const { serializeRefreshParts } = require('../ragRefreshPolicy');
 const { buildInputAudit } = require('../inputAudit');
 const { NATIVE_CALL_ID, collectStreamToolCalls, admitNativeCalls, rejectionNotice, buildNativeToolMessages } = require('../nativeToolLoop');
 const protocolCorrection = require('../vcpLoop/protocolCorrection');
@@ -1526,11 +1527,15 @@ class StreamHandler {
 
       // VCP 信息展示 - 批量包裹为单个 USER 角色
       const toolStatusSummaryItems = [...archeryStatusSummaryItems];
+      const refreshResults = RAGMemoRefresh ? [] : null;
       for (let i = 0; i < normalCalls.length; i++) {
         const toolCall = normalCalls[i];
         const result = toolResults[i];
         const forceThisOne = !shouldShowVCP && toolCall.markHistory;
         const isError = !result?.success || (result?.raw && this.context.isToolResultError(result.raw));
+        if (refreshResults && !isError && (this.context.ragRefreshTools?.has(toolCall.name) ?? true) && result.content?.length) {
+          refreshResults.push(result.content);
+        }
         const rawObject = result?.raw && typeof result.raw === 'object' ? result.raw : null;
         const errorText = isError ? [
           result?.error,
@@ -1562,12 +1567,8 @@ class StreamHandler {
       }
 
       // RAG 保留原表示，与发给模型的内容块分开。
-      if (RAGMemoRefresh) {
-        const toolResultsTextForRAG = JSON.stringify([
-          ...toolResults.flatMap(result => result.content), ...archeryErrorContents
-        ], (k, v) =>
-          (k === 'url' || k === 'image_url') && typeof v === 'string' && v.startsWith('data:') ? "[Omitted]" : v
-        );
+      if (refreshResults?.length) {
+        const toolResultsTextForRAG = serializeRefreshParts(refreshResults.flat());
         currentMessagesForLoop = await _refreshRagBlocksIfNeeded(currentMessagesForLoop, {
           lastAiMessage: currentAIContentForLoop,
           toolResultsText: toolResultsTextForRAG,
