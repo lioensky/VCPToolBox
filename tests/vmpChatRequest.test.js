@@ -80,7 +80,7 @@ test('vmp/ chat requests reach the provider, with text and with an image', async
         writeDebugLog: async () => {}, writeChatLog: () => {},
         apiRetries: 0, apiRetryDelay: 1, apiConnectionTimeoutMs: 1000
     });
-    const ask = async content => {
+    const ask = async (content, extra = {}) => {
         const chunks = [], headers = new Map();
         const res = Object.assign(new EventEmitter(), {
             headersSent: false, writableEnded: false, destroyed: false, statusCode: 200,
@@ -93,7 +93,7 @@ test('vmp/ chat requests reach the provider, with text and with an image', async
         });
         const body = {
             requestId: `vmp-${sent.length}`, model: 'vmp/chatgpt-plan/gpt-test', stream: true,
-            messages: [{ role: 'user', content }]
+            messages: [{ role: 'user', content }], ...extra
         };
         await handler.handle(Object.assign(new EventEmitter(), { ip: '127.0.0.1', headers: {}, body }), res);
         return chunks.join('');
@@ -105,4 +105,12 @@ test('vmp/ chat requests reach the provider, with text and with an image', async
         '你好',
         [{ type: 'input_text', text: '看图' }, { type: 'input_image', image_url: PNG, detail: 'auto' }]
     ]);
+
+    // tool_choice: "none" means no tools this time; a text-only model answers it as a plain request.
+    assert.match(await ask('起个标题', { tool_choice: 'none' }), /收到/);
+    assert.equal(sent.at(-1).at(-1).content, '起个标题');
+    // Real native tool declarations are still refused.
+    const before = sent.length;
+    assert.doesNotMatch(await ask('查天气', { tools: [{ type: 'function', function: { name: 'w', parameters: { type: 'object' } } }] }), /收到/);
+    assert.equal(sent.length, before);
 });
