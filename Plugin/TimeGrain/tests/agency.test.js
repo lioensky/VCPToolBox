@@ -245,9 +245,16 @@ test('proactive dispatcher verifies real delivery tool calls when toolCallRecord
     query() {
       return {
         records: recordedTools.map((toolName) => ({
+          id: `tcr_mock_${toolName}`,
           maid: '慈珩',
+          callerSignature: '慈珩',
           toolName,
-          timestamp: day
+          sourceNode: 'TimeGrain',
+          success: true,
+          status: 'success',
+          started_at_ms: day,
+          callContent: { tool_name: toolName, arguments: { command: 'CreateTopic', maid: '慈珩', topic_name: '测试新话题' } },
+          returnContent: { topic_id: `topic_${day}`, topic_name: '测试新话题', agent_name: '慈珩' }
         }))
       };
     }

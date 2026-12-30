@@ -1,7 +1,7 @@
 'use strict';
 
 const { findSlots } = require('./inject');
-const { inspectQueryCleanup } = require('./cognition-view');
+const { inspectQueryCleanup, TRUSTED_SEGMENT_MARK } = require('./cognition-view');
 
 const TRIGGER_PREFIXES = Object.freeze([
   '[HeartbeatTrigger]',
@@ -45,12 +45,40 @@ function getTextContent(content) {
   return '';
 }
 
+function collectSystemSegments(messages, options = {}) {
+  if (!Array.isArray(messages)) return [];
+  const isExtraTrusted = typeof options?.isTrustedDiaryMessage === 'function'
+    ? options.isTrustedDiaryMessage
+    : null;
+  const segments = [];
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i];
+    if (!m || typeof m !== 'object') continue;
+    const isSystem = m.role === 'system';
+    const isTrustedExtra = !isSystem && Boolean(isExtraTrusted && isExtraTrusted(m) === true);
+    if (!isSystem && !isTrustedExtra) continue;
+    const text = getTextContent(m.content);
+    if (typeof text === 'string' && text.length > 0) {
+      const seg = {
+        messageIndex: i,
+        role: String(m.role || 'system'),
+        source: isSystem ? 'system' : 'trusted_extra',
+        text
+      };
+      if (isTrustedExtra) {
+        Object.defineProperty(seg, TRUSTED_SEGMENT_MARK, {
+          value: true,
+          enumerable: false
+        });
+      }
+      segments.push(seg);
+    }
+  }
+  return segments;
+}
+
 function collectSystemText(messages) {
-  if (!Array.isArray(messages)) return '';
-  return messages
-    .filter((m) => m?.role === 'system')
-    .map((m) => getTextContent(m.content))
-    .join('\n');
+  return collectSystemSegments(messages).map((s) => s.text).join('\n');
 }
 
 function getLastUserText(messages) {
@@ -231,6 +259,10 @@ function resolveRequestIdentity(messages, requestConfig = {}) {
     requestConfig?.isCron === true ||
     requestConfig?.internalTask === true;
 
+  const systemSegments = collectSystemSegments(messages, {
+    isTrustedDiaryMessage: requestConfig?.isTrustedDiaryMessage
+  });
+
   return {
     agentName,
     identitySource,
@@ -246,7 +278,8 @@ function resolveRequestIdentity(messages, requestConfig = {}) {
     unwrappedUserText: unwrappedUser,
     searchQuery: queryCleanup.searchQuery,
     queryCleanup,
-    systemText: collectSystemText(messages)
+    systemSegments,
+    systemText: systemSegments.map((s) => s.text).join('\n')
   };
 }
 
@@ -255,6 +288,7 @@ module.exports = {
   stripHostWrapperPrefixes,
   cleanName,
   getTextContent,
+  collectSystemSegments,
   collectSystemText,
   getLastUserText,
   resolveRequestIdentity

@@ -1,8 +1,8 @@
 {
   "manifestVersion": "1.0.0",
   "name": "TimeGrain",
-  "version": "1.0.0",
-  "displayName": "TimeGrain 1.0.0 · 岁月有痕",
+  "version": "1.1.0",
+  "displayName": "TimeGrain 1.1.0 · 岁月有痕",
   "icon": "auto_stories",
   "description": "VCP 原生融合精简版数字人格连续性与成长插件：有原因且会衰减的混合情绪、用户认知与纠偏、未完事项与情绪联动解除、单轮即焚药盒、经验成长、个人兴趣与作品档案、四源主动节律（心房/心室/回响/分享）。复用 DailyNote / RiverMemo / OneRing，默认零额外分析模型调用（可选开启闲时反刍与闲暇时光）。",
   "author": "慈珩 & 冬竹子",

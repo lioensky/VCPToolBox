@@ -43,9 +43,9 @@ function finiteNum(value, fallback, { min = -Infinity, max = Infinity } = {}) {
 }
 
 function normalizeDispatchOutcome(raw) {
-  if (raw === true) return { status: 'sent', delivered: true, topicId: null, recordId: null, error: null };
+  if (raw === true) return { status: 'sent', delivered: true, topicId: null, recordId: null, sentAt: null, reason: null, candidateTopicId: null, candidateRecordId: null, error: null };
   if (raw === false || raw === null || raw === undefined) {
-    return { status: 'skipped', delivered: false, topicId: null, recordId: null, error: null };
+    return { status: 'skipped', delivered: false, topicId: null, recordId: null, sentAt: null, reason: null, candidateTopicId: null, candidateRecordId: null, error: null };
   }
   if (typeof raw === 'object') {
     const st = String(raw.status || (raw.delivered ? 'sent' : 'skipped')).toLowerCase();
@@ -55,10 +55,14 @@ function normalizeDispatchOutcome(raw) {
       delivered: safeStatus === 'sent',
       topicId: raw.topicId || null,
       recordId: raw.recordId || null,
+      sentAt: Number.isFinite(Number(raw.sentAt)) && Number(raw.sentAt) > 0 ? Math.floor(Number(raw.sentAt)) : null,
+      reason: raw.reason || null,
+      candidateTopicId: raw.candidateTopicId || null,
+      candidateRecordId: raw.candidateRecordId || null,
       error: raw.error || null
     };
   }
-  return { status: 'skipped', delivered: false, topicId: null, recordId: null, error: null };
+  return { status: 'skipped', delivered: false, topicId: null, recordId: null, sentAt: null, reason: null, candidateTopicId: null, candidateRecordId: null, error: null };
 }
 
 /**
@@ -73,6 +77,7 @@ function createScheduler({
   store,
   config = {},
   dispatcher = null,
+  isExternalBusy = null,
   onProactiveSent = null,
   clock = Date.now,
   rng = Math.random
@@ -219,9 +224,37 @@ function createScheduler({
     return inFlightReservations.get(agentId) || null;
   }
 
+  function claimInFlightDelivery(agentId) {
+    const entry = inFlightReservations.get(agentId);
+    if (!entry) return { allowed: true, entry: null };
+    if (entry.consumed || entry.claiming) {
+      return { allowed: false, reason: 'already_handled_in_wakeup', entry };
+    }
+    entry.claiming = true;
+    return { allowed: true, entry };
+  }
+
+  function releaseInFlightClaim(agentId, failedOutcome = null) {
+    const entry = inFlightReservations.get(agentId);
+    if (!entry) return;
+    entry.claiming = false;
+    if (failedOutcome) entry.lastFailedOutcome = failedOutcome;
+  }
+
+  function completeInFlightDelivery(agentId, receipt = null) {
+    const entry = inFlightReservations.get(agentId);
+    if (!entry) return;
+    entry.claiming = false;
+    entry.consumed = true;
+    if (receipt) entry.receipt = receipt;
+  }
+
   function markInFlightConsumed(agentId) {
     const entry = inFlightReservations.get(agentId);
-    if (entry) entry.consumed = true;
+    if (entry) {
+      entry.claiming = false;
+      entry.consumed = true;
+    }
   }
 
   function checkShareGate(agentId, now = clock(), { ignoreInFlight = false } = {}) {
@@ -282,6 +315,9 @@ function createScheduler({
       const actions = [];
       for (const meta of allAgents) {
         if (remaining <= 0 || tickRemaining <= 0) break;
+        if (!dryRun && typeof isExternalBusy === 'function' && isExternalBusy(meta.agent_id)) {
+          continue;
+        }
         if (busyMs > 0 && meta.last_user_at > 0 && now - meta.last_user_at < busyMs) {
           continue;
         }
@@ -327,25 +363,39 @@ function createScheduler({
         });
         if (!res.reserved) continue;
 
-        inFlightReservations.set(meta.agent_id, {
+        const reservation = {
           entryId: res.entry.id,
           kind: candidate.kind,
           refId: candidate.refId || null,
           dedupKey: candidate.dedupKey,
           workVersion: candidate.workVersion || null,
-          consumed: false
-        });
+          startedAt: now,
+          claiming: false,
+          consumed: false,
+          receipt: null,
+          lastFailedOutcome: null,
+          workMarkedShared: false
+        };
+        inFlightReservations.set(meta.agent_id, reservation);
         try {
-          const rawOutcome = await dispatcher({ agentId: meta.agent_id, ...candidate });
-          const outcome = normalizeDispatchOutcome(rawOutcome);
-          store.finishProactive(res.entry.id, outcome.status, now, {
+          const rawOutcome = await dispatcher({ agentId: meta.agent_id, reservationId: res.entry.id, ...candidate });
+          const outcome = (reservation.receipt && (reservation.receipt.status === 'sent' || reservation.receipt.status === 'unknown'))
+            ? normalizeDispatchOutcome(reservation.receipt)
+            : normalizeDispatchOutcome(rawOutcome);
+          const settleNow = clock();
+          store.finishProactive(res.entry.id, outcome.status, settleNow, {
             topicId: outcome.topicId,
             recordId: outcome.recordId,
+            sentAt: outcome.sentAt || settleNow,
+            reason: outcome.reason,
+            candidateTopicId: outcome.candidateTopicId,
+            candidateRecordId: outcome.candidateRecordId,
             error: outcome.error
           });
           if (outcome.status === 'sent') {
-            if (candidate.kind === 'share' && candidate.refId) {
-              store.markWorkShared(meta.agent_id, candidate.refId, now, { expectedVersion: candidate.workVersion });
+            if (candidate.kind === 'share' && candidate.refId && !reservation.workMarkedShared) {
+              reservation.workMarkedShared = true;
+              store.markWorkShared(meta.agent_id, candidate.refId, settleNow, { expectedVersion: candidate.workVersion });
             }
             if (typeof onProactiveSent === 'function') {
               try { onProactiveSent({ agentId: meta.agent_id, kind: candidate.kind }); } catch { /* ignore hook err */ }
@@ -358,18 +408,23 @@ function createScheduler({
             status: outcome.status,
             topicId: outcome.topicId || null,
             recordId: outcome.recordId || null,
+            reason: outcome.reason || null,
+            candidateTopicId: outcome.candidateTopicId || null,
+            candidateRecordId: outcome.candidateRecordId || null,
             error: outcome.error || null
           });
+          // Every actual agent wakeup consumes per-tick wakeup budget (even on QuietSkip/failed),
+          // while daily delivery quota (`remaining`) is only deducted on sent/unknown.
+          tickRemaining--;
           if (outcome.status === 'sent' || outcome.status === 'unknown') {
             remaining--;
-            tickRemaining--;
           }
         } catch (err) {
           const errMsg = String(err?.message || err || 'dispatch_exception').slice(0, 200);
           lastError = { at: clock(), message: errMsg };
           // Mark unknown so we never blindly spam-retry the same trigger.
-          store.finishProactive(res.entry.id, 'unknown', now, { error: errMsg });
-          actions.push({ agentId: meta.agent_id, ...candidate, status: 'unknown', error: errMsg });
+          store.finishProactive(res.entry.id, 'unknown', now, { reason: 'dispatch_exception', error: errMsg });
+          actions.push({ agentId: meta.agent_id, ...candidate, status: 'unknown', reason: 'dispatch_exception', error: errMsg });
           remaining--;
           tickRemaining--;
         } finally {
@@ -459,6 +514,9 @@ function createScheduler({
     config: cfg,
     queueSpark,
     getInFlightReservation,
+    claimInFlightDelivery,
+    releaseInFlightClaim,
+    completeInFlightDelivery,
     markInFlightConsumed,
     checkShareGate,
     evaluateTick,

@@ -25,16 +25,16 @@ function charLength(str) {
   return Array.from(str).length;
 }
 
-function formatAffectLines(projection) {
+function formatAffectLines(projection, { maxActive = 3, maxEcho = 2, includeMixedNote = true } = {}) {
   const lines = [];
-  for (const item of projection.active.slice(0, 3)) {
+  for (const item of projection.active.slice(0, maxActive)) {
     lines.push(item.reason ? `· 心里正${item.moodLabel}（因为${item.reason}）` : `· 心里正带着几分${item.moodLabel}`);
   }
-  for (const item of projection.echo.slice(0, 2)) {
+  for (const item of projection.echo.slice(0, maxEcho)) {
     lines.push(item.reason ? `· 心里还留着一点淡淡的${item.moodLabel}（之前因为${item.reason}）` : `· 心里还留着一点淡淡的${item.moodLabel}`);
   }
   if (!lines.length) return [];
-  if (projection.mixed) {
+  if (includeMixedNote && projection.mixed) {
     lines.push('· 这几种心情同时都在，不必互相抵消。');
   }
   return lines;
@@ -157,18 +157,64 @@ function renderSoulContext({
   let affectCount = 0;
   let mentionedThreadIds = [];
 
-  // 1. Affect (active + echo)
+  // Pre-score experiences so genuinely relevant learned habits can reserve a compact slot
+  // inside the 1100-char dynamic budget instead of being starved by earlier blocks (TimeGrain 1.1).
+  const STRONG_EXP_SCORE = 0.40;
+  const hasExpQuery = Boolean(String(queryText || '').trim());
+  const expScores = getScores(experiences, (e) => ({
+    text: `${e.trigger_cue || ''} ${e.behavior_guidance || ''}`,
+    cue: e.trigger_cue || ''
+  }), 'experiences');
+  const filteredExp = experiences
+    .map((e) => ({ e, score: expScores.get(e) || 0 }))
+    .filter(({ e, score }) => {
+      if (e.status === 'trial' && hasExpQuery && score < 0.18) {
+        return false;
+      }
+      return !e.scene || e.scene === 'global' || e.scene === 'all' || e.scene === scene || score >= 0.35;
+    });
+  const hasRelevantExp = filteredExp.some((x) => x.score >= 0.18);
+  const rankedExp = filteredExp
+    .sort((a, b) => {
+      if (hasRelevantExp) {
+        const aRel = a.score >= 0.18 ? 1 : 0;
+        const bRel = b.score >= 0.18 ? 1 : 0;
+        if (aRel !== bRel) return bRel - aRel;
+        const aBucket = Math.round(a.score * 20);
+        const bBucket = Math.round(b.score * 20);
+        if (aBucket !== bBucket) return bBucket - aBucket;
+      }
+      const aActive = a.e.status === 'active' ? 1 : 0;
+      const bActive = b.e.status === 'active' ? 1 : 0;
+      if (aActive !== bActive) return bActive - aActive;
+      if ((b.e.support_count || 0) !== (a.e.support_count || 0)) return (b.e.support_count || 0) - (a.e.support_count || 0);
+      return (b.e.updated_at || 0) - (a.e.updated_at || 0);
+    })
+    .slice(0, 2);
+  const matchingExp = rankedExp.map((x) => x.e);
+  const expLines = matchingExp.map((e) => {
+    const cue = e.trigger_cue ? `${e.trigger_cue}时：` : '';
+    const trialTag = e.status === 'trial' ? '（还在试）' : '';
+    return `· ${cue}${e.behavior_guidance}${trialTag}`;
+  });
+  const hasStrongExp = hasExpQuery && rankedExp.length > 0 && rankedExp[0].score >= STRONG_EXP_SCORE;
+
+  // 1. Affect (active + echo; softly compacted to top 2 lines when a strongly relevant habit needs room)
   const affectProj = projectAffects(affects, now);
   affectCount = affectProj.count;
-  const affectLines = formatAffectLines(affectProj);
+  const affectLines = hasStrongExp
+    ? formatAffectLines(affectProj, { maxActive: 2, maxEcho: affectProj.active.length === 0 ? 1 : 0, includeMixedNote: false })
+    : formatAffectLines(affectProj);
   if (affectLines.length > 0) {
     dynamicBlocks.push({
       key: 'affect',
+      header: '【此刻心境】',
+      lines: affectLines,
       text: '【此刻心境】\n' + affectLines.join('\n')
     });
   }
 
-  // 2. Open threads (up to 3, semantic boost when > 1 while preserving baseline order)
+  // 2. Open threads (up to 3 normally, compacted to top 1 when a strongly relevant habit needs room)
   let rankedThreads = threads;
   if (queryText && threads.length > 1) {
     const threadScores = getScores(threads, (t) => ({
@@ -186,27 +232,33 @@ function renderSoulContext({
       })
       .map((x) => x.t);
   }
-  const visibleThreads = rankedThreads.slice(0, 3);
+  const visibleThreads = rankedThreads.slice(0, hasStrongExp ? 1 : 3);
   if (visibleThreads.length > 0) {
+    const threadLines = visibleThreads.map(formatThreadLine);
     dynamicBlocks.push({
       key: 'threads',
+      header: '【还惦记着的事】',
+      lines: threadLines,
       threadIds: visibleThreads.map((t) => t.id),
-      text: '【还惦记着的事】\n' + visibleThreads.map(formatThreadLine).join('\n')
+      text: '【还惦记着的事】\n' + threadLines.join('\n')
     });
   }
 
   // 2.5 Upcoming milestones (rare meaningful dates)
   if (milestones.length > 0) {
+    const msLines = milestones.slice(0, 3).map((m) => {
+      const when = m.daysUntil === 0
+        ? '就是今天'
+        : m.daysUntil === -1
+          ? '昨天刚过'
+          : `还有 ${m.daysUntil} 天`;
+      return `· ${m.title}（${m.event_date}，${when}）${m.note ? `：${m.note}` : ''}`;
+    });
     dynamicBlocks.push({
       key: 'milestones',
-      text: '【临近的日子】\n' + milestones.slice(0, 3).map((m) => {
-        const when = m.daysUntil === 0
-          ? '就是今天'
-          : m.daysUntil === -1
-            ? '昨天刚过'
-            : `还有 ${m.daysUntil} 天`;
-        return `· ${m.title}（${m.event_date}，${when}）${m.note ? `：${m.note}` : ''}`;
-      }).join('\n')
+      header: '【临近的日子】',
+      lines: msLines,
+      text: '【临近的日子】\n' + msLines.join('\n')
     });
   }
 
@@ -246,47 +298,13 @@ function renderSoulContext({
     });
   }
 
-  // 4. Experiences (relevance-aware + cross-scene strong match + trial marker)
-  const hasExpQuery = Boolean(String(queryText || '').trim());
-  const expScores = getScores(experiences, (e) => ({
-    text: `${e.trigger_cue || ''} ${e.behavior_guidance || ''}`,
-    cue: e.trigger_cue || ''
-  }), 'experiences');
-  const filteredExp = experiences
-    .map((e) => ({ e, score: expScores.get(e) || 0 }))
-    .filter(({ e, score }) => {
-      if (e.status === 'trial' && hasExpQuery && score < 0.18) {
-        return false;
-      }
-      return !e.scene || e.scene === 'global' || e.scene === 'all' || e.scene === scene || score >= 0.35;
-    });
-  const hasRelevantExp = filteredExp.some((x) => x.score >= 0.18);
-  const matchingExp = filteredExp
-    .sort((a, b) => {
-      if (hasRelevantExp) {
-        const aRel = a.score >= 0.18 ? 1 : 0;
-        const bRel = b.score >= 0.18 ? 1 : 0;
-        if (aRel !== bRel) return bRel - aRel;
-        const aBucket = Math.round(a.score * 20);
-        const bBucket = Math.round(b.score * 20);
-        if (aBucket !== bBucket) return bBucket - aBucket;
-      }
-      const aActive = a.e.status === 'active' ? 1 : 0;
-      const bActive = b.e.status === 'active' ? 1 : 0;
-      if (aActive !== bActive) return bActive - aActive;
-      if ((b.e.support_count || 0) !== (a.e.support_count || 0)) return (b.e.support_count || 0) - (a.e.support_count || 0);
-      return (b.e.updated_at || 0) - (a.e.updated_at || 0);
-    })
-    .slice(0, 2)
-    .map((x) => x.e);
-  if (matchingExp.length > 0) {
+  // 4. Experiences (whole-line partial fitting + reserved slot for strongly relevant match)
+  if (expLines.length > 0) {
     dynamicBlocks.push({
       key: 'experiences',
-      text: '【近期沉淀的习惯】\n' + matchingExp.map((e) => {
-        const cue = e.trigger_cue ? `${e.trigger_cue}时：` : '';
-        const trialTag = e.status === 'trial' ? '（还在试）' : '';
-        return `· ${cue}${e.behavior_guidance}${trialTag}`;
-      }).join('\n')
+      header: '【近期沉淀的习惯】',
+      lines: expLines,
+      text: '【近期沉淀的习惯】\n' + expLines.join('\n')
     });
   }
 
@@ -382,13 +400,23 @@ function renderSoulContext({
   const skippedFactEntries = [];
   let usedChars = 0;
 
+  // Reserve space for the top strongly-relevant experience line so earlier blocks never starve it.
+  const firstExpBlockCost = hasStrongExp && expLines.length > 0
+    ? 2 + charLength(`【近期沉淀的习惯】\n${expLines[0]}`)
+    : 0;
+  let reservedExpChars = (budget > 0 && firstExpBlockCost > 0 && budget >= firstExpBlockCost + 240)
+    ? firstExpBlockCost
+    : 0;
+
   for (const block of dynamicBlocks) {
+    if (block.key === 'experiences') reservedExpChars = 0;
+    const effectiveBudget = budget > 0 ? Math.max(0, budget - reservedExpChars) : 0;
     const sepCost = kept.length > 0 ? 2 : 0;
     const cost = charLength(block.text) + sepCost;
 
     // Facts block always uses whole-line budget fitting + short-candidate backfill (P17.5 / A61)
     if (block.key === 'facts' && Array.isArray(block.lineMeta) && block.header) {
-      const remaining = budget > 0 ? (budget - usedChars - sepCost) : Infinity;
+      const remaining = budget > 0 ? (effectiveBudget - usedChars - sepCost) : Infinity;
       let acc = charLength(block.header);
       const fittedLines = [];
       let fittedFacts = 0;
@@ -420,16 +448,18 @@ function renderSoulContext({
       continue;
     }
 
-    if (budget > 0 && usedChars + cost > budget) {
+    if (budget > 0 && usedChars + cost > effectiveBudget) {
       if (Array.isArray(block.lines) && block.header) {
-        const remaining = budget - usedChars - sepCost;
+        const remaining = effectiveBudget - usedChars - sepCost;
         let acc = charLength(block.header);
         const fitted = [];
+        const keptThreadIds = [];
         for (let i = 0; i < block.lines.length; i++) {
           const line = block.lines[i];
           const lineCost = 1 + charLength(line);
           if (acc + lineCost > remaining) continue;
           fitted.push(line);
+          if (block.threadIds && block.threadIds[i]) keptThreadIds.push(block.threadIds[i]);
           acc += lineCost;
         }
         if (fitted.length > 0) {
@@ -437,7 +467,7 @@ function renderSoulContext({
           kept.push(partialText);
           includedKeys.push(block.key);
           usedChars += sepCost + charLength(partialText);
-          if (block.threadIds) mentionedThreadIds = block.threadIds;
+          if (keptThreadIds.length > 0) mentionedThreadIds = keptThreadIds;
         }
       }
       continue;

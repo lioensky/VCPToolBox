@@ -245,6 +245,14 @@ function createSoulToolHandler({
         expireDays: Number(args.expireDays) > 0 ? Number(args.expireDays) : 30,
         now
       });
+      leisure?.recordActiveRunEvent?.(agentId, {
+        kind: 'thread',
+        action: 'created',
+        id: row.id,
+        title: row.title,
+        threadKind: row.kind,
+        at: now
+      });
       store.markSoulWrite(agentId, now);
       return ok({ command: 'thread', action: 'open', id: row.id, title: row.title, kind: row.kind });
     }
@@ -400,6 +408,14 @@ function createSoulToolHandler({
       if (res.status === 'limit_reached') {
         return fail(`活跃兴趣已达上限（${res.max} 条），请先暂停或归档一条再新增。`, { max: res.max });
       }
+      leisure?.recordActiveRunEvent?.(agentId, {
+        kind: 'interest',
+        action: 'created',
+        id: res.interest.id,
+        title: res.interest.topic,
+        summary: res.interest.question || res.interest.progress_note || '',
+        at: now
+      });
       store.markSoulWrite(agentId, now);
       return ok({ command: 'interest', action: 'added', interest: res.interest });
     }
@@ -415,6 +431,14 @@ function createSoulToolHandler({
       }, now);
       if (!res) return fail(`未找到兴趣记录: ${id}`);
       if (res.status === 'limit_reached') return fail(`活跃兴趣已达上限（${res.max} 条）`);
+      leisure?.recordActiveRunEvent?.(agentId, {
+        kind: 'interest',
+        action: action === 'pause' ? 'paused' : action === 'archive' ? 'archived' : action === 'activate' ? 'activated' : 'updated',
+        id: res.interest.id,
+        title: res.interest.topic,
+        summary: res.interest.progress_note || '',
+        at: now
+      });
       store.markSoulWrite(agentId, now);
       return ok({ command: 'interest', action: 'updated', interest: res.interest });
     }
@@ -447,6 +471,16 @@ function createSoulToolHandler({
       if (shouldEmitWorkCompleted(row, agentId)) {
         eventHooks?.onWorkCreated?.({ agentId, title: row.title });
       }
+      leisure?.recordActiveRunEvent?.(agentId, {
+        kind: 'work',
+        action: 'created',
+        id: row.id,
+        title: row.title,
+        stage: row.stage,
+        originKind: row.origin_kind,
+        verified: row.verified === 1,
+        at: now
+      });
       store.markSoulWrite(agentId, now);
       return ok({ command: 'interest', action: 'work_added', work: row });
     }
@@ -483,6 +517,16 @@ function createSoulToolHandler({
       if (!shouldEmitWorkCompleted(prevWork, agentId) && shouldEmitWorkCompleted(row, agentId)) {
         eventHooks?.onWorkCreated?.({ agentId, title: row.title });
       }
+      leisure?.recordActiveRunEvent?.(agentId, {
+        kind: 'work',
+        action: 'updated',
+        id: row.id,
+        title: row.title,
+        stage: row.stage,
+        originKind: row.origin_kind,
+        verified: row.verified === 1,
+        at: now
+      });
       store.markSoulWrite(agentId, now);
       return ok({ command: 'interest', action: 'work_updated', work: row });
     }
@@ -501,6 +545,13 @@ function createSoulToolHandler({
       if (!workId) return fail('withdraw_work 需要提供 workId');
       const row = store.withdrawWork(agentId, workId, now);
       if (!row) return fail(`未找到作品记录: ${workId}`);
+      leisure?.recordActiveRunEvent?.(agentId, {
+        kind: 'work',
+        action: 'withdrawn',
+        id: row.id,
+        title: row.title,
+        at: now
+      });
       store.markSoulWrite(agentId, now);
       return ok({ command: 'interest', action: 'work_withdrawn', work: row });
     }
@@ -576,19 +627,30 @@ function createSoulToolHandler({
           : mode === 'share'
             ? 'shared'
             : 'explored';
+      const activeRun = leisure?.getActiveRun?.(agentId) || null;
       const log = store.recordLeisureRun({
         agentId,
         triggerKind: String(args.triggerKind || 'autonomous').trim(),
         mode,
         summary,
         toolUsed: String(args.toolUsed || '').trim(),
-        evidence: { source: 'agent_tool' },
+        evidence: {
+          source: 'agent_tool',
+          ...(activeRun?.activityId ? { parentActivityId: activeRun.activityId } : {})
+        },
         status,
         now
       });
       if (mode !== 'rest') {
         store.markLeisureActivity(agentId, now);
       }
+      leisure?.recordActiveRunEvent?.(agentId, {
+        kind: 'self_report',
+        action: mode,
+        id: log.id,
+        title: summary,
+        at: now
+      });
       store.markSoulWrite(agentId, now);
       return ok({ command: 'leisure', action: 'recorded', log });
     }
@@ -619,6 +681,14 @@ function createSoulToolHandler({
         return fail(`待续小书签已满（最多并存 ${res.maxPending} 条：${listText}），请先完成或取消其中一条再新增。`, { maxPending: res.maxPending });
       }
       leisure?.notifyContinuationScheduled?.(res.continuation);
+      leisure?.recordActiveRunEvent?.(agentId, {
+        kind: 'continuation',
+        action: res.updatedExisting ? 'updated' : 'scheduled',
+        id: res.continuation.id,
+        title: res.continuation.topic,
+        summary: res.continuation.note || '',
+        at: now
+      });
       store.markSoulWrite(agentId, now);
       return ok({
         command: 'leisure',
@@ -638,8 +708,11 @@ function createSoulToolHandler({
     const title = String(args.title || args.topicName || args.topic_name || '').trim();
     const message = String(args.message || args.initialMessage || args.initial_message || args.content || '').trim();
     const workId = String(args.workId || args.work_id || '').trim() || null;
-    const isLeisureSource = String(args.source || '').trim().toLowerCase() === 'leisure'
-      || Boolean(leisure?.isAgentRunning?.(agentId));
+    const explicitSource = String(args.source || '').trim().toLowerCase();
+    const inFlightRes = scheduler?.getInFlightReservation?.(agentId) || null;
+    const useProactiveInFlight = Boolean(inFlightRes) && explicitSource !== 'leisure' && explicitSource !== 'standalone';
+    const isLeisureSource = explicitSource === 'leisure'
+      || (!useProactiveInFlight && explicitSource !== 'proactive' && explicitSource !== 'standalone' && Boolean(leisure?.isAgentRunning?.(agentId)));
 
     if (!title || !message) {
       return fail('share 需要提供 title（新话题标题）和 message（分享正文）');
@@ -650,8 +723,7 @@ function createSoulToolHandler({
       return fail('当前成员已暂停 TimeGrain，已阻止外发。', { statusReason: 'paused' });
     }
 
-    const inFlightRes = scheduler?.getInFlightReservation?.(agentId) || null;
-    if (inFlightRes && inFlightRes.consumed) {
+    if (useProactiveInFlight && (inFlightRes.consumed || inFlightRes.claiming)) {
       return fail('本次主动唤醒已处理过新话题投递，请勿在同一次唤醒内重复创建。', { statusReason: 'already_handled_in_wakeup' });
     }
 
@@ -663,7 +735,7 @@ function createSoulToolHandler({
       }
     }
     if (scheduler?.checkShareGate) {
-      const gate = scheduler.checkShareGate(agentId, now, { ignoreInFlight: Boolean(inFlightRes) });
+      const gate = scheduler.checkShareGate(agentId, now, { ignoreInFlight: useProactiveInFlight });
       if (!gate.allowed) {
         return fail(`主动联系门槛未通过（${gate.reason}），未创建新话题。`, { statusReason: gate.reason });
       }
@@ -683,7 +755,7 @@ function createSoulToolHandler({
       if (work.shared_at > 0) {
         return fail('该作品此前已分享过。', { statusReason: 'work_already_shared' });
       }
-      if (store.hasUnresolvedProactiveForRef?.(agentId, 'share', workId, { excludeId: inFlightRes?.entryId || null })) {
+      if (store.hasUnresolvedProactiveForRef?.(agentId, 'share', workId, { excludeId: useProactiveInFlight ? inFlightRes.entryId : null })) {
         return fail('该作品已有进行中、已发送或待对账的分享记录，已防止重复发送。', { statusReason: 'duplicate_or_unknown' });
       }
     }
@@ -694,24 +766,66 @@ function createSoulToolHandler({
 
     const kind = workId ? 'share' : (isLeisureSource ? 'leisure_share' : 'share');
 
-    // Inside a scheduler wakeup, reuse the scheduler's in-flight reservation (avoid self-deadlock & double budget burn).
-    if (inFlightRes) {
-      const outcome = await proactiveDeliverer({
-        agentId,
-        topicName: title,
-        initialMessage: message
-      });
+    // Inside a scheduler wakeup, reuse the scheduler's in-flight reservation with atomic single-flight claim.
+    if (useProactiveInFlight) {
+      if (typeof scheduler?.claimInFlightDelivery === 'function') {
+        const claim = scheduler.claimInFlightDelivery(agentId);
+        if (!claim.allowed) {
+          return fail('本次主动唤醒已处理过新话题投递，请勿在同一次唤醒内重复创建。', { statusReason: claim.reason || 'already_handled_in_wakeup' });
+        }
+      } else {
+        inFlightRes.claiming = true;
+      }
+
+      let outcome;
+      try {
+        outcome = await proactiveDeliverer({
+          agentId,
+          topicName: title,
+          initialMessage: message,
+          runId: inFlightRes.entryId || null
+        });
+      } catch (err) {
+        outcome = { status: 'unknown', delivered: false, error: String(err?.message || err || 'share_exception').slice(0, 200) };
+      }
+      const receiptAt = clock();
+      const boundReceipt = {
+        ...outcome,
+        at: receiptAt,
+        title,
+        workId,
+        ownerKind: 'proactive',
+        ownerId: inFlightRes.entryId || null
+      };
       if (outcome.status === 'sent' || outcome.status === 'unknown') {
-        scheduler?.markInFlightConsumed?.(agentId);
+        if (typeof scheduler?.completeInFlightDelivery === 'function') {
+          scheduler.completeInFlightDelivery(agentId, boundReceipt);
+        } else {
+          scheduler?.markInFlightConsumed?.(agentId);
+        }
+      } else if (typeof scheduler?.releaseInFlightClaim === 'function') {
+        scheduler.releaseInFlightClaim(agentId, boundReceipt);
+      } else {
+        inFlightRes.claiming = false;
+      }
+      if (typeof onManagedShareReceipt === 'function') {
+        onManagedShareReceipt(agentId, boundReceipt);
       }
       if (outcome.status === 'sent') {
-        if (workId && work) {
-          store.markWorkShared(agentId, workId, clock(), { expectedVersion: work.version || 1 });
+        if (workId && work && !inFlightRes.workMarkedShared) {
+          inFlightRes.workMarkedShared = true;
+          store.markWorkShared(agentId, workId, receiptAt, { expectedVersion: work.version || 1 });
         }
-        if (typeof onManagedShareReceipt === 'function') {
-          onManagedShareReceipt(agentId, { ...outcome, at: clock(), title, workId });
-        }
-        store.markSoulWrite(agentId, clock());
+        leisure?.recordActiveRunEvent?.(agentId, {
+          kind: 'share',
+          action: 'created',
+          id: outcome.topicId || null,
+          title: outcome.topicName || title,
+          recordId: outcome.recordId || null,
+          workId,
+          at: receiptAt
+        });
+        store.markSoulWrite(agentId, receiptAt);
         return ok({
           command: 'share',
           action: 'created',
@@ -721,9 +835,6 @@ function createSoulToolHandler({
           recordId: outcome.recordId || null,
           workId
         });
-      }
-      if (typeof onManagedShareReceipt === 'function') {
-        onManagedShareReceipt(agentId, { ...outcome, at: clock(), title, workId });
       }
       return fail(
         outcome.status === 'unknown'
@@ -759,26 +870,48 @@ function createSoulToolHandler({
       return fail('相同分享已预留或处理过，已防止重复创建话题。', { statusReason: 'duplicate' });
     }
 
+    const activeLeisureRun = leisure?.getActiveRun?.(agentId) || null;
     const outcome = await proactiveDeliverer({
       agentId,
       topicName: title,
-      initialMessage: message
+      initialMessage: message,
+      runId: activeLeisureRun?.activityId || reserved.entry.id || null
     });
-    store.finishProactive(reserved.entry.id, outcome.status, clock(), {
+    const finishAt = clock();
+    store.finishProactive(reserved.entry.id, outcome.status, finishAt, {
       topicId: outcome.topicId || null,
       recordId: outcome.recordId || null,
+      sentAt: outcome.sentAt || finishAt,
+      reason: outcome.status === 'sent' ? 'managed_share' : `managed_share_${outcome.status}`,
       error: outcome.error || null
     });
 
+    const boundReceipt = {
+      ...outcome,
+      at: finishAt,
+      title,
+      workId,
+      ownerKind: isLeisureSource ? 'leisure' : 'direct_share',
+      ownerId: activeLeisureRun?.activityId || reserved.entry.id || null
+    };
     if (outcome.status === 'sent') {
       if (workId && work) {
-        store.markWorkShared(agentId, workId, clock(), { expectedVersion: work.version || 1 });
+        store.markWorkShared(agentId, workId, finishAt, { expectedVersion: work.version || 1 });
       }
       eventHooks?.onProactiveSent?.({ agentId, kind });
       if (typeof onManagedShareReceipt === 'function') {
-        onManagedShareReceipt(agentId, { ...outcome, at: clock(), title, workId });
+        onManagedShareReceipt(agentId, boundReceipt);
       }
-      store.markSoulWrite(agentId, clock());
+      leisure?.recordActiveRunEvent?.(agentId, {
+        kind: 'share',
+        action: 'created',
+        id: outcome.topicId || null,
+        title: outcome.topicName || title,
+        recordId: outcome.recordId || null,
+        workId,
+        at: finishAt
+      });
+      store.markSoulWrite(agentId, finishAt);
       return ok({
         command: 'share',
         action: 'created',
@@ -791,7 +924,7 @@ function createSoulToolHandler({
     }
 
     if (typeof onManagedShareReceipt === 'function') {
-      onManagedShareReceipt(agentId, { ...outcome, at: clock(), title, workId });
+      onManagedShareReceipt(agentId, boundReceipt);
     }
     return fail(
       outcome.status === 'unknown'

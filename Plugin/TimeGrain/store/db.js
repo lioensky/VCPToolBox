@@ -753,6 +753,7 @@ function openSoulDb(filename = ':memory:', { clock = Date.now, allowedArtifactRo
   }
 
   function recordLeisureRun({
+    id: explicitId = null,
     agentId,
     triggerKind = 'floor',
     mode = 'explore',
@@ -764,7 +765,7 @@ function openSoulDb(filename = ':memory:', { clock = Date.now, allowedArtifactRo
     now = nowMs()
   }) {
     ensureMeta(agentId, now);
-    const id = makeId('lsr');
+    const id = (explicitId && /^lsr_[A-Za-z0-9_-]{6,40}$/.test(String(explicitId))) ? String(explicitId) : makeId('lsr');
     const cleanSummary = String(summary || '').trim().slice(0, 600);
     db.prepare(`
       INSERT INTO leisure_logs(id, agent_id, trigger_kind, mode, summary, tool_used, evidence_json, status, error, created_at)
@@ -785,7 +786,7 @@ function openSoulDb(filename = ':memory:', { clock = Date.now, allowedArtifactRo
     db.prepare(`
       DELETE FROM leisure_logs
       WHERE agent_id = ? AND id NOT IN (
-        SELECT id FROM leisure_logs WHERE agent_id = ? ORDER BY created_at DESC LIMIT 100
+        SELECT id FROM leisure_logs WHERE agent_id = ? ORDER BY created_at DESC, id DESC LIMIT 100
       )
     `).run(agentId, agentId);
 
@@ -795,9 +796,53 @@ function openSoulDb(filename = ':memory:', { clock = Date.now, allowedArtifactRo
   function listLeisureLogs(agentId, limit = 20) {
     const cap = Math.max(1, Math.min(100, Math.floor(Number(limit) || 20)));
     if (!agentId) {
-      return db.prepare('SELECT * FROM leisure_logs ORDER BY created_at DESC LIMIT ?').all(cap);
+      return db.prepare('SELECT * FROM leisure_logs ORDER BY created_at DESC, id DESC LIMIT ?').all(cap);
     }
-    return db.prepare('SELECT * FROM leisure_logs WHERE agent_id = ? ORDER BY created_at DESC LIMIT ?').all(agentId, cap);
+    return db.prepare('SELECT * FROM leisure_logs WHERE agent_id = ? ORDER BY created_at DESC, id DESC LIMIT ?').all(agentId, cap);
+  }
+
+  function getLeisureLogById(id) {
+    if (!id) return null;
+    return db.prepare('SELECT * FROM leisure_logs WHERE id = ?').get(String(id)) || null;
+  }
+
+  function queryLeisureLogs({
+    agentIds = null,
+    agentId = null,
+    excludeBaseline = false,
+    fromMs = null,
+    toMs = null,
+    limit = 100,
+    offset = 0
+  } = {}) {
+    const clauses = [];
+    const params = [];
+    if (agentId) {
+      clauses.push('agent_id = ?');
+      params.push(String(agentId));
+    } else if (Array.isArray(agentIds)) {
+      const uniq = Array.from(new Set(agentIds.map((x) => String(x)).filter(Boolean))).slice(0, 500);
+      if (uniq.length === 0) return { total: 0, rows: [] };
+      clauses.push(`agent_id IN (${uniq.map(() => '?').join(', ')})`);
+      params.push(...uniq);
+    }
+    if (excludeBaseline) {
+      clauses.push("trigger_kind != 'baseline'");
+    }
+    if (Number.isFinite(fromMs)) {
+      clauses.push('created_at >= ?');
+      params.push(Math.floor(fromMs));
+    }
+    if (Number.isFinite(toMs)) {
+      clauses.push('created_at <= ?');
+      params.push(Math.floor(toMs));
+    }
+    const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const safeLimit = Math.max(1, Math.min(1000, Math.floor(Number(limit) || 100)));
+    const safeOffset = Math.max(0, Math.floor(Number(offset) || 0));
+    const total = db.prepare(`SELECT COUNT(*) AS n FROM leisure_logs ${whereSql}`).get(...params).n;
+    const rows = db.prepare(`SELECT * FROM leisure_logs ${whereSql} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`).all(...params, safeLimit, safeOffset);
+    return { total, rows };
   }
 
   function countGlobalLeisureToday(now = nowMs()) {
@@ -1112,9 +1157,20 @@ function openSoulDb(filename = ':memory:', { clock = Date.now, allowedArtifactRo
 
     let existing = null;
     if (targetId) {
-      existing = db.prepare(`
+      const candidate = db.prepare(`
         SELECT * FROM user_facts WHERE id = ? AND agent_id = ? AND status = 'active'
       `).get(targetId, agentId) || null;
+      if (candidate && normalizedValidUntil !== null && candidate.valid_until === null) {
+        // Guard: temporary state/preference with validUntil MUST NEVER overwrite a permanent fact even when targetId is passed.
+        const tempRows = db.prepare(`
+          SELECT * FROM user_facts
+          WHERE agent_id = ? AND category = ? AND key = ? AND scope = ? AND status = 'active' AND valid_until IS NOT NULL
+          ORDER BY updated_at DESC
+        `).all(agentId, category, cleanKey, scope);
+        existing = tempRows.find((r) => normFactValue(r.value) === normVal) || null;
+      } else {
+        existing = candidate;
+      }
     } else if (normalizedValidUntil !== null) {
       // Temporary states/restrictions only compare/update active temporary rows; never supersede permanent facts.
       const tempRows = db.prepare(`
@@ -1856,10 +1912,11 @@ function openSoulDb(filename = ':memory:', { clock = Date.now, allowedArtifactRo
   function reserveProactive({ agentId, kind, dedupKey, refId = null, summary = '', now = nowMs() }) {
     try {
       const id = makeId('pro');
+      const cleanSummary = stripReservedProactiveTags(summary).slice(0, 240);
       db.prepare(`
         INSERT INTO proactive_log(id, agent_id, kind, dedup_key, ref_id, status, summary, created_at, sent_at)
         VALUES (?, ?, ?, ?, ?, 'reserved', ?, ?, NULL)
-      `).run(id, agentId, kind, dedupKey, refId, String(summary || '').trim(), now);
+      `).run(id, agentId, kind, dedupKey, refId, cleanSummary, now);
       return { reserved: true, entry: db.prepare('SELECT * FROM proactive_log WHERE id = ?').get(id) };
     } catch (err) {
       if (String(err.message || '').includes('UNIQUE constraint')) {
@@ -1869,26 +1926,118 @@ function openSoulDb(filename = ':memory:', { clock = Date.now, allowedArtifactRo
     }
   }
 
+  function parseProactiveMetaTags(summary) {
+    const raw = String(summary || '');
+    const pick = (tag) => {
+      const m = new RegExp(`\\[${tag}:([^\\]]+)\\]`).exec(raw);
+      return m ? m[1].trim() : null;
+    };
+    return {
+      topicId: pick('topic'),
+      recordId: pick('tcr'),
+      reason: pick('reason'),
+      candidateTopicId: pick('cand_topic'),
+      candidateRecordId: pick('cand_tcr'),
+      error: pick('err')
+    };
+  }
+
   function finishProactive(id, status, now = nowMs(), metaPatch = {}) {
     const validStatuses = new Set(['reserved', 'sent', 'skipped', 'deferred', 'failed', 'unknown', 'expired', 'simulated']);
     const safeStatus = validStatuses.has(String(status || '')) ? String(status) : 'unknown';
-    const sentAt = safeStatus === 'sent' ? now : null;
     const rowBefore = db.prepare('SELECT * FROM proactive_log WHERE id = ?').get(id);
-    if (!rowBefore) return;
-    const tags = [];
-    if (metaPatch?.topicId) tags.push(`[topic:${String(metaPatch.topicId).trim()}]`);
-    if (metaPatch?.recordId) tags.push(`[tcr:${String(metaPatch.recordId).trim()}]`);
-    if (metaPatch?.error) tags.push(`[err:${String(metaPatch.error).trim().slice(0, 120)}]`);
-    const nextSummary = tags.length > 0
-      ? `${String(rowBefore.summary || '').trim()} ${tags.join(' ')}`.trim().slice(0, 500)
-      : rowBefore.summary;
-    db.prepare('UPDATE proactive_log SET status = ?, sent_at = COALESCE(?, sent_at), summary = ? WHERE id = ?')
-      .run(safeStatus, sentAt, nextSummary, id);
+    if (!rowBefore) return null;
+
+    // Idempotent guard: already finalized as 'sent' cannot be downgraded or duplicate-tagged.
+    if (rowBefore.status === 'sent' && safeStatus !== 'sent') {
+      return rowBefore;
+    }
+
+    const effectiveSentAt = safeStatus === 'sent'
+      ? (Number.isFinite(Number(metaPatch?.sentAt)) && Number(metaPatch.sentAt) > 0 ? Math.floor(Number(metaPatch.sentAt)) : now)
+      : null;
+
+    const existingTags = parseProactiveMetaTags(rowBefore.summary);
+    const baseSummary = stripReservedProactiveTags(rowBefore.summary).slice(0, 240);
+    const sanitizeTagVal = (rawVal, maxLen) => {
+      if (rawVal === undefined || rawVal === null) return null;
+      const clean = String(rawVal).replace(/[\[\]\r\n]/g, ' ').trim().slice(0, maxLen);
+      return clean || null;
+    };
+    const mergedTags = {
+      topic: rowBefore.status === 'sent' && existingTags.topicId
+        ? sanitizeTagVal(existingTags.topicId, 48)
+        : sanitizeTagVal(metaPatch?.topicId ?? existingTags.topicId, 48),
+      tcr: rowBefore.status === 'sent' && existingTags.recordId
+        ? sanitizeTagVal(existingTags.recordId, 48)
+        : sanitizeTagVal(metaPatch?.recordId ?? existingTags.recordId, 48),
+      reason: sanitizeTagVal(metaPatch?.reason ?? existingTags.reason, 40),
+      cand_topic: sanitizeTagVal(metaPatch?.candidateTopicId ?? existingTags.candidateTopicId, 48),
+      cand_tcr: sanitizeTagVal(metaPatch?.candidateRecordId ?? existingTags.candidateRecordId, 48),
+      err: sanitizeTagVal(metaPatch?.error ?? existingTags.error, 60)
+    };
+    const tagTokens = [];
+    for (const [k, v] of Object.entries(mergedTags)) {
+      if (v) tagTokens.push(`[${k}:${v}]`);
+    }
+    const nextSummary = [baseSummary, ...tagTokens].filter(Boolean).join(' ').slice(0, 500);
+
+    db.prepare('UPDATE proactive_log SET status = ?, sent_at = COALESCE(sent_at, ?), summary = ? WHERE id = ?')
+      .run(safeStatus, effectiveSentAt, nextSummary, id);
     if (safeStatus === 'sent') {
       ensureMeta(rowBefore.agent_id, now);
       db.prepare('UPDATE agent_meta SET last_proactive_at = MAX(last_proactive_at, ?), updated_at = ? WHERE agent_id = ?')
-        .run(now, now, rowBefore.agent_id);
+        .run(effectiveSentAt, now, rowBefore.agent_id);
     }
+    return db.prepare('SELECT * FROM proactive_log WHERE id = ?').get(id);
+  }
+
+  function getProactiveLogById(id) {
+    if (!id) return null;
+    return db.prepare('SELECT * FROM proactive_log WHERE id = ?').get(String(id)) || null;
+  }
+
+  function listProactiveLogs({
+    agentIds = null,
+    agentId = null,
+    fromMs = null,
+    toMs = null,
+    statuses = null,
+    limit = 100,
+    offset = 0
+  } = {}) {
+    const clauses = [];
+    const params = [];
+    if (agentId) {
+      clauses.push('agent_id = ?');
+      params.push(String(agentId));
+    } else if (Array.isArray(agentIds)) {
+      const uniq = Array.from(new Set(agentIds.map((x) => String(x)).filter(Boolean))).slice(0, 500);
+      if (uniq.length === 0) return { total: 0, rows: [] };
+      clauses.push(`agent_id IN (${uniq.map(() => '?').join(', ')})`);
+      params.push(...uniq);
+    }
+    if (Array.isArray(statuses) && statuses.length > 0) {
+      const uniqSt = Array.from(new Set(statuses.map((x) => String(x)).filter(Boolean))).slice(0, 20);
+      if (uniqSt.length > 0) {
+        clauses.push(`status IN (${uniqSt.map(() => '?').join(', ')})`);
+        params.push(...uniqSt);
+      }
+    }
+    if (Number.isFinite(fromMs)) {
+      clauses.push('created_at >= ?');
+      params.push(Math.floor(fromMs));
+    }
+    if (Number.isFinite(toMs)) {
+      clauses.push('created_at <= ?');
+      params.push(Math.floor(toMs));
+    }
+    const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const safeLimit = Math.max(1, Math.min(500, Math.floor(Number(limit) || 100)));
+    const safeOffset = Math.max(0, Math.floor(Number(offset) || 0));
+    const total = db.prepare(`SELECT COUNT(*) AS n FROM proactive_log ${whereSql}`).get(...params).n;
+    const rows = db.prepare(`SELECT * FROM proactive_log ${whereSql} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`).all(...params, safeLimit, safeOffset);
+    return { total, rows };
   }
 
   function expireStaleProactive(now = nowMs(), maxAgeMs = 30 * 60 * 1000) {
@@ -2209,6 +2358,8 @@ function openSoulDb(filename = ':memory:', { clock = Date.now, allowedArtifactRo
     getLeisureWakeSummary,
     recordLeisureRun,
     listLeisureLogs,
+    getLeisureLogById,
+    queryLeisureLogs,
     countGlobalLeisureToday,
     scheduleLeisureContinuation,
     expireStaleContinuations,
@@ -2251,6 +2402,10 @@ function openSoulDb(filename = ':memory:', { clock = Date.now, allowedArtifactRo
     listWorks,
     reserveProactive,
     finishProactive,
+    getProactiveLogById,
+    listProactiveLogs,
+    parseProactiveMetaTags,
+    stripReservedProactiveTags,
     expireStaleProactive,
     getProactiveDedupInfo,
     hasUnresolvedProactiveForRef,
@@ -2274,6 +2429,29 @@ function openSoulDb(filename = ':memory:', { clock = Date.now, allowedArtifactRo
   };
 }
 
+function stripReservedProactiveTags(text) {
+  return String(text || '')
+    .replace(/\s*\[(?:topic|tcr|reason|cand_topic|cand_tcr|err):[^\]]*\]/gi, '')
+    .replace(/\s*\[(?:topic|tcr|reason|cand_topic|cand_tcr|err):[^\]]*$/gi, '')
+    .trim();
+}
+
+function parseProactiveMetaTags(summary) {
+  const raw = String(summary || '');
+  const pick = (tag) => {
+    const m = new RegExp(`\\[${tag}:([^\\]]+)\\]`).exec(raw);
+    return m ? m[1].trim() : null;
+  };
+  return {
+    topicId: pick('topic'),
+    recordId: pick('tcr'),
+    reason: pick('reason'),
+    candidateTopicId: pick('cand_topic'),
+    candidateRecordId: pick('cand_tcr'),
+    error: pick('err')
+  };
+}
+
 module.exports = {
   APP_ID,
   LEGACY_APP_ID,
@@ -2282,5 +2460,7 @@ module.exports = {
   MAX_PENDING_CONTINUATIONS,
   MAX_LEISURE_CHAIN_DEPTH,
   isSingletonPreferenceKey,
+  parseProactiveMetaTags,
+  stripReservedProactiveTags,
   openSoulDb
 };

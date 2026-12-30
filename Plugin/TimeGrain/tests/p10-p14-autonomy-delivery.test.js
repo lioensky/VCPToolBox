@@ -259,10 +259,11 @@ test('A31 extra: queryRecords host contract works and plain text reply with disa
           id: 'tcr_host_1',
           toolName: 'TopicSponsor',
           callerSignature: '慈珩',
+          sourceNode: 'TimeGrain',
           startedAt: new Date(day).toISOString(),
           success: true,
           status: 'success',
-          callContent: { command: 'CreateTopic', maid: '慈珩', topic_name: '真实宿主回执' },
+          callContent: { tool_name: 'TopicSponsor', arguments: { command: 'CreateTopic', maid: '慈珩', topic_name: '真实宿主回执' } },
           returnContent: { topic_id: 'topic_real_001', topic_name: '真实宿主回执', agent_name: '慈珩' }
         }
       ]
