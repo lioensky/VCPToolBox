@@ -92,16 +92,33 @@
 
 .tg-form-row { display: flex; gap: 0.48rem; flex-wrap: wrap; align-items: center; }
 
-.tg-input, .tg-select, .tg-textarea {
-  padding: 0.38rem 0.62rem;
-  border-radius: 0.5rem;
+.tg-input,
+input.tg-input,
+input[type="text"].tg-input,
+input[type="number"].tg-input,
+.tg-select,
+select.tg-select,
+.tg-textarea,
+textarea.tg-textarea {
+  box-sizing: border-box;
+  padding: 0.38rem 0.65rem;
+  border-radius: 0.52rem;
   border: 1px solid var(--soul-border);
   background: var(--soul-card-bg);
   color: var(--primary-text);
   font-size: 0.81rem;
+  line-height: 1.3;
   outline: none;
 }
-.tg-input:focus, .tg-select:focus, .tg-textarea:focus {
+.tg-input,
+input.tg-input,
+input[type="text"].tg-input,
+input[type="number"].tg-input,
+.tg-select,
+select.tg-select {
+  height: 2.2rem;
+}
+:is(.tg-input, .tg-select, .tg-textarea):focus {
   border-color: color-mix(in srgb, #f59e0b 65%, var(--soul-border));
 }
 .tg-input.grow { flex: 1; min-width: 11rem; }

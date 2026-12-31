@@ -2,6 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { getInjectedCombinedText } = require('./helpers/injected-view');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -95,16 +96,16 @@ test('gentle reflect nudge triggers after N unwritten turns, cools down, and res
 
     const t1 = await send('第一句');
     const t2 = await send('第二句');
-    assert.doesNotMatch(t1[0].content, /【轻声提醒】/);
-    assert.doesNotMatch(t2[0].content, /【轻声提醒】/);
+    assert.doesNotMatch(getInjectedCombinedText(t1), /【轻声提醒】/);
+    assert.doesNotMatch(getInjectedCombinedText(t2), /【轻声提醒】/);
 
     // Turn 3 with 0 soul writes -> nudge fires
     const t3 = await send('第三句');
-    assert.match(t3[0].content, /【轻声提醒】/);
+    assert.match(getInjectedCombinedText(t3), /【轻声提醒】/);
 
     // Turn 4 right after nudge -> must not spam
     const t4 = await send('第四句');
-    assert.doesNotMatch(t4[0].content, /【轻声提醒】/);
+    assert.doesNotMatch(getInjectedCombinedText(t4), /【轻声提醒】/);
 
     // Turn 5: write an affect -> resets last_soul_write_turn to 4
     await send('第五句');
@@ -120,12 +121,12 @@ test('gentle reflect nudge triggers after N unwritten turns, cools down, and res
     // Next two turns must not nudge
     const t6 = await send('第六句');
     const t7 = await send('第七句');
-    assert.doesNotMatch(t6[0].content, /【轻声提醒】/);
-    assert.doesNotMatch(t7[0].content, /【轻声提醒】/);
+    assert.doesNotMatch(getInjectedCombinedText(t6), /【轻声提醒】/);
+    assert.doesNotMatch(getInjectedCombinedText(t7), /【轻声提醒】/);
 
     // Turn 8 (3 turns after write at turn 5) -> nudges again
     const t8 = await send('第八句');
-    assert.match(t8[0].content, /【轻声提醒】/);
+    assert.match(getInjectedCombinedText(t8), /【轻声提醒】/);
   } finally {
     await plugin.shutdown();
   }

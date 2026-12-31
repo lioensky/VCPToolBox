@@ -2,6 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { getInjectedCombinedText } = require('./helpers/injected-view');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -673,7 +674,7 @@ test('tool whitelist, protected manage.delete guard, concurrent pill lock, trans
       plugin.processMessages(makeMsgs(), {}),
       plugin.processMessages(makeMsgs(), {})
     ]);
-    const hits = [out1[0].content, out2[0].content].filter((txt) => txt.includes('今晚早点歇着呀')).length;
+    const hits = [getInjectedCombinedText(out1), getInjectedCombinedText(out2)].filter((txt) => txt.includes('今晚早点歇着呀')).length;
     assert.equal(hits, 1, 'single-turn pill must be consumed by only one concurrent turn');
 
     // 4. Reflector prompt includes temporaryHours rule & manifest accurately describes optional model calls

@@ -11,6 +11,11 @@ const {
 const TECHNICAL_PATTERN = /代码|源码|数据库|报错|调试|编译|测试|接口|函数|部署|重构|架构|SQLite|JavaScript|TypeScript|Node\.js|Python|\bbug\b|\bPR\b|\bgit\b/i;
 const CASUAL_HINT_PATTERN = /晚安|早安|吃饭|累了|烦死|开心|无聊|聊聊|想你|陪我| weekend|周末|电影|书|歌|散步|下雨|天气/i;
 
+const STATIC_TOOL_HINT =
+  '【记录速查】有变化时静默调 TimeGrain（勿提“系统/记录”）：' +
+  'affect(mood,reason)|remember(category,key,value,mode,temporaryHours)|thread(open|resolve|no_follow_up,title,id)|pill(text)|experience(trigger,guidance)|interest(topic)|milestone(title,date)|leisure(record|continue,topic,summary)|share(title,message)';
+const PAUSED_NOTICE_TEXT = '（当前已暂停动态状态注入；正常交流即可。）';
+
 function detectScene(lastUserText = '') {
   const text = String(lastUserText || '').trim();
   if (!text) return 'casual';
@@ -100,9 +105,11 @@ function renderSoulContext({
   }
 
   if (paused) {
-    fixedBlocks.push('（当前已暂停动态状态注入；正常交流即可。）');
+    fixedBlocks.push(PAUSED_NOTICE_TEXT);
     return {
       text: sanitizeSlotLiterals(fixedBlocks.join('\n\n')),
+      staticAnchorText: PAUSED_NOTICE_TEXT,
+      dynamicText: '',
       scene,
       consumedPillIds: [],
       mentionedThreadIds: [],
@@ -484,16 +491,17 @@ function renderSoulContext({
     skippedFactEntries
   );
 
+  const dynamicBlocksJoined = [...fixedBlocks, ...kept].join('\n\n');
+  const dynamicText = dynamicBlocksJoined ? sanitizeSlotLiterals(dynamicBlocksJoined) : '';
   const allBlocks = [...fixedBlocks, ...kept];
   if (includeToolHint) {
-    allBlocks.push(
-      '【记录速查】有变化时静默调 TimeGrain（勿提“系统/记录”）：' +
-      'affect(mood,reason)|remember(category,key,value,mode,temporaryHours)|thread(open|resolve|no_follow_up,title,id)|pill(text)|experience(trigger,guidance)|interest(topic)|milestone(title,date)|leisure(record|continue,topic,summary)|share(title,message)'
-    );
+    allBlocks.push(STATIC_TOOL_HINT);
   }
 
   return {
     text: sanitizeSlotLiterals(allBlocks.join('\n\n')),
+    staticAnchorText: includeToolHint ? STATIC_TOOL_HINT : '',
+    dynamicText,
     scene,
     consumedPillIds: selectedPills.map((p) => p.id),
     mentionedThreadIds,
@@ -510,6 +518,8 @@ function renderSoulContext({
 }
 
 module.exports = {
+  STATIC_TOOL_HINT,
+  PAUSED_NOTICE_TEXT,
   detectScene,
   renderSoulContext
 };

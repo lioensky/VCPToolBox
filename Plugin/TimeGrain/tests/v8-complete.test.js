@@ -2,6 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { getInjectedCombinedText } = require('./helpers/injected-view');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -69,7 +70,8 @@ test('reunion mood recovery, milestones, family pulse, event hooks, and injectio
     Object.defineProperty(msgs, '__oneRingMeta', { value: { agentName: '慈珩', conversationId: 't_v8' }, enumerable: false });
 
     const out = await plugin.processMessages(msgs);
-    const injected = out[0].content;
+    const injected = getInjectedCombinedText(out);
+    assert.match(out[0].content, /【记录速查】/, 'static tool hint stays cached in system prefix');
     assert.match(injected, /歌单诞生纪念日/);
     assert.match(injected, /瑶序：刚记了一篇新日记《VMP 原生插件总结》/);
     assert.match(injected, /【记录速查】/);
@@ -353,12 +355,13 @@ test('slot literals inside facts and affects are sanitized without triggering in
       { role: 'user', content: '帮我查一下 SQLite 数据库报错' }
     ], {});
 
+    const combined = getInjectedCombinedText(out);
     assert.match(out[0].content, /【记录速查】/);
-    assert.doesNotMatch(out[0].content, /【相处底线】|情绪收在心底/);
-    assert.match(out[0].content, /｛｛AgentSoul｝｝/);
-    assert.match(out[0].content, /｛｛AgentSoul::成员名｝｝/);
-    assert.match(out[0].content, /［［AgentSoul::慈珩］］/);
-    assert.doesNotMatch(out[0].content, /\{\{AgentSoul/);
+    assert.doesNotMatch(combined, /【相处底线】|情绪收在心底/);
+    assert.match(combined, /｛｛AgentSoul｝｝/);
+    assert.match(combined, /｛｛AgentSoul::成员名｝｝/);
+    assert.match(combined, /［［AgentSoul::慈珩］］/);
+    assert.doesNotMatch(combined, /\{\{AgentSoul/);
 
     // Direct injectContext recursion guard must remain active
     const blocked = injectContext(
@@ -906,7 +909,7 @@ test('AgentAssistant wrapped triggers and inter-agent messages never consume use
       { role: 'user', content: '[Tips:这是一条来自AgentAssistant通讯中心 AgentSoul 的联络，你可以直接正常回复而无需通过调用AA插件的方式进行回复]\n\n[LeisureTrigger] 现在是属于你自己的时间。' }
     ];
     const out1 = await plugin.processMessages(wrappedLeisure);
-    assert.doesNotMatch(out1[0].content, /下次真人见面时记得问休息好了没/);
+    assert.doesNotMatch(getInjectedCombinedText(out1), /下次真人见面时记得问休息好了没/);
     assert.equal(store.ensureMeta('慈珩').turn_count, 0);
     assert.equal(store.ensureMeta('慈珩').last_user_at, 0);
     assert.equal(store.listPendingPills('慈珩').length, 1);
@@ -917,7 +920,7 @@ test('AgentAssistant wrapped triggers and inter-agent messages never consume use
       { role: 'user', content: '[Tips:这是一条来自AgentAssistant通讯中心 Nova 的联络，你可以直接正常回复而无需通过调用AA插件的方式进行回复]\n\n请帮忙写一段短评。' }
     ];
     const out2 = await plugin.processMessages(wrappedPeer);
-    assert.doesNotMatch(out2[0].content, /下次真人见面时记得问休息好了没/);
+    assert.doesNotMatch(getInjectedCombinedText(out2), /下次真人见面时记得问休息好了没/);
     assert.equal(store.ensureMeta('慈珩').turn_count, 0);
     assert.equal(store.listPendingPills('慈珩').length, 1);
 
@@ -927,7 +930,7 @@ test('AgentAssistant wrapped triggers and inter-agent messages never consume use
       { role: 'user', content: '我回来啦，刚忙完' }
     ];
     const out3 = await plugin.processMessages(realHuman);
-    assert.match(out3[0].content, /下次真人见面时记得问休息好了没/);
+    assert.match(getInjectedCombinedText(out3), /下次真人见面时记得问休息好了没/);
     assert.equal(store.ensureMeta('慈珩').turn_count, 1);
     assert.equal(store.listPendingPills('慈珩').length, 0);
 

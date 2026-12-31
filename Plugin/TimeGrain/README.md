@@ -1159,12 +1159,16 @@ Plugin/TimeGrain/config.env
 |---|---|---|
 | `TIMEGRAIN_ENABLED_AGENTS` | 留空 | 成员启用名单；留空或 `*` 按槽位启用，逗号分隔指定名单，`none` 全部停用 |
 | `TIMEGRAIN_CONTEXT_BUDGET` | 1100 | 动态状态字符预算 |
+| `TIMEGRAIN_INJECT_PLACEMENT` | tail | 动态注入模式：`tail`（默认护缓存，System Prompt 仅留恒定静态锚点，动态状态以 `[系统提示:]` 置入当轮用户消息之前，保护 Prefix Cache）；`inline`（旧版兼容，原位写入 `messages[0]`） |
+| `TIMEGRAIN_CACHE_BREAKPOINT` | false | `tail` 模式下若上游尚未打标 `cache_control`，是否在尾部动态块前最近历史消息附加 `ephemeral` 缓存断点（适用于 Claude / OpenRouter 等需显式断点的接口；DeepSeek / OpenAI / Gemini 自动前缀缓存无需开启） |
 | `TIMEGRAIN_DRIFT_CHECK_TURNS` | 20 | 人格自省提示间隔 |
 | `TIMEGRAIN_REFLECT_NUDGE_TURNS` | 8 | 未更新状态时的轻量提醒间隔 |
-| `TIMEGRAIN_MENTION_COOLDOWN_HOURS` | 4 | 同一未完事项的提及冷却小时数 |
+| `TIMEGRAIN_MENTION_COOLDOWN_HOURS` | 4 | 同一未完事项的提及冷却小时数（活跃同会话窗口 15 分钟内保持稳态不闪烁） |
 | `TIMEGRAIN_RECALL_DIAGNOSTICS_DETAIL` | false | 注入透视详细召回诊断明细开关 |
 | `TIMEGRAIN_ALLOW_GROUP_PRIVATE_CONTEXT` | false | 群聊场景下是否允许注入私人状态（默认关闭，防止私聊偏好与约定外溢至群聊） |
 | `TIMEGRAIN_DEBUG` | false | 调试输出 |
+
+> **前缀缓存（Prefix Cache）满血搭配提示**：TimeGrain 默认 `tail` 模式已保证自身对 `messages[0]` 零动态污染；若希望整个请求吃满前缀缓存，建议同时启用 VCP 自带的 `MemoryThinkingTray`（将日记/元思考等动态记忆也迁至对话尾部）、为动态工具箱加上 `[[VCPStaticFold::Lite]]`，并避免在 System Prompt 中放入 `{{Time}}` 等高频变化变量。使用 Claude 系列接口时可按需将 `TIMEGRAIN_CACHE_BREAKPOINT` 设为 `true`。
 
 </details>
 
