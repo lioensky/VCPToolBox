@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const express = require('express');
 const { parseEnabledAgentsSpec, serializeEnabledAgentsSpec } = require('../core/agent-scope');
+const { buildAgentAliases } = require('../core/agent-aliases');
 
 const AGENTSOUL_SLOT_RE = /(?:\{\{(?:TimeGrain|AgentSoul)(?:::\s*[^\}\r\n]+)?\}\}|\[\[(?:TimeGrain|AgentSoul)::\s*[^\]\r\n]+\]\])/;
 const SYSTEM_HELPER_AGENT_RE = /^(?:Dream.+|MemoMaster)$/i;
@@ -229,6 +230,8 @@ function createTimeGrainRouter(options = {}) {
   const legacyDbPath = path.join(pluginRoot, 'data', 'agentsoul.sqlite');
   const defaultDbPath = fs.existsSync(tgDbPath) ? tgDbPath : (fs.existsSync(legacyDbPath) ? legacyDbPath : tgDbPath);
   const agentDir = options.agentDir || path.join(projectRoot, 'Agent');
+  const agentAssistantConfigPath = options.agentAssistantConfigPath
+    || path.join(projectRoot, 'Plugin', 'AgentAssistant', 'config.json');
   const configEnvPath = options.configEnvPath || path.join(pluginRoot, 'config.env');
   const dailyNoteRoot = options.dailyNoteDir || (
     fs.existsSync(path.join(projectRoot, 'dailynote'))
@@ -721,6 +724,7 @@ function createTimeGrainRouter(options = {}) {
     const { finiteNum } = schedulerMod;
     const now = Date.now();
     const { env, enabledSpec, names } = resolveVisibleAgentNames(store);
+    const aliasMap = buildAgentAliases(names, agentAssistantConfigPath);
     const agents = names.map((name) => {
       const meta = store.getMeta(name) || {
         paused: 0,
@@ -741,6 +745,7 @@ function createTimeGrainRouter(options = {}) {
       const pendingContinuation = store.listPendingContinuations(name)[0] || null;
       return {
         name,
+        aliases: aliasMap[name] || [name],
         paused: meta.paused === 1,
         turnCount: meta.turn_count,
         lastUserAt: meta.last_user_at ? new Date(meta.last_user_at).toISOString() : null,
