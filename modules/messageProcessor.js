@@ -1,4 +1,5 @@
 const { projectContextEmbeddingInput } = require('./contextEmbeddingInput');
+const { isToolResultBatchMessage } = require('./toolResultBatch');
 const {
     computeSurvivingIntentBindings,
     recordPostReplaceIntentHash,
@@ -294,7 +295,7 @@ function resolveLatestIntentMessage(messages, options = {}) {
             continue;
         }
 
-        if (skipToolPayload && VCP_TOOL_PAYLOAD_PREFIX_REGEX.test(rawContent.trim())) {
+        if (skipToolPayload && (VCP_TOOL_PAYLOAD_PREFIX_REGEX.test(rawContent.trim()) || isToolResultBatchMessage(message))) {
             continue;
         }
 
