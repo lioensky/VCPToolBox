@@ -8,7 +8,8 @@ function setup(t,start=tuning.open){
     const root=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'tuning-'));
     const file=path.join(root,'ToolConfigs/memory_thread.json');
     fs.mkdirSync(path.dirname(file));
-    fs.copyFileSync(path.resolve(__dirname,'../ToolConfigs/memory_thread.json'),file);
+    fs.writeFileSync(file,JSON.stringify(tuning.encode({...tuning.defaults, includeAt:.60, expandAt:.70,
+        'query:river.weak':.34, 'query:river.strong':.48},'archive')));
     const store=start(root);
     t.after(()=>{store.close();fs.rmSync(root,{recursive:true,force:true});});
     return {file,store};
@@ -56,7 +57,9 @@ test('HTTP commit, stale writer and invalid pair; suspended direct keeps origina
     assert.equal(await sess.resume({resume:paused.resume},new Set(),{}),before.values.includeAt);
     assert.equal(await sess.execute({diaries:[]},{},job=>job.cfg.includeAt),.42);
     const {createMemoryThreadBackend}=require('../modules/memoryThreadBackend');
-    const service=createMemoryThreadBackend({tuning:store,concurrency:6,kbm:{config:{dimension:2},executeNativeRiverQuery:async()=>({results:[{id:1,score:.85}]}),hydrateChunksByIds:async()=>[{id:1,text:'one',revision:'A',chunkOrdinal:0,diaryName:'A'}]},getRagPlugin:()=>({getBatchEmbeddings:async()=>[[1,0]],_getBM25FileCandidates:async()=>({files:[]})}),getJevClient:()=>({decide:async()=>({answers:{include:{noul:.5},expand:{noul:0}}})})});
+    const service=createMemoryThreadBackend({tuning:store,concurrency:6,kbm:{config:{dimension:2},executeNativeRiverQuery:async()=>({results:[{id:1,score:.85}]}),nativeKnowledgeRuntime:{openThreadVectors:()=>({supportsThreshold:()=>true}),
+        hydrateThread:async()=>JSON.stringify([{id:1,text:'one',revision:'A',chunkOrdinal:0,diaryName:'A'}]),
+        compareThread:async()=> '[[null,null]]'}},getRagPlugin:()=>({getBatchEmbeddings:async()=>[[1,0]],_getBM25FileCandidates:async()=>({files:[]})}),getJevClient:()=>({decide:async()=>({answers:{include:{noul:.5},expand:{noul:0}}})})});
     const run=()=>service.run({query:'topic',diaries:['A']});
     assert.equal((await run()).chunks.length,1);
     store.save({version:store.get().version,values:before.values});

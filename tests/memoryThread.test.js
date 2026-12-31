@@ -34,11 +34,11 @@ test('keeps discovery edges but reviews unique chunks, recovers a correction by 
     assert.equal(result.diagnostics.nodes.some(n => n.id === 4), false);
 });
 
-test('default Jev thresholds include at 0.6 and expand at 0.7', async () => {
+test('default Jev thresholds include at 0.35 and expand at 0.5', async () => {
     for (const [include, expand, expectedChunks, expectedExpansions] of [
-        [0.59, 0.70, 0, 0],
-        [0.60, 0.69, 1, 0],
-        [0.60, 0.70, 1, 1]
+        [0.34, 0.50, 0, 0],
+        [0.35, 0.49, 1, 0],
+        [0.35, 0.50, 1, 1]
     ]) {
         let expansions = 0;
         const engine = createMemoryThread({

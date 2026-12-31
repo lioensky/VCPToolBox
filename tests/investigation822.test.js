@@ -63,6 +63,27 @@ test('native geometry: SQLite -> retained FP32, greedy parity, export only one s
         const report=await investigate(query,catalog,[]);
         assert.deepEqual(vectors,[[0,1],[1,0]]);
         assert.deepEqual(report.chunks.map(c=>c.id),[1,2]);
+        vectors.length=0;
+        const tuning=require('../modules/threadTuning');
+        const web=await service.run({query:'topic',diaries:['A'],threadSnapshot:{values:{...tuning.defaults,experiment:'all'}}});
+        assert.deepEqual(vectors,[[0,1],[1,0]]);
+        assert.deepEqual(web.chunks,report.chunks);
+        const order=[];
+        const multi=createMemoryThreadBackend({
+            kbm:{dbPath,nativeKnowledgeRuntime:runtime,config:{dimension:2},async executeNativeRiverQuery({text}){
+                if(text==='seed') return {results:[1,11].map(id=>({id,score:.95}))};
+                order.push(text);return {results:[]};
+            }},
+            policy:{'query:river':{default:{weak:.2,strong:.5}}},
+            getRagPlugin:()=>({getBatchEmbeddings:async()=>[[0,1]],_getBM25FileCandidates:async()=>({files:[]})}),
+            getJevClient:()=>({decide:async state=>({answers:{include:{noul:1},expand:{noul:state.target==='row0'?1:.99}}})})
+        });
+        for(const experiment of ['off','observe','gain','window','all']) {
+            order.length=0;
+            const result=await multi.run({query:'seed',diaries:['A'],threadSnapshot:{values:{...tuning.defaults,experiment}}});
+            assert.deepEqual(order,['gain','all'].includes(experiment)?['row10','row0']:['row0','row10'],experiment);
+            assert.equal(result.diagnostics.counts.noveltySamples??0,['off','window'].includes(experiment)?0:1,experiment);
+        }
         assert.equal(JSON.parse(await runtime.hydrateChunksByIds(dbPath,[1]))[0].vector,Buffer.from(items[0].node.row.vector.buffer).toString('base64'));
     } finally {runtime.shutdown();fs.rmSync(root,{recursive:true,force:true});}
 });
@@ -139,6 +160,17 @@ test('three unknowns followed by successes in same batch still trip circuit',asy
         review:async({target})=>{if(target.id<=3) throw new Error('offline');return {include:1,expand:0};}});
     bindInvestigation(engine);const report=await investigate(query,catalog,[]);
     assert.ok(report.reasons.includes('unknown-circuit'));assert.equal(report.counts.unknown,3);
+});
+for (const reason of ['unknown-circuit','reject-early-stop']) test('Web latches '+reason+' before a later success',async()=>{
+    const cfg={...require('../modules/threadTuning').defaults,rejectLimit:3,failureLimit:3};
+    const engine=createMemoryThread({cfg,concurrency:6,gate:()=> 'strong',embed:async()=>[[1]],
+        search:async()=>Array.from({length:8},(_,i)=>({id:i+1,engine:'river',rank:i+1,score:1})),
+        hydrate:async ids=>ids.map(id=>({id,index:'A',text:String(id)})),
+        review:async({target})=>({include:target.id>3?1:reason==='unknown-circuit'?null:0,expand:0})});
+    const report=await engine.run({query:'topic',diaries:['A']});
+    assert.ok(report.reasons.includes(reason));
+    assert.equal(report.diagnostics.counts.reviews,6);
+    assert.equal(report.chunks.length,3);
 });
 test('budget projection matches linear reference across mixed confidence ties',()=>{
     const {projectMemoryThread}=require('../modules/memoryThreadBackend');

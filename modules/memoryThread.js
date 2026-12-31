@@ -71,12 +71,12 @@ function makeLocalGate(policy) {
 }
 
 function createMemoryThread({ embed, search, hydrate, review, gate, concurrency = 10, pool, cfg = require('./threadTuning').defaults, record,
-    probeK = 128, includeAt = 0.6, expandAt = 0.7, maxCandidates = 4096, maxCenters = 64 }) {
+    probeK = 128, includeAt = cfg.includeAt, expandAt = cfg.expandAt, maxCandidates = 4096, maxCenters = 64 }) {
     if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 64) throw new RangeError('Invalid Jev concurrency');
     const submit = pool || createReviewPool(concurrency);
     return { run };
 
-    async function run({ query, subqueries = [], diaries, signal, control, geometry, onProgress = () => {} }) {
+    async function run({ query, subqueries = [], diaries, signal, control, geometry, strategy = control ?? require('./threadTuning').strategy(cfg.experiment), onProgress = () => {} }) {
         const scope = new Set([...(diaries ?? [])].filter(isThreadIndex));
         if (!scope.size || typeof query !== 'string' || !query.trim()) throw new TypeError('MemoryThread requires query and explicit scope');
         const owner = Symbol('thread');
@@ -242,7 +242,7 @@ function createMemoryThread({ embed, search, hydrate, review, gate, concurrency 
                 const consume = node => {
                     rejects = node.status === 'rejected' ? rejects+1 : 0;
                     failures = node.status === 'unknown' ? failures+1 : 0;
-                    if (control && (failures >= cfg.failureLimit || rejects >= cfg.rejectLimit)) {
+                    if (failures >= cfg.failureLimit || rejects >= cfg.rejectLimit) {
                         reasons.add(failures >= cfg.failureLimit ? 'unknown-circuit' : 'reject-early-stop');
                         return true;
                     }
@@ -253,9 +253,9 @@ function createMemoryThread({ embed, search, hydrate, review, gate, concurrency 
                     while (i < items.length && !signal?.aborted) {
                         const stop = counters.reviews >= cfg.reviewBudget ? 'review-budget' : waveCount >= cfg.waveBudget ? 'wave-budget' : failures >= cfg.failureLimit ? 'unknown-circuit' : rejects >= cfg.rejectLimit ? 'reject-early-stop' : null;
                         if (stop) { reasons.add(stop); break; }
-                        if (control?.windowed) {
+                        if (strategy.windowed) {
                             const limit = Math.min(items.length,cfg.reviewBudget-counters.reviews,cfg.waveBudget-waveCount);
-                            i = await require('./threadSchedule').windowed(items,limit,concurrency,worker,consume,checkpoint,()=>control.stopping);
+                            i = await require('./threadSchedule').windowed(items,limit,concurrency,worker,consume,checkpoint,()=>signal?.aborted || control?.stopping);
                             waveCount += i;
                             if (i < items.length && i === limit) reasons.add(counters.reviews>=cfg.reviewBudget ? 'review-budget' : 'wave-budget');
                             break;
@@ -296,7 +296,7 @@ function createMemoryThread({ embed, search, hydrate, review, gate, concurrency 
                 const available = probes.filter(p=>p.vector);
                 if (available.length !== probes.length) reasons.add('missing-vector');
                 const matches = geometry ? await geometry.centers(available.map(p=>p.parent.row), representatives) : null;
-                const exploredDocs = control?.gain && new Set(representatives.map(r=>r.documentId));
+                const exploredDocs = strategy.gain && new Set(representatives.map(r=>r.documentId));
                 probes = available.filter((probe,i) => {
                     if (!probe.vector) { reasons.add('missing-vector'); return false; }
                     if (matches ? matches[i][0] != null : representatives.some(row => redundantCenter(probe.parent.row, row,cfg.centerAt))) {
@@ -313,7 +313,7 @@ function createMemoryThread({ embed, search, hydrate, review, gate, concurrency 
                     centers++;
                     return true;
                 });
-                if (control?.gain) require('./threadSchedule').prioritize(probes, exploredDocs,cfg);
+                if (strategy.gain) require('./threadSchedule').prioritize(probes, exploredDocs,cfg);
             }
         } catch (error) {
             if (!signal?.aborted) throw error;

@@ -61,12 +61,14 @@ function createMemoryThreadBackend({ kbm, getRagPlugin, getJevClient, policy, co
     return { run(input) {
         const snapshot=input.control?.snapshot ?? input.threadSnapshot ?? tuning?.get();
         const engine=build(snapshot);
-        if (!input.control) return engine.run(input);
+        const strategy = snapshot ? require('./threadTuning').strategy(snapshot.values.experiment) : input.control ?? require('./threadTuning').strategy('off');
         const native = kbm.nativeKnowledgeRuntime;
-        const geometry = require('./threadGeometry').openGeometry(kbm, input.control.observe,snapshot?.values);
-        const generation = native.databaseGeneration();
-        input.control.guard(() => native.databaseGeneration() === generation);
-        return engine.run({ ...input, geometry });
+        const geometry = require('./threadGeometry').openGeometry(kbm, strategy.observe, snapshot?.values);
+        if (input.control) {
+            const generation = native.databaseGeneration();
+            input.control.guard(() => native.databaseGeneration() === generation);
+        }
+        return engine.run({ ...input, geometry, strategy });
     } };
 }
 

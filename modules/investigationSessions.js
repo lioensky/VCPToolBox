@@ -43,9 +43,7 @@ function create(input, ctx) {
     const job = { cfg, id:randomUUID(), owner:owner(ctx), diaries:input.diaries, controller:new AbortController(), bytes:0, phase:'init' };
     const experiment = snapshot ? cfg.experiment : process.env.VCP_THREAD_EXPERIMENT;
     job.control = { snapshot,
-        observe: ['observe','gain','all'].includes(experiment),
-        gain: ['gain','all'].includes(experiment),
-        windowed: ['window','all'].includes(experiment),
+        ...tuning.strategy(experiment),
         get stopping() { return job.state !== 'running' || Date.now() >= job.deadline; },
         attach(read) { job.read = read; },
         guard(fn) { job.valid = fn; },
