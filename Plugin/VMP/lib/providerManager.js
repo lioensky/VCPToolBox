@@ -11,9 +11,48 @@ const MODEL_ID = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const REASONING_LEVELS = Object.freeze(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
 const FAST_SUFFIX = '-fast';
 const REASONING_LEVEL_SET = new Set(REASONING_LEVELS);
+// Response verbosity, sent as Responses text.verbosity.
+const VERBOSITY_LEVELS = Object.freeze(['low', 'medium', 'high']);
+const VERBOSITY_LEVEL_SET = new Set(VERBOSITY_LEVELS);
 
 function fail(code) {
     throw Object.assign(new Error(code), { code });
+}
+
+// A preset is a base model plus fixed parameters, listed under its own name.
+// Without a custom name it uses the suffix form, e.g. gpt-x-high-fast.
+const PRESET_ID = /^p[a-f0-9]{8,32}$/;
+function presetName(preset) {
+    if (preset.name) return preset.name;
+    return preset.model + (preset.effort ? '-' + preset.effort : '') + (preset.fast ? FAST_SUFFIX : '') +
+        (preset.verbosity ? `-verbosity(${preset.verbosity})` : '');
+}
+
+function cleanPreset(raw) {
+    if (!raw || typeof raw !== 'object' || typeof raw.id !== 'string' || !PRESET_ID.test(raw.id) ||
+        typeof raw.model !== 'string' || !MODEL_ID.test(raw.model)) return null;
+    return {
+        id: raw.id,
+        model: raw.model,
+        name: typeof raw.name === 'string' && MODEL_ID.test(raw.name) ? raw.name : '',
+        effort: REASONING_LEVEL_SET.has(raw.effort) ? raw.effort : null,
+        verbosity: VERBOSITY_LEVEL_SET.has(raw.verbosity) ? raw.verbosity : null,
+        fast: raw.fast === true,
+        visible: raw.visible !== false
+    };
+}
+
+function cleanPresets(list) {
+    if (!Array.isArray(list)) return [];
+    const seen = new Set();
+    const out = [];
+    for (const raw of list) {
+        const preset = cleanPreset(raw);
+        if (!preset || seen.has(preset.id)) continue;
+        seen.add(preset.id);
+        out.push(preset);
+    }
+    return out;
 }
 
 function defaultStateFile() {
@@ -117,7 +156,10 @@ function createProviderManager({
                 omitSampling: true,
                 hiddenModels: [],
                 reasoningDefaults: {},
-                expandedReasoningModels: []
+                expandedReasoningModels: [],
+                fastDefaults: [],
+                verbosityDefaults: {},
+                presets: []
             };
         }
         const entry = persisted.providers[id];
@@ -140,6 +182,16 @@ function createProviderManager({
         } else {
             entry.expandedReasoningModels = [...new Set(entry.expandedReasoningModels.filter(m => typeof m === 'string' && MODEL_ID.test(m)))];
         }
+        entry.fastDefaults = Array.isArray(entry.fastDefaults)
+            ? [...new Set(entry.fastDefaults.filter(m => typeof m === 'string' && MODEL_ID.test(m)))] : [];
+        if (!entry.verbosityDefaults || typeof entry.verbosityDefaults !== 'object' || Array.isArray(entry.verbosityDefaults)) {
+            entry.verbosityDefaults = {};
+        } else {
+            for (const [k, v] of Object.entries(entry.verbosityDefaults)) {
+                if (!MODEL_ID.test(k) || !VERBOSITY_LEVEL_SET.has(v)) delete entry.verbosityDefaults[k];
+            }
+        }
+        entry.presets = cleanPresets(entry.presets);
         return entry;
     }
 
@@ -282,9 +334,95 @@ function createProviderManager({
         });
     }
 
+    // Fast default: a plain base model name gets service_tier: priority like its -fast variant.
+    function fastDefaults(id) {
+        const entry = persisted.providers[id];
+        const raw = Array.isArray(entry?.fastDefaults) ? entry.fastDefaults : [];
+        return new Set(raw.filter(m => typeof m === 'string' && MODEL_ID.test(m)));
+    }
+
+    function getDefaultFast(id, modelId) {
+        return typeof modelId === 'string' && fastDefaults(id).has(modelId);
+    }
+
+    function setModelFastDefault(id, modelId, fast) {
+        return setModelReasoning(id, modelId, { hasFast: true, fast });
+    }
+
+    // Verbosity default: used when the name has no -verbosity(...) suffix; unset means not sent.
+    function getVerbosityDefaults(id) {
+        const raw = persisted.providers[id]?.verbosityDefaults;
+        const clean = {};
+        if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+            for (const [k, v] of Object.entries(raw)) {
+                if (MODEL_ID.test(k) && VERBOSITY_LEVEL_SET.has(v)) clean[k] = v;
+            }
+        }
+        return Object.freeze(clean);
+    }
+
+    function getDefaultVerbosity(id, modelId) {
+        if (typeof modelId !== 'string' || !MODEL_ID.test(modelId)) return null;
+        const raw = persisted.providers[id]?.verbosityDefaults?.[modelId];
+        return VERBOSITY_LEVEL_SET.has(raw) ? raw : null;
+    }
+
+    function setModelVerbosityDefault(id, modelId, verbosity) {
+        return setModelReasoning(id, modelId, { hasVerbosity: true, verbosity });
+    }
+
+    // Presets are stored here; catalog checks (levels, fast, name clashes) live in the runtime.
+    function presets(id) {
+        return Object.freeze(cleanPresets(persisted.providers[id]?.presets).map(Object.freeze));
+    }
+
+    function savePreset(id, preset) {
+        assertId(id);
+        const clean = cleanPreset({ ...preset, id: preset?.id || 'p' + crypto.randomBytes(6).toString('hex') });
+        if (!clean || (preset.name && clean.name !== preset.name)) fail('VMP_PRESET_INVALID');
+        const cfg = providerConfig(id);
+        const prev = cfg.presets.map(item => ({ ...item }));
+        const index = cfg.presets.findIndex(item => item.id === clean.id);
+        if (preset.id && index < 0) fail('VMP_PRESET_NOT_FOUND');
+        if (index >= 0) cfg.presets[index] = clean;
+        else cfg.presets.push(clean);
+        try {
+            flushState({ throwOnError: true });
+        } catch (error) {
+            cfg.presets = prev;
+            throw error;
+        }
+        invalidate(id, { catalogOnly: true });
+        return Object.freeze({ ...clean });
+    }
+
+    function removePreset(id, presetId) {
+        assertId(id);
+        const cfg = providerConfig(id);
+        const prev = cfg.presets;
+        const next = prev.filter(item => item.id !== presetId);
+        if (next.length === prev.length) fail('VMP_PRESET_NOT_FOUND');
+        cfg.presets = next;
+        try {
+            flushState({ throwOnError: true });
+        } catch (error) {
+            cfg.presets = prev;
+            throw error;
+        }
+        invalidate(id, { catalogOnly: true });
+        return Object.freeze({ presetId });
+    }
+
+    // The preset stored under this name, shown or not.
+    function findPreset(id, name) {
+        return presets(id).find(item => presetName(item) === name) ?? null;
+    }
+
     function setModelReasoning(id, modelId, {
         hasEffort = false, reasoningEffort = null,
-        hasExpand = false, expandVariants = false
+        hasExpand = false, expandVariants = false,
+        hasFast = false, fast = false,
+        hasVerbosity = false, verbosity = null
     } = {}) {
         assertId(id);
         if (typeof modelId !== 'string' || !MODEL_ID.test(modelId)) {
@@ -297,13 +435,21 @@ function createProviderManager({
                 fail('VMP_INVALID_REQUEST');
             }
         }
-        if (hasExpand && typeof expandVariants !== 'boolean') {
+        if ((hasExpand && typeof expandVariants !== 'boolean') ||
+            (hasFast && typeof fast !== 'boolean')) {
+            fail('VMP_INVALID_REQUEST');
+        }
+        const nextVerbosity = hasVerbosity && (verbosity === null || verbosity === '') ? null : verbosity;
+        if (hasVerbosity && nextVerbosity !== null && !VERBOSITY_LEVEL_SET.has(nextVerbosity)) {
             fail('VMP_INVALID_REQUEST');
         }
         const cfg = providerConfig(id);
         const hadPrevEffort = Object.hasOwn(cfg.reasoningDefaults, modelId);
         const prevEffort = cfg.reasoningDefaults[modelId];
         const prevExpanded = [...cfg.expandedReasoningModels];
+        const prevFast = [...cfg.fastDefaults];
+        const hadPrevVerbosity = Object.hasOwn(cfg.verbosityDefaults, modelId);
+        const prevVerbosity = cfg.verbosityDefaults[modelId];
         let changed = false;
 
         if (hasEffort) {
@@ -324,6 +470,18 @@ function createProviderManager({
                 changed = true;
             }
         }
+        if (hasFast && new Set(prevFast).has(modelId) !== fast) {
+            const set = new Set(prevFast);
+            if (fast) set.add(modelId);
+            else set.delete(modelId);
+            cfg.fastDefaults = [...set];
+            changed = true;
+        }
+        if (hasVerbosity && (hadPrevVerbosity ? prevVerbosity : null) !== nextVerbosity) {
+            if (nextVerbosity === null) delete cfg.verbosityDefaults[modelId];
+            else cfg.verbosityDefaults[modelId] = nextVerbosity;
+            changed = true;
+        }
         if (changed) {
             try {
                 flushState({ throwOnError: true });
@@ -331,6 +489,9 @@ function createProviderManager({
                 if (hadPrevEffort) cfg.reasoningDefaults[modelId] = prevEffort;
                 else delete cfg.reasoningDefaults[modelId];
                 cfg.expandedReasoningModels = prevExpanded;
+                cfg.fastDefaults = prevFast;
+                if (hadPrevVerbosity) cfg.verbosityDefaults[modelId] = prevVerbosity;
+                else delete cfg.verbosityDefaults[modelId];
                 throw error;
             }
             invalidate(id, { catalogOnly: true });
@@ -338,7 +499,9 @@ function createProviderManager({
         return Object.freeze({
             modelId,
             ...(hasEffort ? { reasoningEffort: normalized } : {}),
-            ...(hasExpand ? { expanded: expandVariants } : {})
+            ...(hasExpand ? { expanded: expandVariants } : {}),
+            ...(hasFast ? { fast } : {}),
+            ...(hasVerbosity ? { verbosity: nextVerbosity } : {})
         });
     }
 
@@ -346,6 +509,9 @@ function createProviderManager({
         const hidden = hiddenModels(id);
         if (hidden.has(modelId)) return true;
         if (typeof modelId === 'string') {
+            // A preset follows its base model.
+            const preset = findPreset(id, modelId);
+            if (preset && hidden.has(preset.model)) return true;
             const expanded = expandedReasoningModels(id);
             // A -fast variant follows its base model, with or without a level.
             if (modelId.endsWith(FAST_SUFFIX)) {
@@ -393,6 +559,19 @@ function createProviderManager({
         }
     }
 
+    // Models whose provider accepts a response verbosity.
+    function getVerbosityModels(record) {
+        try {
+            const view = record.instance?.management?.models?.();
+            const items = Array.isArray(view?.models) ? view.models : [];
+            return new Set(items
+                .filter(item => typeof item?.id === 'string' && item.verbosity === true)
+                .map(item => item.id));
+        } catch {
+            return new Set();
+        }
+    }
+
     function wrapServiceForRegistry(record) {
         const instance = record?.instance;
         const inner = instance?.modelProvider;
@@ -410,6 +589,7 @@ function createProviderManager({
                 if (!Array.isArray(baseModels)) return baseModels;
                 const levelsByModel = getModelReasoningLevels(record);
                 const fastModels = getFastModels(record);
+                const verbosityModels = getVerbosityModels(record);
                 const hidden = hiddenModels(providerId);
                 variantMap.clear();
                 const seen = new Set(baseModels.map(m => m?.id).filter(id => typeof id === 'string'));
@@ -448,6 +628,34 @@ function createProviderManager({
                         }));
                     }
                 }
+                // Visible presets of visible base models. A preset the catalog no
+                // longer supports (level, fast or verbosity gone) is skipped.
+                const bases = new Map(baseModels.filter(m => typeof m?.id === 'string').map(m => [m.id, m]));
+                for (const preset of presets(providerId)) {
+                    const entry = bases.get(preset.model);
+                    if (!entry || !preset.visible || hidden.has(preset.model) || variantBudget <= 0) continue;
+                    const levels = levelsByModel.get(preset.model) || [];
+                    if ((preset.effort && !levels.includes(preset.effort)) ||
+                        (preset.fast && !fastModels.has(preset.model)) ||
+                        (preset.verbosity && !verbosityModels.has(preset.model))) continue;
+                    const name = presetName(preset);
+                    if (name.length > 128 || seen.has(name)) continue;
+                    seen.add(name);
+                    variantBudget--;
+                    // An unnamed preset behaves exactly like the same suffix typed by
+                    // hand: with a level set, the base name's fast default does not apply.
+                    variantMap.set(name, Object.freeze({
+                        baseId: preset.model, effort: preset.effort, fast: preset.fast,
+                        verbosity: preset.verbosity, presetId: preset.id,
+                        inheritFast: !preset.fast && (Boolean(preset.name) || !preset.effort)
+                    }));
+                    expanded.push(Object.freeze({
+                        id: name,
+                        displayName: preset.name || `${entry.displayName || preset.model} (${
+                            [preset.effort, preset.fast ? 'fast' : null,
+                                preset.verbosity ? `verbosity ${preset.verbosity}` : null].filter(Boolean).join(', ')})`
+                    }));
+                }
                 return Object.freeze(expanded);
             },
             generate(request, lifecycle) {
@@ -476,6 +684,17 @@ function createProviderManager({
                 } catch {
                     // Best effort fallback.
                 }
+                // The fast default applies to the plain base name only; variants keep their own suffix.
+                const fast = variant?.fast === true || ((!variant || variant.inheritFast) &&
+                    typeof baseModel === 'string' &&
+                    getDefaultFast(providerId, baseModel) && getFastModels(record).has(baseModel));
+                // Verbosity goes only to models that declare support; the panel default fills it in.
+                let verbosity = request?.verbosity;
+                if (typeof baseModel !== 'string' || !getVerbosityModels(record).has(baseModel)) {
+                    verbosity = undefined;
+                } else if (verbosity === undefined) {
+                    verbosity = variant?.verbosity || getDefaultVerbosity(providerId, baseModel) || undefined;
+                }
                 const showSummary = getShowReasoningSummary(providerId, fallbackSummary);
                 const nextLifecycle = lifecycle && typeof lifecycle === 'object'
                     ? Object.freeze({
@@ -490,10 +709,13 @@ function createProviderManager({
                         }
                     })
                     : lifecycle;
-                if (baseModel !== reqModel || effort !== request?.reasoning_effort || variant?.fast) {
+                if (baseModel !== reqModel || effort !== request?.reasoning_effort || fast ||
+                    verbosity !== request?.verbosity) {
                     const forwarded = { ...request, model: baseModel };
                     if (effort !== undefined) forwarded.reasoning_effort = effort;
-                    if (variant?.fast) forwarded.service_tier = 'priority';
+                    if (fast) forwarded.service_tier = 'priority';
+                    if (verbosity !== undefined) forwarded.verbosity = verbosity;
+                    else delete forwarded.verbosity;
                     return inner.generate(forwarded, nextLifecycle);
                 }
                 return inner.generate(request, nextLifecycle);
@@ -806,6 +1028,9 @@ function createProviderManager({
                 hiddenModels: [...hiddenModels(id)],
                 reasoningDefaults: getReasoningDefaults(id),
                 expandedReasoningModels: [...expandedReasoningModels(id)],
+                fastDefaults: [...fastDefaults(id)],
+                verbosityDefaults: getVerbosityDefaults(id),
+                presets: presets(id),
                 stats: getStats(id)
             }));
         }
@@ -817,6 +1042,9 @@ function createProviderManager({
                 hiddenModels: [],
                 reasoningDefaults: Object.freeze({}),
                 expandedReasoningModels: [],
+                fastDefaults: [],
+                verbosityDefaults: Object.freeze({}),
+                presets: Object.freeze([]),
                 stats: getStats(id)
             }));
         }
@@ -858,6 +1086,9 @@ function createProviderManager({
         getReasoningDefaults, getDefaultReasoningEffort, setModelReasoningEffort,
         expandedReasoningModels, isReasoningExpanded, setModelReasoningExpanded,
         setModelReasoning,
+        getDefaultFast, setModelFastDefault,
+        getDefaultVerbosity, setModelVerbosityDefault,
+        presets, savePreset, removePreset, findPreset,
         getShowReasoningSummary, setShowReasoningSummary,
         recordUsage, getStats,
         close,
@@ -865,4 +1096,6 @@ function createProviderManager({
     });
 }
 
-module.exports = Object.freeze({ createProviderManager });
+module.exports = Object.freeze({
+    createProviderManager, REASONING_LEVELS, VERBOSITY_LEVELS, MODEL_ID, PRESET_ID, presetName
+});
