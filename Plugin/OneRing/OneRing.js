@@ -16,6 +16,7 @@ const { RawClientTimelineStrategy, probeRawClientTimestampBindings } = require('
 const { ServerInferredTimelineStrategy } = require('./OneRingServerInferredTimeline.js');
 const oneRingMemo = require('./OneRingMemo.js');
 const { isMetaThinkingV3Message } = require(path.resolve(__dirname, '../../modules/messageProcessor.js'));
+const { isToolResultBatchMessage } = require(path.resolve(__dirname, '../../modules/toolResultBatch.js'));
 
 // ─── 触发语法解析 ────────────────────────────────────────────────────────────
 // 每个字段都必须被限制在同一个 [[...]] 内，尤其不能吞入右方括号或换行。
@@ -908,6 +909,8 @@ async function dedupeAdjacentSimilarConversation(messages, threshold = 0.98) {
             prev &&
             prev.role === message.role &&
             (prev.role === 'user' || prev.role === 'assistant') &&
+            !isToolResultBatchMessage(prev) &&
+            !isToolResultBatchMessage(message) &&
             await fuzzyPool.similarity(fuzzy.extractText(prev.content), fuzzy.extractText(message.content)) >= threshold
         ) {
             result[result.length - 1] = choosePreferredDuplicateMessage(prev, message);
