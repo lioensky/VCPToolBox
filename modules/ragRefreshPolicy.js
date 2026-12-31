@@ -13,4 +13,5 @@ function serializeRefreshParts(parts) {
       ? '[Omitted]' : value);
 }
 
-module.exports = { parseRagRefreshToolList, serializeRefreshParts };
+// The append policy requires an explicit allowlist, unlike legacy refresh.
+module.exports = { parseRagRefreshToolList, serializeRefreshParts, createDiaryDelta: require('./diaryDelta').createDiaryDelta };

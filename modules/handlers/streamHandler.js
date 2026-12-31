@@ -134,6 +134,9 @@ class StreamHandler {
     let recursionDepth = 0;
     // 来源只跟随消息对象，不写入历史或模型请求。
     const receipts = new WeakMap();
+    // Only the model receives extra diary references, never a tool's history.
+    const { diaryDelta } = this.context;
+    const toolHistory = () => diaryDelta?.forTools(currentMessagesForLoop) ?? currentMessagesForLoop;
     let sentBody = this.context.initialRequestBody ?? projectToolBatchForUpstream(originalBody);
     const appendReceipts = (messages, groups) => {
       for (const message of messages) {
@@ -909,6 +912,7 @@ class StreamHandler {
       if (!loopCompaction) return roundStartIndex;
       loopCompaction.atBreakpoint({ kind: 'tool', gateBusy: gateBusyAt(this.context), messages: currentMessagesForLoop });
       const spliced = await loopCompaction.spliceAt(currentMessagesForLoop);
+      if (spliced) diaryDelta?.onSplice();
       return spliced ? roundStartIndex - (spliced.replaced - (currentMessagesForLoop.length - spliced.kept)) : roundStartIndex;
     };
     // 记下每一轮实际发出的请求：存档用同一份请求体加一句指令发出，命中缓存。
@@ -1369,7 +1373,7 @@ class StreamHandler {
       // 执行 Archery 调用
       const archeryLogs = await Promise.all(archeryCalls.map(async (toolCall, index) => {
         try {
-          const result = await toolExecutor.execute(toolCall, clientIp, currentMessagesForLoop, {
+          const result = await toolExecutor.execute(toolCall, clientIp, toolHistory(), {
             callerSignal: abortController?.signal,
             sourceServerName: this.context.sourceServerName,
             vcpIntentContext: requestPreprocessorConfig?.vcpIntentContext || null
@@ -1507,7 +1511,7 @@ class StreamHandler {
       loopKeepAliveTimer.unref?.();
       let toolResults;
       try {
-        toolResults = await toolExecutor.executeAll(normalCalls, clientIp, currentMessagesForLoop, {
+        toolResults = await toolExecutor.executeAll(normalCalls, clientIp, toolHistory(), {
             callerSignal: abortController?.signal,
           sourceServerName: this.context.sourceServerName,
           vcpIntentContext: requestPreprocessorConfig?.vcpIntentContext || null
@@ -1530,11 +1534,13 @@ class StreamHandler {
       // VCP 信息展示 - 批量包裹为单个 USER 角色
       const toolStatusSummaryItems = [...archeryStatusSummaryItems];
       const refreshResults = RAGMemoRefresh ? [] : null;
+      const diaryBatch = diaryDelta ? [] : null;
       for (let i = 0; i < normalCalls.length; i++) {
         const toolCall = normalCalls[i];
         const result = toolResults[i];
         const forceThisOne = !shouldShowVCP && toolCall.markHistory;
         const isError = !result?.success || (result?.raw && this.context.isToolResultError(result.raw));
+        if (diaryBatch && !isError) diaryDelta.collect(diaryBatch, toolCall, toolCall[NATIVE_CALL_ID], result);
         if (refreshResults && !isError && (this.context.ragRefreshTools?.has(toolCall.name) ?? true) && result.content?.length) {
           refreshResults.push(result.content);
         }
@@ -1606,8 +1612,14 @@ class StreamHandler {
         if (abortController.signal.aborted || res.writableEnded || res.destroyed) break;
         const loopRoundStart = await loopBreakpoint(roundStartIndex);
         if (abortController.signal.aborted || res.writableEnded || res.destroyed) break;
+        if (diaryBatch?.length) {
+          const stopped = () => abortController.signal.aborted || res.writableEnded || res.destroyed;
+          await diaryDelta.supplement(this.context, currentMessagesForLoop, diaryBatch, stopped);
+          if (stopped()) break;
+        }
         const loopBody = prepareLoopRequest(loopRoundStart);
         if (!loopBody) { completed = false; break; }
+        const dispatch = noteLoopSend(loopBody, recursionDepth + 2);
         nextAiAPIResponse = await fetchWithRetry(
           `${apiUrl}/v1/chat/completions`,
           {
@@ -1621,7 +1633,7 @@ class StreamHandler {
             signal: abortController.signal,
           },
           { retries: apiRetries, delay: apiRetryDelay, debugMode: DEBUG_MODE, connectionTimeout: apiConnectionTimeoutMs, modelFallbackCandidates: semanticModelFallbackCandidates,
-            noteLoopDispatch: noteLoopSend(loopBody, recursionDepth + 2) }
+            noteLoopDispatch: diaryDelta ? diaryDelta.dispatch(dispatch, loopBody) : dispatch }
         );
       } finally {
         clearInterval(loopKeepAliveTimer);

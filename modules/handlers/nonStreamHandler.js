@@ -307,7 +307,7 @@ class NonStreamHandler {
           signal: abortController.signal,
         },
         { retries: apiRetries, delay: apiRetryDelay, debugMode: DEBUG_MODE, connectionTimeout: apiConnectionTimeoutMs, modelFallbackCandidates: semanticModelFallbackCandidates, timelineTrace,
-          noteLoopDispatch }
+          noteLoopDispatch: this.context.diaryDelta?.dispatch(noteLoopDispatch, projected) ?? noteLoopDispatch }
       );
     };
 
@@ -426,11 +426,15 @@ class NonStreamHandler {
     let currentMessagesForNonStreamLoop = originalBody.messages ? JSON.parse(JSON.stringify(originalBody.messages)) : [];
     // 断点压缩（modules/vcpLoop/breakpointCompaction.js）：工具结果之后、派发下一轮之前是一个断点。
     // 过了压缩线就在旁边发存档；存档回来了，把切点之前的消息换成存档（原地改）。
+    // Keep model-only diary references out of subsequent tool invocations.
+    const { diaryDelta } = this.context;
+    const toolHistory = () => diaryDelta?.forTools(currentMessagesForNonStreamLoop) ?? currentMessagesForNonStreamLoop;
     const loopBreakpoint = async () => {
       const loopCompaction = this.context.loopCompaction;
       if (!loopCompaction) return;
       loopCompaction.atBreakpoint({ kind: 'tool', gateBusy: gateBusyAt(this.context), messages: currentMessagesForNonStreamLoop });
-      await loopCompaction.spliceAt(currentMessagesForNonStreamLoop);
+      const spliced = await loopCompaction.spliceAt(currentMessagesForNonStreamLoop);
+      if (spliced) diaryDelta?.onSplice();
     };
     // 这一批的时间戳是这一轮存档的契约点（Chat 原样存进历史，下一句按它接续）。
     const noteToolBatch = content => {
@@ -646,7 +650,7 @@ class NonStreamHandler {
         // 执行 Archery 调用
         const archeryLogs = await Promise.all(archeryCalls.map(async (toolCall, index) => {
           try {
-            const result = await toolExecutor.execute(toolCall, clientIp, currentMessagesForNonStreamLoop, {
+            const result = await toolExecutor.execute(toolCall, clientIp, toolHistory(), {
             callerSignal: abortController?.signal,
               sourceServerName: this.context.sourceServerName,
               vcpIntentContext: requestPreprocessorConfig?.vcpIntentContext || null
@@ -776,7 +780,7 @@ class NonStreamHandler {
         nonStreamActivityTimer.unref?.();
         let toolResults;
         try {
-          toolResults = await toolExecutor.executeAll(normalCalls, clientIp, currentMessagesForNonStreamLoop, {
+          toolResults = await toolExecutor.executeAll(normalCalls, clientIp, toolHistory(), {
             callerSignal: abortController?.signal,
             sourceServerName: this.context.sourceServerName,
             vcpIntentContext: requestPreprocessorConfig?.vcpIntentContext || null
@@ -798,11 +802,13 @@ class NonStreamHandler {
         // VCP 信息展示 - 批量包裹为单个 USER 角色
         const toolStatusSummaryItems = [...archeryStatusSummaryItems];
         const refreshResults = RAGMemoRefresh ? [] : null;
+        const diaryBatch = diaryDelta ? [] : null;
         for (let i = 0; i < normalCalls.length; i++) {
           const toolCall = normalCalls[i];
           const result = toolResults[i];
           const forceThisOne = !shouldShowVCP && toolCall.markHistory;
           const isError = !result?.success || (result?.raw && this.context.isToolResultError(result.raw));
+          if (diaryBatch && !isError) diaryDelta.collect(diaryBatch, toolCall, toolCall[NATIVE_CALL_ID], result);
           if (refreshResults && !isError && (this.context.ragRefreshTools?.has(toolCall.name) ?? true) && result.content?.length) {
             refreshResults.push(result.content);
           }
@@ -858,6 +864,11 @@ class NonStreamHandler {
 
         await loopBreakpoint();
         if (abortController?.signal.aborted || res.destroyed || res.writableEnded) break;
+        if (diaryBatch?.length) {
+          const stopped = () => abortController.signal.aborted || res.destroyed || res.writableEnded;
+          await diaryDelta.supplement(this.context, currentMessagesForNonStreamLoop, diaryBatch, stopped);
+          if (stopped()) break;
+        }
         const loopBudgetNotice = checkLoopBudget(currentMessagesForNonStreamLoop);
         if (loopBudgetNotice) {
           conversationHistoryForClient.push(loopBudgetNotice);

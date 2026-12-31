@@ -982,6 +982,8 @@ class ChatCompletionHandler {
     const loopCompactionPrompt = consumeLoopCompactionPrompt(originalBody.messages);
     // 话题主工作的首页（VCPChat 随请求带来）：出站附方向卡，压缩存档附首页。
     const projectHome = createProjectHome(vcpchatExtensions?.projectHome);
+    // VMP bypasses the dispatch callback needed to verify diary references.
+    const diaryDelta = vmpReserved ? null : require('./ragRefreshPolicy').createDiaryDelta(this.config);
     const loopCompaction = vmpReserved ? null : createLoopCompaction({
       model: originalBody.model, requestId: id, chat: vcpchatExtensions?.loopCompaction, prompt: loopCompactionPrompt,
       checkpointAppendix: projectHome?.checkpointAppendix,
@@ -1443,7 +1445,7 @@ class ChatCompletionHandler {
           processedMessages = await pluginManager.executeMessagePreprocessor(
             name,
             processedMessages,
-            requestPreprocessorConfig
+            diaryDelta && name === 'RAGDiaryPlugin' ? { ...requestPreprocessorConfig, diaryDelta } : requestPreprocessorConfig
           );
         } catch (pluginError) {
           if (pluginError?.name === 'AbortError' || abortController.signal.aborted) {
@@ -1792,6 +1794,7 @@ class ChatCompletionHandler {
         handoffGate,
         loopCompaction,
         initialRequestBody: finalUpstreamBody,
+        diaryDelta,
         touchRequestActivity,
         pluginManager: toolScope || pluginManager,
         toolExecutor: toolScope ? Object.assign(Object.create(this.toolExecutor), { pluginManager: toolScope }) : this.toolExecutor,
