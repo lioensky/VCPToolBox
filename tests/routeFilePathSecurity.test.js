@@ -136,7 +136,7 @@ test('TVS HTTP read/write/delete reject encoded traversal and preserve external 
     assert.equal((await request('/tvsvars/正常.txt', undefined, 'DELETE')).status, 200);
 });
 
-test('Agent and Toolbox HTTP retain nested files but reject unsafe creation and links', async t => {
+test('Agent and Toolbox HTTP retain nested files and reject unsafe creation', async t => {
     const root = await fixture(t);
     for (const type of ['agents', 'toolbox']) {
         const base = path.join(root, type === 'agents' ? 'Agent' : 'TVStxt');
@@ -168,10 +168,61 @@ test('Agent and Toolbox HTTP retain nested files but reject unsafe creation and 
             : `/toolbox/file/${encodeURIComponent(literal)}`;
         assert.equal((await request(literalUrl, { content: 'literal name' })).status, 200);
         assert.equal(await fsp.readFile(path.join(base, literal), 'utf8'), 'literal name');
-        if (await directoryLink(t, path.join(root, 'outside'), path.join(base, 'linked'))) {
+        if (type === 'agents' && await directoryLink(t, path.join(root, 'outside'), path.join(base, 'linked'))) {
             assert.ok((await request(`/${type}/new-file`, { fileName: 'bad.txt', folderPath: 'linked' })).status >= 400);
         }
         assert.equal(fs.existsSync(path.join(root, 'outside', 'bad.txt')), false);
+    }
+});
+
+test('Toolbox supports every mklink type through listing, mapping and file operations', async t => {
+    for (const kind of ['hard', 'file', 'dir', 'junction']) {
+        await t.test(kind, async t => {
+            const root = await fixture(t);
+            const base = path.join(root, 'TVStxt');
+            const outside = path.join(root, 'outside');
+            const target = path.join(outside, 'source.txt');
+            await fsp.writeFile(target, 'linked toolbox content');
+            const isDir = kind === 'dir' || kind === 'junction';
+            const link = path.join(base, isDir ? 'mount' : 'linked.txt');
+            try {
+                if (kind === 'hard') await fsp.link(target, link);
+                else await fsp.symlink(isDir ? outside : target, link, kind);
+            } catch (error) {
+                if (['EPERM', 'EACCES', 'ENOTSUP'].includes(error.code)) return t.skip(`Link creation unavailable: ${error.code}`);
+                throw error;
+            }
+            const relative = isDir ? 'mount/source.txt' : 'linked.txt';
+            const request = await serve(t, loadRoute('admin/toolbox.js', root)({ tvsDirPath: base }));
+            const listing = await request('/toolbox/files', undefined, 'GET');
+            assert.equal(listing.status, 200);
+            assert.ok(listing.body.files.includes(relative));
+            assert.equal((await request('/toolbox/map', { Linked: { file: relative } })).status, 200);
+            const url = `/toolbox/file/${encodeURIComponent(relative)}`;
+            assert.equal((await request(url, undefined, 'GET')).body.content, 'linked toolbox content');
+            const manager = new (require('../modules/toolboxManager').constructor)();
+            manager.setTvsDir(base);
+            manager.toolboxMap.set('Linked', { file: relative, description: '' });
+            assert.ok(JSON.stringify(await manager.getFoldObject('Linked')).includes('linked toolbox content'));
+            assert.equal((await request(url, { content: 'updated via link' })).status, 200);
+            assert.equal(await fsp.readFile(target, 'utf8'), 'updated via link');
+            if (isDir) {
+                assert.equal((await request('/toolbox/new-file', { fileName: 'new.md', folderPath: 'mount/sub' })).status, 200);
+                assert.equal(await fsp.readFile(path.join(outside, 'sub', 'new.md'), 'utf8'), '');
+                // An ancestor cycle must not recurse forever; aliases to the same target remain visible.
+                await fsp.symlink(base, path.join(outside, 'back'), kind);
+                await fsp.symlink(outside, path.join(base, 'alias'), kind);
+                const cyclic = await request('/toolbox/files', undefined, 'GET');
+                assert.equal(cyclic.status, 200);
+                assert.ok(cyclic.body.files.includes('alias/source.txt'));
+                assert.ok(!cyclic.body.files.some(file => file.includes('/back/')));
+            }
+            assert.equal((await request(url, undefined, 'DELETE')).status, 200);
+            assert.equal(fs.existsSync(target), !isDir);
+            for (const unsafe of ['../outside/source.txt', 'C:\\outside.txt', 'bad.txt:stream']) {
+                assert.equal((await request('/toolbox/map', { Bad: { file: unsafe } })).status, 400);
+            }
+        });
     }
 });
 
