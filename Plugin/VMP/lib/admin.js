@@ -4,10 +4,13 @@ const ID = /^[a-z][a-z0-9-]{0,39}$/;
 const PROFILE = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 const MODEL = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const REASONING_LEVELS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+const VERBOSITY_LEVELS = ['low', 'medium', 'high'];
+const { PRESET_ID, presetName } = require('./providerManager');
 const operations = new Set([
     'enable', 'disable', 'connect', 'activate', 'cancelSignIn', 'disconnect',
     'refreshModels', 'resumeAfterUsageReview', 'acknowledgePlanUse',
-    'toggleModel', 'setModelReasoning', 'setReasoningSummary', 'testInference'
+    'toggleModel', 'setModelReasoning', 'setReasoningSummary', 'testInference',
+    'savePreset', 'removePreset'
 ]);
 const phases = new Set([
     'initializing', 'disconnected', 'signing-in', 'connected',
@@ -19,6 +22,8 @@ const errors = new Set([
     'VMP_PROVIDER_CONFLICT', 'VMP_PROVIDER_CHANGED',
     'VMP_PROVIDER_INITIALIZATION_FAILED', 'VMP_PROVIDER_CLEANUP_FAILED',
     'VMP_STATE_WRITE_FAILED',
+    'VMP_PRESET_INVALID', 'VMP_PRESET_NAME_INVALID', 'VMP_PRESET_NAME_TAKEN',
+    'VMP_PRESET_EMPTY', 'VMP_PRESET_NOT_FOUND',
     'VMP_ACTION_UNAVAILABLE', 'INVALID_PROVIDER_CONTRACT',
     'PROVIDER_NOT_READY', 'PROVIDER_CHANGED', 'PROVIDER_CATALOG_UNAVAILABLE',
     'PROVIDER_AUTH_REQUIRED', 'PROVIDER_ACCESS_DENIED', 'PROVIDER_RATE_LIMITED',
@@ -71,7 +76,7 @@ function choices(values, allowed) {
     return [...new Set(values.filter(value => allowed.includes(value)))];
 }
 
-function publicModel(row, hiddenSet, reasoningDefaults, expandedSet) {
+function publicModel(row, hiddenSet, reasoningDefaults, expandedSet, fastSet, verbosityDefaults) {
     if (typeof row?.id !== 'string' || !MODEL.test(row.id)) return null;
     const levels = choices(row.reasoningLevels, REASONING_LEVELS);
     const savedEffort = reasoningDefaults && Object.hasOwn(reasoningDefaults, row.id)
@@ -90,7 +95,13 @@ function publicModel(row, hiddenSet, reasoningDefaults, expandedSet) {
         reasoningLevels: levels,
         reasoningEffort,
         fast: row.fast === true,
-        expandReasoningVariants: Boolean(expandedSet && expandedSet.has(row.id))
+        expandReasoningVariants: Boolean(expandedSet && expandedSet.has(row.id)),
+        // The fast default only applies when the catalog offers the priority tier.
+        fastDefault: row.fast === true && Boolean(fastSet && fastSet.has(row.id)),
+        // Verbosity is offered only when the provider declares support; null means not sent.
+        verbosityLevels: row.verbosity === true ? [...VERBOSITY_LEVELS] : null,
+        verbosity: row.verbosity === true && VERBOSITY_LEVELS.includes(verbosityDefaults?.[row.id])
+            ? verbosityDefaults[row.id] : null
     };
 }
 
@@ -108,8 +119,11 @@ function publicAccount(row) {
 function providerView(management, entry, operation) {
     const hiddenSet = new Set(Array.isArray(entry.hiddenModels) ? entry.hiddenModels : []);
     const expandedSet = new Set(Array.isArray(entry.expandedReasoningModels) ? entry.expandedReasoningModels : []);
+    const fastSet = new Set(Array.isArray(entry.fastDefaults) ? entry.fastDefaults : []);
     const reasoningDefaults = entry.reasoningDefaults && typeof entry.reasoningDefaults === 'object'
         ? entry.reasoningDefaults : {};
+    const verbosityDefaults = entry.verbosityDefaults && typeof entry.verbosityDefaults === 'object'
+        ? entry.verbosityDefaults : {};
     const row = {
         providerId: entry.providerId,
         displayName: label(entry.displayName, entry.providerId, 120),
@@ -122,6 +136,10 @@ function providerView(management, entry, operation) {
         operation: operation ?? null,
         connection: null,
         models: null,
+        // chatName is the full name shown in the model list.
+        presets: Array.isArray(entry.presets) ? entry.presets.map(item => ({
+            ...item, chatName: 'vmp/' + entry.providerId + '/' + presetName(item)
+        })) : [],
         stats: entry.stats ?? null,
         actions: []
     };
@@ -162,7 +180,7 @@ function providerView(management, entry, operation) {
             'refreshModels', 'resumeAfterUsageReview', 'acknowledgePlanUse', 'testInference']) {
             if (typeof api[action] === 'function') row.actions.push(action);
         }
-        row.actions.push('toggleModel', 'setModelReasoning', 'setReasoningSummary');
+        row.actions.push('toggleModel', 'setModelReasoning', 'setReasoningSummary', 'savePreset', 'removePreset');
         if (typeof api.models === 'function') {
             const catalog = api.models();
             if (catalog?.available === true && Array.isArray(catalog.models) &&
@@ -170,7 +188,7 @@ function providerView(management, entry, operation) {
                 row.models = {
                     updatedAt: positive(catalog.updatedAt),
                     items: catalog.models.map(item =>
-                        publicModel(item, hiddenSet, reasoningDefaults, expandedSet)).filter(Boolean)
+                        publicModel(item, hiddenSet, reasoningDefaults, expandedSet, fastSet, verbosityDefaults)).filter(Boolean)
                 };
             }
         }
@@ -190,8 +208,10 @@ function parseCommand(body) {
         action === 'acknowledgePlanUse' || action === 'activate' ? ['action', 'profileId'] :
         action === 'enable' ? ['action', 'omitSampling', 'showReasoningSummary'] :
         action === 'toggleModel' ? ['action', 'modelId', 'visible'] :
-        action === 'setModelReasoning' ? ['action', 'modelId', 'reasoningEffort', 'expandVariants'] :
+        action === 'setModelReasoning' ? ['action', 'modelId', 'reasoningEffort', 'expandVariants', 'fast', 'verbosity'] :
         action === 'setReasoningSummary' ? ['action', 'enabled'] :
+        action === 'savePreset' ? ['action', 'presetId', 'model', 'name', 'effort', 'verbosity', 'fast', 'visible'] :
+        action === 'removePreset' ? ['action', 'presetId'] :
         action === 'testInference' ? ['action', 'model'] : ['action'];
     if (Object.keys(body).some(key => !allowed.includes(key))) fail('VMP_INVALID_REQUEST');
     const options = {};
@@ -207,7 +227,9 @@ function parseCommand(body) {
         }
         const hasEffort = Object.hasOwn(body, 'reasoningEffort');
         const hasExpand = Object.hasOwn(body, 'expandVariants');
-        if (!hasEffort && !hasExpand) fail('VMP_INVALID_REQUEST');
+        const hasFast = Object.hasOwn(body, 'fast');
+        const hasVerbosity = Object.hasOwn(body, 'verbosity');
+        if (!hasEffort && !hasExpand && !hasFast && !hasVerbosity) fail('VMP_INVALID_REQUEST');
         options.modelId = body.modelId;
         if (hasEffort) {
             const effort = body.reasoningEffort;
@@ -220,6 +242,16 @@ function parseCommand(body) {
         if (hasExpand) {
             if (typeof body.expandVariants !== 'boolean') fail('VMP_INVALID_REQUEST');
             options.expandVariants = body.expandVariants;
+        }
+        if (hasFast) {
+            if (typeof body.fast !== 'boolean') fail('VMP_INVALID_REQUEST');
+            options.fast = body.fast;
+        }
+        // An empty string or null clears the verbosity default.
+        if (hasVerbosity) {
+            const value = body.verbosity;
+            if (value !== null && value !== '' && !VERBOSITY_LEVELS.includes(value)) fail('VMP_INVALID_REQUEST');
+            options.verbosity = value === '' ? null : value;
         }
     }
     if (action === 'testInference' && Object.hasOwn(body, 'model')) {
@@ -245,6 +277,38 @@ function parseCommand(body) {
         if (Object.hasOwn(body, 'requestConsent')) {
             if (typeof body.requestConsent !== 'boolean') fail('VMP_INVALID_REQUEST');
             options.requestConsent = body.requestConsent;
+        }
+    }
+    // Only types are checked here; name characters and clashes are checked by
+    // the runtime against the catalog and reported as VMP_PRESET_* codes.
+    if (action === 'savePreset' || action === 'removePreset') {
+        if (Object.hasOwn(body, 'presetId')) {
+            if (typeof body.presetId !== 'string' || !PRESET_ID.test(body.presetId)) fail('VMP_INVALID_REQUEST');
+            options.id = body.presetId;
+        } else if (action === 'removePreset') {
+            fail('VMP_INVALID_REQUEST');
+        }
+    }
+    if (action === 'savePreset') {
+        if (!Object.hasOwn(body, 'presetId') && !Object.hasOwn(body, 'model')) fail('VMP_INVALID_REQUEST');
+        if (Object.hasOwn(body, 'model')) {
+            if (typeof body.model !== 'string' || !MODEL.test(body.model)) fail('VMP_INVALID_REQUEST');
+            options.model = body.model;
+        }
+        if (Object.hasOwn(body, 'name')) {
+            if (typeof body.name !== 'string' || body.name.length > 200) fail('VMP_INVALID_REQUEST');
+            options.name = body.name;
+        }
+        for (const [key, allowed] of [['effort', REASONING_LEVELS], ['verbosity', VERBOSITY_LEVELS]]) {
+            if (!Object.hasOwn(body, key)) continue;
+            const value = body[key];
+            if (value !== null && value !== '' && !allowed.includes(value)) fail('VMP_INVALID_REQUEST');
+            options[key] = value === '' ? null : value;
+        }
+        for (const key of ['fast', 'visible']) {
+            if (!Object.hasOwn(body, key)) continue;
+            if (typeof body[key] !== 'boolean') fail('VMP_INVALID_REQUEST');
+            options[key] = body[key];
         }
     }
     if (action === 'setReasoningSummary') {
@@ -295,7 +359,7 @@ function createAdminService(management) {
         if (previous?.view.pending) fail('VMP_PROVIDER_BUSY');
         const api = (action === 'enable' || action === 'disable' ||
             action === 'toggleModel' || action === 'setModelReasoning' ||
-            action === 'setReasoningSummary')
+            action === 'setReasoningSummary' || action === 'savePreset' || action === 'removePreset')
             ? null : management.provider(id);
         if (api && typeof api[action] !== 'function') fail('VMP_ACTION_UNAVAILABLE');
         if (action === 'enable' && entry.enabled) fail('VMP_PROVIDER_BUSY');
@@ -347,7 +411,11 @@ function createAdminService(management) {
                         hasEffort: Object.hasOwn(options, 'reasoningEffort'),
                         reasoningEffort: options.reasoningEffort,
                         hasExpand: Object.hasOwn(options, 'expandVariants'),
-                        expandVariants: options.expandVariants
+                        expandVariants: options.expandVariants,
+                        hasFast: Object.hasOwn(options, 'fast'),
+                        fast: options.fast,
+                        hasVerbosity: Object.hasOwn(options, 'verbosity'),
+                        verbosity: options.verbosity
                     });
                 } else {
                     if (Object.hasOwn(options, 'reasoningEffort')) {
@@ -360,6 +428,12 @@ function createAdminService(management) {
                 break;
             case 'setReasoningSummary':
                 management.setShowReasoningSummary(id, options.enabled);
+                break;
+            case 'savePreset':
+                result = management.savePreset(id, options);
+                break;
+            case 'removePreset':
+                management.removePreset(id, options.id);
                 break;
             case 'testInference': {
                 const targetModel = options.model ?? api.models?.()?.models?.[0]?.id;
@@ -382,6 +456,8 @@ function createAdminService(management) {
                 remoteRevocationConfirmed: result?.remoteRevocationConfirmed === true
             } : action === 'testInference' ? {
                 testResult: result ?? null
+            } : action === 'savePreset' ? {
+                presetId: result?.id ?? null
             } : {});
         }).catch(error => finish(false, { error: errorCode(error) }));
         return job.view;

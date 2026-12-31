@@ -210,6 +210,7 @@ async function getModelCatalog(accessToken, signal) {
                         max_context_window: item.max_context_window ?? null,
                         input_modalities: item.input_modalities ?? null,
                         service_tiers: item.service_tiers ?? null,
+                        support_verbosity: item.support_verbosity ?? null,
                         supported_reasoning_levels: item.supported_reasoning_levels ?? null
                     }))
             };
@@ -231,7 +232,7 @@ function serializeRequest(request, { promptCacheKey = null, includeReasoningSumm
         !Array.isArray(request.input) || !request.input.length ||
         request.input.length > 10000) fail('PLAN_INVALID_REQUEST');
 
-    const allowed = new Set(['model', 'input', 'instructions', 'reasoning', 'service_tier', 'store', 'stream']);
+    const allowed = new Set(['model', 'input', 'instructions', 'reasoning', 'service_tier', 'text', 'store', 'stream']);
     if (Object.keys(request).some(key => !allowed.has(key)) ||
         (request.store !== undefined && request.store !== false) ||
         (request.stream !== undefined && request.stream !== true)) {
@@ -248,6 +249,16 @@ function serializeRequest(request, { promptCacheKey = null, includeReasoningSumm
     if (request.service_tier !== undefined) {
         if (request.service_tier !== 'priority') fail('PLAN_UNSUPPORTED_PARAMETER');
         body.service_tier = 'priority';
+    }
+
+    // text carries only verbosity.
+    if (request.text !== undefined) {
+        const text = request.text;
+        if (!text || typeof text !== 'object' || Array.isArray(text) ||
+            Object.keys(text).length !== 1 || !['low', 'medium', 'high'].includes(text.verbosity)) {
+            fail('PLAN_UNSUPPORTED_PARAMETER');
+        }
+        body.text = { verbosity: text.verbosity };
     }
 
     if (typeof promptCacheKey === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(promptCacheKey)) {

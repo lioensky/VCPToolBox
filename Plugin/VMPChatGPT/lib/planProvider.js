@@ -14,8 +14,9 @@ const SAMPLING = new Set([
 
 const CONTROL = new Set([
     'model', 'messages', 'stream', 'signal', 'reasoning_effort', 'reasoning_summary',
-    'service_tier'
+    'service_tier', 'verbosity'
 ]);
+const VERBOSITY = new Set(['low', 'medium', 'high']);
 
 const NATIVE_TOOL_KEYS = new Set([
     'tools', 'tool_choice', 'parallel_tool_calls', 'functions', 'function_call'
@@ -213,7 +214,8 @@ function projectTextRequest(request, {
     frozenDeferred = null,
     imageInput = false,
     reasoningSummary = false,
-    fast = false
+    fast = false,
+    verbosity = false
 } = {}) {
     if (!request || typeof request !== 'object' || Array.isArray(request) ||
         typeof request.model !== 'string' || !SLUG.test(request.model) ||
@@ -381,6 +383,14 @@ function projectTextRequest(request, {
         projected.service_tier = 'priority';
     }
 
+    // Verbosity maps to Responses text.verbosity; models whose catalog
+    // declares support_verbosity: false never receive it.
+    if (request.verbosity !== undefined) {
+        if (!VERBOSITY.has(request.verbosity)) reject('PLAN_UNSUPPORTED_PARAMETER');
+        if (verbosity !== true) reject('PLAN_UNSUPPORTED_CAPABILITY');
+        projected.text = Object.freeze({ verbosity: request.verbosity });
+    }
+
     return Object.freeze({
         request: Object.freeze(projected),
         omitted: Object.freeze(omitted),
@@ -528,7 +538,9 @@ function createPlanProvider({
                     const imageInput = Boolean(modalities?.includes('image'));
                     const fast = Array.isArray(row.service_tiers) && row.service_tiers.some(tier =>
                         (typeof tier === 'string' ? tier : tier?.id) === 'priority');
-                    bySlug.set(row.slug, Object.freeze({ reasoningLevels, imageInput, fast }));
+                    // Missing support_verbosity means supported; only an explicit false turns it off.
+                    const verbosity = row.support_verbosity !== false;
+                    bySlug.set(row.slug, Object.freeze({ reasoningLevels, imageInput, fast, verbosity }));
                     details.push(Object.freeze({
                         id: row.slug,
                         displayName: labels.get(row.slug) ?? row.slug,
@@ -539,7 +551,8 @@ function createPlanProvider({
                         // The provider's implemented capability is narrower than
                         // the account catalog. Never advertise them as identical.
                         supportedInput: Object.freeze(imageInput ? ['text', 'image'] : ['text']),
-                        fast
+                        fast,
+                        verbosity
                     }));
                 }
                 catalog = bySlug;
@@ -606,6 +619,7 @@ function createPlanProvider({
                 imageInput: capability.imageInput,
                 reasoningSummary: effectiveSummary,
                 fast: capability.fast === true,
+                verbosity: capability.verbosity === true,
                 deferredInsertIndex: existingLock?.insertIndex ?? null,
                 frozenDeferred: (freezeDynamicInLoop && existingLock?.items) ? existingLock.items : null
             });

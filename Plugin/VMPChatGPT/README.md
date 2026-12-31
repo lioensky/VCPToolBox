@@ -40,6 +40,7 @@
   - 在 VMP 管理页「模型目录」中可为支持多档位的模型设置默认 `reasoning_effort`（如 `默认（不传）` / `low` / `medium` / `high` / `xhigh` / `max`，以账户模型目录为准）。
   - 勾选 **「展开后缀」** 后，`/v1/models` 额外暴露 `vmp/chatgpt-plan/<modelId>-low` / `-medium` / `-high` / `-xhigh` / `-max` 变体，方便不同 Agent 在原生下拉列表各自选档。
   - 账户模型目录为该模型列出 `priority` 服务档时，另行展开 `-fast` 与 `-<档位>-fast` 快速变体（请求附带 `service_tier: priority`）；未列出时不展开，也不接受该参数。
+  - 回复详细程度：`-verbosity(low|medium|high)` 后缀或 VMP 面板默认值会作为 Responses 的 `text.verbosity` 发送；账户目录写明 `support_verbosity: false` 的模型不发送也不接受该后缀，未写明时视为支持。
 - **GPT-6.2 / GPT-6.3 Prompt Caching 适配**：
   - 将全部 `system` / `developer` 消息统一投影到 `input[]` 的 `role: "developer"`（避免 GPT-6.2/6.3 将顶层 `instructions` 视为不可缓存的本轮附加字段）。
   - 请求同步携带话题级稳定 `session_id` 请求头与 `prompt_cache_key`（若上游以 HTTP 400 拒绝 `prompt_cache_key`，自动回退为仅发送 `session_id` 请求头）。

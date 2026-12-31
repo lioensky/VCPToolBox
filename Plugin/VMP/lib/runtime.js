@@ -1,6 +1,8 @@
 'use strict';
 
-const { createProviderManager } = require('./providerManager');
+const {
+    createProviderManager, REASONING_LEVELS, VERBOSITY_LEVELS, MODEL_ID, PRESET_ID, presetName
+} = require('./providerManager');
 const {
     createProviderRegistry, parseModelId, ProviderError
 } = require('../../../modules/modelProvider/providerRegistry');
@@ -16,6 +18,48 @@ const { projectProviderError } =
 const LOCAL_CONTEXT = Object.freeze({ mode: 'local-personal' });
 const LOCAL_SCOPE = Object.freeze({ scope: 'local-personal' });
 const REASONING_SUFFIX_PATTERN = /^(.+?)(?:-(?:none|minimal|low|medium|high|xhigh|max)(?:-fast)?|-fast)$/;
+const SUFFIX_TOKEN = /-(?:verbosity\((low|medium|high)\)|([a-z]+))(?=-|$)/y;
+
+// Split the suffixes after a base model name. Any order, each kind at most
+// once: -<level> (one the model accepts), -fast (priority tier offered) and
+// -verbosity(low|medium|high) (provider declares support). Returns null when
+// the rest does not parse completely.
+function parseModelSuffix(rest, capability) {
+    const out = { effort: null, fast: false, verbosity: null };
+    SUFFIX_TOKEN.lastIndex = 0;
+    while (SUFFIX_TOKEN.lastIndex < rest.length) {
+        const match = SUFFIX_TOKEN.exec(rest);
+        if (!match) return null;
+        const [, verbosity, word] = match;
+        if (verbosity) {
+            if (out.verbosity || !capability.verbosity) return null;
+            out.verbosity = verbosity;
+        } else if (word === 'fast') {
+            if (out.fast || !capability.fast) return null;
+            out.fast = true;
+        } else if (capability.levels.includes(word)) {
+            if (out.effort) return null;
+            out.effort = word;
+        } else {
+            return null;
+        }
+    }
+    return out;
+}
+
+function fail(code) {
+    throw Object.assign(new Error(code), { code });
+}
+
+// Which parameters a catalog row accepts, as parseModelSuffix expects them.
+function capabilityOf(item) {
+    return {
+        levels: Array.isArray(item?.reasoningLevels)
+            ? REASONING_LEVELS.filter(level => item.reasoningLevels.includes(level)) : [],
+        fast: item?.fast === true,
+        verbosity: item?.verbosity === true
+    };
+}
 
 // Default local-personal application policy: allows explicitly selected
 // vmp/<provider>/<model> requests on this machine without modifying VCPChat.
@@ -243,6 +287,36 @@ function createVmpRuntime({
         }
     }
 
+    // Map a free-order suffix name onto the listed form <base>[-<level>][-fast]
+    // plus a verbosity value. Listed names and plain catalog ids stay as they are.
+    function canonicalSelection(selected) {
+        const { providerId, modelId } = selected;
+        if (!modelId.includes('-')) return null;
+        let items;
+        try {
+            items = manager.management(providerId).models?.()?.models;
+        } catch {
+            return null;
+        }
+        if (!Array.isArray(items) || items.some(item => item?.id === modelId)) return null;
+        // A visible preset is listed under its own name.
+        if (manager.findPreset(providerId, modelId)?.visible) return null;
+        const bases = items
+            .filter(item => typeof item?.id === 'string' && modelId.startsWith(item.id + '-'))
+            .sort((a, b) => b.id.length - a.id.length);
+        for (const item of bases) {
+            const parsed = parseModelSuffix(modelId.slice(item.id.length), capabilityOf(item));
+            if (!parsed) continue;
+            const listed = item.id + (parsed.effort ? '-' + parsed.effort : '') + (parsed.fast ? '-fast' : '');
+            if (listed === modelId && !parsed.verbosity) return null;
+            return Object.freeze({
+                selected: parseModelId('vmp/' + providerId + '/' + listed),
+                verbosity: parsed.verbosity
+            });
+        }
+        return null;
+    }
+
     function friendlyBindingError(error, selected, fullModel) {
         if (!(error instanceof ProviderError)) return error;
         const providerId = selected.providerId;
@@ -279,13 +353,17 @@ function createVmpRuntime({
                 message = `模型「${fullModel}」已在 VMP 中隐藏，请先在 VMP 模型供应商管理中打开显示开关。`;
                 break;
             }
+            if (manager.findPreset(providerId, modelId)?.visible === false) {
+                message = `预设「${fullModel}」已在 VMP 中隐藏，请先在 VMP 模型供应商管理中打开该预设的显示开关。`;
+                break;
+            }
             const suffixMatch = REASONING_SUFFIX_PATTERN.exec(modelId);
             if (suffixMatch) {
                 const baseId = suffixMatch[1];
                 const hasBase = Array.isArray(catalogView?.models) &&
                     catalogView.models.some(item => item?.id === baseId);
                 if (hasBase && !manager.isReasoningExpanded(providerId, baseId)) {
-                    message = `模型「${fullModel}」的推理档位后缀尚未展开，请在 VMP 模型供应商管理中为「${baseId}」开启「展开后缀」。`;
+                    message = `模型「${fullModel}」的推理档位后缀尚未展开，请在 VMP 模型供应商管理中为「${baseId}」开启「展开后缀」或添加预设。`;
                     break;
                 }
             }
@@ -318,8 +396,12 @@ function createVmpRuntime({
         req, model, signal, semanticModelRouter, modelRedirectHandler,
         agentDelegation = false, occurrence = false, onProgress
     } = {}, retried = false) {
-        const selected = parseModelId(model);
-        if (!selected) return null;
+        const requested = parseModelId(model);
+        if (!requested) return null;
+        const canonical = canonicalSelection(requested);
+        const selected = canonical?.selected ?? requested;
+        const boundModel = selected.publicId;
+        const verbosity = canonical?.verbosity ?? null;
         if (closed || !activeApplication || !(signal instanceof AbortSignal)) {
             throw new ProviderError('PROVIDER_ACCESS_DENIED',
                 `扩展供应商「${selected.providerId}」当前不可用。`);
@@ -369,7 +451,7 @@ function createVmpRuntime({
         try {
             binding = await bindHostProviderRequest({
                 config, req,
-                requestedModel: model,
+                requestedModel: boundModel,
                 extensionSelection: selected,
                 agentDelegation, occurrence,
                 semanticModelRouter, modelRedirectHandler,
@@ -418,6 +500,23 @@ function createVmpRuntime({
             );
         }
 
+        // The host serializes the name the client asked for; send the listed
+        // name instead, with the verbosity taken from the suffix.
+        function rewriteBody(body) {
+            if (typeof body !== 'string') return body;
+            let parsed;
+            try {
+                parsed = JSON.parse(body);
+            } catch {
+                return body;
+            }
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) ||
+                parsed.model !== model) return body;
+            parsed.model = boundModel;
+            if (verbosity) parsed.verbosity = verbosity;
+            return JSON.stringify(parsed);
+        }
+
         return Object.freeze({
             toolMode: mode,
             release: binding.release,
@@ -431,7 +530,8 @@ function createVmpRuntime({
                 const startedAt = Date.now();
                 try {
                     const response = await binding.transport(null, {
-                        body: options?.body,
+                        body: boundModel === model && !verbosity
+                            ? options?.body : rewriteBody(options?.body),
                         signal: options?.signal
                     });
                     const isStream = response?.headers?.get?.('content-type')?.includes('text/event-stream') &&
@@ -471,6 +571,53 @@ function createVmpRuntime({
         return bindExtensionInner(options, false);
     }
 
+    // Add or edit a preset. Parameters are checked against the current catalog;
+    // the listed name may not clash with a base model, a suffix name or another
+    // preset. With an id, only the given fields change.
+    function savePreset(providerId, input = {}) {
+        const all = manager.presets(providerId);
+        let prev = null;
+        if (input.id !== undefined) {
+            if (typeof input.id !== 'string' || !PRESET_ID.test(input.id)) fail('VMP_PRESET_NOT_FOUND');
+            prev = all.find(item => item.id === input.id);
+            if (!prev) fail('VMP_PRESET_NOT_FOUND');
+        }
+        const draft = { name: '', effort: null, verbosity: null, fast: false, visible: true, ...prev };
+        for (const key of ['model', 'name', 'effort', 'verbosity', 'fast', 'visible']) {
+            if (Object.hasOwn(input, key)) draft[key] = input[key];
+        }
+        if (typeof draft.name === 'string') draft.name = draft.name.trim();
+        if (draft.effort === '') draft.effort = null;
+        if (draft.verbosity === '') draft.verbosity = null;
+        if (typeof draft.name !== 'string' || (draft.name && !MODEL_ID.test(draft.name))) {
+            fail('VMP_PRESET_NAME_INVALID');
+        }
+        if (typeof draft.fast !== 'boolean' || typeof draft.visible !== 'boolean') fail('VMP_PRESET_INVALID');
+
+        const view = manager.management(providerId).models?.();
+        if (view?.available !== true || !Array.isArray(view.models)) {
+            throw new ProviderError('PROVIDER_CATALOG_UNAVAILABLE');
+        }
+        const rows = view.models.filter(row => typeof row?.id === 'string' && MODEL_ID.test(row.id));
+        const row = rows.find(item => item.id === draft.model);
+        if (!row) fail('VMP_PRESET_INVALID');
+        const capability = capabilityOf(row);
+        if ((draft.effort !== null && !capability.levels.includes(draft.effort)) ||
+            (draft.verbosity !== null && (!capability.verbosity || !VERBOSITY_LEVELS.includes(draft.verbosity))) ||
+            (draft.fast && !capability.fast)) fail('VMP_PRESET_INVALID');
+        if (!draft.name && !draft.effort && !draft.fast && !draft.verbosity) fail('VMP_PRESET_EMPTY');
+
+        const name = presetName(draft);
+        if (name.length > 128) fail('VMP_PRESET_NAME_INVALID');
+        if (rows.some(item => item.id === name) ||
+            all.some(item => item.id !== draft.id && presetName(item) === name)) fail('VMP_PRESET_NAME_TAKEN');
+        // A custom name may not read as a suffix name of any model, or it would
+        // take over that hand-typed suffix.
+        if (draft.name && rows.some(item => name.startsWith(item.id + '-') &&
+            parseModelSuffix(name.slice(item.id.length), capabilityOf(item)))) fail('VMP_PRESET_NAME_TAKEN');
+        return manager.savePreset(providerId, draft);
+    }
+
     async function close() {
         if (!closed) {
             closed = true;
@@ -496,6 +643,13 @@ function createVmpRuntime({
             setModelReasoningEffort: manager.setModelReasoningEffort,
             setModelReasoningExpanded: manager.setModelReasoningExpanded,
             setModelReasoning: manager.setModelReasoning,
+            getDefaultFast: manager.getDefaultFast,
+            setModelFastDefault: manager.setModelFastDefault,
+            getDefaultVerbosity: manager.getDefaultVerbosity,
+            setModelVerbosityDefault: manager.setModelVerbosityDefault,
+            presets: manager.presets,
+            savePreset,
+            removePreset: manager.removePreset,
             getShowReasoningSummary: manager.getShowReasoningSummary,
             setShowReasoningSummary: manager.setShowReasoningSummary,
             recordUsage: manager.recordUsage,

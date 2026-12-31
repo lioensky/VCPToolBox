@@ -3,7 +3,8 @@ import { computed, onMounted, onBeforeUnmount, reactive, ref, watch } from 'vue'
 
 type Action = 'enable' | 'disable' | 'connect' | 'activate' | 'cancelSignIn' |
   'disconnect' | 'refreshModels' | 'resumeAfterUsageReview' | 'acknowledgePlanUse' |
-  'toggleModel' | 'setModelReasoning' | 'setReasoningSummary' | 'testInference'
+  'toggleModel' | 'setModelReasoning' | 'setReasoningSummary' | 'testInference' |
+  'savePreset' | 'removePreset'
 
 type ModelFilter = 'all' | 'visible' | 'image' | 'reasoning'
 
@@ -56,6 +57,21 @@ interface Model {
   reasoningEffort?: string | null
   expandReasoningVariants?: boolean
   fast?: boolean
+  fastDefault?: boolean
+  verbosityLevels?: string[] | null
+  verbosity?: string | null
+}
+
+// 预设 = 基础模型 + 固定参数；chatName 是 模型列表中的完整名字。
+interface Preset {
+  id: string
+  model: string
+  name: string
+  effort: string | null
+  verbosity: string | null
+  fast: boolean
+  visible: boolean
+  chatName: string
 }
 
 interface Connection {
@@ -88,6 +104,7 @@ interface Provider {
   connection: Connection | null
   actions: Action[]
   models: { updatedAt: number | null; items: Model[] } | null
+  presets?: Preset[]
   stats?: Stats | null
 }
 
@@ -114,6 +131,15 @@ const reasoningSummaryPref = reactive<Record<string, boolean>>(Object.create(nul
 const search = reactive<Record<string, string>>(Object.create(null))
 const filterMode = reactive<Record<string, ModelFilter>>(Object.create(null))
 const copiedModelKey = ref<string | null>(null)
+// 新增但尚未保存的预设行（按 供应商/模型 分组）和各预设行的校验错误。
+const presetDrafts = reactive<Record<string, string[]>>(Object.create(null))
+const presetErrors = reactive<Record<string, string>>(Object.create(null))
+// 正在输入或保存失败的名称，轮询刷新时不能被冲掉。
+const presetNameInput = reactive<Record<string, string>>(Object.create(null))
+// 刚改、还在保存的字段先按新值显示，保存期间不禁用、不回跳，避免整块闪一下。
+const presetPending = reactive<Record<string, Record<string, unknown>>>(Object.create(null))
+const presetQueue: Record<string, Promise<void>> = Object.create(null)
+let draftSequence = 0
 const lifetime = new AbortController()
 const welcomeDialog = ref<HTMLDialogElement | null>(null)
 const dismissed = new Set<string>()
@@ -208,6 +234,11 @@ const messages: Record<string, string> = {
   VMP_PROVIDER_CONFLICT: '存在重复供应商标识，请检查插件安装情况。',
   VMP_PROVIDER_BUSY: '供应商正在执行其他操作。',
   VMP_STATE_WRITE_FAILED: '配置保存失败，请检查文件权限或磁盘空间后重试。',
+  VMP_PRESET_INVALID: '所选参数不适用于该模型，请刷新模型目录后重试。',
+  VMP_PRESET_NAME_INVALID: '名称仅可使用英文字母、数字及 . _ -，须以字母或数字开头，长度不超过 128 个字符。',
+  VMP_PRESET_NAME_TAKEN: '该名称已被模型、后缀写法或其他预设占用，请另行命名。',
+  VMP_PRESET_EMPTY: '未命名的预设须至少设定一项参数。',
+  VMP_PRESET_NOT_FOUND: '该预设已不存在，请刷新后重试。',
   VMP_OPERATION_FAILED: '操作未完成，请检查供应商状态。'
 }
 
@@ -245,7 +276,22 @@ function providerIcon(row: Provider) {
 }
 
 function busy(row: Provider) {
-  return Boolean(submitting[row.providerId] || row.operation?.pending)
+  // 预设保存在后台排队，不让其他控件跟着变灰。
+  const op = row.operation
+  return Boolean(submitting[row.providerId] || (op?.pending && !isPresetAction(op.action)))
+}
+
+// 预设控件只在其他操作进行中时禁用；自己的保存排队进行。
+function presetLocked(row: Provider, target?: Preset | string) {
+  if (typeof target === 'string' && presetPending[target]) return true
+  return Boolean(submitting[row.providerId] || (row.operation?.pending && !isPresetAction(row.operation.action)))
+}
+
+function presetField(target: Preset | string, field: 'effort' | 'verbosity' | 'fast' | 'visible'): unknown {
+  const pending = presetPending[presetKey(target)]
+  if (pending && Object.prototype.hasOwnProperty.call(pending, field)) return pending[field]
+  if (typeof target === 'string') return field === 'visible'
+  return target[field]
 }
 
 function available(row: Provider, action: Action) {
@@ -396,6 +442,139 @@ function modalityTone(value: string): string {
   return 'is-other'
 }
 
+// 一行列出可加的后缀，按种类分组；档位与 -fast 需先展开后缀。
+function suffixGroups(model: Model): string[] {
+  const groups: string[] = []
+  if (model.expandReasoningVariants && model.reasoningLevels?.length) {
+    groups.push(model.reasoningLevels.map(level => `-${level}`).join(' '))
+    if (model.fast) groups.push('-fast')
+  }
+  if (model.verbosityLevels?.length) groups.push(`-verbosity(${model.verbosityLevels.join('|')})`)
+  return groups
+}
+
+// 预设表。草稿行在第一次修改时才提交给后端创建。
+function presetGroupKey(row: Provider, model: Model): string {
+  return `${row.providerId}\n${model.id}`
+}
+
+function presetsOf(row: Provider, model: Model): Preset[] {
+  return (row.presets || []).filter(item => item.model === model.id)
+}
+
+function draftsOf(row: Provider, model: Model): string[] {
+  return presetDrafts[presetGroupKey(row, model)] || []
+}
+
+function addPresetDraft(row: Provider, model: Model) {
+  const key = presetGroupKey(row, model)
+  presetDrafts[key] = [...(presetDrafts[key] || []), `draft-${++draftSequence}`]
+}
+
+function dropPresetDraft(row: Provider, model: Model, draft: string) {
+  const key = presetGroupKey(row, model)
+  presetDrafts[key] = (presetDrafts[key] || []).filter(item => item !== draft)
+  delete presetErrors[draft]
+  delete presetNameInput[draft]
+}
+
+function presetKey(target: Preset | string): string {
+  return typeof target === 'string' ? target : target.id
+}
+
+function presetNameValue(target: Preset | string): string {
+  const key = presetKey(target)
+  if (Object.prototype.hasOwnProperty.call(presetNameInput, key)) return presetNameInput[key]
+  return typeof target === 'string' ? '' : target.name
+}
+
+function isPresetAction(action?: Action) {
+  return action === 'savePreset' || action === 'removePreset'
+}
+
+// 提交后等这次操作结束，再把结果记到对应的预设行。
+function submitPreset(row: Provider, body: Record<string, unknown>, key: string, onOk?: () => void) {
+  const id = row.providerId
+  const run = () => runPreset(id, body, key, onOk)
+  presetQueue[id] = (presetQueue[id] || Promise.resolve()).then(run, run)
+  return presetQueue[id]
+}
+
+async function runPreset(id: string, body: Record<string, unknown>, key: string, onOk?: () => void) {
+  const current = () => snapshot.value?.providers.find(item => item.providerId === id)
+  // 别的操作还没完就稍等，不丢掉这次改动。
+  for (let i = 0; i < 80 && !disposed; i++) {
+    const row = current()
+    if (!row || !(row.operation?.pending || submitting[id])) break
+    await new Promise(resolve => setTimeout(resolve, 150))
+  }
+  const row = current()
+  if (disposed || offline.value || !row || !available(row, body.action as Action)) {
+    delete presetPending[key]
+    return
+  }
+  delete presetErrors[key]
+  let serial = 0
+  try {
+    const result = await props.submit(id, body,
+      AbortSignal.any([lifetime.signal, AbortSignal.timeout(12000)]))
+    serial = result?.operation?.serial ?? 0
+    if (!serial) throw new Error('Missing operation')
+  } catch {
+    if (!disposed) presetErrors[key] = '操作提交未确认，请刷新状态后再决定是否重试。'
+  }
+  try {
+    for (let attempt = 0; serial && attempt < 20 && !disposed; attempt++) {
+      await refresh()
+      const op = snapshot.value?.providers.find(item => item.providerId === id)?.operation
+      if (op?.serial !== serial || op.pending) {
+        await new Promise(resolve => setTimeout(resolve, 150))
+        continue
+      }
+      if (op.ok) onOk?.()
+      else presetErrors[key] = describeError(op.error)
+      break
+    }
+  } finally {
+    if (!disposed) delete presetPending[key]
+  }
+}
+
+function savePresetField(row: Provider, model: Model, target: Preset | string, patch: Record<string, unknown>) {
+  const key = presetKey(target)
+  // 草稿行第一次保存会新建预设，建好前不再提交第二次，免得建出两条。
+  if (typeof target === 'string' && presetPending[key]) return
+  presetPending[key] = { ...(presetPending[key] || {}), ...patch }
+  if (typeof target === 'string') {
+    void submitPreset(row, { action: 'savePreset', model: model.id, ...patch }, target,
+      () => dropPresetDraft(row, model, target))
+  } else {
+    void submitPreset(row, { action: 'savePreset', presetId: target.id, ...patch }, target.id,
+      () => { if (Object.prototype.hasOwnProperty.call(patch, 'name')) delete presetNameInput[target.id] })
+  }
+}
+
+function commitPresetName(row: Provider, model: Model, target: Preset | string, event: Event) {
+  const value = (event.target as HTMLInputElement).value.trim()
+  const current = typeof target === 'string' ? '' : target.name
+  if (value === current) {
+    delete presetNameInput[presetKey(target)]
+    delete presetErrors[presetKey(target)]
+    return
+  }
+  presetNameInput[presetKey(target)] = value
+  savePresetField(row, model, target, { name: value })
+}
+
+function removePresetRow(row: Provider, model: Model, target: Preset | string) {
+  if (typeof target === 'string') {
+    dropPresetDraft(row, model, target)
+    return
+  }
+  void submitPreset(row, { action: 'removePreset', presetId: target.id }, target.id,
+    () => { delete presetErrors[target.id] })
+}
+
 function modelRouteId(row: Provider, model: Model): string {
   return `vmp/${row.providerId}/${model.id}`
 }
@@ -533,6 +712,8 @@ async function perform(
     model?: string
     reasoningEffort?: string | null
     expandVariants?: boolean
+    fast?: boolean
+    verbosity?: string | null
     enabled?: boolean
   }
 ) {
@@ -581,6 +762,9 @@ async function perform(
     if (Object.prototype.hasOwnProperty.call(extra, 'expandVariants')) {
       body.expandVariants = extra.expandVariants
     }
+    if (typeof extra.fast === 'boolean') body.fast = extra.fast
+    // 默认详细程度，null 表示清除。
+    if (Object.prototype.hasOwnProperty.call(extra, 'verbosity')) body.verbosity = extra.verbosity
   }
   if (action === 'testInference' && typeof extra === 'object' && extra?.model) {
     body.model = extra.model
@@ -759,13 +943,13 @@ onBeforeUnmount(() => {
           <span>{{ actionErrors[row.providerId] }}</span>
         </div>
 
-        <div v-if="row.operation?.pending" class="vmp-alert is-info" role="status">
+        <div v-if="row.operation?.pending && !isPresetAction(row.operation.action)" class="vmp-alert is-info" role="status">
           <span class="material-symbols-outlined" aria-hidden="true">
             {{ row.operation.action === 'connect' ? 'open_in_browser' : 'sync' }}
           </span>
           <span>{{ row.operation.action === 'connect' ? '请在系统浏览器中完成授权。' : '管理操作进行中…' }}</span>
         </div>
-        <div v-else-if="row.operation?.ok === false" class="vmp-alert is-danger" role="alert">
+        <div v-else-if="row.operation?.ok === false && !isPresetAction(row.operation.action)" class="vmp-alert is-danger" role="alert">
           <span class="material-symbols-outlined" aria-hidden="true">error</span>
           <span>{{ describeError(row.operation.error) }}</span>
         </div>
@@ -1082,13 +1266,12 @@ onBeforeUnmount(() => {
                         <th>上下文窗口</th>
                         <th>官方输入能力</th>
                         <th>当前支持</th>
-                        <th>推理档位</th>
+                        <th>默认参数</th>
                       </tr>
                     </thead>
                     <tbody>
-                      <tr v-for="item in filteredModels(row)"
-                          :key="item.id"
-                          :class="{ 'is-hidden-row': item.visible === false }">
+                      <template v-for="item in filteredModels(row)" :key="item.id">
+                      <tr class="vmp-model-row" :class="{ 'is-hidden-row': item.visible === false }">
                         <td class="col-toggle">
                           <label class="vmp-switch vmp-switch--sm"
                                  :aria-label="`${item.visible !== false ? '隐藏' : '显示'} ${item.displayName}`">
@@ -1118,22 +1301,13 @@ onBeforeUnmount(() => {
                                 已复制
                               </span>
                             </button>
-                            <div v-if="item.expandReasoningVariants && item.reasoningLevels?.length"
-                                 class="vmp-variant-list">
-                              <span v-for="level in item.reasoningLevels"
-                                    :key="level"
-                                    class="vmp-variant-tag">
-                                -{{ level }}
-                              </span>
-                            </div>
-                            <div v-if="item.expandReasoningVariants && item.fast"
-                                 class="vmp-variant-list">
-                              <span class="vmp-variant-tag">-fast</span>
-                              <span v-for="level in item.reasoningLevels || []"
-                                    :key="`${level}-fast`"
-                                    class="vmp-variant-tag">
-                                -{{ level }}-fast
-                              </span>
+                            <!-- 后缀可任意顺序组合，每种最多一个。 -->
+                            <div v-if="suffixGroups(item).length" class="vmp-suffix-line">
+                              <span class="vmp-suffix-label">可加后缀</span>
+                              <template v-for="(group, index) in suffixGroups(item)" :key="index">
+                                <span v-if="index" class="vmp-suffix-sep" aria-hidden="true">·</span>
+                                <code>{{ group }}</code>
+                              </template>
                             </div>
                           </div>
                         </td>
@@ -1176,21 +1350,54 @@ onBeforeUnmount(() => {
                         </td>
 
                         <td>
-                          <div v-if="item.reasoningLevels?.length" class="vmp-reasoning-cell">
-                            <select :value="item.reasoningEffort || ''"
-                                    class="vmp-select vmp-select--sm"
-                                    :disabled="busy(row) || !available(row, 'setModelReasoning')"
-                                    aria-label="默认推理档位"
-                                    @change="perform(row, 'setModelReasoning', { modelId: item.id, reasoningEffort: ($event.target as HTMLSelectElement).value || null })">
-                              <option value="">默认（不传）</option>
-                              <option v-for="level in item.reasoningLevels" :key="level" :value="level">
-                                {{ level }}
-                              </option>
-                            </select>
-
-                            <label class="vmp-expand-toggle"
-                                   title="开启后在 VCPChat 模型列表中额外展开 -low / -medium / -high / -xhigh 等变体，便于不同 Agent 各自选档">
-                              <span class="vmp-switch vmp-switch--sm">
+                          <!-- 不带后缀调用时使用的默认参数，一行一项，左侧为参数名。 -->
+                          <div v-if="item.reasoningLevels?.length || item.fast || item.verbosityLevels?.length" class="vmp-defaults">
+                            <div class="vmp-defaults-row">
+                              <span class="vmp-defaults-label">推理档位</span>
+                              <select v-if="item.reasoningLevels?.length"
+                                      :value="item.reasoningEffort || ''"
+                                      class="vmp-select vmp-select--sm"
+                                      :disabled="busy(row) || !available(row, 'setModelReasoning')"
+                                      aria-label="默认推理档位"
+                                      @change="perform(row, 'setModelReasoning', { modelId: item.id, reasoningEffort: ($event.target as HTMLSelectElement).value || null })">
+                                <option value="">默认（不传）</option>
+                                <option v-for="level in item.reasoningLevels" :key="level" :value="level">
+                                  {{ level }}
+                                </option>
+                              </select>
+                              <span v-else class="vmp-muted-text">
+                                {{ item.reasoningLevels === null ? '未知' : '不支持' }}
+                              </span>
+                            </div>
+                            <div v-if="item.verbosityLevels?.length" class="vmp-defaults-row">
+                              <span class="vmp-defaults-label">详细程度</span>
+                              <select :value="item.verbosity || ''"
+                                      class="vmp-select vmp-select--sm"
+                                      :disabled="busy(row) || !available(row, 'setModelReasoning')"
+                                      aria-label="默认详细程度"
+                                      @change="perform(row, 'setModelReasoning', { modelId: item.id, verbosity: ($event.target as HTMLSelectElement).value || null })">
+                                <option value="">默认（不传）</option>
+                                <option v-for="level in item.verbosityLevels" :key="level" :value="level">
+                                  {{ level }}
+                                </option>
+                              </select>
+                            </div>
+                            <div v-if="item.fast" class="vmp-defaults-row">
+                              <span class="vmp-defaults-label">快速模式</span>
+                              <label class="vmp-switch vmp-switch--sm" aria-label="默认快速模式">
+                                <input type="checkbox"
+                                       :checked="item.fastDefault === true"
+                                       :disabled="busy(row) || !available(row, 'setModelReasoning')"
+                                       @change="perform(row, 'setModelReasoning', { modelId: item.id, fast: ($event.target as HTMLInputElement).checked })" />
+                                <span class="vmp-switch-track" aria-hidden="true">
+                                  <span class="vmp-switch-thumb" />
+                                </span>
+                              </label>
+                            </div>
+                            <div v-if="item.reasoningLevels?.length" class="vmp-defaults-row">
+                              <span class="vmp-defaults-label">展开后缀</span>
+                              <label class="vmp-switch vmp-switch--sm" aria-label="展开推理档位后缀"
+                                     title="开启后在 VCPChat 模型列表中额外展开 -low / -medium / -high / -xhigh 等变体，便于不同 Agent 各自选档">
                                 <input type="checkbox"
                                        :checked="item.expandReasoningVariants === true"
                                        :disabled="busy(row) || !available(row, 'setModelReasoning')"
@@ -1198,15 +1405,130 @@ onBeforeUnmount(() => {
                                 <span class="vmp-switch-track" aria-hidden="true">
                                   <span class="vmp-switch-thumb" />
                                 </span>
-                              </span>
-                              <span>展开后缀</span>
-                            </label>
+                              </label>
+                            </div>
                           </div>
                           <span v-else class="vmp-muted-text">
                             {{ item.reasoningLevels === null ? '未知' : '不支持' }}
                           </span>
                         </td>
                       </tr>
+                      <!-- 预设。只有打开显示的预设进入模型列表；没起名时用后缀名。 -->
+                      <tr class="vmp-preset-row" :class="{ 'is-hidden-row': item.visible === false }">
+                        <td colspan="6">
+                          <div class="vmp-presets">
+                            <div class="vmp-presets-head">
+                              <span class="vmp-presets-title">预设</span>
+                              <span v-if="!presetsOf(row, item).length && !draftsOf(row, item).length" class="vmp-muted-text">
+                                尚无预设。新增后可在模型列表中直接选用。
+                              </span>
+                              <button type="button" class="vmp-btn vmp-btn--outline vmp-btn--sm"
+                                      :disabled="presetLocked(row) || !available(row, 'savePreset')"
+                                      @click="addPresetDraft(row, item)">
+                                <span class="material-symbols-outlined" aria-hidden="true">add</span>
+                                <span>新增预设</span>
+                              </button>
+                            </div>
+                            <table v-if="presetsOf(row, item).length || draftsOf(row, item).length" class="vmp-preset-table">
+                              <thead>
+                                <tr>
+                                  <th class="col-toggle">显示</th>
+                                  <th>名称（可留空）</th>
+                                  <th>推理档位</th>
+                                  <th v-if="item.verbosityLevels?.length">详细程度</th>
+                                  <th v-if="item.fast">快速</th>
+                                  <th>模型名</th>
+                                  <th class="col-action"></th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                <template v-for="target in [...presetsOf(row, item), ...draftsOf(row, item)]"
+                                          :key="typeof target === 'string' ? target : target.id">
+                                  <tr :class="{ 'is-off': typeof target !== 'string' && !target.visible }">
+                                    <td class="col-toggle">
+                                      <label class="vmp-switch vmp-switch--sm" aria-label="在模型列表中显示该预设">
+                                        <input type="checkbox"
+                                               :checked="presetField(target, 'visible') === true"
+                                               :disabled="presetLocked(row, target) || !available(row, 'savePreset')"
+                                               @change="savePresetField(row, item, target, { visible: ($event.target as HTMLInputElement).checked })" />
+                                        <span class="vmp-switch-track" aria-hidden="true">
+                                          <span class="vmp-switch-thumb" />
+                                        </span>
+                                      </label>
+                                    </td>
+                                    <td>
+                                      <input type="text"
+                                             class="vmp-preset-name"
+                                             :value="presetNameValue(target)"
+                                             placeholder="留空则使用后缀名"
+                                             aria-label="预设名称"
+                                             spellcheck="false"
+                                             autocomplete="off"
+                                             maxlength="128"
+                                             :disabled="presetLocked(row, target) || !available(row, 'savePreset')"
+                                             @input="presetNameInput[presetKey(target)] = ($event.target as HTMLInputElement).value"
+                                             @blur="commitPresetName(row, item, target, $event)"
+                                             @keydown.enter.prevent="($event.target as HTMLInputElement).blur()" />
+                                    </td>
+                                    <td>
+                                      <select v-if="item.reasoningLevels?.length"
+                                              :value="presetField(target, 'effort') || ''"
+                                              class="vmp-select vmp-select--sm"
+                                              aria-label="预设推理档位"
+                                              :disabled="presetLocked(row, target) || !available(row, 'savePreset')"
+                                              @change="savePresetField(row, item, target, { effort: ($event.target as HTMLSelectElement).value || null })">
+                                        <option value="">跟随默认</option>
+                                        <option v-for="level in item.reasoningLevels" :key="level" :value="level">{{ level }}</option>
+                                      </select>
+                                      <span v-else class="vmp-muted-text">不支持</span>
+                                    </td>
+                                    <td v-if="item.verbosityLevels?.length">
+                                      <select :value="presetField(target, 'verbosity') || ''"
+                                              class="vmp-select vmp-select--sm"
+                                              aria-label="预设详细程度"
+                                              :disabled="presetLocked(row, target) || !available(row, 'savePreset')"
+                                              @change="savePresetField(row, item, target, { verbosity: ($event.target as HTMLSelectElement).value || null })">
+                                        <option value="">跟随默认</option>
+                                        <option v-for="level in item.verbosityLevels" :key="level" :value="level">{{ level }}</option>
+                                      </select>
+                                    </td>
+                                    <td v-if="item.fast">
+                                      <label class="vmp-switch vmp-switch--sm" aria-label="预设快速模式">
+                                        <input type="checkbox"
+                                               :checked="presetField(target, 'fast') === true"
+                                               :disabled="presetLocked(row, target) || !available(row, 'savePreset')"
+                                               @change="savePresetField(row, item, target, { fast: ($event.target as HTMLInputElement).checked })" />
+                                        <span class="vmp-switch-track" aria-hidden="true">
+                                          <span class="vmp-switch-thumb" />
+                                        </span>
+                                      </label>
+                                    </td>
+                                    <td>
+                                      <code v-if="typeof target !== 'string'" class="vmp-preset-chat-name">{{ target.chatName }}</code>
+                                      <span v-else class="vmp-muted-text">设定名称或任一参数后保存</span>
+                                    </td>
+                                    <td class="col-action">
+                                      <button type="button" class="vmp-btn vmp-btn--outline vmp-btn--sm vmp-btn--danger-hover"
+                                              :disabled="presetLocked(row, target) || !available(row, 'removePreset')"
+                                              @click="removePresetRow(row, item, target)">
+                                        删除
+                                      </button>
+                                    </td>
+                                  </tr>
+                                  <tr v-if="presetErrors[presetKey(target)]" class="vmp-preset-error-row">
+                                    <td :colspan="5 + (item.verbosityLevels?.length ? 1 : 0) + (item.fast ? 1 : 0)">
+                                      <span class="vmp-preset-error" role="alert">
+                                        {{ presetErrors[presetKey(target)] }}
+                                      </span>
+                                    </td>
+                                  </tr>
+                                </template>
+                              </tbody>
+                            </table>
+                          </div>
+                        </td>
+                      </tr>
+                      </template>
                     </tbody>
                   </table>
                 </div>
@@ -2343,20 +2665,32 @@ onBeforeUnmount(() => {
   font-weight: 700;
 }
 
-.vmp-variant-list {
+.vmp-suffix-line {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  align-items: baseline;
+  column-gap: 6px;
+  row-gap: 2px;
+  color: var(--highlight-text, #38bdf8);
+  font-size: var(--font-size-caption);
+  line-height: 1.5;
 }
 
-.vmp-variant-tag {
-  padding: 1px 6px;
-  border-radius: var(--radius-full, 9999px);
-  background: color-mix(in srgb, var(--highlight-text, #38bdf8) 12%, transparent);
-  color: var(--highlight-text, #38bdf8);
+.vmp-suffix-line code {
   font-family: var(--font-mono, monospace);
-  font-size: var(--font-size-caption);
+  font-size: inherit;
   font-weight: 600;
+  color: inherit;
+}
+
+.vmp-suffix-label {
+  color: var(--secondary-text, inherit);
+  font-weight: 600;
+}
+
+.vmp-suffix-sep {
+  color: var(--secondary-text, inherit);
+  opacity: 0.6;
 }
 
 .vmp-ctx-cell {
@@ -2423,30 +2757,160 @@ onBeforeUnmount(() => {
   color: var(--secondary-text, inherit);
 }
 
-.vmp-reasoning-cell {
-  display: inline-flex;
+.vmp-defaults {
+  display: grid;
+  grid-template-columns: auto auto;
+  justify-content: start;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 10px;
+  column-gap: 12px;
+  row-gap: 8px;
 }
 
-.vmp-expand-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+.vmp-defaults-row {
+  display: contents;
+}
+
+.vmp-defaults-label {
   color: var(--secondary-text, inherit);
   font-size: var(--font-size-caption);
-  font-weight: 600;
   white-space: nowrap;
-  cursor: pointer;
 }
 
-.vmp-expand-toggle:hover {
-  color: var(--primary-text, inherit);
+.vmp-defaults .vmp-switch {
+  justify-self: start;
 }
 
 .vmp-muted-text {
   color: var(--secondary-text, inherit);
+  font-size: var(--font-size-caption);
+}
+
+/* 每个模型下方的预设表，和模型行连成一组。 */
+.vmp-table tbody tr.vmp-model-row td {
+  border-bottom: 0;
+}
+
+.vmp-table tbody tr.vmp-model-row:hover,
+.vmp-table tbody tr.vmp-preset-row:hover {
+  background: transparent;
+}
+
+.vmp-table tbody tr.vmp-preset-row > td {
+  padding-top: 0;
+}
+
+.vmp-presets {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-left: 48px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-color, rgba(148, 163, 184, 0.18));
+  border-radius: var(--radius-md, 10px);
+  background: var(--surface-overlay, rgba(148, 163, 184, 0.05));
+}
+
+.vmp-presets-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.vmp-presets-head .vmp-btn {
+  margin-left: auto;
+}
+
+.vmp-presets-title {
+  color: var(--primary-text, inherit);
+  font-size: var(--font-size-caption);
+  font-weight: 700;
+}
+
+.vmp-preset-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--font-size-caption);
+}
+
+.vmp-table .vmp-preset-table th,
+.vmp-table .vmp-preset-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border-color, rgba(148, 163, 184, 0.14));
+}
+
+.vmp-table .vmp-preset-table th {
+  height: auto;
+  background: transparent;
+  font-weight: 600;
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.vmp-table .vmp-preset-table tbody tr:hover {
+  background: transparent;
+}
+
+.vmp-table .vmp-preset-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.vmp-preset-table tr.is-off td:not(.col-toggle) {
+  opacity: 0.56;
+}
+
+.vmp-preset-table .col-action {
+  width: 1%;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.vmp-preset-name {
+  width: 160px;
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid color-mix(in srgb, var(--border-color, rgba(148, 163, 184, 0.28)) 95%, transparent);
+  border-radius: var(--radius-sm, 6px);
+  background: color-mix(in srgb, var(--primary-bg, transparent) 44%, transparent);
+  color: var(--primary-text, inherit);
+  font-family: var(--font-mono, monospace);
+  font-size: var(--font-size-caption);
+  outline: none;
+}
+
+.vmp-preset-name::placeholder {
+  color: var(--secondary-text, inherit);
+  font-family: inherit;
+  opacity: 0.8;
+}
+
+.vmp-preset-name:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--highlight-text) 40%, var(--border-color, transparent));
+}
+
+.vmp-preset-name:focus-visible {
+  border-color: var(--highlight-text);
+  outline: 2px solid var(--focus-ring, rgba(56, 189, 248, 0.28));
+  outline-offset: 1px;
+}
+
+.vmp-preset-name:disabled {
+  opacity: 0.5;
+}
+
+.vmp-preset-chat-name {
+  color: var(--highlight-text);
+  font-family: var(--font-mono, monospace);
+  font-size: var(--font-size-caption);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.vmp-table .vmp-preset-table tr.vmp-preset-error-row td {
+  padding-top: 0;
+}
+
+.vmp-preset-error {
+  color: var(--danger-text, var(--danger-color, #ef4444));
   font-size: var(--font-size-caption);
 }
 

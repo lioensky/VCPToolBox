@@ -33,6 +33,10 @@ flowchart TD
   - 勾选 **「展开后缀」** 后，`/v1/models` 额外暴露 `vmp/<providerId>/<modelId>-low` / `-medium` / `-high` / `-xhigh` / `-max` 变体（以供应商目录实际提供的档位为准），便于不同 Agent 在下拉列表中各自选档；隐藏基础模型时连带隐藏并拒绝其展开变体。
   - 供应商目录标明某模型支持快速档位（`service_tiers` 含 `priority`）时，展开后再额外暴露 `-fast`（默认档位）与 `-<档位>-fast` 变体，请求时附带 `service_tier: priority`；目录未标明的模型不出现快速变体。
   - `/v1/models` 中有档位的 `vmp/` 模型行（含展开变体）附带 `reasoning_levels` 字段，列出该模型可接受的 `reasoning_effort`，客户端可据此提供手动选档；请求体显式携带的 `reasoning_effort` 优先于后缀档位。
+  - 支持快速档位的模型可在「默认参数」中打开 **「快速模式」**：请求基础模型名（不带后缀）时也附带 `service_tier: priority`，与 `-fast` 变体相同；带档位后缀的名字不受影响。
+  - 回复详细程度：供应商声明支持的模型可加 `-verbosity(low|medium|high)` 后缀（发送为 Responses 的 `text.verbosity`）。带 `-verbosity(...)` 的名字不列入 `/v1/models`，可手写调用，也可建为预设。「默认参数」中的 **「详细程度」** 作用于名字里未写 `-verbosity(...)` 的调用。
+  - 后缀顺序任意，每种最多一个：`-<档位>`、`-fast`、`-verbosity(...)`，例如 `gpt-6.3-astra-verbosity(low)-high`。档位与 `-fast` 后缀仍需先开启「展开后缀」；后缀写错、重复或该模型不支持时按“模型不在目录”处理。默认快速档与默认详细程度存于 `state.json`（`fastDefaults`、`verbosityDefaults`）。
+  - **预设**：每个模型下方的「预设」表可把一组参数（推理档位、详细程度、快速）存为一个模型名，打开显示的预设列入 `/v1/models`，不需要开启「展开后缀」。名称可留空（使用后缀写法，例如 `gpt-6.3-astra-high-fast`），也可自定义（限英文字母、数字及 `. _ -`，不得与基础模型名、后缀写法或其他预设重名）。预设未设定的参数沿用该模型的默认参数；快速开关关闭也表示沿用默认快速档（未命名且设了档位的预设与手写的同名后缀一致，不沿用默认快速档）。基础模型隐藏时其预设一并隐藏并拒绝调用；关闭显示的预设不再列出，也不能调用。预设存于 `state.json` 的 `presets`（`[{ id, model, name, effort, verbosity, fast, visible }]`），管理接口为 `savePreset` / `removePreset`。
 - **思考过程摘要开关与实时统计**：
   - 管理页提供 **「显示思考过程」** 实时开关（默认开启，持久化至 `state.json`），关闭后不再向支持推理的模型请求思考摘要，也不在聊天框展示思考折叠框。
   - 管理页统计卡片实时汇总本轮请求成功/总次数、累计 `Tokens` 与 `缓存命中`（`cachedTokens`），避免重复计数。

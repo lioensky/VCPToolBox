@@ -12,6 +12,8 @@ const PROVIDER_ID = /^[a-z][a-z0-9-]{0,39}$/;
 const SERVICE_NAME = /^[A-Za-z][A-Za-z0-9_-]{0,79}$/;
 const MODEL_ID = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const PREFIX = 'vmp/';
+// The only parenthesised suffix a model name may carry; the extension parses it.
+const VERBOSITY_SUFFIX = /-verbosity\((?:low|medium|high)\)/g;
 const REASONING_LEVEL = /^[a-z][a-z0-9_-]{0,31}$/;
 const CONTRACT_VERSION = 1;
 
@@ -41,7 +43,8 @@ function parseModelId(value) {
         parts.length !== 3 ||
         parts[0] !== 'vmp' ||
         !PROVIDER_ID.test(parts[1]) ||
-        !MODEL_ID.test(parts[2])
+        parts[2].length > 128 ||
+        !MODEL_ID.test(parts[2].replace(VERBOSITY_SUFFIX, ''))
     ) {
         fail('INVALID_EXTENSION_MODEL', 'Invalid extension model ID.');
     }
@@ -284,7 +287,8 @@ function createProviderRegistry({
         const seen = new Set();
         const result = [];
         for (const entry of models) {
-            if (!entry || typeof entry.id !== 'string' || !MODEL_ID.test(entry.id)) {
+            if (!entry || typeof entry.id !== 'string' || entry.id.length > 128 ||
+                !MODEL_ID.test(entry.id.replace(VERBOSITY_SUFFIX, ''))) {
                 fail('INVALID_PROVIDER_MODEL', 'Invalid provider model entry.');
             }
             if (seen.has(entry.id)) continue;
@@ -473,7 +477,7 @@ function createProviderRegistry({
                 'tools', 'tool_choice', 'parallel_tool_calls',
                 'temperature', 'top_p', 'top_k', 'max_tokens',
                 'max_completion_tokens', 'reasoning_effort',
-                'response_format', 'stop'
+                'response_format', 'stop', 'verbosity'
             ];
 
             for (const key of protocolFields) {
