@@ -10,6 +10,7 @@ const { replaceOtherVariables } = require('../modules/messageProcessor');
 const ws = require('../WebSocketServer');
 const { distributedServers } = ws.__testing;
 const manager = Object.create(require('../Plugin'));
+test.after(() => require('../Plugin').toolApprovalManager.shutdown());
 const manifest = (name, description) => ({
     name, displayName: name, description, pluginType: 'hybridservice',
     entryPoint: { script: `${name}.js` }, communication: { protocol: 'direct', timeout: 1000 },

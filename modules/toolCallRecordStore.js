@@ -136,6 +136,17 @@ function initDb() {
   if (db) return db;
 
   db = new Database(DB_PATH);
+  try {
+    configureDatabase(db);
+  } catch (error) {
+    db.close();
+    db = null;
+    throw error;
+  }
+  return db;
+}
+
+function configureDatabase(db) {
   db.function('human_record_allowed', (name, raw) => humanScope.canReadRecord(name, raw) ? 1 : 0);
   db.pragma('journal_mode = WAL');
   db.pragma('foreign_keys = ON');
@@ -169,23 +180,15 @@ function initDb() {
     CREATE INDEX IF NOT EXISTS idx_tool_call_records_status ON tool_call_records(status);
     CREATE INDEX IF NOT EXISTS idx_tool_call_records_success ON tool_call_records(success);
   `);
-  try {
-    db.transaction(() => {
-      if (!db.pragma('table_info(tool_call_records)').some(column => column.name === 'distributed_target_json')) {
-        db.exec('ALTER TABLE tool_call_records ADD COLUMN distributed_target_json TEXT');
-      }
-      if (!db.pragma('table_info(tool_call_records)').some(column => column.name === 'outcome_code')) {
-        db.exec('ALTER TABLE tool_call_records ADD COLUMN outcome_code TEXT');
-      }
-      db.exec('CREATE INDEX IF NOT EXISTS idx_tool_call_outcome ON tool_call_records(outcome_code, started_at_ms) WHERE outcome_code IS NOT NULL');
-    }).immediate();
-  } catch (error) {
-    db.close();
-    db = null;
-    throw error;
-  }
-
-  return db;
+  db.transaction(() => {
+    if (!db.pragma('table_info(tool_call_records)').some(column => column.name === 'distributed_target_json')) {
+      db.exec('ALTER TABLE tool_call_records ADD COLUMN distributed_target_json TEXT');
+    }
+    if (!db.pragma('table_info(tool_call_records)').some(column => column.name === 'outcome_code')) {
+      db.exec('ALTER TABLE tool_call_records ADD COLUMN outcome_code TEXT');
+    }
+    db.exec('CREATE INDEX IF NOT EXISTS idx_tool_call_outcome ON tool_call_records(outcome_code, started_at_ms) WHERE outcome_code IS NOT NULL');
+  }).immediate();
 }
 
 function startWatcher() {
@@ -338,6 +341,18 @@ function detectCaller(args = {}) {
   return { callerSignature: null, callerType: null };
 }
 
+// 只隔离执行旁路的审计写入；查询、权限过滤和显式初始化仍向调用方报告异常。
+function bestEffortWrite(write) {
+  return (...params) => {
+    try {
+      return write(...params);
+    } catch (err) {
+      console.warn(`[ToolCallRecordStore] ${write.name} failed:`, err?.code || err?.name || 'unknown');
+      return null;
+    }
+  };
+}
+
 function beginRecord({ toolName, args, requestIp = null, sourceNode = null }) {
   if (!shouldRecord(toolName, args)) return null;
 
@@ -348,6 +363,13 @@ function beginRecord({ toolName, args, requestIp = null, sourceNode = null }) {
     tool_name: toolName,
     arguments: args || {}
   };
+
+  // river_context 是运行时注入载荷，不是可重放参数。扫描多模态前先投影。
+  if (args && Object.hasOwn(args, 'river_context')) {
+    const { river_context: river, ...recordedArgs } = args;
+    callContent.arguments = recordedArgs;
+    callContent.injected = { river_context: { omitted: true, count: Array.isArray(river) ? river.length : null } };
+  }
 
   const database = initDb();
   database.prepare(`
@@ -770,9 +792,9 @@ module.exports = {
   getConfig,
   saveConfig,
   getStatus,
-  beginRecord,
+  beginRecord: bestEffortWrite(beginRecord),
   recordDistributedTarget,
-  finishRecord,
+  finishRecord: bestEffortWrite(finishRecord),
   queryRecords,
   getCardById,
   getRecordById,

@@ -310,9 +310,17 @@ test('ToolExecutor.execute: 未知插件且角色与插件名填反时返回明�
   }
 });
 
+function correctionMeter() {
+  const prompts = [];
+  return {
+    prompts, noteUsage(u) { if (u) prompts.push(u.prompt_tokens); },
+    noteSent() {}, noteBatch() {}, atBreakpoint() {}, spliceAt() {}
+  };
+}
 test('StreamHandler: 原生 FC 整批被拒（缺 tool_name）触发纯内存纠偏重发并成功恢复', async () => {
   const sseFrame = payload => `data: ${JSON.stringify(payload)}\n\n`;
-  const makeSseStream = frames => Readable.from([Buffer.from(`${frames.join('')}data: [DONE]\n\n`)]);
+  let token = 0;
+  const makeSseStream = frames => Readable.from([Buffer.from(`${sseFrame({ choices: [], usage: { prompt_tokens: ++token } })}${frames.join('')}data: [DONE]\n\n`)]);
 
   const firstUpstream = {
     ok: true,
@@ -374,7 +382,9 @@ test('StreamHandler: 原生 FC 整批被拒（缺 tool_name）触发纯内存纠
     end() { this.writableEnded = true; }
   };
 
+  const loopCompaction = correctionMeter();
   const handler = new StreamHandler({
+    loopCompaction,
     originalBody: { model: 'test-model', messages: [{ role: 'user', content: 'run' }], requestId: 'req-native-retry' },
     pluginManager: mockPluginManager,
     abortController: new AbortController(),
@@ -397,6 +407,7 @@ test('StreamHandler: 原生 FC 整批被拒（缺 tool_name）触发纯内存纠
   });
 
   const outcome = await handler.handle({}, res, firstUpstream);
+  assert.deepEqual(loopCompaction.prompts, [1, 3]);
   assert.equal(outcome.completed, true);
   assert.deepEqual(executedTools, ['DemoPlugin']);
   assert.equal(upstreamRequests.length, 2);
@@ -461,11 +472,12 @@ test('StreamHandler: 原生 FC 重试耗尽后安全终止并向客户端输出�
 });
 
 test('StreamHandler: 文本协议冲突（重复不同 tool_name）触发纠偏重试，且混杂坏块时合法块仍执行', async () => {
+  let token = 0;
   const sseText = text => ({
     ok: true,
     status: 200,
     body: Readable.from([Buffer.from(
-      `data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: text }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`
+      `data: ${JSON.stringify({ usage: { prompt_tokens: ++token }, choices: [{ index: 0, delta: { content: text }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`
     )])
   });
 
@@ -498,7 +510,9 @@ test('StreamHandler: 文本协议冲突（重复不同 tool_name）触发纠偏�
     end() { this.writableEnded = true; }
   };
 
+  const loopCompaction = correctionMeter();
   const handler = new StreamHandler({
+    loopCompaction,
     originalBody: { model: 'test-model', messages: [{ role: 'user', content: 'go' }], requestId: 'req-text-retry' },
     pluginManager: mockPluginManager,
     abortController: new AbortController(),
@@ -521,6 +535,7 @@ test('StreamHandler: 文本协议冲突（重复不同 tool_name）触发纠偏�
   });
 
   const outcome = await handler.handle({}, res, sseText(conflictingText));
+  assert.deepEqual(loopCompaction.prompts, [1, 3]);
   assert.equal(outcome.completed, true);
   assert.deepEqual(executedTools, ['DemoPlugin']);
   assert.equal(upstreamRequests.length, 2);
@@ -533,6 +548,7 @@ test('NonStreamHandler: 原生 FC 缺 tool_name 纠偏重试成功，以及 leng
   const makeJsonRes = payload => ({ ok: true, arrayBuffer: async () => Buffer.from(JSON.stringify(payload)) });
 
   const badNative = makeJsonRes({
+    usage: { prompt_tokens: 1 },
     choices: [{
       index: 0,
       message: {
@@ -545,6 +561,7 @@ test('NonStreamHandler: 原生 FC 缺 tool_name 纠偏重试成功，以及 leng
   });
 
   const fixedNative = makeJsonRes({
+    usage: { prompt_tokens: 2 },
     choices: [{
       index: 0,
       message: {
@@ -557,6 +574,7 @@ test('NonStreamHandler: 原生 FC 缺 tool_name 纠偏重试成功，以及 leng
   });
 
   const finalStop = makeJsonRes({
+    usage: { prompt_tokens: 3 },
     choices: [{ index: 0, message: { role: 'assistant', content: '非流式纠偏完成' }, finish_reason: 'stop' }]
   });
 
@@ -568,7 +586,9 @@ test('NonStreamHandler: 原生 FC 缺 tool_name 纠偏重试成功，以及 leng
 
   let fetchCalls = 0;
   const executed = [];
+  const loopCompaction = correctionMeter();
   const handler = new NonStreamHandler({
+    loopCompaction,
     originalBody: { model: 'test-model', messages: [{ role: 'user', content: 'hi' }], requestId: 'req-ns' },
     pluginManager: mockPluginManager,
     abortController: new AbortController(),
@@ -592,6 +612,7 @@ test('NonStreamHandler: 原生 FC 缺 tool_name 纠偏重试成功，以及 leng
   });
 
   const outcome = await handler.handle({}, res, badNative);
+  assert.deepEqual(loopCompaction.prompts, [1, 3]);
   assert.equal(outcome.completed, true);
   assert.deepEqual(executed, ['DemoPlugin']);
   assert.equal(fetchCalls, 2);
@@ -636,6 +657,7 @@ test('NonStreamHandler: 原生 FC 缺 tool_name 纠偏重试成功，以及 leng
 test('NonStreamHandler: 文本协议错误触发纠偏重试并成功执行工具', async () => {
   const makeJsonRes = payload => ({ ok: true, arrayBuffer: async () => Buffer.from(JSON.stringify(payload)) });
   const badTextRes = makeJsonRes({
+    usage: { prompt_tokens: 1 },
     choices: [{
       index: 0,
       message: { role: 'assistant', content: '<<<[TOOL_REQUEST]>>>\ntool_name="DemoPlugin"\n<<<[END_TOOL_REQUEST]>>>' },
@@ -643,6 +665,7 @@ test('NonStreamHandler: 文本协议错误触发纠偏重试并成功执行工�
     }]
   });
   const fixedTextRes = makeJsonRes({
+    usage: { prompt_tokens: 2 },
     choices: [{
       index: 0,
       message: { role: 'assistant', content: '<<<[TOOL_REQUEST]>>>\nmaid:「始」Nova「末」,\ntool_name:「始」DemoPlugin「末」\n<<<[END_TOOL_REQUEST]>>>' },
@@ -650,6 +673,7 @@ test('NonStreamHandler: 文本协议错误触发纠偏重试并成功执行工�
     }]
   });
   const finalStop = makeJsonRes({
+    usage: { prompt_tokens: 3 },
     choices: [{ index: 0, message: { role: 'assistant', content: '非流式文本恢复完成' }, finish_reason: 'stop' }]
   });
 
@@ -661,7 +685,9 @@ test('NonStreamHandler: 文本协议错误触发纠偏重试并成功执行工�
 
   const requests = [];
   const executed = [];
+  const loopCompaction = correctionMeter();
   const handler = new NonStreamHandler({
+    loopCompaction,
     originalBody: { model: 'test-model', messages: [{ role: 'user', content: 'go' }], requestId: 'req-ns-txt' },
     pluginManager: mockPluginManager,
     abortController: new AbortController(),
@@ -684,6 +710,7 @@ test('NonStreamHandler: 文本协议错误触发纠偏重试并成功执行工�
   });
 
   const outcome = await handler.handle({}, res, badTextRes);
+  assert.deepEqual(loopCompaction.prompts, [1, 3]);
   assert.equal(outcome.completed, true);
   assert.deepEqual(executed, ['DemoPlugin']);
   assert.equal(requests.length, 2);

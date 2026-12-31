@@ -204,7 +204,7 @@ class StreamHandler {
     };
 
     // 辅助函数：处理 AI 响应流 (优化版：直通转发 + 后台解析 + chunk 空闲超时保护)
-    const readAIResponseStream = async (aiResponse, isInitialCall) => {
+    const readAIResponseStream = async (aiResponse, requestKind) => {
       let auditSent = false;
       if (!res.writableEnded && !res.destroyed) {
         try {
@@ -332,11 +332,11 @@ class StreamHandler {
         };
         const observePayload = (parsedData) => {
           // 首个上游调用的 usage 就是「最终上下文」快照那份请求体的真实计数。
-          if (isInitialCall && parsedData?.usage) finalContextStore.recordUpstreamUsage(id, parsedData.usage);
+          if (requestKind === 'initial' && parsedData?.usage) finalContextStore.recordUpstreamUsage(id, parsedData.usage);
           // 每一轮的真实用量都用来校准下一轮的预算估算。
           if (parsedData?.usage) budgetGuard?.noteUsage(parsedData.usage, aiResponse?.vcpAttemptModel);
-          // 断点压缩按每轮的实际用量判断有没有过线。
-          this.context.loopCompaction?.noteUsage(parsedData?.usage);
+          // 纠偏请求未登记 noteSent，不能把它的用量结算到当前正式快照。
+          if (requestKind !== 'recovery') this.context.loopCompaction?.noteUsage(parsedData?.usage);
           if (parsedData?.error) {
             sawErrorPayload = true;
             invalidPayload = true;
@@ -961,8 +961,8 @@ class StreamHandler {
     };
 
     // Semantic recovery is per upstream turn, separate from transport retries and tool execution.
-    const processAIResponseStreamHelper = async (aiResponse, isInitialCall) => {
-      let data = await readAIResponseStream(aiResponse, isInitialCall);
+    const processAIResponseStreamHelper = async (aiResponse, requestKind) => {
+      let data = await readAIResponseStream(aiResponse, requestKind);
       if (data.streamAborted) return { ...data, content: '', completed: false };
 
       if (!data.malformedFunctionCall) return data;
@@ -1019,7 +1019,7 @@ class StreamHandler {
           await streamUpstreamErrorAndEnd(res, response, originalBody.model, 'Malformed FC Recovery');
           return { ...data, content: '', completed: false };
         }
-        data = await readAIResponseStream(response, false);
+        data = await readAIResponseStream(response, 'recovery');
         if (data.streamAborted) return { ...data, content: '', completed: false };
         if (!data.malformedFunctionCall) return data;
         const acceptedRecovery = acceptMalformedToolTurn(data);
@@ -1041,7 +1041,7 @@ class StreamHandler {
 
     // --- 初始 AI 调用 ---
     if (DEBUG_MODE) console.log('[VCP Stream Loop] Processing initial AI call.');
-    let initialAIResponseData = await processAIResponseStreamHelper(firstAiAPIResponse, true);
+    let initialAIResponseData = await processAIResponseStreamHelper(firstAiAPIResponse, 'initial');
     let lastAIResponseData = initialAIResponseData;
     let lastTurnSawNativeToolCall = Boolean(initialAIResponseData.sawNativeToolCall);
     let lastTurnFinishReason = initialAIResponseData.finishReason || null;
@@ -1140,7 +1140,7 @@ class StreamHandler {
           completed = false;
           break;
         }
-        const retryAIResponseData = await processAIResponseStreamHelper(retryAiResponse, false);
+        const retryAIResponseData = await processAIResponseStreamHelper(retryAiResponse, 'recovery');
         lastAIResponseData = retryAIResponseData;
         lastTurnSawNativeToolCall = Boolean(retryAIResponseData.sawNativeToolCall);
         lastTurnFinishReason = retryAIResponseData.finishReason || null;
@@ -1247,7 +1247,7 @@ class StreamHandler {
             completed = false;
             break;
           }
-          const retryAIResponseData = await processAIResponseStreamHelper(retryAiResponse, false);
+          const retryAIResponseData = await processAIResponseStreamHelper(retryAiResponse, 'recovery');
           lastAIResponseData = retryAIResponseData;
           lastTurnSawNativeToolCall = Boolean(retryAIResponseData.sawNativeToolCall);
           lastTurnFinishReason = retryAIResponseData.finishReason || null;
@@ -1449,7 +1449,7 @@ class StreamHandler {
         );
 
         if (nextAiAPIResponse.ok) {
-          let nextAIResponseData = await processAIResponseStreamHelper(nextAiAPIResponse, false);
+          let nextAIResponseData = await processAIResponseStreamHelper(nextAiAPIResponse, 'loop');
           lastAIResponseData = nextAIResponseData;
           lastTurnSawNativeToolCall = Boolean(nextAIResponseData.sawNativeToolCall);
           lastTurnFinishReason = nextAIResponseData.finishReason || null;
@@ -1633,7 +1633,7 @@ class StreamHandler {
         break;
       }
 
-      let nextAIResponseData = await processAIResponseStreamHelper(nextAiAPIResponse, false);
+      let nextAIResponseData = await processAIResponseStreamHelper(nextAiAPIResponse, 'loop');
       lastAIResponseData = nextAIResponseData;
       lastTurnSawNativeToolCall = Boolean(nextAIResponseData.sawNativeToolCall);
       lastTurnFinishReason = nextAIResponseData.finishReason || null;

@@ -157,6 +157,7 @@ test('WorkflowManager DistillFromRecords stitches real SQLite tcr-* lineage and 
             callContent: {
                 tool_name: 'BilibiliFetch',
                 arguments: {
+                    river_context: ['legacy-injected-history'],
                     command: 'fetch_video',
                     maid: 'Tester',
                     url: 'https://www.bilibili.com/video/BV1first'
@@ -236,6 +237,7 @@ test('WorkflowManager DistillFromRecords stitches real SQLite tcr-* lineage and 
     const step2 = distilled.definition.steps.step2_daily_note;
     assert.equal(step1.args.url, '$inputs.url', 'First step external url promoted to $inputs.url');
     assert.equal(Object.hasOwn(step1.args, 'maid'), false, 'Implicit caller maid stripped from ordinary tool step');
+    assert.equal(Object.hasOwn(step1.args, 'river_context'), false);
     assert.equal(step2.args.maid, '程宸Cod', 'Explicit target maid preserved on DailyNote step');
     assert.equal(
         step2.args.Content,

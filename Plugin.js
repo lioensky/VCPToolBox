@@ -1512,7 +1512,8 @@ class PluginManager extends EventEmitter {
         if (referencesVault(toolArgs) || trust.shellInputReferencesVaultDirectory(toolName, toolArgs)) {
             throw new Error('Tool arguments reference a protected resource.');
         }
-        const shouldManageToolCallRecord = !executionOptions?.toolCallRecordHandle;
+        // 旧调用方传 null 仍由 Plugin 建档；外层明确接管后，即使没有句柄也不重试。
+        const shouldManageToolCallRecord = !executionOptions?.toolCallRecordHandle && executionOptions?.toolCallRecordManaged !== true;
         const managedToolCallRecord = shouldManageToolCallRecord
             ? toolCallRecordStore.beginRecord({ toolName, args: toolArgs || {}, requestIp, sourceNode })
             : null;

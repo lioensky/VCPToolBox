@@ -55,3 +55,32 @@ test('distributed target survives record completion and is only returned by admi
     assert.deepEqual(store.getRecordById(record.id), visibleRecord);
     assert.equal(Object.hasOwn(store.queryRecords({ id: record.id, detail: true }).records[0], 'distributedTarget'), false);
 });
+
+test('#844 audit projection and failed writes are isolated from callers', t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vcp-audit-failure-'));
+    const filename = require.resolve('../modules/toolCallRecordStore');
+    const mod = { exports: {} };
+    const env = { ...process.env, VCP_TOOL_CALL_RECORDS_DB_PATH: path.join(root, 'audit.db'), VCP_TOOL_CALL_RECORDS_CONFIG_PATH: path.join(root, 'config.json') };
+    compileFunction(fs.readFileSync(filename, 'utf8'), ['require', 'module', '__dirname', 'process'], { filename })(
+        createRequire(filename), mod, path.join(root, 'modules'), { env });
+    const store = mod.exports;
+    const db = new Database(store.DB_PATH);
+    t.after(() => { db.close(); store.shutdown(); fs.rmSync(root, { recursive: true, force: true }); });
+    fs.writeFileSync(store.CONFIG_PATH, JSON.stringify({ enabled: true, autoCleanupEnabled: false }));
+    const river = Object.freeze(['private-history'.repeat(80000)]);
+    const args = Object.freeze({ command: 'read', river_context: river });
+    const handle = store.beginRecord({ toolName: 'demo', args });
+    const raw = db.prepare('SELECT call_content_json FROM tool_call_records WHERE id=?').pluck().get(handle.id);
+    assert.ok(raw.length < 512);
+    assert.deepEqual(JSON.parse(raw), { tool_name: 'demo', arguments: { command: 'read' }, injected: { river_context: { omitted: true, count: 1 } } });
+    assert.equal(args.river_context, river);
+    const warnings = t.mock.method(console, 'warn', () => {});
+    db.exec(`CREATE TRIGGER deny_start BEFORE INSERT ON tool_call_records BEGIN SELECT RAISE(ABORT, 'no insert'); END;
+             CREATE TRIGGER deny_finish BEFORE UPDATE ON tool_call_records BEGIN SELECT RAISE(ABORT, 'no update'); END;`);
+    assert.equal(store.beginRecord({ toolName: 'demo' }), null);
+    assert.equal(store.finishRecord(handle, { success: true }), null);
+    assert.equal(store.finishRecord(null, { success: false }), null);
+    assert.equal(warnings.mock.callCount(), 2);
+    db.exec('DROP TRIGGER deny_start; DROP TRIGGER deny_finish');
+    assert.equal(store.finishRecord(handle, { success: true }), handle.id);
+});

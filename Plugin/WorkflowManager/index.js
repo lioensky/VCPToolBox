@@ -14,6 +14,7 @@ const INTERNAL_EPHEMERAL_ARG_KEYS = new Set([
     'toolName',
     'valet',
     'ink',
+    'river_context', // 旧审计记录可能包含整段运行时上下文
     '__vcpRequestIp',
     '__vcpSourceNode'
 ]);

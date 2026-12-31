@@ -382,3 +382,36 @@ test('hydrogen content_filter with reasoning still does not trigger semantic rec
   assert.equal(result.completed, false);
   assert.doesNotMatch(s.res.output, /\[ERROR\] 上游生成失败/);
 });
+
+for (const [formal, recovery, expected, large = false] of [
+  [149000, 151000, 'below'], [151000, 149000, 'would_start'],
+  [null, 151000, 'below'], [null, 149000, 'would_start', true],
+  [405000, 149000, 'would_wait']
+]) {
+  test(`#849 recovery usage ${formal ?? (large ? 'large' : 'small')} -> ${recovery}: ${expected}`, async () => {
+    const { createLoopCompaction } = require('../modules/vcpLoop/breakpointCompaction');
+    const rows = [], budget = [], requests = [];
+    const loop = createLoopCompaction({ env: { LoopCompaction: 'observe' }, model: 'test', write: row => rows.push(row) });
+    const body = { messages: [{ role: 'user', content: large ? 'x'.repeat(1000000) : 'hello' }] };
+    const send = round => loop.noteSent({ round, sentCount: 1, loopCount: 1, body });
+    const breakpoint = () => loop.atBreakpoint({ kind: 'tool', gateBusy: false, messages: body.messages }).decision;
+    if (expected === 'would_wait') {
+      send(1);
+      loop.noteUsage({ prompt_tokens: 151000 });
+      assert.equal(breakpoint(), 'would_start');
+    }
+    send(expected === 'would_wait' ? 2 : 1);
+    const usage = n => n == null ? '' : `data: ${JSON.stringify({ choices: [], usage: { prompt_tokens: n } })}\n\n`;
+    const s = setup(async () => response(usage(recovery) + success('fixed')), {
+      originalBody: { ...body, model: 'test' }, loopCompaction: loop,
+      budgetGuard: { noteRequest: b => requests.push(b), noteUsage: u => budget.push(u.prompt_tokens) }
+    });
+    await s.handler.handle({}, s.res, response(usage(formal) + failed));
+    assert.equal(requests.length, 1);
+    assert.deepEqual(budget, [formal, recovery].filter(n => n != null));
+    assert.equal(breakpoint(), expected);
+    const row = rows.filter(r => r.type === 'round').at(-1);
+    assert.equal(row.source, formal == null ? 'estimate' : 'usage');
+    if (formal != null) assert.equal(row.prompt, formal);
+  });
+}

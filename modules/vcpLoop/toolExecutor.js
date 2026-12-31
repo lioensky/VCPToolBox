@@ -450,6 +450,7 @@ class ToolExecutor {
       const result = await this.pluginManager.processToolCall(name, args, clientIp, 'post', {
         ...executionMeta,
         archeryNoReply: !!archeryNoReply,
+        toolCallRecordManaged: true,
         toolCallRecordHandle: recordHandle
       });
       const processedResult = this._processResult(name, result);

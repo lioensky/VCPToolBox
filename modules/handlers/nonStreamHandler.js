@@ -328,7 +328,8 @@ class NonStreamHandler {
       ? `\n\n⚠️ 本轮上游曾 ${firstReadResult.silenceSeconds} 秒无任何返回，可能响应缓慢或中途卡顿。如后续仍无内容，建议改用流式输出。\n`
       : '';
     let lastSuccessfulAttemptModel = firstAiAPIResponse?.ok ? (firstAiAPIResponse?.vcpAttemptModel || null) : null;
-    const noteUpstreamUsage = (responseText, isInitial = false, responseObj = null) => {
+    const noteUpstreamUsage = (responseText, requestKind, responseObj = null) => {
+      const isInitial = requestKind === 'initial';
       const attemptModel = responseObj?.vcpAttemptModel ?? (isInitial ? firstAiAPIResponse?.vcpAttemptModel : undefined);
       if (responseObj?.ok && responseObj?.vcpAttemptModel) {
         lastSuccessfulAttemptModel = responseObj.vcpAttemptModel;
@@ -337,10 +338,11 @@ class NonStreamHandler {
         const usage = JSON.parse(responseText)?.usage;
         if (isInitial) finalContextStore.recordUpstreamUsage(originalBody.requestId || originalBody.messageId, usage);
         budgetGuard?.noteUsage(usage, attemptModel);
-        this.context.loopCompaction?.noteUsage(usage); // 断点压缩按每轮的实际用量判断有没有过线
+        // 协议纠偏没有登记新的 noteSent，保留正式请求的 usage 或本地估算。
+        if (requestKind !== 'recovery') this.context.loopCompaction?.noteUsage(usage);
       } catch (_) { /* 非 JSON 响应没有 usage，面板保留本地估算 */ }
     };
-    noteUpstreamUsage(aiResponseText, true, firstAiAPIResponse);
+    noteUpstreamUsage(aiResponseText, 'initial', firstAiAPIResponse);
 
     /**
      * 工具循环每次再发上游之前的预算检查。超预算时先压缩本轮之前的工具结果，
@@ -511,7 +513,7 @@ class NonStreamHandler {
           if (!retryReadResult.response.ok) break;
           validUpstreamTurns = validUpstreamTurns && isCompleteNonStreamResponse(retryReadResult);
           const retryText = retryReadResult.text;
-          noteUpstreamUsage(retryText, false, retryReadResult.response);
+          noteUpstreamUsage(retryText, 'recovery', retryReadResult.response);
           const retryParsedResponse = extractedResponse(retryText);
           currentParsedResponse = retryParsedResponse;
           const retryMessage = retryParsedResponse.message;
@@ -608,7 +610,7 @@ class NonStreamHandler {
           if (!retryReadResult.response.ok) break;
           validUpstreamTurns = validUpstreamTurns && isCompleteNonStreamResponse(retryReadResult);
           const retryText = retryReadResult.text;
-          noteUpstreamUsage(retryText, false, retryReadResult.response);
+          noteUpstreamUsage(retryText, 'recovery', retryReadResult.response);
           const retryParsedResponse = extractedResponse(retryText);
           currentParsedResponse = retryParsedResponse;
           const retryMessage = retryParsedResponse.message;
@@ -722,7 +724,7 @@ class NonStreamHandler {
           if (recursionAiResponse.ok) {
             validUpstreamTurns = validUpstreamTurns && isCompleteNonStreamResponse(recursionReadResult);
             const recursionText = recursionReadResult.text;
-            noteUpstreamUsage(recursionText, false, recursionAiResponse);
+            noteUpstreamUsage(recursionText, 'loop', recursionAiResponse);
             const recursionParsedResponse = extractedResponse(recursionText);
             currentParsedResponse = recursionParsedResponse;
             const recursionMessage = recursionParsedResponse.message;
@@ -876,7 +878,7 @@ class NonStreamHandler {
 
         validUpstreamTurns = validUpstreamTurns && isCompleteNonStreamResponse(recursionReadResult);
         const recursionText = recursionReadResult.text;
-        noteUpstreamUsage(recursionText, false, recursionAiResponse);
+        noteUpstreamUsage(recursionText, 'loop', recursionAiResponse);
         const recursionParsedResponse = extractedResponse(recursionText);
         currentParsedResponse = recursionParsedResponse;
         const recursionMessage = recursionParsedResponse.message;
