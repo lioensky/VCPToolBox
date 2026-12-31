@@ -6,6 +6,8 @@ const { projectNativeToolResultMedia } = require('./nativeToolResultMedia.js');
 let lastTimestampMs = 0;
 const START_PREFIX = '<<<[VCP_TOOL_BATCH_START:';
 const END_PREFIX = '<<<[VCP_TOOL_BATCH_END:';
+const ROLE_DIVIDE_USER_OPEN = '<<<[ROLE_DIVIDE_USER]>>>';
+const ROLE_DIVIDE_USER_CLOSE = '<<<[END_ROLE_DIVIDE_USER]>>>';
 const timestampPattern = '\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}(?:Z|[+-]\\d{2}:\\d{2})';
 let cachedTimezone;
 let cachedFormatter;
@@ -60,6 +62,74 @@ function findBatchEnd(text, match) {
     const marker = `${END_PREFIX}${match[1]}]>>>`;
     const index = text.indexOf(marker, match.index + match[0].length);
     return index === -1 ? text.length : index + marker.length;
+}
+
+function skipAsciiAndUnicodeWhitespace(text, start) {
+    let cursor = start;
+    while (cursor < text.length && /\s/.test(text[cursor])) cursor++;
+    return cursor;
+}
+
+/**
+ * O(N) zero-backtracking check: true only when the entire text consists of
+ * 1..N strictly paired tool-result batch blocks (with optional paired
+ * ROLE_DIVIDE_USER wrappers) separated solely by whitespace.
+ * Aligns token pairing with frontend toolBatchRegions / Rust content.rs.
+ */
+function isWholeToolResultBatchText(text) {
+    if (typeof text !== 'string' || !text) return false;
+    let cursor = skipAsciiAndUnicodeWhitespace(text, 0);
+    let batchCount = 0;
+    let inRoleWrapper = false;
+    let wrapperBatchCount = 0;
+
+    while (cursor < text.length) {
+        if (text.startsWith(ROLE_DIVIDE_USER_OPEN, cursor)) {
+            if (inRoleWrapper) return false;
+            inRoleWrapper = true;
+            wrapperBatchCount = 0;
+            cursor = skipAsciiAndUnicodeWhitespace(text, cursor + ROLE_DIVIDE_USER_OPEN.length);
+            continue;
+        }
+        if (text.startsWith(ROLE_DIVIDE_USER_CLOSE, cursor)) {
+            if (!inRoleWrapper || wrapperBatchCount === 0) return false;
+            inRoleWrapper = false;
+            cursor = skipAsciiAndUnicodeWhitespace(text, cursor + ROLE_DIVIDE_USER_CLOSE.length);
+            continue;
+        }
+        if (!text.startsWith(START_PREFIX, cursor)) return false;
+        const tokenStart = cursor + START_PREFIX.length;
+        const tokenEnd = text.indexOf(']>>>', tokenStart);
+        if (tokenEnd <= tokenStart) return false;
+        const token = text.slice(tokenStart, tokenEnd);
+        if (!token.trim() || /[\]\r\n]/.test(token)) return false;
+        const bodyStart = tokenEnd + 4;
+        const endMarker = `${END_PREFIX}${token}]>>>`;
+        const endIndex = text.indexOf(endMarker, bodyStart);
+        if (endIndex === -1) return false;
+        batchCount++;
+        if (inRoleWrapper) wrapperBatchCount++;
+        cursor = skipAsciiAndUnicodeWhitespace(text, endIndex + endMarker.length);
+    }
+
+    return batchCount > 0 && !inRoleWrapper;
+}
+
+/**
+ * Message-level predicate for standalone hosted tool-result batch `user` messages.
+ * Multimodal arrays with non-text parts (e.g. screenshot + pasted batch) return false.
+ */
+function isToolResultBatchMessage(message) {
+    if (!message || message.role !== 'user') return false;
+    const content = message.content;
+    if (typeof content === 'string') return isWholeToolResultBatchText(content);
+    if (Array.isArray(content)) {
+        return content.length === 1
+            && content[0]?.type === 'text'
+            && typeof content[0].text === 'string'
+            && isWholeToolResultBatchText(content[0].text);
+    }
+    return false;
 }
 
 /**
@@ -174,5 +244,11 @@ async function buildToolPayloadMessage(groups, translateMedia) {
 }
 
 module.exports = {
-    formatToolResultBatch, createBatchStartScanner, findBatchEnd, projectToolBatchForUpstream, buildToolPayloadMessage
+    formatToolResultBatch,
+    createBatchStartScanner,
+    findBatchEnd,
+    isWholeToolResultBatchText,
+    isToolResultBatchMessage,
+    projectToolBatchForUpstream,
+    buildToolPayloadMessage
 };

@@ -11,6 +11,7 @@ const crypto = require('crypto');
 const { extractTextFromContent } = require('./MessageContentUtils');
 const { projectContextEmbeddingInput } = require('../../modules/contextEmbeddingInput');
 const { isMetaThinkingV3Message } = require('../../modules/messageProcessor');
+const { isToolResultBatchMessage } = require('../../modules/toolResultBatch');
 
 class ContextVectorManager {
     constructor(plugin, maxVectorMapSize = 1000) {
@@ -54,6 +55,7 @@ class ContextVectorManager {
             msg.__vcpMetaThinkingV3__
             || /^\s*\[系统/.test(text)
             || /^\s*<!--\s*VCP_TOOL_PAYLOAD\s*-->/.test(text)
+            || isToolResultBatchMessage(msg)
         ) {
             return true;
         }
@@ -63,7 +65,7 @@ class ContextVectorManager {
                 if (!next || next.role === 'assistant') break;
                 if (next.role !== 'user' || next.__vcpMetaThinkingV3__ || isMetaThinkingV3Message(next)) continue;
                 const nextText = this._extractContent(next);
-                if (/^\s*\[系统/.test(nextText) || /^\s*<!--\s*VCP_TOOL_PAYLOAD\s*-->/.test(nextText)) continue;
+                if (/^\s*\[系统/.test(nextText) || /^\s*<!--\s*VCP_TOOL_PAYLOAD\s*-->/.test(nextText) || isToolResultBatchMessage(next)) continue;
                 return true;
             }
         }
