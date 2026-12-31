@@ -179,6 +179,26 @@ def process_image_from_url(image_url):
         raise ValueError(f"图片处理失败: {e}")
 
 # --- 视频文件持久化 ---
+# 视频链接一小时后失效，本地副本是唯一能长期保留的文件，所以下载失败要重试
+DOWNLOAD_RETRY_DELAYS = (5, 15, 60, 180)
+
+def fetch_video(video_url, filepath):
+    # 先写临时文件，下载完整后才改成正式文件名，中断时不留下半截视频
+    part_path = f"{filepath}.{os.getpid()}.part"
+    try:
+        response = requests.get(video_url, stream=True, timeout=180) # 为视频下载增加超时
+        response.raise_for_status()
+        with open(part_path, 'wb') as f:
+            for chunk in response.iter_content(chunk_size=8192):
+                f.write(chunk)
+        # urllib3 1.x 不会报告提前断开的下载，所以自己核对长度
+        if os.path.getsize(part_path) < int(response.headers.get('Content-Length') or 0):
+            raise requests.exceptions.ConnectionError("连接提前断开，视频不完整")
+        os.replace(part_path, filepath)
+    finally:
+        if os.path.exists(part_path):
+            os.remove(part_path)
+
 def download_video(video_url, request_id):
     try:
         # 获取当前脚本的目录
@@ -195,14 +215,16 @@ def download_video(video_url, request_id):
 
         # 下载文件
         log_event("info", f"[{request_id}] Downloading video from {video_url} to {filepath}")
-        response = requests.get(video_url, stream=True, timeout=180) # 为视频下载增加超时
-        response.raise_for_status()
+        for delay in (*DOWNLOAD_RETRY_DELAYS, None):
+            try:
+                fetch_video(video_url, filepath)
+                break
+            except requests.exceptions.RequestException as e:
+                if delay is None:
+                    raise
+                log_event("warning", f"[{request_id}] Download failed, retrying in {delay}s.", {"error": str(e)})
+                time.sleep(delay)
 
-        # 保存文件
-        with open(filepath, 'wb') as f:
-            for chunk in response.iter_content(chunk_size=8192):
-                f.write(chunk)
-        
         log_event("success", f"[{request_id}] Video downloaded and saved successfully to {filepath}")
         return filepath
 
