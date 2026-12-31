@@ -1,7 +1,7 @@
 const express = require('express');
 const fs = require('fs').promises;
 const path = require('path');
-const { safeFilePath, resolveSafePath } = require('../../modules/safeFilePath');
+const { resolveSafePath } = require('../../modules/safeFilePath');
 
 module.exports = function(options) {
     const router = express.Router();
@@ -17,7 +17,8 @@ module.exports = function(options) {
     }
 
     async function safeResolveUnderTVSTxt(relativePath = '') {
-        return safeFilePath(TVSTXT_DIR_PATH, relativePath);
+        // Toolbox links are local, administrator-managed mounts; validate the logical path.
+        return resolveSafePath(TVSTXT_DIR_PATH, relativePath);
     }
 
     function normalizeToolboxMap(rawMap) {
@@ -72,16 +73,28 @@ module.exports = function(options) {
     async function scanTVSTxtFiles() {
         await fs.mkdir(TVSTXT_DIR_PATH, { recursive: true });
         const results = [];
-        async function walk(currentDir, relativePrefix = '') {
+        async function walk(currentDir, relativePrefix = '', ancestors = new Set()) {
+            const realDir = await fs.realpath(currentDir);
+            if (ancestors.has(realDir)) return;
+            const nextAncestors = new Set(ancestors).add(realDir);
             const entries = await fs.readdir(currentDir, { withFileTypes: true });
             for (const entry of entries) {
                 const entryAbsolutePath = path.join(currentDir, entry.name);
                 const entryRelativePath = relativePrefix ? `${relativePrefix}/${entry.name}` : entry.name;
-                if (entry.isDirectory()) {
-                    await walk(entryAbsolutePath, entryRelativePath);
+                let stat = entry;
+                if (entry.isSymbolicLink()) {
+                    try {
+                        stat = await fs.stat(entryAbsolutePath);
+                    } catch (error) {
+                        if (error.code === 'ENOENT' || error.code === 'ELOOP') continue;
+                        throw error;
+                    }
+                }
+                if (stat.isDirectory()) {
+                    await walk(entryAbsolutePath, entryRelativePath, nextAncestors);
                     continue;
                 }
-                if (!entry.isFile()) continue;
+                if (!stat.isFile()) continue;
                 const lower = entry.name.toLowerCase();
                 if (lower.endsWith('.txt') || lower.endsWith('.md')) {
                     results.push(entryRelativePath.replace(/\\/g, '/'));
