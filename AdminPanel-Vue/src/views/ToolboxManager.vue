@@ -546,7 +546,8 @@ function isValidFileName(name: string): boolean {
 }
 
 function isValidToolboxFileName(name: string): boolean {
-  if (!isValidFileName(name)) return false
+  // 映射允许子目录；逐段校验，避免把路径分隔符误判为文件名非法字符。
+  if (!name.split(/[\\/]/).every(part => part !== '.' && isValidFileName(part))) return false
   const lower = name.toLowerCase()
   return lower.endsWith('.txt') || lower.endsWith('.md')
 }
