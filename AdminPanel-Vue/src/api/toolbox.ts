@@ -8,6 +8,7 @@ const DEFAULT_READ_UI_OPTIONS: RequestUiOptions = { showLoader: false };
 export interface ToolboxValue {
   file?: string;
   description?: string;
+  foldEnabled?: boolean;
 }
 
 interface ToolboxFileResponse {
@@ -27,7 +28,7 @@ export const toolboxApi = {
   },
 
   async saveToolboxMap(
-    payload: Record<string, { file: string; description: string }>,
+    payload: Record<string, { file: string; description: string; foldEnabled: boolean }>,
     uiOptions: RequestUiOptions = {}
   ): Promise<void> {
     await requestWithUi(

@@ -120,6 +120,10 @@ class ToolboxManager {
     return this.toolboxMap.has(alias);
   }
 
+  isFoldEnabled(alias) {
+    return this.toolboxMap.get(alias)?.foldEnabled !== false;
+  }
+
   async getFoldObject(alias) {
     const item = this.toolboxMap.get(alias);
     if (!item) {
@@ -165,13 +169,15 @@ class ToolboxManager {
     if (typeof rawValue === 'string') {
       return {
         file: rawValue,
-        description: ''
+        description: '',
+        foldEnabled: true
       };
     }
 
     if (rawValue && typeof rawValue === 'object' && typeof rawValue.file === 'string') {
       return {
         file: rawValue.file,
+        foldEnabled: rawValue.foldEnabled !== false,
         description: typeof rawValue.description === 'string' && rawValue.description.trim()
           ? rawValue.description.trim()
           : ''

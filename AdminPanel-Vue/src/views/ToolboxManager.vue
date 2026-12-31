@@ -164,6 +164,11 @@
               </div>
             </div>
             <div class="toolbox-entry-row toolbox-entry-row--description">
+              <label>
+                <input type="checkbox" v-model="entry.foldEnabled">启用语义折叠，关闭则全量注入。
+              </label>
+            </div>
+            <div class="toolbox-entry-row toolbox-entry-row--description">
               <label>描述</label>
               <UiTextarea
                 v-model="entry.description"
@@ -432,6 +437,7 @@ interface ToolboxEntry {
   alias: string
   file: string
   description: string
+  foldEnabled: boolean
 }
 
 interface FoldBlock {
@@ -487,6 +493,7 @@ function serializeToolboxMap(entries: ToolboxEntry[]): string {
       alias: entry.alias.trim(),
       file: entry.file.trim(),
       description: entry.description.trim(),
+      foldEnabled: entry.foldEnabled,
     }))
   )
 }
@@ -529,7 +536,7 @@ function generateLocalId(): string {
 }
 
 function createToolboxEntry(data: Partial<Omit<ToolboxEntry, 'localId'>> = {}): ToolboxEntry {
-  return { localId: generateLocalId(), alias: data.alias ?? '', file: data.file ?? '', description: data.description ?? '' }
+  return { localId: generateLocalId(), alias: data.alias ?? '', file: data.file ?? '', description: data.description ?? '', foldEnabled: data.foldEnabled ?? false }
 }
 
 function getErrorMessage(err: unknown): string {
@@ -637,7 +644,7 @@ async function loadToolboxMap() {
   try {
     const data = await toolboxApi.getToolboxMap({ showLoader: false, loadingKey: 'toolbox.map.load' })
     toolboxMap.value = Object.entries(data || {}).map(([alias, value]) =>
-      createToolboxEntry({ alias, file: value?.file || '', description: value?.description || '' })
+      createToolboxEntry({ alias, file: value?.file || '', description: value?.description || '', foldEnabled: value?.foldEnabled !== false })
     )
     initialMapSnapshot.value = serializeToolboxMap(toolboxMap.value)
   } catch (error) {
@@ -838,10 +845,10 @@ async function saveToolboxMap() {
       return
     }
 
-    const payload = toolboxMap.value.reduce<Record<string, { file: string; description: string }>>((acc, e) => {
+    const payload = toolboxMap.value.reduce<Record<string, { file: string; description: string; foldEnabled: boolean }>>((acc, e) => {
       const a = e.alias.trim()
       if (!a) return acc
-      acc[a] = { file: e.file.trim(), description: e.description || '' }
+      acc[a] = { file: e.file.trim(), description: e.description || '', foldEnabled: e.foldEnabled }
       return acc
     }, {})
 

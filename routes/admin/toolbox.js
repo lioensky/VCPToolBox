@@ -26,10 +26,11 @@ module.exports = function(options) {
         const normalized = {};
         for (const [alias, rawValue] of Object.entries(rawMap)) {
             if (typeof rawValue === 'string') {
-                normalized[alias] = { file: rawValue, description: '' };
+                normalized[alias] = { file: rawValue, description: '', foldEnabled: true };
             } else if (rawValue && typeof rawValue === 'object') {
                 normalized[alias] = {
                     file: typeof rawValue.file === 'string' ? rawValue.file : '',
+                    foldEnabled: rawValue.foldEnabled !== false,
                     description: typeof rawValue.description === 'string' ? rawValue.description : ''
                 };
             }
@@ -44,7 +45,7 @@ module.exports = function(options) {
             const file = typeof value.file === 'string' ? value.file.replace(/\\/g, '/') : '';
             const description = typeof value.description === 'string' ? value.description.trim() : '';
             if (!file) continue;
-            serialized[alias] = { file, description };
+            serialized[alias] = { file, description, foldEnabled: value.foldEnabled !== false };
         }
         return serialized;
     }
@@ -133,7 +134,7 @@ module.exports = function(options) {
                 if (!alias || !TOOLBOX_ALIAS_REGEX.test(alias)) {
                     return res.status(400).json({ error: `Invalid alias '${alias}'.` });
                 }
-                const { file, description } = value;
+                const { file, description, foldEnabled } = value;
                 if (typeof file !== 'string' || !file.trim()) {
                     return res.status(400).json({ error: `Invalid file for alias '${alias}'.` });
                 }
@@ -141,7 +142,7 @@ module.exports = function(options) {
                 if (!isPathInsideRoot(absolute, TVSTXT_DIR_PATH)) {
                     return res.status(400).json({ error: `Invalid file path for alias '${alias}'.` });
                 }
-                validated[alias] = { file: file.replace(/\\/g, '/'), description: description || '' };
+                validated[alias] = { file: file.replace(/\\/g, '/'), description: description || '', foldEnabled };
             }
             await fs.writeFile(TOOLBOX_MAP_FILE, JSON.stringify(serializeToolboxMap(validated), null, 2), 'utf-8');
             try {

@@ -312,3 +312,29 @@ test('tool export and emoji APIs reject linked targets and Windows special paths
         assert.equal((await emojis('/emojis/file/delete', { path: '../outside/a.png' })).status, 400);
     }
 });
+
+test('toolbox map preserves per-alias foldEnabled through GET and POST', async t => {
+    const root = await fixture(t);
+    const mapPath = path.join(root, 'toolbox_map.json');
+    await fsp.writeFile(mapPath, JSON.stringify({
+        Legacy: 'tools.txt',
+        DefaultOn: { file: 'tools.txt', description: 'old' },
+        Off: { file: 'tools.txt', foldEnabled: false },
+        On: { file: 'tools.txt', foldEnabled: true }
+    }));
+    const request = await serve(t, loadRoute('admin/toolbox.js', root)({
+        tvsDirPath: path.join(root, 'TVStxt')
+    }));
+    const loaded = await request('/toolbox/map', undefined, 'GET');
+    assert.equal(loaded.status, 200);
+    assert.equal(loaded.body.Legacy.foldEnabled, true);
+    assert.equal(loaded.body.DefaultOn.foldEnabled, true);
+    assert.equal(loaded.body.Off.foldEnabled, false);
+    assert.equal(loaded.body.On.foldEnabled, true);
+    const saved = await request('/toolbox/map', loaded.body);
+    assert.equal(saved.status, 200);
+    const disk = JSON.parse(await fsp.readFile(mapPath, 'utf8'));
+    assert.equal(disk.Off.foldEnabled, false);
+    assert.equal(disk.On.foldEnabled, true);
+    assert.deepEqual((await request('/toolbox/map', undefined, 'GET')).body, loaded.body);
+});

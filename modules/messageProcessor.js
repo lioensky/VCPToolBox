@@ -453,11 +453,9 @@ async function resolveAllVariables(text, model, role, context, processingStack =
                 let expandedText;
                 try {
                     const foldObj = await toolboxManager.getFoldObject(alias);
-                    expandedText = await resolveDynamicFoldProtocol(
-                        foldObj,
-                        context,
-                        `{{${alias}}}`
-                    );
+                    expandedText = toolboxManager.isFoldEnabled(alias)
+                        ? await resolveDynamicFoldProtocol(foldObj, context, `{{${alias}}}`)
+                        : foldObj.fold_blocks.map(block => block.content).filter(Boolean).join('\n\n');
                 } finally {
                     processingStack.delete(stackKey);
                 }
