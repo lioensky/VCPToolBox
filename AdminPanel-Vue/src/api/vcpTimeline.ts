@@ -1,7 +1,11 @@
 import { requestWithUi, type HttpRequestContext, type RequestUiOptions } from './requestWithUi'
 
+export type VcpTimelineGranularity = 'month' | 'day'
+
 export interface VcpTimelineConfig {
   enabled: boolean
+  granularity?: VcpTimelineGranularity
+  summaryRecentLimit?: number
   defaultExpandK: number
   defaultThreshold: number
   model: string
@@ -16,12 +20,14 @@ export interface VcpTimelineConfig {
   compactPrompt: string
   aliases: Record<string, string[]>
   agentFolders: Record<string, string[]>
+  agentGranularity?: Record<string, VcpTimelineGranularity>
   autoSync?: {
     enabled: boolean
     agents: string[]
     maxConcurrentAgents: number
     cron: string
     currentMonthMinIntervalDays: number
+    currentDayMinIntervalHours?: number
     runOnStartupDelayMs: number
   }
 }
@@ -42,12 +48,15 @@ export interface VcpTimelineStatus {
 
 export interface VcpTimelineFile {
   month: string
+  period?: string
+  granularity?: VcpTimelineGranularity
   name: string
   content: string
 }
 
 export interface VcpTimelineAgentDetail {
   agentName: string
+  granularity?: VcpTimelineGranularity
   summaries: Record<string, string>
   files: VcpTimelineFile[]
   status: VcpTimelineStatus
@@ -156,7 +165,7 @@ export const vcpTimelineApi = {
     }, ui)
   },
 
-  generateTimelines(agentName: string, options: { startMonth?: string; endMonth?: string; overwrite?: boolean }, context: HttpRequestContext = {}, ui: RequestUiOptions = {}) {
+  generateTimelines(agentName: string, options: { startMonth?: string; endMonth?: string; startPeriod?: string; endPeriod?: string; granularity?: VcpTimelineGranularity; overwrite?: boolean }, context: HttpRequestContext = {}, ui: RequestUiOptions = {}) {
     return requestWithUi<TaskResponse>({
       url: `/admin_api/vcp-timeline/agents/${encodeURIComponent(agentName)}/generate-timelines`,
       method: 'POST',
@@ -165,7 +174,7 @@ export const vcpTimelineApi = {
     }, ui)
   },
 
-  generateSummaries(agentName: string, options: { overwrite?: boolean }, context: HttpRequestContext = {}, ui: RequestUiOptions = {}) {
+  generateSummaries(agentName: string, options: { overwrite?: boolean; granularity?: VcpTimelineGranularity; periods?: string[]; months?: string[] }, context: HttpRequestContext = {}, ui: RequestUiOptions = {}) {
     return requestWithUi<TaskResponse>({
       url: `/admin_api/vcp-timeline/agents/${encodeURIComponent(agentName)}/generate-summaries`,
       method: 'POST',

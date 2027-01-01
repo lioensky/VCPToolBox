@@ -17,7 +17,7 @@
       <span class="material-symbols-outlined hero-icon">timeline</span>
       <div>
         <h2>Agent TimeLine 管理</h2>
-        <p>生成并管理按月长期时间线。支持将月度总览与动态召回分开放置，旧版 <code>[[VCPTimeLine::小克]]</code> 仍保持总览＋召回的兼容行为。</p>
+        <p>生成并管理按月或按天时间线。支持将总览与动态召回分开放置，并按需调节时间尺度，旧版 <code>[[VCPTimeLine::小克]]</code> 仍保持兼容行为。</p>
       </div>
     </header>
 
@@ -35,6 +35,15 @@
         </label>
         <UiField label="时间线与摘要模型">
           <UiInput v-model="config.model" placeholder="例如 gpt-4.1-mini" />
+        </UiField>
+        <UiField label="默认时间尺度" description="可全局设为按月或按天，也可在下方按 Agent 单独覆盖。">
+          <UiSelect v-model="config.granularity">
+            <option value="month">按月（YYYY-MM）</option>
+            <option value="day">按天（YYYY-MM-DD）</option>
+          </UiSelect>
+        </UiField>
+        <UiField label="总览最近条目上限（0 为不限）" description="按天模式下建议设置（如 14 或 30），控制总览注入长度。">
+          <UiInput v-model.number="config.summaryRecentLimit" type="number" min="0" max="3650" />
         </UiField>
         <UiField
           label="模型请求超时（分钟）"
@@ -71,25 +80,25 @@
         <UiField label="忽略目录（逗号分隔）">
           <UiInput v-model="ignoreFolders" placeholder="node_modules,.git" />
         </UiField>
-        <UiField class="wide" :label="`月度时间线生成自定义提示词（留空使用内置提示词，支持 ${'{{agentName}}'} 与 ${'{{month}}'}）`">
+        <UiField class="wide" :label="`时间线生成自定义提示词（留空使用内置提示词，支持 ${'{{agentName}}'}、${'{{period}}'} 与 ${'{{month}}'}）`">
           <UiTextarea
             v-model="config.timelinePrompt"
             rows="4"
-            :placeholder="`留空使用内置提示词；分段整理与多段归并共用此系统提示词，可用 ${'{{agentName}}'}（或 ${'{{agent}}'}）代表角色名、${'{{month}}'} 代表 YYYY-MM 月份。`"
+            :placeholder="`留空使用内置提示词；分段整理与多段归并共用此系统提示词，可用 ${'{{agentName}}'}（或 ${'{{agent}}'}）代表角色名、${'{{period}}'}（兼容 ${'{{month}}'} / ${'{{day}}'}）代表 YYYY-MM 或 YYYY-MM-DD 周期。`"
           />
         </UiField>
-        <UiField class="wide" :label="`一句话摘要自定义提示词（留空使用内置提示词，支持 ${'{{agentName}}'} 与 ${'{{month}}'}）`">
+        <UiField class="wide" :label="`一句话摘要自定义提示词（留空使用内置提示词，支持 ${'{{agentName}}'}、${'{{period}}'} 与 ${'{{month}}'}）`">
           <UiTextarea
             v-model="config.summaryPrompt"
             rows="3"
-            :placeholder="`留空使用内置提示词；可用 ${'{{agentName}}'}（或 ${'{{agent}}'}）代表角色名、${'{{month}}'} 代表 YYYY-MM 月份。`"
+            :placeholder="`留空使用内置提示词；可用 ${'{{agentName}}'}（或 ${'{{agent}}'}）代表角色名、${'{{period}}'}（兼容 ${'{{month}}'} / ${'{{day}}'}）代表当前周期。`"
           />
         </UiField>
-        <UiField class="wide" :label="`月度正文精简自定义提示词（留空使用内置提示词，支持 ${'{{agentName}}'} 与 ${'{{month}}'}）`">
+        <UiField class="wide" :label="`正文精简自定义提示词（留空使用内置提示词，支持 ${'{{agentName}}'}、${'{{period}}'} 与 ${'{{month}}'}）`">
           <UiTextarea
             v-model="config.compactPrompt"
             rows="3"
-            :placeholder="`留空使用内置提示词；用于下方编辑器的“精简当前 Timeline 内容”（自动保留首行日期署名与末尾 Tag 行），可用 ${'{{agentName}}'} 与 ${'{{month}}'}。`"
+            :placeholder="`留空使用内置提示词；用于下方编辑器的“精简当前 Timeline 内容”（自动保留首行日期署名与末尾 Tag 行），可用 ${'{{agentName}}'}、${'{{period}}'}（兼容 ${'{{month}}'} / ${'{{day}}'}）。`"
           />
         </UiField>
       </div>
@@ -97,7 +106,7 @@
         <h4 class="wide">自动巡检</h4>
         <label class="toggle-row">
           <AppCheckbox v-model="config.autoSync.enabled" />
-          <span><strong>启用自动巡检</strong><small>仅处理当月和上月。</small></span>
+          <span><strong>启用自动巡检</strong><small>按月处理当月与上月；按天处理今日与昨日。</small></span>
         </label>
         <UiField label="巡检 Agent 名单（逗号分隔）">
           <UiInput v-model="autoSyncAgents" placeholder="填写 Agent 名称" />
@@ -109,8 +118,10 @@
         </small>
       </div>
       <div class="syntax-help">
-        <span>月度总览（放系统提示词稳定区）：</span>
+        <span>时间线总览（放系统提示词稳定区）：</span>
         <code>[[VCPTimeLineSummary::小克]]</code>
+        <code>[[VCPTimeLineSummary::小克:day]]</code>
+        <code>[[VCPTimeLineSummary::小克:day:14]]</code>
       </div>
       <div class="syntax-help">
         <span>动态召回（放靠后的系统通知）：</span>
@@ -118,14 +129,16 @@
         <code>[[VCPTimeLineRecall::小克:3]]</code>
         <code>[[VCPTimeLineRecall::小克:0.5]]</code>
         <code>[[VCPTimeLineRecall::小克:3:0.5]]</code>
+        <code>[[VCPTimeLineRecall::小克:day:3:0.5]]</code>
       </div>
       <div class="syntax-help">
         <span>旧版兼容（总览＋召回，无需迁移）：</span>
         <code>[[VCPTimeLine::小克]]</code>
         <code>[[VCPTimeLine::小克:3:0.5]]</code>
+        <code>[[VCPTimeLine::小克:day:3:0.5]]</code>
       </div>
       <div class="syntax-help">
-        <small>三个入口使用相同可信规则：系统角色消息，或正文以“[系统”开头的用户角色消息；每种入口仅接受首个可信声明。K 为最大展开月份数，阈值为 0.01–0.99，省略时使用默认设置。总览不执行向量查询，召回无命中时输出为空。请选择旧入口或拆分入口，混用会重复输出。动态内容应在最终请求中靠后放置，才能减少对稳定前缀缓存的影响。</small>
+        <small>三个入口使用相同可信规则：系统角色消息，或正文以“[系统”开头的用户角色消息；每种入口仅接受首个可信声明。首个可选参数可写 <code>day</code> 或 <code>month</code> 临时覆盖默认尺度；总览入口可再接正整数限制最近条目数。K 为最大展开周期数，阈值为 0.01–0.99，省略时使用默认设置。总览不执行向量查询，召回无命中时输出为空。</small>
       </div>
     </section>
 
@@ -133,7 +146,7 @@
       <header class="section-header">
         <div>
           <h3>生成管理器</h3>
-          <p>源数据来自角色名前缀目录和公共目录，时间线写入 <code>dailynote/{{ '<Agent>' }}timeline/YYYY-MM.md</code>。</p>
+          <p>源数据来自角色名前缀目录和公共目录，时间线按尺度写入 <code>dailynote/{{ '<Agent>' }}timeline/{{ effectiveGranularity === 'day' ? 'YYYY-MM-DD.md' : 'YYYY-MM.md' }}</code>。</p>
         </div>
         <div class="actions">
           <UiInput v-model.trim="newAgentName" placeholder="输入已有或新 Agent 名" @keyup.enter="selectNewAgent" />
@@ -150,24 +163,31 @@
             <option v-for="agent in agents" :key="agent" :value="agent">{{ agent }}</option>
           </UiSelect>
         </UiField>
-        <UiField label="起始月份（可选）">
-          <UiInput v-model="startMonth" type="month" />
+        <UiField label="该 Agent 时间尺度">
+          <UiSelect v-model="currentAgentGranularity" :disabled="running || !selectedAgent">
+            <option value="">跟随全局默认（{{ config.granularity === 'day' ? '按天' : '按月' }}）</option>
+            <option value="month">按月（YYYY-MM）</option>
+            <option value="day">按天（YYYY-MM-DD）</option>
+          </UiSelect>
         </UiField>
-        <UiField label="结束月份（可选）">
-          <UiInput v-model="endMonth" type="month" />
+        <UiField :label="effectiveGranularity === 'day' ? '起始日期（可选）' : '起始月份（可选）'">
+          <UiInput v-model="startMonth" :type="effectiveGranularity === 'day' ? 'date' : 'month'" />
+        </UiField>
+        <UiField :label="effectiveGranularity === 'day' ? '结束日期（可选）' : '结束月份（可选）'">
+          <UiInput v-model="endMonth" :type="effectiveGranularity === 'day' ? 'date' : 'month'" />
         </UiField>
         <label class="toggle-row compact">
           <AppCheckbox v-model="overwrite" />
-          <span><strong>覆盖已有数据</strong><small>生成时间线或摘要时重新处理已存在月份。</small></span>
+          <span><strong>覆盖已有数据</strong><small>生成时间线或摘要时重新处理已存在周期。</small></span>
         </label>
       </div>
 
       <div v-if="selectedAgent && detail" class="agent-load-result">
         <span class="material-symbols-outlined">folder_open</span>
         <span>
-          已加载 <strong>{{ selectedAgent }}</strong>：
-          找到 {{ detail.files.length }} 个 Timeline 月份，
-          {{ Object.keys(detail.summaries).length }} 条月度摘要。
+          已加载 <strong>{{ selectedAgent }}</strong>（当前尺度：{{ effectiveGranularity === 'day' ? '按天' : '按月' }}）：
+          找到 {{ detail.files.length }} 个 Timeline 文件，
+          {{ Object.keys(detail.summaries).length }} 条摘要。
         </span>
       </div>
 
@@ -244,23 +264,23 @@
     <section class="page-card editor-card">
       <header class="section-header">
         <div>
-          <h3>月度文件与摘要编辑</h3>
+          <h3>时间线文件与摘要编辑</h3>
           <p>Timeline 文件会被知识库自动建立向量索引；一句话摘要保存在插件 JSON 中。</p>
         </div>
         <UiSelect v-model="selectedMonth" :disabled="running || !selectedAgent">
-          <option value="" disabled>选择月份</option>
+          <option value="" disabled>选择周期（月份或日期）</option>
           <option v-for="month in availableMonths" :key="month" :value="month">{{ month }}</option>
         </UiSelect>
       </header>
 
       <div v-if="selectedAgent && selectedMonth" class="editors">
-        <UiField label="月度一句话摘要">
+        <UiField label="一句话摘要">
           <div class="summary-editor">
             <UiTextarea
               v-model="summaryDraft"
               rows="4"
               :disabled="running"
-              placeholder="输入该月份的一句话摘要；内容较长时会自动换行。"
+              placeholder="输入该周期的一句话摘要；内容较长时会自动换行。"
             />
             <div class="actions end">
               <UiButton variant="outline" :disabled="running || savingSummary" @click="saveSummary">
@@ -292,7 +312,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { vcpTimelineApi, type VcpTimelineAgentDetail, type VcpTimelineConfig, type VcpTimelineFolderInfo, type VcpTimelineStatus } from '@/api/vcpTimeline'
+import { vcpTimelineApi, type VcpTimelineAgentDetail, type VcpTimelineConfig, type VcpTimelineFolderInfo, type VcpTimelineGranularity, type VcpTimelineStatus } from '@/api/vcpTimeline'
 import AppCheckbox from '@/components/ui/AppCheckbox.vue'
 import UiButton from '@/components/ui/UiButton.vue'
 import UiField from '@/components/ui/UiField.vue'
@@ -308,6 +328,8 @@ const maxModelTimeoutMs = 600_000
 
 const defaults: VcpTimelineConfig = {
   enabled: true,
+  granularity: 'month',
+  summaryRecentLimit: 0,
   defaultExpandK: 3,
   defaultThreshold: 0.5,
   model: '',
@@ -322,9 +344,11 @@ const defaults: VcpTimelineConfig = {
   compactPrompt: '',
   aliases: {},
   agentFolders: {},
+  agentGranularity: {},
 }
 
 const config = ref<VcpTimelineConfig>(structuredClone(defaults))
+const currentAgentGranularity = ref<'' | VcpTimelineGranularity>('')
 const modelTimeoutMinutes = ref<string | number>(defaults.modelTimeoutMs / msPerMinute)
 const publicPrefixes = ref('公共')
 const ignoreFolders = ref('node_modules,.git')
@@ -361,14 +385,22 @@ const foldersCustomized = ref(false)
 
 
 const running = computed(() => Boolean(status.value?.running))
+const effectiveGranularity = computed<VcpTimelineGranularity>(() => (
+  currentAgentGranularity.value || config.value.granularity || 'month'
+))
 const availableMonths = computed(() => {
   const months = new Set<string>(Object.keys(detail.value?.summaries || {}))
-  detail.value?.files.forEach(file => months.add(file.month))
+  detail.value?.files.forEach(file => months.add(file.period || file.month))
   return [...months].sort()
 })
 const progressPercent = computed(() => {
   if (!status.value?.running || !status.value.total) return 8
   return Math.max(8, Math.min(100, Math.round(status.value.completed / status.value.total * 100)))
+})
+
+watch(effectiveGranularity, () => {
+  startMonth.value = ''
+  endMonth.value = ''
 })
 
 watch(selectedAgent, async agentName => {
@@ -380,11 +412,13 @@ watch(selectedAgent, async agentName => {
   aliasSuggestions.value = []
   foldersList.value = []
   foldersCustomized.value = false
+  currentAgentGranularity.value = ''
   if (!agentName) return
   try {
     await loadAgent(agentName)
     currentAliases.value = [...(config.value.aliases?.[agentName] || [])]
     foldersCustomized.value = Array.isArray(config.value.agentFolders?.[agentName]) && config.value.agentFolders[agentName].length > 0
+    currentAgentGranularity.value = config.value.agentGranularity?.[agentName] || ''
     await loadFolders()
   } catch (error) {
     showMessage(`加载 Agent「${agentName}」失败：${error instanceof Error ? error.message : String(error)}`, 'error')
@@ -430,9 +464,20 @@ function normalizedConfig(): VcpTimelineConfig {
     delete agentFoldersMap[selectedAgent.value]
   }
 
+  const agentGranularityMap: Record<string, VcpTimelineGranularity> = { ...(config.value.agentGranularity || {}) }
+  if (selectedAgent.value) {
+    if (currentAgentGranularity.value) {
+      agentGranularityMap[selectedAgent.value] = currentAgentGranularity.value
+    } else {
+      delete agentGranularityMap[selectedAgent.value]
+    }
+  }
+
   return {
     ...config.value,
     enabled: Boolean(config.value.enabled),
+    granularity: config.value.granularity === 'day' ? 'day' : 'month',
+    summaryRecentLimit: Math.min(3650, Math.max(0, Math.floor(Number(config.value.summaryRecentLimit) || 0))),
     defaultExpandK: Math.max(1, Math.floor(Number(config.value.defaultExpandK) || 3)),
     defaultThreshold: Math.min(0.99, Math.max(0.01, Number(config.value.defaultThreshold) || 0.5)),
     maxContextTokens: Math.max(1024, Math.floor(Number(config.value.maxContextTokens) || 60000)),
@@ -447,6 +492,7 @@ function normalizedConfig(): VcpTimelineConfig {
     compactPrompt: String(config.value.compactPrompt || '').trim(),
     aliases: aliasesMap,
     agentFolders: agentFoldersMap,
+    agentGranularity: agentGranularityMap,
     ...(config.value.autoSync ? {
       autoSync: {
         ...config.value.autoSync,
@@ -548,10 +594,11 @@ async function saveConfig() {
     config.value = structuredClone(response.config)
     modelTimeoutMinutes.value = (config.value.modelTimeoutMs ?? defaults.modelTimeoutMs) / msPerMinute
     autoSyncAgents.value = config.value.autoSync?.agents.join(', ') ?? ''
-      if (selectedAgent.value) {
-        currentAliases.value = [...(config.value.aliases?.[selectedAgent.value] || [])]
-        foldersCustomized.value = Array.isArray(config.value.agentFolders?.[selectedAgent.value]) && config.value.agentFolders[selectedAgent.value].length > 0
-      }
+    if (selectedAgent.value) {
+      currentAliases.value = [...(config.value.aliases?.[selectedAgent.value] || [])]
+      foldersCustomized.value = Array.isArray(config.value.agentFolders?.[selectedAgent.value]) && config.value.agentFolders[selectedAgent.value].length > 0
+      currentAgentGranularity.value = config.value.agentGranularity?.[selectedAgent.value] || ''
+    }
     showMessage(response.message || '配置已保存', 'success')
   } catch (error) {
     showMessage(`保存配置失败：${error instanceof Error ? error.message : String(error)}`, 'error')
@@ -632,6 +679,9 @@ async function startTimelineGeneration() {
   try {
     await saveConfig()
     const response = await vcpTimelineApi.generateTimelines(selectedAgent.value, {
+      granularity: effectiveGranularity.value,
+      startPeriod: startMonth.value || undefined,
+      endPeriod: endMonth.value || undefined,
       startMonth: startMonth.value || undefined,
       endMonth: endMonth.value || undefined,
       overwrite: overwrite.value,
@@ -648,7 +698,10 @@ async function startSummaryGeneration() {
   if (!selectedAgent.value) return
   try {
     await saveConfig()
-    const response = await vcpTimelineApi.generateSummaries(selectedAgent.value, { overwrite: overwrite.value })
+    const response = await vcpTimelineApi.generateSummaries(selectedAgent.value, {
+      granularity: effectiveGranularity.value,
+      overwrite: overwrite.value,
+    })
     status.value = response.status
     schedulePoll(selectedAgent.value)
     showMessage('Timeline 摘要生成任务已启动', 'success')

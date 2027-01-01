@@ -1,23 +1,30 @@
 # VCPTimeLine
 
-为 Agent 生成按月时间线、月度一句话摘要，并按当前对话召回相关月份。
+为 Agent 生成按月（默认）或按天时间线与一句话摘要，并按当前对话召回相关周期。
 
 ## 三种占位符
 
 | 入口 | 输出 |
 | --- | --- |
-| [VCPTimeLine 合并入口](VCPTimeLine.js:7)（写法：[[VCPTimeLine::小克]]） | 所有月度摘要＋相关月份全文，保留旧版行为，无需迁移 |
-| [VCPTimeLineSummary 总览入口](VCPTimeLine.js:7)（写法：[[VCPTimeLineSummary::小克]]） | 仅所有月度一句话摘要，按月份排序；不生成查询向量、不读取月份全文、不执行检索 |
-| [VCPTimeLineRecall 召回入口](VCPTimeLine.js:7)（写法：[[VCPTimeLineRecall::小克:3:0.5]]） | 仅相关月份全文，无命中或检索不可用时输出为空 |
+| [VCPTimeLine 合并入口](VCPTimeLine.js:7)（写法：`[[VCPTimeLine::小克]]` / `[[VCPTimeLine::小克:day:3:0.5]]`） | 所有摘要＋相关周期全文，保留旧版行为，无需迁移 |
+| [VCPTimeLineSummary 总览入口](VCPTimeLine.js:7)（写法：`[[VCPTimeLineSummary::小克]]` / `[[VCPTimeLineSummary::小克:day]]` / `[[VCPTimeLineSummary::小克:day:14]]`） | 仅当前尺度的一句话摘要，按时间升序；不生成查询向量、不读取全文、不执行检索 |
+| [VCPTimeLineRecall 召回入口](VCPTimeLine.js:7)（写法：`[[VCPTimeLineRecall::小克:3:0.5]]` / `[[VCPTimeLineRecall::小克:day:3:0.5]]`） | 仅相关周期全文，无命中或检索不可用时输出为空 |
 
-合并入口和召回入口都支持以下参数形式：
+### 时间尺度（`granularity`）与参数形式
 
-- 无参数：使用面板配置的默认最大展开月份数和最低阈值。
-- 单个整数，例如 :3：指定最大展开月份数。
-- 单个小数，例如 :0.5：指定最低阈值。
-- 两个参数，例如 :3:0.5：依次指定最大展开月份数和最低阈值。
+支持 `month`（默认，`YYYY-MM.md`）与 `day`（按天，`YYYY-MM-DD.md`）两种尺度，配置优先级为：**占位符显式指定 > `config.agentGranularity[Agent]` > `config.granularity`（默认 `month`）**。
 
-阈值有效范围为 0.01–0.99；参数解析与旧版保持一致。总览入口不需要检索参数。
+- `VCPTimeLineSummary` 支持的可选参数：
+  - 无参数：使用该 Agent 生效尺度及配置中的 `summaryRecentLimit`（默认 `0` 不限制）。
+  - `:day` / `:month`：临时指定时间尺度。
+  - `:14` 或 `:day:14`：限制仅注入最近 N 条摘要（避免按天跨年累积撑爆上下文）。
+- 合并入口和召回入口支持在原有参数前可选增加 `:day` / `:month`，其余参数保持兼容：
+  - 无参数：使用面板配置的默认最大展开周期数和最低阈值。
+  - 单个整数，例如 `:3` 或 `:day:3`：指定最大展开周期数。
+  - 单个小数，例如 `:0.5` 或 `:day:0.5`：指定最低阈值。
+  - 两个参数，例如 `:3:0.5` 或 `:day:3:0.5`：依次指定最大展开周期数和最低阈值。
+
+阈值有效范围为 0.01–0.99；未传尺度参数时参数解析与旧版完全一致。按月与按天文件共用 `<Agent>timeline/` 目录与 `timeline_summaries.json`（分别以 `YYYY-MM` 与 `YYYY-MM-DD` 键区分），互不覆盖。
 
 ## 推荐放置方式
 

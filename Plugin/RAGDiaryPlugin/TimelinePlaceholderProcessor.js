@@ -3,7 +3,14 @@
 const crypto = require('crypto');
 const { resolveLatestIntentMessage } = require('../../modules/messageProcessor');
 
-const PLACEHOLDER_REGEX = /\[\[VCPTimeLine(Summary|Recall)?::([^:\]\r\n]+?)(?::([^:\]\r\n]+?))?(?::([^:\]\r\n]+?))?\]\]/g;
+const PLACEHOLDER_REGEX = /\[\[VCPTimeLine(Summary|Recall)?::([^:\]\r\n]+?)(?::([^:\]\r\n]+?))?(?::([^:\]\r\n]+?))?(?::([^:\]\r\n]+?))?\]\]/g;
+
+function normalizePlaceholderGranularity(raw) {
+    const value = String(raw || '').trim().toLowerCase();
+    if (value === 'day' || value === 'daily') return 'day';
+    if (value === 'month' || value === 'monthly') return 'month';
+    return null;
+}
 
 /**
  * 请求级时间线适配层。只扫描原始声明；业务仍由运行时 Timeline 服务执行。
@@ -15,10 +22,30 @@ class TimelinePlaceholderProcessor {
     }
 
     static parsePlaceholder(match, config) {
+        const kind = match[1] || 'combined';
         let k = config.defaultExpandK;
         let threshold = config.defaultThreshold;
-        const values = [match[3], match[4]].filter(value => value !== undefined).map(value => String(value).trim());
-        if (values.length === 1) {
+        let granularity = null;
+        let limit = null;
+        const values = [match[3], match[4], match[5]]
+            .filter(value => value !== undefined)
+            .map(value => String(value).trim())
+            .filter(Boolean);
+
+        if (values.length > 0) {
+            const parsedGranularity = normalizePlaceholderGranularity(values[0]);
+            if (parsedGranularity) {
+                granularity = parsedGranularity;
+                values.shift();
+            }
+        }
+
+        if (kind === 'Summary') {
+            if (values.length >= 1 && /^\d+$/.test(values[0])) {
+                const parsedLimit = Math.floor(Number(values[0]));
+                if (parsedLimit >= 1) limit = parsedLimit;
+            }
+        } else if (values.length === 1) {
             const numeric = Number(values[0]);
             if (/^\d+$/.test(values[0]) && numeric >= 1) k = Math.floor(numeric);
             else if (Number.isFinite(numeric) && numeric >= 0.01 && numeric <= 0.99) threshold = numeric;
@@ -30,7 +57,7 @@ class TimelinePlaceholderProcessor {
                 threshold = parsedThreshold;
             }
         }
-        return { placeholder: match[0], kind: match[1] || 'combined', agentName: match[2].trim(), k, threshold };
+        return { placeholder: match[0], kind, agentName: match[2].trim(), k, threshold, granularity, limit };
     }
 
     async buildQueryContext(messages, pluginConfig = {}) {
@@ -70,7 +97,7 @@ class TimelinePlaceholderProcessor {
                 || (message?.role === 'user' && /^\s*\[系统/.test(text));
             const content = this.host._replaceTextInContent(message?.content, part =>
                 part.replace(new RegExp(PLACEHOLDER_REGEX.source, 'g'), (...args) => {
-                    const match = args.slice(0, 5);
+                    const match = args.slice(0, 6);
                     const declaration = TimelinePlaceholderProcessor.parsePlaceholder(match, service.config);
                     if (!trusted || declarations.has(declaration.kind)) return '';
                     const token = `${prefix}${tokenIndex++}__`;
@@ -95,13 +122,14 @@ class TimelinePlaceholderProcessor {
             await Promise.all([...declarations.values()].map(async declaration => {
                 try {
                     const agent = service.safeAgentName(declaration.agentName);
-                    const { kind, k, threshold, token } = declaration;
+                    const { kind, k, threshold, granularity, limit, token } = declaration;
                     const queryContext = kind === 'Summary' ? null : await queryTask;
+                    const options = (granularity || limit) ? { granularity, limit } : undefined;
                     const value = kind === 'Summary'
-                        ? await service.buildSummaryInjection(agent)
+                        ? (options ? await service.buildSummaryInjection(agent, options) : await service.buildSummaryInjection(agent))
                         : kind === 'Recall'
-                            ? await service.buildRecallInjection(agent, queryContext, k, threshold)
-                            : await service.buildInjection(agent, queryContext, k, threshold);
+                            ? (options ? await service.buildRecallInjection(agent, queryContext, k, threshold, options) : await service.buildRecallInjection(agent, queryContext, k, threshold))
+                            : (options ? await service.buildInjection(agent, queryContext, k, threshold, options) : await service.buildInjection(agent, queryContext, k, threshold));
                     tokens.set(token, String(value || ''));
                 } catch (error) {
                     console.error('[TimelinePlaceholderProcessor] Timeline injection failed:', error);
