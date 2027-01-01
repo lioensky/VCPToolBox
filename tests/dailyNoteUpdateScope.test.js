@@ -101,6 +101,31 @@ test('DailyNote updates stay within the selected folder scope', async t => {
                 await fs.unlink(second);
             }
         });
+        await t.test('a unique short target replaces only the literal text', async () => {
+            const short = '明天下午三点开项目会';
+            await reset({ 'nova的知识': '安排：' + short + '。', 'nova的日记': '明天下午三点 开项目会' });
+            const result = await update({ maid: 'nova', target: short, replace: '会议延期' });
+            assert.equal(result.status, 'success');
+            assert.equal(await fs.readFile(diaryPath('nova的知识'), 'utf8'), '安排：会议延期。');
+            assert.equal((await update({ maid: 'nova', target: short })).status, 'error');
+            assert.equal(await fs.readFile(diaryPath('nova的日记'), 'utf8'), '明天下午三点 开项目会');
+        });
+        await t.test('overlapping short matches count separately across files', async () => {
+            await reset({ 'nova的知识': '哈哈哈', 'nova的日记': '哈哈' });
+            const result = await update({ maid: 'nova', target: '哈哈' });
+            assert.equal(result.code, 'DAILY_NOTE_AMBIGUOUS_TARGET');
+            assert.equal(result.result.matchCount, 3);
+            assert.equal(await fs.readFile(diaryPath('nova的知识'), 'utf8'), '哈哈哈');
+            assert.equal(await fs.readFile(diaryPath('nova的日记'), 'utf8'), '哈哈');
+        });
+        await t.test('empty and whitespace-only targets cannot replace diary text', async () => {
+            const original = '开头 \t\n结尾';
+            await reset({ 'nova的知识': original });
+            for (const blank of ['', ' \t\n']) {
+                assert.equal((await update({ maid: 'nova', target: blank })).status, 'error');
+            }
+            assert.equal(await fs.readFile(diaryPath('nova的知识'), 'utf8'), original);
+        });
         await t.test('duplicate targets across owner folders reject all writes', async () => {
             await reset({ 'nova的知识': target, 'nova的日记': target });
             const result = await update({ maid: 'nova', folder: 'nova的知识' });

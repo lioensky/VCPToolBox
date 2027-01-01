@@ -1171,6 +1171,18 @@ async function atomicReplaceIfUnchanged(filePath, content, expectedStats) {
     }
 }
 
+// 短片段只逐字匹配。保留首个位置并统计所有命中（含重叠），避免为常见单字分配大量区间。
+function findExactDiaryUpdateMatches(content, target) {
+    const start = content.indexOf(target);
+    if (start === -1) return { count: 0 };
+    let count = 1;
+    for (let index = content.indexOf(target, start + 1); index !== -1;
+        index = content.indexOf(target, index + 1)) {
+        count++;
+    }
+    return { count, first: { start, end: start + target.length } };
+}
+
 // 将宽松匹配区间映射回原文，避免用 target.length 截断不同长度的原文。
 function findDiaryUpdateMatches(content, target) {
     let normalized = '';
@@ -1189,7 +1201,7 @@ function findDiaryUpdateMatches(content, target) {
         offset += char.length;
     }
     const needle = dehydrate(target);
-    if (!needle) return [];
+    if (!needle) return { count: 0 };
     const matches = new Map();
     for (let index = normalized.indexOf(needle); index !== -1;
         index = normalized.indexOf(needle, index + 1)) {
@@ -1205,7 +1217,7 @@ function findDiaryUpdateMatches(content, target) {
         }
         matches.set(`exact:${index}`, { start: index, end: index + target.length });
     }
-    return [...matches.values()];
+    return { count: matches.size, first: matches.values().next().value };
 }
 
 async function handleUpdateCommand(args) {
@@ -1232,10 +1244,10 @@ async function handleUpdateCommand(args) {
         };
     }
 
-    if (target.length < 15) {
+    if (!target.trim()) {
         return {
             status: 'error',
-            error: `Security check failed: 'target' must be at least 15 characters long. Provided length: ${target.length}`,
+            error: '请在 target 中填写要替换的日记原文，至少包含一个非空白字符。',
         };
     }
 
@@ -1252,8 +1264,12 @@ async function handleUpdateCommand(args) {
         let matchCount = 0;
         let scanIncomplete = false;
 
+        const exactOnly = Array.from(target).length < 15;
+        const findMatches = exactOnly ? findExactDiaryUpdateMatches : findDiaryUpdateMatches;
+        const collectFuzzyDiff = FUZZY_DIFF_ENABLED && !exactOnly;
+
         // Fuzzy diff: 在遍历过程中收集最佳候选（零额外IO）
-        const probes = FUZZY_DIFF_ENABLED ? extractSmartProbes(target, 5) : [];
+        const probes = collectFuzzyDiff ? extractSmartProbes(target, 5) : [];
         let bestCandidate = null; // { filePath, segment, hitCount }
         const scannedFiles = []; // For emergency fallback
 
@@ -1382,12 +1398,12 @@ async function handleUpdateCommand(args) {
                         continue;
                     }
 
-                    const matches = findDiaryUpdateMatches(content, target);
-                    matchCount += matches.length;
-                    if (matches.length > 0 && !uniqueMatch) {
-                        uniqueMatch = { filePath, content, readVersion, dir, ...matches[0] };
+                    const { count, first } = findMatches(content, target);
+                    matchCount += count;
+                    if (first && !uniqueMatch) {
+                        uniqueMatch = { filePath, content, readVersion, dir, ...first };
                     }
-                    if (matches.length === 0 && FUZZY_DIFF_ENABLED && probes.length > 0) {
+                    if (count === 0 && probes.length > 0) {
                         // 精确匹配失败，顺手做探针匹配收集候选
                         const { positions, hitCount } = probeMatch(content, probes);
                         if (
@@ -1412,7 +1428,7 @@ async function handleUpdateCommand(args) {
                         }
                     }
 
-                    if (FUZZY_DIFF_ENABLED) {
+                    if (collectFuzzyDiff) {
                         scannedFiles.push({ filePath, content });
                     }
                 }
@@ -1481,7 +1497,7 @@ async function handleUpdateCommand(args) {
             const errorMessage = `${baseErrorMessage} ${UPDATE_FAILURE_HINT}`;
 
             // Layer 3: Emergency Fallback
-            if (FUZZY_DIFF_ENABLED && !bestCandidate) {
+            if (collectFuzzyDiff && !bestCandidate) {
                 for (const { filePath, content } of scannedFiles) {
                     const fallbackResult = emergencyFallback(content, target);
                     if (fallbackResult) {
@@ -1501,7 +1517,7 @@ async function handleUpdateCommand(args) {
             }
 
             // Fuzzy diff: 如果有候选，返回 schema-friendly 诊断信息
-            if (FUZZY_DIFF_ENABLED && bestCandidate) {
+            if (bestCandidate) {
                 const diff = generateDiff(
                     bestCandidate.segment,
                     target,

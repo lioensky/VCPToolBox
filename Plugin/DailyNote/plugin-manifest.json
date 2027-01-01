@@ -74,7 +74,7 @@
       },
       {
         "commandIdentifier": "update",
-        "description": "“更新日记”: 用于编辑已存在的日记内容。AI需要提供要查找的旧内容(target)和替换的新内容(replace)，并提供maid或folder限定范围。folder优先级高于maid中的[文件夹]格式。指定作者前缀目录时先搜索该目录，再仅在作者前缀目录中回退；指定公共前缀目录时仅在公共前缀目录中回退；指定其他分类目录时仅搜索该目录。未指定目录时仅搜索maid作者前缀目录。禁止回退到全库；目标未找到则报错。\n安全性检查: target字段长度不能少于15字符。",
+        "description": "“更新日记”: 用于编辑已存在的日记内容。AI需要提供要查找的旧内容(target)和替换的新内容(replace)，并提供maid或folder限定范围。folder优先级高于maid中的[文件夹]格式。指定作者前缀目录时先搜索该目录，再仅在作者前缀目录中回退；指定公共前缀目录时仅在公共前缀目录中回退；指定其他分类目录时仅搜索该目录。未指定目录时仅搜索maid作者前缀目录。禁止回退到全库；目标未找到则报错。\ntarget 须在搜索范围内唯一命中。少于 15 个字符时逐字匹配，区分大小写、空白和标点。",
         "parameters": [
           {
             "name": "maid",
@@ -96,7 +96,7 @@
           },
           {
             "name": "target",
-            "description": "日记中需要被查找和替换的旧内容。必须至少包含15个字符；在允许范围和fileName筛选内必须唯一命中，多处命中时请扩展target或提供更具体的fileName片段。",
+            "description": "能唯一定位的非空原文。少于 15 个字符时逐字匹配。多处命中时补充上下文或用 fileName 缩小范围。",
             "required": true,
             "type": "string"
           },
@@ -107,14 +107,14 @@
             "type": "string"
           }
         ],
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」DailyNote「末」,\ncommand:「始」update「末」,\nfolder:「始」小克的知识「末」,\nmaid:「始」小克「末」,\ntarget:「始」这是日记中要被替换掉的旧内容，至少15个字符长。「末」,\nreplace:「始」这是将要写入日记的新内容。「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」DailyNote「末」,\ncommand:「始」update「末」,\nfolder:「始」小克的知识「末」,\nmaid:「始」小克「末」,\ntarget:「始」明天下午三点开项目会「末」,\nreplace:「始」明天下午四点开项目会「末」\n<<<[END_TOOL_REQUEST]>>>",
         "invocation": {
           "routeKey": "command",
           "command": "update",
           "injectCommand": true
         },
         "command": "update",
-        "shortDescription": "“更新日记”: 用于编辑已存在的日记内容"
+        "shortDescription": "替换搜索范围内唯一匹配的日记原文，短片段请逐字复制。"
       }
     ]
   },
