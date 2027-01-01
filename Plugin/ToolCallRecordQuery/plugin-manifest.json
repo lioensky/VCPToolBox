@@ -4,7 +4,7 @@
   "displayName": "工具调用记录查询器",
   "pluginType": "hybridservice",
   "version": "1.0.0",
-  "description": "查询工具调用记录。支持按记录ID、时间范围、调用者署名(maid/valet)、工具名、成功失败状态和全文字段搜索。",
+  "description": "纯只读查询工具调用记录（零写盘、零建表）。支持按记录ID、时间范围、调用者署名(maid/valet)、工具名、成功失败状态和全文字段搜索，并输出 SQLite 外置多模态资产元信息与受控访问地址。",
   "author": "VCPToolBox",
   "entryPoint": {
     "type": "nodejs",
@@ -17,7 +17,7 @@
   "configSchema": {
     "USE_PUBLIC_URL": {
       "type": "string",
-      "description": "（可选）是否使用公网地址返回图片/文件 URL：true=使用 VarHttpsUrl（不带端口，适用于反代），false=使用 VarHttpUrl:端口（局域网），默认 false",
+      "description": "（可选）是否使用公网地址返回外置多模态资产签名 URL：true=使用 VarHttpsUrl（不带端口，适用于反代），false=使用 VarHttpUrl:端口（局域网），默认 false",
       "default": "false"
     }
   },
@@ -25,7 +25,7 @@
     "invocationCommands": [
       {
         "commandIdentifier": "ToolCallRecordQuery",
-        "description": "查询 VCP 工具调用记录。可用 outcome_code（别名 outcomeCode）精确筛选调用结果分类，例如 approval_timeout 或 backgrounded_on_sync_timeout。仅当工具调用记录系统开启并存在记录时有结果。默认返回 AI 友好的 Markdown 报告，会摘要嵌套 JSON，并把 data:image/...;base64,... 多模态图片迁移为可访问图片 URL，避免上下文膨胀。\n参数:\n- id / recordId (字符串或字符串数组, 可选): 精确查询记录ID，支持单条（如 \"tcr-1\"）或数组/逗号换行分隔的多条（如 [\"tcr-1\",\"tcr-2\"] 或 \"tcr-1,tcr-2\"）。若 detail 为 true 或 mode 为 detail，则返回单条或批量详情报告（批量单次最多 20 条）。\n- from / startTime (字符串, 可选): 起始时间，ISO 时间或可被 Date 解析的时间。\n- to / endTime (字符串, 可选): 结束时间，ISO 时间或可被 Date 解析的时间。\n- caller / callerSignature / maid / valet (字符串, 可选): 按调用者署名模糊查询。\n- callerType (字符串, 可选): maid 或 valet。\n- toolName / tool (字符串, 可选): 按工具名模糊查询。\n- success (布尔或字符串, 可选): true/false，成功或失败。\n- status (字符串, 可选): running / success / failure。\n- search / keyword / q (字符串, 可选): 在 id、工具名、署名、调用内容、返回内容、错误文本中全文模糊搜索。\n- limit (数字, 可选): 返回条数。\n- offset (数字, 可选): 分页偏移。\n- order (字符串, 可选): desc 或 asc，默认 desc。\n- detail (布尔, 可选): true 时返回完整详情报告（支持单条或批量 id）；false 时返回列表报告。\n- format / output (字符串, 可选): markdown 或 json。默认 markdown；设为 json 时返回结构化摘要（默认单条 32000 字符、批量合计 64000 字符，可传 maxChars 放大至 500000）。\n- maxChars / max_chars (数字, 可选): detail 模式下读取记录的字符上限（最高 500000；format=json 未传时默认单条 32000、批量合计 64000）。\n- migrateMultimodal / migrate_multimodal (布尔, 可选): 是否把 base64 图片迁移为图片 URL，默认 true。\n- includeRaw / include_raw (布尔, 可选): 是否在 Markdown 报告末尾附带原始结构摘要，默认 false。\n- maxTextChars / max_text_chars (数字, 可选): Markdown 单条记录文本摘要最大长度。\n- maxJsonChars / max_json_chars (数字, 可选): 单条记录原始结构摘要最大长度。",
+        "description": "查询 VCP 工具调用记录。可用 outcome_code（别名 outcomeCode）精确筛选调用结果分类，例如 approval_timeout 或 backgrounded_on_sync_timeout。仅当工具调用记录系统开启并存在记录时有结果。纯只读查询（不会写入磁盘、建表或修改数据库）。默认返回 AI 友好的 Markdown 报告，会自动折叠内联 data: 多模态 base64 文本，并从 SQLite 资产索引输出已外置多模态资源（有数量上限）及签名访问 URL 或管理端鉴权路径，避免上下文膨胀。\n参数:\n- id / recordId (字符串或字符串数组, 可选): 精确查询记录ID，支持单条（如 \"tcr-1\"）或数组/逗号换行分隔的多条（如 [\"tcr-1\",\"tcr-2\"] 或 \"tcr-1,tcr-2\"）。若 detail 为 true 或 mode 为 detail，则返回单条或批量详情报告（批量单次最多 20 条）。\n- from / startTime (字符串, 可选): 起始时间，ISO 时间或可被 Date 解析的时间。\n- to / endTime (字符串, 可选): 结束时间，ISO 时间或可被 Date 解析的时间。\n- caller / callerSignature / maid / valet (字符串, 可选): 按调用者署名模糊查询。\n- callerType (字符串, 可选): maid 或 valet。\n- toolName / tool (字符串, 可选): 按工具名模糊查询。\n- success (布尔或字符串, 可选): true/false，成功或失败。\n- status (字符串, 可选): running / success / failure。\n- search / keyword / q (字符串, 可选): 在 id、工具名、署名、调用内容、返回内容、错误文本中全文模糊搜索。\n- limit (数字, 可选): 返回条数。\n- offset (数字, 可选): 分页偏移。\n- order (字符串, 可选): desc 或 asc，默认 desc。\n- detail (布尔, 可选): true 时返回完整详情报告（支持单条或批量 id）；false 时返回列表报告。\n- format / output (字符串, 可选): markdown 或 json。默认 markdown；设为 json 时返回结构化摘要（默认单条 32000 字符、批量合计 64000 字符，可传 maxChars 放大至 500000）。\n- maxChars / max_chars (数字, 可选): detail 模式下读取记录的字符上限（最高 500000；format=json 未传时默认单条 32000、批量合计 64000）。\n- migrateMultimodal / migrate_multimodal (布尔, 可选, 已废弃兼容参数): 现为只读架构，该参数已不再触发任何写盘或迁移。\n- includeRaw / include_raw (布尔, 可选): 是否在 Markdown 报告末尾附带原始结构摘要，默认 false。\n- maxTextChars / max_text_chars (数字, 可选): Markdown 单条记录文本摘要最大长度。\n- maxJsonChars / max_json_chars (数字, 可选): 单条记录原始结构摘要最大长度。",
         "example": "// 1) 条件检索列表\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」ToolCallRecordQuery「末」,\ncaller:「始」Nova「末」,\ntoolName:「始」DMXDoubaoGen「末」,\nfrom:「始」2026-07-06T00:00:00+08:00「末」,\nto:「始」2026-07-06T23:59:59+08:00「末」,\nsearch:「始」关键词「末」,\nlimit:「始」20「末」,\nmigrateMultimodal:「始」true「末」\n<<<[END_TOOL_REQUEST]>>>\n\n// 2) 精确展开单条或多条详情（Native FC 亦可直接传数组 [\"tcr-1\", \"tcr-2\"]）\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」ToolCallRecordQuery「末」,\nid:「始」tcr-1, tcr-2「末」,\ndetail:「始」true「末」\n<<<[END_TOOL_REQUEST]>>>",
         "invocation": {
           "injectCommand": false
@@ -117,7 +117,7 @@
             },
             "migrateMultimodal": {
               "type": "boolean",
-              "description": "是否自动将历史 Base64 图像迁移为紧凑图床 URL",
+              "description": "（已废弃兼容参数，无副作用）现为纯只读架构，不会将 Base64 落盘或写入旧图床目录",
               "default": true
             },
             "includeRaw": {

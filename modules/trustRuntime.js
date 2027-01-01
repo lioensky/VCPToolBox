@@ -5,12 +5,14 @@ const path = require('node:path');
 const { createHmac, randomBytes } = require('node:crypto');
 const { performance } = require('node:perf_hooks');
 const { scanDotenv } = require('./dotenvPatch');
-const { CORE_FIELDS, readConfig, readLocalTrust, migrateLocalTrust, verifyAdminAsync, containsVaultCredentials, resolveLocalTrustDirectory } = require('./localTrustVault');
+const { CORE_FIELDS, readConfig, readLocalTrust, migrateLocalTrust, verifyAdminAsync, containsVaultCredentials, resolveLocalTrustDirectory, readOrCreateTcrAssetKey } = require('./localTrustVault');
 const { referencesVaultDirectory } = require('./protectedToolArgs');
+const { containsProtectedCredentials } = require('./toolResultPrivacyGuard');
 
 const reserved = new Set(CORE_FIELDS.map(key => key.toLowerCase()));
 let vault;
 let vaultDirectory;
+let tcrAssetKey;
 
 function trustPaths(root) {
     const configPath = path.join(root, 'config.env');
@@ -82,10 +84,23 @@ async function checkAdmin(username, password) {
     }
 }
 
+function initTcrAssetKey(root) {
+    const dir = vaultDirectory || (root ? resolveLocalTrustDirectory(trustPaths(root)) : null);
+    if (!dir) throw new Error('Local trust directory is not initialized for TCR asset key');
+    tcrAssetKey = readOrCreateTcrAssetKey(dir);
+    return { initialized: true };
+}
+
+function getTcrAssetKey() { return tcrAssetKey || null; }
+
 function humanToolConfig() { return vault?.humanTool; }
-function containsVaultMarker(value) { return containsVaultCredentials(vault, value); }
+function containsVaultMarker(value) {
+    if (containsVaultCredentials(vault, value)) return true;
+    if (tcrAssetKey && containsProtectedCredentials(value, [tcrAssetKey], { includeEncodings: true })) return true;
+    return false;
+}
 function shellInputReferencesVaultDirectory(toolName, input) {
     return referencesVaultDirectory(toolName, input, vaultDirectory);
 }
 
-module.exports = { trustPaths, bootstrapTrust, loadTrustForMaintenance, upstream, apiKey, websocketKey, checkAdmin, humanToolConfig, containsVaultMarker, shellInputReferencesVaultDirectory };
+module.exports = { trustPaths, bootstrapTrust, loadTrustForMaintenance, initTcrAssetKey, getTcrAssetKey, upstream, apiKey, websocketKey, checkAdmin, humanToolConfig, containsVaultMarker, shellInputReferencesVaultDirectory };

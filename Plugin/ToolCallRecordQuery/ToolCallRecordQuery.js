@@ -4,7 +4,9 @@ const { buildQueryRef, isValidQueryRef, MAX_RECORD_CHARS } = require('../../modu
 const {
   formatQueryReport,
   formatDetailReport,
-  formatBatchDetailReport
+  formatBatchDetailReport,
+  prepareRecordForRead,
+  projectAssetsForRecords
 } = require('./toolCallRecordReportFormatter');
 
 const MAX_BATCH_DETAIL_IDS = 20;
@@ -14,9 +16,10 @@ const SELF_TOOL_NAME = 'ToolCallRecordQuery';
 const SELF_TOOL_NAME_LOWER = SELF_TOOL_NAME.toLowerCase();
 
 let hostImageOptions;
-exports.initialize = (config = {}, { pluginManager } = {}) => {
+exports.initialize = (config = {}) => {
+  const trust = require('../../modules/trustRuntime');
   hostImageOptions = {
-    getKey: () => pluginManager?.getResolvedPluginConfigValue?.('ImageServer', 'Image_Key'),
+    getTcrAssetKey: () => (typeof trust.getTcrAssetKey === 'function' ? trust.getTcrAssetKey() : null),
     usePublicUrl: config.USE_PUBLIC_URL,
     projectRoot: config.PROJECT_BASE_PATH
   };
@@ -126,7 +129,7 @@ function normalizePositiveInt(value, fallback, min = 0) {
 }
 
 // 默认排除 ToolCallRecordQuery 本身（走 SQL LOWER(tool_name) NOT IN 索引，不拼 status != 'running'）。
-// 仅当调用方未传 id、未显式指定查 ToolCallRecordQuery 且未传 includeMetaTools=true 时启用。
+// 仅当调用方未传 id、未显式通过 4 别名指定查 ToolCallRecordQuery 且未传 includeMetaTools=true 时启用。
 function applyDefaultSelfExclusion(query, args = {}, idList = []) {
   const includeMetaTools = normalizeBoolean(args.includeMetaTools ?? args.include_meta_tools) === true;
   if (idList.length > 0 || includeMetaTools || explicitlyTargetsSelfTool(query.toolName)) {
@@ -161,69 +164,58 @@ function queryWithoutRunningSelfRecords(query) {
     toolNames: [SELF_TOOL_NAME],
     status: 'running',
     limit: 1,
-    offset: 0,
-    detail: false
+    offset: 0
   });
-  const runningCount = Number(runningSelf?.total || 0);
-  if (runningCount <= 0) {
+  const runningSelfTotal = Number.isFinite(runningSelf?.total) ? runningSelf.total : 0;
+  if (runningSelfTotal === 0) {
     return toolCallRecordStore.queryRecords(query);
   }
 
+  const needTotal = requestedOffset + requestedLimit;
+  const batchSize = Math.min(maxLimit, Math.max(needTotal + runningSelfTotal, 20));
   const collected = [];
   let scanOffset = 0;
-  let skippedNonRunning = 0;
-  let rawTotal = 0;
-  let limit = requestedLimit;
-  let fetchedAny = false;
+  let rawTotal = null;
 
-  while (collected.length < requestedLimit) {
-    const remaining = requestedLimit - collected.length;
-    const windowNeed = Math.max(remaining, (requestedOffset - skippedNonRunning) + remaining);
-    const batchLimit = Math.min(maxLimit, Math.max(1, windowNeed + runningCount));
+  while (collected.length < needTotal) {
     const page = toolCallRecordStore.queryRecords({
       ...query,
-      limit: batchLimit,
+      limit: batchSize,
       offset: scanOffset
     });
-    if (!fetchedAny) {
-      rawTotal = Number(page?.total || 0);
-      limit = page?.limit ?? requestedLimit;
-      fetchedAny = true;
+    if (rawTotal === null && Number.isFinite(page?.total)) {
+      rawTotal = page.total;
     }
     const rows = Array.isArray(page?.records) ? page.records : [];
     if (rows.length === 0) break;
-
-    for (const record of rows) {
-      if (isRunningSelfRecord(record)) continue;
-      if (skippedNonRunning < requestedOffset) {
-        skippedNonRunning += 1;
-        continue;
+    for (const row of rows) {
+      if (!isRunningSelfRecord(row)) {
+        collected.push(row);
+        if (collected.length >= needTotal) break;
       }
-      collected.push(record);
-      if (collected.length >= requestedLimit) break;
     }
-
+    if (rows.length < batchSize) break;
     scanOffset += rows.length;
-    if (rows.length < batchLimit || scanOffset >= rawTotal) break;
   }
 
   return {
     status: 'success',
-    total: Math.max(0, rawTotal - runningCount),
-    limit,
+    total: Math.max(0, (rawTotal ?? 0) - runningSelfTotal),
+    limit: requestedLimit,
     offset: requestedOffset,
-    records: collected
+    records: collected.slice(requestedOffset, needTotal)
   };
 }
 
 function buildFormatterOptions(args = {}) {
   return {
     hostImageOptions,
-    migrateMultimodal: args.migrateMultimodal !== false && args.migrate_multimodal !== false,
     includeRaw: args.includeRaw === true || args.include_raw === true || String(args.includeRaw || args.include_raw || '').toLowerCase() === 'true',
     maxTextChars: args.maxTextChars || args.max_text_chars,
     maxJsonChars: args.maxJsonChars || args.max_json_chars,
-    maxRecords: args.maxRecords || args.max_records || args.limit
+    maxRecords: args.maxRecords || args.max_records || args.limit,
+    maxAssetsPerRecord: args.maxAssetsPerRecord ?? args.max_assets_per_record,
+    maxAssetsTotal: args.maxAssetsTotal ?? args.max_assets_total
   };
 }
 
@@ -240,6 +232,14 @@ function runStoreOperationQuietly(operation) {
   }
 }
 
+function loadAssetsSafely(records) {
+  const ids = records.map(r => r?.id).filter(Boolean);
+  if (ids.length === 0 || typeof toolCallRecordStore.getAssetsByRecordIds !== 'function') {
+    return new Map();
+  }
+  return runStoreOperationQuietly(() => toolCallRecordStore.getAssetsByRecordIds(ids));
+}
+
 function resolvePointerRefFromRecord(record) {
   if (!record || record.toolName !== SELF_TOOL_NAME) return null;
   if (isValidQueryRef(record.returnContent?.queryRef)) {
@@ -250,7 +250,7 @@ function resolvePointerRefFromRecord(record) {
     typeof record.returnContent === 'string' &&
     typeof toolCallRecordStore.getQueryRefPointerById === 'function'
   ) {
-    const pointer = toolCallRecordStore.getQueryRefPointerById(record.id);
+    const pointer = runStoreOperationQuietly(() => toolCallRecordStore.getQueryRefPointerById(record.id));
     if (isValidQueryRef(pointer?.queryRef)) {
       return pointer.queryRef;
     }
@@ -264,6 +264,7 @@ function buildDepthOneExpandedResponse(sourceRecord, pointerRef, { args, outputF
   const matchedIds = toolCallRecordStore.normalizeIdList(pointerRef.matchedIds);
   const expandIds = matchedIds.slice(0, MAX_BATCH_DETAIL_IDS);
   const unexpandedIds = matchedIds.slice(MAX_BATCH_DETAIL_IDS);
+  const preparedSource = prepareRecordForRead(sourceRecord, { parseNestedJson: false, assetCount: 0 });
 
   const childReadMaxChars = expandIds.length > 0
     ? resolveDetailReadMaxChars(args, {
@@ -273,12 +274,18 @@ function buildDepthOneExpandedResponse(sourceRecord, pointerRef, { args, outputF
     : MAX_RECORD_CHARS;
 
   const childRecords = expandIds.length > 0
-    ? toolCallRecordStore.getRecordsByIds(expandIds, { maxChars: childReadMaxChars })
+    ? runStoreOperationQuietly(() => toolCallRecordStore.getRecordsByIds(expandIds, { maxChars: childReadMaxChars }))
     : [];
   const foundChildIds = new Set(childRecords.map(item => item.id));
   const missingChildIds = expandIds.filter(childId => !foundChildIds.has(childId));
+  const childAssetsByRecordId = loadAssetsSafely(childRecords);
 
   if (outputFormat === 'json') {
+    const projection = projectAssetsForRecords(childRecords, childAssetsByRecordId, formatterOptions);
+    const preparedChildren = childRecords.map(child => {
+      const slice = projection.byRecordId.get(child.id);
+      return prepareRecordForRead(child, { parseNestedJson: false, assetCount: slice?.total || 0 });
+    });
     const payload = {
       status: 'success',
       sourceQueryRecordId: sourceRecord.id,
@@ -287,18 +294,22 @@ function buildDepthOneExpandedResponse(sourceRecord, pointerRef, { args, outputF
       queryFormat: pointerRef.format || 'markdown',
       requestedIds: expandIds,
       totalMatched: matchedIds.length,
-      found: childRecords.length,
+      found: preparedChildren.length,
       missingIds: missingChildIds,
       ...(unexpandedIds.length > 0 ? { unexpandedIds } : {}),
-      records: childRecords
+      records: preparedChildren,
+      assets: projection.flatAssets,
+      assetsMeta: projection.assetsMeta
     };
     return {
       content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
-      record: sourceRecord,
-      records: childRecords,
+      record: preparedSource,
+      records: preparedChildren,
       requestedIds: expandIds,
       missingIds: missingChildIds,
       ...(unexpandedIds.length > 0 ? { unexpandedIds } : {}),
+      assets: projection.flatAssets,
+      assetsMeta: projection.assetsMeta,
       queryRef
     };
   }
@@ -315,14 +326,16 @@ function buildDepthOneExpandedResponse(sourceRecord, pointerRef, { args, outputF
   headerLines.push('- 深度说明: 仅展开 1 层；若下方子记录本身也是 ToolCallRecordQuery，则仅返回其 queryRef 指针，不继续递归展开。');
 
   if (matchedIds.length === 0) {
+    const emptyProjection = projectAssetsForRecords([], null, formatterOptions);
     headerLines.push('', '该次查询未命中任何记录（0 条），无可展开内容。');
     return {
       content: [{ type: 'text', text: headerLines.join('\n') }],
-      record: sourceRecord,
+      record: preparedSource,
       records: [],
       requestedIds: [],
       missingIds: [],
-      assets: [],
+      assets: emptyProjection.flatAssets,
+      assetsMeta: emptyProjection.assetsMeta,
       queryRef
     };
   }
@@ -330,47 +343,48 @@ function buildDepthOneExpandedResponse(sourceRecord, pointerRef, { args, outputF
   const report = formatBatchDetailReport(
     childRecords,
     { requestedIds: expandIds, missingIds: missingChildIds },
-    formatterOptions
+    formatterOptions,
+    childAssetsByRecordId
   );
   const bodyMarkdown = report.markdown.replace(/^# 工具调用记录批量详情\r?\n\r?\n?/, '');
   headerLines.push('', bodyMarkdown);
 
   return {
     content: [{ type: 'text', text: headerLines.join('\n').trim() }],
-    record: sourceRecord,
+    record: preparedSource,
     records: report.records,
     requestedIds: expandIds,
     missingIds: report.missingIds,
     ...(unexpandedIds.length > 0 ? { unexpandedIds } : {}),
     assets: report.assets,
+    assetsMeta: report.assetsMeta,
     queryRef
   };
 }
 
-function query(args = {}) {
+function executeQuery(args = {}, { isDirect = false } = {}) {
   try {
-    toolCallRecordStore.initialize();
+    if (isDirect) {
+      toolCallRecordStore.initialize();
+    } else {
+      runStoreOperationQuietly(() => toolCallRecordStore.initializeReadOnly());
+    }
+
     const rawId = pickRawId(args);
     const idList = toolCallRecordStore.normalizeIdList(rawId);
     const wantsDetail = args.mode === 'detail' || args.detail === true || String(args.detail || '').toLowerCase() === 'true';
-    const outputFormat = wantsJsonOutput(args) ? 'json' : 'markdown';
+    const formatterOptions = buildFormatterOptions(args);
 
     if (idList.length > 0 && wantsDetail) {
       const code = args.outcomeCode ?? args.outcome_code;
       const matches = record => !code || record?.outcomeCode === String(code);
+      const outputFormat = wantsJsonOutput(args) ? 'json' : 'markdown';
+      const readMaxChars = resolveDetailReadMaxChars(args, { outputFormat, batchSize: idList.length });
+
       if (idList.length === 1) {
         const id = idList[0];
-        const readMaxChars = resolveDetailReadMaxChars(args, { outputFormat, batchSize: 1 });
-        const record = toolCallRecordStore.getRecordById(id, { maxChars: readMaxChars });
+        const record = runStoreOperationQuietly(() => toolCallRecordStore.getRecordById(id, { maxChars: readMaxChars }));
         const matched = record && matches(record);
-        const queryRef = buildQueryRef({
-          mode: 'detail',
-          format: outputFormat,
-          requestedIds: idList,
-          matchedIds: matched ? [record.id] : [],
-          missingIds: matched ? [] : [id],
-          total: matched ? 1 : 0
-        });
         if (!matched) {
           return {
             status: 'success',
@@ -378,12 +392,28 @@ function query(args = {}) {
               content: [{ type: 'text', text: `未找到工具调用记录: ${id}` }],
               query: { id },
               record: null,
-              queryRef
+              assets: [],
+              queryRef: buildQueryRef({
+                mode: 'detail',
+                format: outputFormat,
+                requestedIds: [id],
+                matchedIds: [],
+                missingIds: [id],
+                total: 0
+              })
             }
           };
         }
 
-        const formatterOptions = buildFormatterOptions(args);
+        const queryRef = buildQueryRef({
+          mode: 'detail',
+          format: outputFormat,
+          requestedIds: [id],
+          matchedIds: [record.id],
+          missingIds: [],
+          total: 1
+        });
+
         const pointerRef = resolvePointerRefFromRecord(record);
         if (pointerRef) {
           return {
@@ -397,27 +427,38 @@ function query(args = {}) {
           };
         }
 
+        const assetsByRecordId = loadAssetsSafely([record]);
+
         if (wantsJsonOutput(args)) {
+          const projection = projectAssetsForRecords([record], assetsByRecordId, formatterOptions);
+          const slice = projection.byRecordId.get(record.id);
+          const prepared = prepareRecordForRead(record, { parseNestedJson: false, assetCount: slice?.total || 0 });
+          const payload = {
+            status: 'success',
+            record: prepared,
+            assets: projection.flatAssets,
+            assetsMeta: projection.assetsMeta
+          };
           return {
             status: 'success',
             result: {
-              content: [{
-                type: 'text',
-                text: JSON.stringify({ status: 'success', record }, null, 2)
-              }],
-              record,
+              content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
+              record: prepared,
+              assets: projection.flatAssets,
+              assetsMeta: projection.assetsMeta,
               queryRef
             }
           };
         }
 
-        const report = formatDetailReport(record, formatterOptions);
+        const report = formatDetailReport(record, formatterOptions, assetsByRecordId);
         return {
           status: 'success',
           result: {
             content: [{ type: 'text', text: report.markdown }],
             record: report.record,
             assets: report.assets,
+            assetsMeta: report.assetsMeta,
             queryRef
           }
         };
@@ -430,27 +471,26 @@ function query(args = {}) {
         };
       }
 
-      const readMaxChars = resolveDetailReadMaxChars(args, { outputFormat, batchSize: idList.length });
-      const records = toolCallRecordStore.getRecordsByIds(idList, { maxChars: readMaxChars }).filter(matches);
+      const records = runStoreOperationQuietly(() => toolCallRecordStore.getRecordsByIds(idList, { maxChars: readMaxChars }).filter(matches));
       const foundIds = new Set(records.map(record => record.id));
       const missingIds = idList.filter(id => !foundIds.has(id));
-      const queryRef = buildQueryRef({
-        mode: 'batch_detail',
-        format: outputFormat,
-        requestedIds: idList,
-        matchedIds: records.map(record => record.id),
-        missingIds,
-        total: records.length
-      });
+      const assetsByRecordId = loadAssetsSafely(records);
 
       if (wantsJsonOutput(args)) {
+        const projection = projectAssetsForRecords(records, assetsByRecordId, formatterOptions);
+        const preparedRecords = records.map(record => {
+          const slice = projection.byRecordId.get(record.id);
+          return prepareRecordForRead(record, { parseNestedJson: false, assetCount: slice?.total || 0 });
+        });
         const payload = {
           status: 'success',
           requestedIds: idList,
           totalRequested: idList.length,
-          found: records.length,
+          found: preparedRecords.length,
           missingIds,
-          records
+          records: preparedRecords,
+          assets: projection.flatAssets,
+          assetsMeta: projection.assetsMeta
         };
         return {
           status: 'success',
@@ -458,8 +498,17 @@ function query(args = {}) {
             content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
             requestedIds: idList,
             missingIds,
-            records,
-            queryRef
+            records: preparedRecords,
+            assets: projection.flatAssets,
+            assetsMeta: projection.assetsMeta,
+            queryRef: buildQueryRef({
+              mode: 'batch_detail',
+              format: 'json',
+              requestedIds: idList,
+              matchedIds: preparedRecords.map(record => record.id),
+              missingIds,
+              total: preparedRecords.length
+            })
           }
         };
       }
@@ -467,7 +516,8 @@ function query(args = {}) {
       const report = formatBatchDetailReport(
         records,
         { requestedIds: idList, missingIds },
-        buildFormatterOptions(args)
+        formatterOptions,
+        assetsByRecordId
       );
       return {
         status: 'success',
@@ -477,51 +527,90 @@ function query(args = {}) {
           missingIds: report.missingIds,
           records: report.records,
           assets: report.assets,
-          queryRef
+          assetsMeta: report.assetsMeta,
+          queryRef: buildQueryRef({
+            mode: 'batch_detail',
+            format: 'markdown',
+            requestedIds: idList,
+            matchedIds: report.records.map(record => record.id),
+            missingIds: report.missingIds,
+            total: report.records.length
+          })
         }
       };
     }
 
-    const rawQuery = buildQuery(args, idList);
-    const { storeQuery, filterSelfRunningInJs } = applyDefaultSelfExclusion(rawQuery, args, idList);
-    const result = filterSelfRunningInJs
-      ? queryWithoutRunningSelfRecords(storeQuery)
-      : toolCallRecordStore.queryRecords(storeQuery);
-    const queryRef = buildQueryRef({
-      mode: 'list',
-      format: outputFormat,
-      requestedIds: idList,
-      matchedIds: (result.records || []).map(record => record.id),
-      total: result.total,
-      limit: result.limit,
-      offset: result.offset
-    });
+    const query = buildQuery(args, idList);
+    const { storeQuery, filterSelfRunningInJs } = applyDefaultSelfExclusion(query, args, idList);
+    const result = runStoreOperationQuietly(() => (
+      filterSelfRunningInJs
+        ? queryWithoutRunningSelfRecords(storeQuery)
+        : toolCallRecordStore.queryRecords(storeQuery)
+    ));
+    const resultRecords = Array.isArray(result.records) ? result.records : [];
+    const assetsByRecordId = loadAssetsSafely(resultRecords);
 
     if (wantsJsonOutput(args)) {
-      const text = JSON.stringify(result, null, 2);
+      const projection = projectAssetsForRecords(resultRecords, assetsByRecordId, formatterOptions);
+      const preparedRecords = resultRecords.map(record => {
+        const slice = projection.byRecordId.get(record?.id);
+        return prepareRecordForRead(record, { parseNestedJson: false, assetCount: slice?.total || 0 });
+      });
+      const jsonResult = {
+        ...result,
+        records: preparedRecords,
+        assets: projection.flatAssets,
+        assetsMeta: projection.assetsMeta
+      };
+      const text = JSON.stringify(jsonResult, null, 2);
+      const matchedIds = preparedRecords.map(record => record.id);
+      const foundSet = new Set(matchedIds);
+      const missingIds = idList.filter(id => !foundSet.has(id));
       return {
         status: 'success',
         result: {
           content: [{ type: 'text', text }],
-          query: rawQuery,
-          ...result,
-          queryRef
+          query,
+          ...jsonResult,
+          queryRef: buildQueryRef({
+            mode: 'list',
+            format: 'json',
+            requestedIds: idList,
+            matchedIds,
+            missingIds,
+            total: result.total,
+            limit: result.limit,
+            offset: result.offset
+          })
         }
       };
     }
 
-    const report = formatQueryReport(result, rawQuery, buildFormatterOptions(args));
+    const report = formatQueryReport(result, query, formatterOptions, assetsByRecordId);
+    const matchedIds = report.records.map(record => record.id);
+    const foundSet = new Set(matchedIds);
+    const missingIds = idList.filter(id => !foundSet.has(id));
     return {
       status: 'success',
       result: {
         content: [{ type: 'text', text: report.markdown }],
-        query: rawQuery,
+        query,
         total: result.total,
         limit: result.limit,
         offset: result.offset,
         records: report.records,
         assets: report.assets,
-        queryRef
+        assetsMeta: report.assetsMeta,
+        queryRef: buildQueryRef({
+          mode: 'list',
+          format: 'markdown',
+          requestedIds: idList,
+          matchedIds,
+          missingIds,
+          total: result.total,
+          limit: result.limit,
+          offset: result.offset
+        })
       }
     };
   } catch (error) {
@@ -534,7 +623,7 @@ function query(args = {}) {
 
 // Direct hybrid ABI: the host owns the shared database and its lifetime.
 exports.processToolCall = async args => {
-  const response = query(args);
+  const response = executeQuery(args, { isDirect: true });
   if (response.status === 'error') throw new Error(response.error);
   return response.result;
 };
@@ -542,13 +631,18 @@ exports.processToolCall = async args => {
 async function main() {
   const chunks = [];
   process.stdin.setEncoding('utf8');
-  for await (const chunk of process.stdin) chunks.push(chunk);
+  for await (const chunk of process.stdin) {
+    chunks.push(chunk);
+  }
   try {
-    const response = runStoreOperationQuietly(() => query(parseInput(chunks.join(''))));
+    const response = executeQuery(parseInput(chunks.join('')), { isDirect: false });
     if (response.status === 'error') process.exitCode = 1;
     console.log(JSON.stringify(response));
   } catch (error) {
-    console.log(JSON.stringify({ status: 'error', error: 'ToolCallRecordQuery Error: ' + error.message }));
+    console.log(JSON.stringify({
+      status: 'error',
+      error: `ToolCallRecordQuery Error: ${error.message}`
+    }));
     process.exitCode = 1;
   } finally {
     toolCallRecordStore.shutdown();

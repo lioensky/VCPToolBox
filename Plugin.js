@@ -43,6 +43,14 @@ function addTrustedStdioUpstream(plugin, env) {
     env.API_URL = apiUrl;
     env.API_Key = apiKey;
 }
+
+function stripTcrAssetEnv(env) {
+    for (const key of Object.keys(env)) {
+        if (key.toUpperCase() === 'TCR_ASSET_HMAC_KEY') {
+            delete env[key];
+        }
+    }
+}
 const { ToolLifecycleVcpInfo } = require('./modules/toolLifecycleVcpInfo');
 const {
     createDefaultDependencyBridgeRegistry,
@@ -486,6 +494,7 @@ class PluginManager extends EventEmitter {
             // 无论系统默认 PATH 是什么，子进程优先继承运行当前 VCP 主服务的同一个 Node.js 运行时
             const currentNodeBinDir = path.dirname(process.execPath);
             envForProcess.PATH = `${currentNodeBinDir}${path.delimiter}${envForProcess.PATH || process.env.PATH || ''}`;
+            stripTcrAssetEnv(envForProcess);
 
             const [command, ...args] = plugin.entryPoint.command.split(' ');
             const pluginProcess = spawn(command, args, {
@@ -2020,6 +2029,7 @@ class PluginManager extends EventEmitter {
         additionalEnv.PYTHONIOENCODING = 'utf-8';
         const finalEnv = { ...envForProcess, ...additionalEnv };
         addTrustedStdioUpstream(plugin, finalEnv);
+        stripTcrAssetEnv(finalEnv);
 
         if (this.debugMode && plugin.pluginType === 'asynchronous') {
             console.log(`[PluginManager executePlugin] Prepared environment for async plugin ${pluginName}.`);

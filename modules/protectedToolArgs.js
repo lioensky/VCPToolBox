@@ -2,10 +2,16 @@
 
 const VAULT_BASENAME = 'vcp-local-trust-vault--7f3c9a2e61d84b0f.json';
 
+const TCR_ASSET_KEY_BASENAME = 'tcr-asset.key';
+const PROTECTED_BASENAMES = Object.freeze([VAULT_BASENAME, TCR_ASSET_KEY_BASENAME]);
+
 function referencesVault(value) {
     const seen = new WeakSet();
     const pending = [value];
-    const contains = text => text.normalize('NFKC').toLowerCase().includes(VAULT_BASENAME);
+    const contains = text => {
+        const normalized = text.normalize('NFKC').toLowerCase();
+        return PROTECTED_BASENAMES.some(name => normalized.includes(name));
+    };
     while (pending.length) {
         const item = pending.pop();
         if (typeof item === 'string' || Buffer.isBuffer(item)) {
@@ -50,4 +56,4 @@ function referencesVaultDirectory(toolName, input, directory, platform = process
     return false;
 }
 
-module.exports = { VAULT_BASENAME, referencesVault, referencesVaultDirectory };
+module.exports = { VAULT_BASENAME, TCR_ASSET_KEY_BASENAME, referencesVault, referencesVaultDirectory };

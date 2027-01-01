@@ -53,6 +53,7 @@ function seedTestDb(dbPath, configPath) {
       finished_at_ms INTEGER,
       duration_ms INTEGER,
       status TEXT NOT NULL,
+      outcome_code TEXT,
       success INTEGER NOT NULL DEFAULT 0,
       call_content_json TEXT,
       return_content_json TEXT,
@@ -156,20 +157,31 @@ test('ToolCallRecordQuery supports single id backward compatibility and multi-id
     assert.equal(singleMissing.parsed.result.record, null);
     assert.match(singleMissing.parsed.result.content[0].text, /未找到工具调用记录: tcr-404/);
 
-    // 3. 数组形式多 id + detail: true，含保序、去重与缺失报告 + 多模态迁移
+    // 3. 数组形式多 id + detail: true，含保序、去重与缺失报告；纯只读不写盘，内联 B 类 base64 自动折叠
     const batchArray = await runQueryPlugin({ id: ['tcr-3', 'tcr-2', 'tcr-missing', 'tcr-3'], detail: true }, env);
     assert.equal(batchArray.code, 0);
     assert.equal(batchArray.parsed.status, 'success');
     assert.deepEqual(batchArray.parsed.result.requestedIds, ['tcr-3', 'tcr-2', 'tcr-missing']);
     assert.deepEqual(batchArray.parsed.result.missingIds, ['tcr-missing']);
     assert.deepEqual(batchArray.parsed.result.records.map(r => r.id), ['tcr-3', 'tcr-2']);
-    assert.equal(batchArray.parsed.result.assets.length, 1);
+    assert.equal(batchArray.parsed.result.assets.length, 0);
+    assert.equal(fs.existsSync(path.join(tmpDir, 'image')), false, 'read-only query must never create image files');
     const md = batchArray.parsed.result.content[0].text;
     assert.match(md, /^# 工具调用记录批量详情/m);
     assert.match(md, /未找到记录ID \(1\): tcr-missing/);
     assert.match(md, /## 记录 1\/2: BrowserTool \(tcr-3\)/);
+    assert.match(md, /\[已省略内联图片数据: image\/png\]/);
+    assert.equal(md.includes('data:image/png;base64,'), false);
     assert.match(md, /## 记录 2\/2: LinuxShellExecutor \(tcr-2\)/);
     assert.match(md, /ReferenceError: op is not defined/);
+
+    // 3b. format: json 同样折叠内联 B 类 base64 且不写盘
+    const batchJsonMedia = await runQueryPlugin({ id: 'tcr-3', detail: true, format: 'json' }, env);
+    assert.equal(batchJsonMedia.code, 0);
+    assert.equal(batchJsonMedia.parsed.result.record.sanitized, true);
+    assert.equal(batchJsonMedia.parsed.result.content[0].text.includes('data:image/png;base64,'), false);
+    assert.match(batchJsonMedia.parsed.result.content[0].text, /已省略内联图片数据: image\/png/);
+    assert.equal(fs.existsSync(path.join(tmpDir, 'image')), false);
 
     // 4. 逗号分隔字符串形式多 id + format: json
     const batchCsvJson = await runQueryPlugin({ id: 'tcr-1, tcr-2', detail: true, format: 'json' }, env);

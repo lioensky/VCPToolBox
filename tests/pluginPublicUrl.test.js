@@ -117,7 +117,7 @@ test('root config.env.example declares USE_PUBLIC_URL=false by default', () => {
     assert.match(content, /^USE_PUBLIC_URL=false$/m);
 });
 
-test('ToolCallRecordQuery formatter respects USE_PUBLIC_URL=false (default) and USE_PUBLIC_URL=true', () => {
+test('ToolCallRecordQuery formatter respects USE_PUBLIC_URL=false (default) and USE_PUBLIC_URL=true for signed asset URLs without disk writes', () => {
     const formatterPath = path.join(REPO_ROOT, 'Plugin', 'ToolCallRecordQuery', 'toolCallRecordReportFormatter.js');
     const saved = {
         USE_PUBLIC_URL: process.env.USE_PUBLIC_URL,
@@ -125,6 +125,7 @@ test('ToolCallRecordQuery formatter respects USE_PUBLIC_URL=false (default) and 
         VarHttpsUrl: process.env.VarHttpsUrl,
         SERVER_PORT: process.env.SERVER_PORT,
         IMAGESERVER_IMAGE_KEY: process.env.IMAGESERVER_IMAGE_KEY,
+        TCR_ASSET_HMAC_KEY: process.env.TCR_ASSET_HMAC_KEY,
         PROJECT_BASE_PATH: process.env.PROJECT_BASE_PATH,
     };
 
@@ -135,10 +136,12 @@ test('ToolCallRecordQuery formatter respects USE_PUBLIC_URL=false (default) and 
         process.env.VarHttpsUrl = 'https://example.com/';
         process.env.SERVER_PORT = '6005';
         process.env.IMAGESERVER_IMAGE_KEY = 'demo-key';
+        process.env.TCR_ASSET_HMAC_KEY = 'test-hmac-key-0123456789abcdef0123';
 
         delete require.cache[require.resolve(formatterPath)];
         const { formatQueryReport } = require(formatterPath);
 
+        const sha = 'a'.repeat(64);
         const png1x1 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
         const makePayload = () => ({
             total: 1,
@@ -148,27 +151,46 @@ test('ToolCallRecordQuery formatter respects USE_PUBLIC_URL=false (default) and 
                 {
                     id: 'rec-1',
                     toolName: 'TestTool',
-                    caller: 'Kestrel',
-                    timestamp: '2026-11-28T00:00:00Z',
+                    callerSignature: 'Kestrel',
+                    startedAt: '2026-11-28T00:00:00Z',
                     status: 'success',
-                    returnContent: { content: [{ type: 'image_url', image_url: { url: png1x1 } }] }
+                    hasMultimodal: true,
+                    returnContent: { content: [{ type: 'text', text: `[已外置图片: image/png, 68 B] ${png1x1}` }] }
                 }
             ]
         });
+        const assetsMap = new Map([
+            ['rec-1', [{
+                id: 1,
+                recordId: 'rec-1',
+                field: 'return',
+                slotIndex: 0,
+                jsonPath: '/content/0',
+                mime: 'image/png',
+                mediaKind: 'image',
+                isSafeRaster: true,
+                status: 'stored',
+                sha256: sha,
+                bytes: 68
+            }]]
+        ]);
 
         delete process.env.USE_PUBLIC_URL;
-        const localReport = formatQueryReport(makePayload(), {}, { migrateMultimodal: true });
-        assert.match(localReport.markdown, /http:\/\/localhost:6005\/pw=demo-key\/images\/tool-call-records\//);
+        const localReport = formatQueryReport(makePayload(), {}, {}, assetsMap);
+        assert.match(localReport.markdown, new RegExp(`http://localhost:6005/tcr-assets/rec-1/${sha}\\?sig=[a-f0-9]{64}`));
+        assert.doesNotMatch(localReport.markdown, /\/pw=/);
+        assert.equal(localReport.markdown.includes('data:image/png;base64,'), false);
+        assert.equal(fs.existsSync(path.join(tmpDir, 'image')), false);
 
         process.env.USE_PUBLIC_URL = 'true';
-        const publicReport = formatQueryReport(makePayload(), {}, { migrateMultimodal: true });
-        assert.match(publicReport.markdown, /https:\/\/example\.com\/pw=demo-key\/images\/tool-call-records\//);
+        const publicReport = formatQueryReport(makePayload(), {}, {}, assetsMap);
+        assert.match(publicReport.markdown, new RegExp(`https://example\\.com/tcr-assets/rec-1/${sha}\\?sig=[a-f0-9]{64}`));
         assert.doesNotMatch(publicReport.markdown, /example\.com:6005/);
-        assert.doesNotMatch(publicReport.markdown, /example\.com\/\/pw=/);
+        assert.doesNotMatch(publicReport.markdown, /example\.com\/\/tcr-assets/);
 
         process.env.VarHttpsUrl = '';
-        const fallbackReport = formatQueryReport(makePayload(), {}, { migrateMultimodal: true });
-        assert.match(fallbackReport.markdown, /http:\/\/localhost\/pw=demo-key\/images\/tool-call-records\//);
+        const fallbackReport = formatQueryReport(makePayload(), {}, {}, assetsMap);
+        assert.match(fallbackReport.markdown, new RegExp(`http://localhost/tcr-assets/rec-1/${sha}\\?sig=[a-f0-9]{64}`));
         assert.doesNotMatch(fallbackReport.markdown, /localhost:6005/);
     } finally {
         fs.rmSync(tmpDir, { recursive: true, force: true });
