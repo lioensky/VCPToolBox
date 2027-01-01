@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { isValidQueryRef } = require('../../modules/toolCallRecordQueryRef');
 
 const PROJECT_BASE_PATH = process.env.PROJECT_BASE_PATH || path.join(__dirname, '..', '..');
 const SERVER_PORT = process.env.SERVER_PORT || process.env.PORT || '';
@@ -237,7 +238,16 @@ function extractTextParts(value, output = []) {
   return output;
 }
 
+function formatQueryRefBrief(record) {
+  const ref = record?.returnContent?.queryRef;
+  if (record?.toolName !== 'ToolCallRecordQuery' || !isValidQueryRef(ref)) return null;
+  const idsText = ref.matchedIds.length > 0 ? ref.matchedIds.join(', ') : '无';
+  return `[查询指针] mode=${ref.mode}, format=${ref.format || 'markdown'}, total=${ref.total ?? ref.matchedIds.length}, matchedIds=[${idsText}]（仅展开深度 1，如需查看目标记录请单独查询对应 ID）`;
+}
+
 function summarizeRecord(record, options) {
+  const pointerBrief = formatQueryRefBrief(record);
+  if (pointerBrief) return truncateText(pointerBrief, Math.min(options.maxTextChars, 1200));
   const texts = extractTextParts(record.returnContent, []);
   const summary = texts.find(text => text && text.length > 0) || record.errorText || '(无文本摘要)';
   return truncateText(summary, Math.min(options.maxTextChars, 1200));

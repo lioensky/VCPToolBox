@@ -1,5 +1,6 @@
 const express = require('express');
 const toolCallRecordStore = require('../../modules/toolCallRecordStore');
+const { hydrateRecordForRead } = require('../../modules/toolCallRecordQueryRef');
 
 module.exports = function() {
     const router = express.Router();
@@ -81,12 +82,17 @@ module.exports = function() {
     router.get('/tool-call-records/:id', (req, res) => {
         try {
             toolCallRecordStore.initialize();
-            const record = req.query.view === 'summary'
-                ? toolCallRecordStore.getCardById(req.params.id)
-                : toolCallRecordStore.getRecordById(req.params.id, { includeDistributedTarget: true });
-            if (!record) {
+            const rawRecord = toolCallRecordStore.getRecordById(req.params.id, {
+                includeDistributedTarget: true,
+                maxChars: req.query.maxChars
+            });
+            if (!rawRecord) {
                 return res.status(404).json({ status: 'error', error: 'Record not found.' });
             }
+            const record = hydrateRecordForRead(rawRecord, {
+                maxChars: req.query.maxChars,
+                store: toolCallRecordStore
+            });
             res.json({ status: 'success', record });
         } catch (error) {
             console.error('[ToolCallRecords Admin] Failed to get record:', error);

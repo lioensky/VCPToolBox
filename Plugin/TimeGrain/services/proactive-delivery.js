@@ -197,7 +197,7 @@ function queryHostToolCallRecords(recordStore, {
   limit = 50,
   offset = 0,
   toolNames = null,
-  excludeToolNames = null,
+  excludeToolNames = ['ToolCallRecordQuery'],
   sourceNode = null
 } = {}) {
   if (!recordStore) {

@@ -128,7 +128,7 @@
           </UiField>
           <UiField
             label="排除工具"
-            description="每行一个工具名，例如 ToolCallRecordQuery。"
+            description="每行一个工具名，留空表示记录全部工具（ToolCallRecordQuery 默认以纯指针方式记录）。"
             for-id="records-exclude-tools"
             data-settings-span="full"
           >
@@ -137,7 +137,7 @@
               v-model="excludeToolsText"
               class="mono-textarea"
               rows="4"
-              placeholder="ToolCallRecordQuery"
+              placeholder="每行一个工具名（例如 MyNoisyTool）"
             />
           </UiField>
         </UiSettingsForm>
@@ -410,7 +410,7 @@ function createDefaultConfig(): ToolCallRecordsConfig {
     captureMultimodal: true,
     summarizeLargePayloadsInList: true,
     listPayloadPreviewChars: 1200,
-    excludeTools: ['ToolCallRecordQuery'],
+    excludeTools: [],
   }
 }
 
@@ -453,7 +453,7 @@ const statusMessage = ref('')
 const statusType = ref<'info' | 'success' | 'error'>('info')
 const storeStatus = ref<ToolCallRecordsStoreStatus>(createDefaultStatus())
 const config = reactive<ToolCallRecordsConfig>(createDefaultConfig())
-const excludeToolsText = ref('ToolCallRecordQuery')
+const excludeToolsText = ref('')
 const filters = reactive(createDefaultFilters())
 const records = ref<ToolCallRecord[]>([])
 const recordsTotal = ref(0)

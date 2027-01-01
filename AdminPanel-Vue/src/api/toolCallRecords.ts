@@ -4,6 +4,7 @@ import {
 } from "./requestWithUi";
 
 const DEFAULT_READ_UI_OPTIONS: RequestUiOptions = { showLoader: false };
+export const DEFAULT_RECORD_MAX_CHARS = 500_000;
 
 export interface ToolCallRecordsConfig {
   enabled: boolean;
@@ -53,6 +54,8 @@ export interface ToolCallRecord {
   returnContent?: unknown;
   errorText: string | null;
   hasMultimodal: boolean;
+  truncated?: boolean;
+  sanitized?: boolean;
 }
 
 export interface ToolCallRecordsQuery {
@@ -190,11 +193,13 @@ export const toolCallRecordsApi = {
 
   async getRecord(
     id: string,
-    uiOptions: RequestUiOptions = DEFAULT_READ_UI_OPTIONS
+    uiOptions: RequestUiOptions = DEFAULT_READ_UI_OPTIONS,
+    maxChars: number | null = DEFAULT_RECORD_MAX_CHARS
   ): Promise<ToolCallRecord> {
     const response = await requestWithUi<ToolCallRecordDetailResponse>(
       {
         url: `/admin_api/tool-call-records/${encodeURIComponent(id)}`,
+        query: maxChars && maxChars > 0 ? { maxChars } : undefined,
       },
       uiOptions
     );
