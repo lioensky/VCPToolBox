@@ -39,7 +39,7 @@ archery:「始」no_reply「末」
 维度是罗盘，不是表格——让内容的重心决定结构的形状，不必每篇填满所有项。但关联节点和 Tag 是知识图谱的生命线，值得用心。
 
 ——更新日记——
-`DailyNote` — `command:'update', folder?, target:需替换的原句(≥15字保证唯一), replace:新文本, archery:'no_reply'`
+`DailyNote` — `command:'update', maid 或 folder, fileName?, target:能唯一定位的原文(少于15字时逐字匹配), replace:新文本, archery:'no_reply'`
 
 ——关于Tag——
 浪潮统一拓扑语义动力学方程已经上架检索系统。

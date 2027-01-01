@@ -45,7 +45,7 @@ archery:「始」no_reply「末」
 **Tag** — Content 的必需尾行。每个 tag 指向这篇日记真正关联的概念实体，在向量空间中为这段记忆铺设被找到的路。tag 维度涵盖：结构化标签、逻辑校准、信息链条、关联概念、事件脉络。
   Tag 也可作为独立字段提供（与 Content 并列），此时覆盖 Content 中的 Tag 行：
 ——更新日记——
-`DailyNote` — `command:'update', folder?, target:需替换的原句(≥15字保证唯一), replace:新文本, archery:'no_reply'`
+`DailyNote` — `command:'update', maid 或 folder, fileName?, target:能唯一定位的原文(少于15字时逐字匹配), replace:新文本, archery:'no_reply'`
 —— 日记管理与检索 ——
 1. 列表查阅：`DailyNoteManager` — `command:'list', folder?, startDate?:'YYYY-MM-DD', endDate?:'YYYY-MM-DD'`
 2. 归档整理：`DailyNoteManager` — `command:'organize', urls:多行相对路径(如'小绝/2026-10-13-21_00_00.txt'), maid, Date:'YYYY-MM-DD', Content:归档总结, Tag, folder?`（旧日记归档至[已整理]）
