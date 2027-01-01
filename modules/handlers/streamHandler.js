@@ -18,6 +18,18 @@ const {
   shouldConvertReasoningForModel
 } = require('../reasoningContentAdapter.js');
 
+// 文本中不同片段所占的比例：以 32 字符为窗口、每 8 字符取一个片段。
+// 同一短串反复出现时接近 0，正常文本接近 1。
+function distinctWindowRatio(text, windowChars = 32, stepChars = 8) {
+  const seen = new Set();
+  let total = 0;
+  for (let i = 0; i + windowChars <= text.length; i += stepChars) {
+    seen.add(text.slice(i, i + windowChars));
+    total++;
+  }
+  return total ? seen.size / total : 1;
+}
+
 async function streamUpstreamErrorAndEnd(res, nextAiAPIResponse, originalModel, label = 'Tool Loop') {
   let errorBodyText = '';
   try {
@@ -224,6 +236,14 @@ class StreamHandler {
         let toolTailTimer = null;
         let streamSettled = false;
         const TOOL_TAIL_TIMEOUT_MS = 15000;
+        // 完整工具块之后模型仍持续输出空白或短串重复时，每个增量都会刷新上面的 15 秒计时，接管不会发生。
+        // 工具块后的内容满 600 字符起，每 200 字符检查最近 600 字符：全部是空白或不可见字符，
+        // 或不同片段占比低于 0.25，就把正文截回工具块末尾并按工具尾部接管。
+        const TOOL_TAIL_JUNK_MIN_CHARS = 600;
+        const TOOL_TAIL_JUNK_CHECK_STEP = 200;
+        const TOOL_TAIL_JUNK_DISTINCT_RATIO = 0.25;
+        let lastToolBlockEnd = -1;
+        let nextToolTailJunkCheck = TOOL_TAIL_JUNK_MIN_CHARS;
         const configuredIdleTimeout = Number(process.env.STREAM_CHUNK_IDLE_TIMEOUT_MS);
         const CHUNK_IDLE_TIMEOUT = Number.isFinite(configuredIdleTimeout) && configuredIdleTimeout > 0 ? configuredIdleTimeout : 90000; // 默认 90 秒（可通过 STREAM_CHUNK_IDLE_TIMEOUT_MS 配置）
         // ── 内容静默告警 ──────────────────────────────────────
@@ -386,6 +406,7 @@ class StreamHandler {
             contentSilenceWarned = false;
             armContentSilence();
           }
+          if (delta?.content) cutToolTailJunk();
         };
 
         const transformParsedDataForClient = (parsedData) => {
@@ -649,6 +670,40 @@ class StreamHandler {
           }
         };
 
+        // 完整工具块后面是大段空白或短串重复：截回工具块末尾，交给 takeToolTail 照常执行工具。
+        // 已经转发给客户端的部分不收回；写回历史和下一轮请求的正文里没有这段尾部。
+        const cutToolTailJunk = () => {
+          if (streamSettled || streamAborted || vcpToolUseForbidden) return false;
+          const length = collectedContentThisTurn.length;
+          if (length < nextToolTailJunkCheck) return false;
+          nextToolTailJunkCheck = length + TOOL_TAIL_JUNK_CHECK_STEP;
+          // 正文只增不减，已确认的工具块不重扫。
+          for (;;) {
+            const block = ToolCallParser.extractNextToolBlock?.(collectedContentThisTurn, Math.max(lastToolBlockEnd, 0));
+            if (!block) break;
+            lastToolBlockEnd = block.nextOffset;
+          }
+          const tailChars = length - lastToolBlockEnd;
+          if (lastToolBlockEnd < 0 || tailChars < TOOL_TAIL_JUNK_MIN_CHARS) return false;
+          const tail = collectedContentThisTurn.slice(lastToolBlockEnd);
+          // 尾部已经开始写下一个工具块时不判断：工具参数里可以有大量重复行或空白。
+          if (tail.includes('TOOL_REQUEST')) return false;
+          const recent = tail.slice(-TOOL_TAIL_JUNK_MIN_CHARS);
+          const blank = !recent.replace(/[\s\p{Cf}\p{Cc}\p{Z}]/gu, '');
+          if (!blank && distinctWindowRatio(recent) >= TOOL_TAIL_JUNK_DISTINCT_RATIO) return false;
+          const kept = { content: collectedContentThisTurn, message: message.content, buffer: sseLineBuffer };
+          collectedContentThisTurn = collectedContentThisTurn.slice(0, lastToolBlockEnd);
+          message.content = message.content.slice(0, Math.max(0, message.content.length - tailChars));
+          sseLineBuffer = ''; // 未收完的半行同属要丢弃的尾部
+          if (takeToolTail(`tool_tail_${blank ? 'blank' : 'repeated'}_output chars=${tailChars}`)) return true;
+          // 不满足接管条件（上游已报错、请求已中止等）：恢复原样，本次响应不再检查。
+          collectedContentThisTurn = kept.content;
+          message.content = kept.message;
+          sseLineBuffer = kept.buffer;
+          nextToolTailJunkCheck = Infinity;
+          return false;
+        };
+
         // 🌟 核心修复：注入 SSE 幽灵心跳保活，防止上游卡顿时浏览器假死
         keepAliveTimer = setInterval(() => {
           if (!res.writableEnded && !res.destroyed) {
@@ -776,6 +831,7 @@ class StreamHandler {
               }
             }
 
+            if (streamSettled) return; // 尾部异常输出已截断并接管，本帧及其后的内容不再转发
             // Failed terminal payloads must not end the frontend listener before recovery.
             if (malformedFunctionCall) continue;
             // 转发时才将 reasoning 字段改写成标签化正文；内部处理仍使用原始 parsedData。
@@ -824,6 +880,7 @@ class StreamHandler {
                 } catch (e) { invalidPayload = true; hasPayloadError = true; }
               }
             }
+            if (streamSettled) return; // 尾帧也可能触发尾部异常输出的截断
 
             if (!res.writableEnded && !res.destroyed) {
               try {
