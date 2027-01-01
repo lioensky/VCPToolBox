@@ -985,7 +985,7 @@ test('formatTruncatedField strictly caps non-layer-2 outputs at maxChars when ba
 test('sanitized:true propagates for folded records/children and error_text with NUL stays within maxChars', async t => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tcr-san-nul-'));
   captureEnvAndCache(t, tmpDir);
-  const { store } = loadFreshStore(tmpDir, {
+  const { store, dbPath } = loadFreshStore(tmpDir, {
     enabled: true,
     maxQueryLimit: 10,
     defaultQueryLimit: 5,
@@ -1008,18 +1008,28 @@ test('sanitized:true propagates for folded records/children and error_text with 
   assert.equal(rClean.record.sanitized, undefined);
   assert.equal(rClean.record.truncated, false);
 
-  // 2) 未截断但含内联 base64 图片：应标 sanitized: true
-  const hImg = store.beginRecord({ toolName: 'ImgTool', callContent: { a: 1 } });
-  store.finishRecord(hImg, { success: true, result: { img: PNG_1X1 } });
+  // 2) 存量未外置内联 base64 图片记录（直接注入旧库原始 JSON）：应标 sanitized: true
+  const legacyImgId = 'tcr-legacy-inline-img';
+  const legacyBigImgId = 'tcr-legacy-inline-big-img';
+  const bigImg = `data:image/png;base64,${'iVBORw0KGgo'.repeat(400)}`;
+  const rawDb = new Database(dbPath);
+  const insertLegacy = rawDb.prepare(`
+    INSERT INTO tool_call_records
+      (id, tool_name, started_at, started_at_ms, status, success, call_content_json, return_content_json, error_text, has_multimodal)
+    VALUES (?, ?, '2027-01-01T00:00:00.000Z', ?, 'success', 1, '{}', ?, NULL, 1)
+  `);
+  insertLegacy.run(legacyImgId, 'ImgTool', Date.now(), JSON.stringify({ img: PNG_1X1 }));
+  insertLegacy.run(legacyBigImgId, 'BigImgTool', Date.now(), JSON.stringify({ img: bigImg }));
+  rawDb.close();
+  const hImg = { id: legacyImgId };
+  const hBigImg = { id: legacyBigImgId };
+
   const rImg = await (await fetch(`${baseUrl}/admin_api/tool-call-records/${hImg.id}?maxChars=500000`)).json();
   assert.equal(rImg.record.sanitized, true);
   assert.equal(rImg.record.truncated, false);
   assert.equal(rImg.record.returnContent.img, '[已省略内联图片数据: image/png]');
 
-  // 3) 方案 C：含图记录 <= 32MB 先去图再判长 -> 删完 <= 200 不再截断且标 sanitized: true
-  const bigImg = `data:image/png;base64,${'iVBORw0KGgo'.repeat(400)}`;
-  const hBigImg = store.beginRecord({ toolName: 'BigImgTool', callContent: { a: 1 } });
-  store.finishRecord(hBigImg, { success: true, result: { img: bigImg } });
+  // 3) 方案 C：存量含图记录 <= 32MB 先去图再判长 -> 删完 <= 200 不再截断且标 sanitized: true
   const directBig = store.getRecordById(hBigImg.id, { maxChars: 200 });
   assert.equal(directBig.truncated, false);
   assert.equal(directBig.sanitized, true);

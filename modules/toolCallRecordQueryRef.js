@@ -12,8 +12,8 @@ const QUERY_REF_CARD_READ_CAP = 32_768;
 const MAX_EXPAND_IDS = 20;
 const MAX_FOLD_DEPTH = 32;
 
-// 线性时间（无回溯、零 ReDoS）的内联图片 base64 扫描器头部匹配。
-const DATA_IMAGE_HEADER_RE = /data:(image\/[a-zA-Z0-9.+-]+);base64,/gi;
+// 线性时间（无回溯、零 ReDoS）的内联多媒体（image/audio/video）base64 扫描器头部匹配（兼容 ;codecs=... / ;charset=... 等参数）。
+const DATA_MEDIA_HEADER_RE = /data:((?:image|audio|video)\/[a-zA-Z0-9.+_-]+)(?:;[ \t]*[a-zA-Z0-9._-]+=(?:"[^"\r\n;]{0,64}"|[a-zA-Z0-9._,+-]+)){0,4};base64,/gi;
 
 const TEXT_CONTENT_WRAPPER_OPEN_RE = /^\s*\{\s*(?:"[a-zA-Z0-9_-]{1,32}"\s*:\s*(?:"[^"\\\r\n]{0,64}"|-?\d+(?:\.\d+)?|true|false|null)\s*,\s*){0,4}"content"\s*:\s*\[\s*\{\s*"type"\s*:\s*"text"\s*,\s*"text"\s*:\s*"/;
 const TEXT_CONTENT_WRAPPER_NEXT_BLOCK_RE = /^\s*\}\s*,\s*\{\s*"type"\s*:\s*"text"\s*,\s*"text"\s*:\s*"/;
@@ -299,32 +299,39 @@ function scanBase64Payload(str, startPos) {
   };
 }
 
+function formatInlineOmittedNotice(mime) {
+  const lower = String(mime || '').toLowerCase();
+  if (lower.startsWith('audio/')) return `[已省略内联音频数据: ${mime}]`;
+  if (lower.startsWith('video/')) return `[已省略内联视频数据: ${mime}]`;
+  return `[已省略内联图片数据: ${mime}]`;
+}
+
 function foldBase64Payload(str) {
   const empty = { text: str, folded: false };
-  if (!str || !/data:image\//i.test(str)) return empty;
+  if (!str || !/data:(?:image|audio|video)\//i.test(str)) return empty;
 
-  DATA_IMAGE_HEADER_RE.lastIndex = 0;
+  DATA_MEDIA_HEADER_RE.lastIndex = 0;
   let out = '';
   let lastIndex = 0;
   let folded = false;
   let match;
 
-  while ((match = DATA_IMAGE_HEADER_RE.exec(str)) !== null) {
+  while ((match = DATA_MEDIA_HEADER_RE.exec(str)) !== null) {
     const matchStart = match.index;
-    const headerEnd = DATA_IMAGE_HEADER_RE.lastIndex;
+    const headerEnd = DATA_MEDIA_HEADER_RE.lastIndex;
     const mime = match[1];
     const scan = scanBase64Payload(str, headerEnd);
 
     if (scan.totalPayloadChars >= 32 || scan.consumedTrailingEllipsis) {
       out += str.slice(lastIndex, matchStart);
-      out += `[已省略内联图片数据: ${mime}]`;
+      out += formatInlineOmittedNotice(mime);
       folded = true;
       lastIndex = scan.end;
-      DATA_IMAGE_HEADER_RE.lastIndex = scan.end;
+      DATA_MEDIA_HEADER_RE.lastIndex = scan.end;
     } else {
       out += str.slice(lastIndex, scan.end);
       lastIndex = scan.end;
-      DATA_IMAGE_HEADER_RE.lastIndex = scan.end;
+      DATA_MEDIA_HEADER_RE.lastIndex = scan.end;
     }
   }
 
