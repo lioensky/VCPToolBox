@@ -131,9 +131,13 @@ test('sniffMediaMime enforces magic sniffing and strict safe-raster whitelist', 
   assert.deepEqual(sniffMediaMime(Buffer.from('mystery-bytes')), { mime: 'application/octet-stream', mediaKind: null, isSafeRaster: false });
 
   // Short random bytes starting with 0xFF 0xF1 must not false-match ADTS AAC,
-  // and mixed-case <?XmL SVG prologs must still be flagged as unsafe SVG.
+  // mixed-case <?XmL SVG prologs must still be flagged as unsafe SVG,
+  // and plain XML spoofing image/png or image/bmp must report application/xml symmetrically with HTML.
   assert.deepEqual(sniffMediaMime(Buffer.from([0xFF, 0xF1])), { mime: 'application/octet-stream', mediaKind: null, isSafeRaster: false });
   assert.deepEqual(sniffMediaMime(Buffer.from('<?XmL version="1.0"?><svg></svg>'), 'image/png'), { mime: 'image/svg+xml', mediaKind: 'image', isSafeRaster: false });
+  assert.deepEqual(sniffMediaMime(Buffer.from('<?xml version="1.0"?><root/>'), 'image/png'), { mime: 'application/xml', mediaKind: 'image', isSafeRaster: false });
+  assert.deepEqual(sniffMediaMime(Buffer.from('<?xml version="1.0"?><root/>'), 'image/bmp'), { mime: 'application/xml', mediaKind: 'image', isSafeRaster: false });
+  assert.deepEqual(sniffMediaMime(Buffer.from('<?xml version="1.0"?><root/>'), 'image/svg+xml'), { mime: 'image/svg+xml', mediaKind: 'image', isSafeRaster: false });
 });
 
 test('extractStructuredMedia handles 5 Class A slots, ignores Class B mid-text, escapes RFC 6901, and round-trips immutably', () => {
@@ -535,4 +539,41 @@ test('Gate 1 polish: forbidden keys skipped symmetrically & malformed small ftyp
   const sniffed = sniffMediaMime(forgedFtyp, 'image/avif');
   assert.equal(sniffed.mime, 'video/mp4');
   assert.equal(sniffed.isSafeRaster, false);
+});
+
+test('Gate 2 P1: cold-start cleanupExpired with autoCleanupEnabled does not recursively bypass single-flight lock', async (t) => {
+  const { dbPath, loadFresh } = setupStoreEnv(t, 'vcp-media-cold-cleanup-', {
+    retentionDays: 1,
+    autoCleanupEnabled: true
+  });
+
+  // Seed 5 expired records (including one with a stored PNG blob) using a first instance, then shut down.
+  const seeder = loadFresh();
+  seeder.initialize();
+  const oldMs = Date.now() - 5 * 24 * 60 * 60 * 1000;
+  const ids = [];
+  for (let i = 0; i < 5; i += 1) {
+    const h = seeder.beginRecord({ toolName: `ColdTool${i}`, args: {} });
+    seeder.finishRecord(h, {
+      success: true,
+      result: i === 0 ? { image_url: { url: PNG_DATA_URI } } : { ok: i }
+    });
+    ids.push(h.id);
+  }
+  seeder.shutdown();
+
+  const rawDb = new Database(dbPath);
+  const placeholders = ids.map(() => '?').join(', ');
+  rawDb.prepare(`UPDATE tool_call_records SET started_at_ms = ? WHERE id IN (${placeholders})`).run(oldMs, ...ids);
+  rawDb.close();
+
+  // Cold-start a fresh module instance (mode='none') and invoke cleanupExpired directly before initialize().
+  const coldStore = loadFresh();
+  const p1 = coldStore.cleanupExpired({ batchSize: 2 });
+  const p2 = coldStore.cleanupExpired({ batchSize: 2 });
+  assert.equal(p1, p2, 'cold-start concurrent cleanupExpired calls must share the same single-flight promise');
+  const res = await p1;
+  assert.equal(res.deleted, 5, 'must report all 5 expired records deleted without re-entrant loop stealing batches');
+  assert.equal(res.blobsDeleted, 1, 'must delete the orphan blob exactly once');
+  assert.equal(coldStore.queryRecords({}).total, 0);
 });

@@ -1,6 +1,11 @@
 'use strict';
 
 const { types: utilTypes } = require('node:util');
+const {
+    sniffMediaMime,
+    normalizeDeclaredMime,
+    mimeToMediaKind
+} = require('./toolCallRecordMedia');
 
 const ENVELOPE_META_KEYS = new Set([
     'MaidName',
@@ -10,7 +15,34 @@ const ENVELOPE_META_KEYS = new Set([
     '__vcpArcheryNoReplySilent'
 ]);
 
-const SAFE_MEDIA_URI_RE = /^(?:https?:\/\/[^\s]+|file:\/\/[^\s]+|data:(?:image|audio|video)\/[a-z0-9.+-]+;base64,[a-z0-9+/=\s]+)$/i;
+const SAFE_MEDIA_URI_RE = /^(?:https?:\/\/[^\s]+|file:\/\/[^\s]+|data:(?:image|audio|video)\/[a-z0-9.+_-]+(?:;[a-z0-9._-]+=[a-z0-9._-]+)*;base64,[a-z0-9+/=_\-\s]+)$/i;
+const PURE_DATA_URI_HEADER_RE = /^data:((?:image|audio|video)\/[a-z0-9.+_-]+)(?:;[a-z0-9._-]+=[a-z0-9._-]+)*;base64$/i;
+const SNIFF_PREFIX_BASE64_CHARS = 512;
+
+const FORMAT_HINT_TO_MIME = Object.freeze({
+    png: 'image/png',
+    jpg: 'image/jpeg',
+    jpeg: 'image/jpeg',
+    webp: 'image/webp',
+    gif: 'image/gif',
+    avif: 'image/avif',
+    svg: 'image/svg+xml',
+    bmp: 'image/bmp',
+    tiff: 'image/tiff',
+    tif: 'image/tiff',
+    mp3: 'audio/mpeg',
+    wav: 'audio/wav',
+    ogg: 'audio/ogg',
+    opus: 'audio/ogg',
+    flac: 'audio/flac',
+    m4a: 'audio/mp4',
+    aac: 'audio/aac',
+    mp4: 'video/mp4',
+    webm: 'video/webm',
+    mov: 'video/quicktime',
+    avi: 'video/x-msvideo',
+    mkv: 'video/x-matroska'
+});
 
 const TOP_LEVEL_MEDIA_KEYS = [
     { key: 'image_url', type: 'image' },
@@ -33,15 +65,160 @@ function isSafeMediaUri(uri) {
     return typeof uri === 'string' && uri.trim().length > 0 && SAFE_MEDIA_URI_RE.test(uri.trim());
 }
 
+function decodeBase64Prefix(str, start = 0, maxChars = SNIFF_PREFIX_BASE64_CHARS) {
+    let raw = '';
+    let hasUrlSafe = false;
+    let i = start;
+    for (; i < str.length && raw.length < maxChars; i++) {
+        const c = str.charCodeAt(i);
+        if (c === 32 || c === 10 || c === 13 || c === 9) continue;
+        if (c === 45 || c === 95) hasUrlSafe = true;
+        raw += str[i];
+    }
+    if (!raw) return null;
+    if (hasUrlSafe) raw = raw.replace(/-/g, '+').replace(/_/g, '/');
+    // Only drop a trailing partial quantum when truncated mid-stream.
+    if (i < str.length) {
+        const rem = raw.length % 4;
+        if (rem !== 0) raw = raw.slice(0, raw.length - rem);
+        if (!raw) return null;
+    }
+    return Buffer.from(raw, 'base64');
+}
+
+function isBase64PayloadOnly(str, start = 0) {
+    let hasData = false;
+    for (let i = start; i < str.length; i++) {
+        const c = str.charCodeAt(i);
+        if (c === 32 || c === 10 || c === 13 || c === 9) continue;
+        if (
+            (c >= 65 && c <= 90) ||
+            (c >= 97 && c <= 122) ||
+            (c >= 48 && c <= 57) ||
+            c === 43 || c === 47 || c === 45 || c === 95 || c === 61
+        ) {
+            hasData = true;
+            continue;
+        }
+        return false;
+    }
+    return hasData;
+}
+
+function getSiblingMimeHint(obj) {
+    if (!isPlainObject(obj)) return null;
+    const rawMime = obj.mimeType ?? obj.mime_type;
+    const norm = normalizeDeclaredMime(rawMime);
+    if (norm) return norm;
+    const rawFmt = obj.output_format ?? obj.format;
+    if (typeof rawFmt === 'string') {
+        return FORMAT_HINT_TO_MIME[rawFmt.trim().toLowerCase()] || null;
+    }
+    return null;
+}
+
+function parsePureMediaDataUri(raw) {
+    if (typeof raw !== 'string') return null;
+    const trimmed = raw.trim();
+    if (trimmed.length < 18) return null;
+    const first = trimmed.charCodeAt(0);
+    if (first !== 100 && first !== 68) return null;
+    const commaIdx = trimmed.indexOf(',');
+    if (commaIdx < 0 || commaIdx > 256) return null;
+    const match = PURE_DATA_URI_HEADER_RE.exec(trimmed.slice(0, commaIdx));
+    if (!match) return null;
+    const bodyStart = commaIdx + 1;
+    if (!isBase64PayloadOnly(trimmed, bodyStart)) return null;
+    return {
+        trimmed,
+        declaredMime: normalizeDeclaredMime(match[1]),
+        bodyStart
+    };
+}
+
+function recordValidatedMedia(list, seen, { type, url, mime, alt }) {
+    if (seen.has(url)) return;
+    seen.add(url);
+    const item = { type: type || 'file', url };
+    if (typeof mime === 'string' && mime.trim()) item.mime = mime.trim();
+    if (typeof alt === 'string' && alt.trim()) item.alt = alt.trim();
+    list.push(item);
+}
+
+function pushBinaryMediaFromParsed(list, seen, { body, prefixBuf, declaredMime, fallbackType, alt }) {
+    if (!prefixBuf || prefixBuf.length === 0) return false;
+    const sniffed = sniffMediaMime(prefixBuf, declaredMime);
+    const resolvedKind = sniffed.mediaKind || mimeToMediaKind(declaredMime) || fallbackType;
+    if (!resolvedKind) return false;
+
+    // Block sniffed non-media payloads (e.g., text/html or application/xml), with or without declaredMime.
+    if (sniffed.mime && sniffed.mime !== 'application/octet-stream' && !mimeToMediaKind(sniffed.mime)) return false;
+    const resolvedMime = sniffed.mediaKind
+        ? sniffed.mime
+        : (declaredMime || `${resolvedKind}/unknown`);
+    if (!mimeToMediaKind(resolvedMime)) return false;
+
+    const resolvedUrl = `data:${resolvedMime};base64,${body}`;
+    recordValidatedMedia(list, seen, { type: resolvedKind, url: resolvedUrl, mime: resolvedMime, alt });
+    return true;
+}
+
+function pushBinaryMediaFromDataUri(list, seen, dataUri, declaredMimeHint = null, fallbackType = null, alt = undefined) {
+    const declaredMime = dataUri.declaredMime || normalizeDeclaredMime(declaredMimeHint);
+    const prefixBuf = decodeBase64Prefix(dataUri.trimmed, dataUri.bodyStart);
+    const body = dataUri.trimmed.slice(dataUri.bodyStart);
+    return pushBinaryMediaFromParsed(list, seen, { body, prefixBuf, declaredMime, fallbackType, alt });
+}
+
+function pushBinaryMedia(list, seen, rawData, declaredMimeHint = null, fallbackType = null, alt = undefined) {
+    if (typeof rawData !== 'string') return false;
+    const trimmed = rawData.trim();
+    if (!trimmed) return false;
+
+    const dataUri = parsePureMediaDataUri(trimmed);
+    if (dataUri) {
+        return pushBinaryMediaFromDataUri(list, seen, dataUri, declaredMimeHint, fallbackType, alt);
+    }
+    // Reject obvious non-base64 strings (e.g., placeholders, paths, URLs)
+    if (!isBase64PayloadOnly(trimmed, 0)) return false;
+    const prefixBuf = decodeBase64Prefix(trimmed, 0);
+    return pushBinaryMediaFromParsed(list, seen, {
+        body: trimmed,
+        prefixBuf,
+        declaredMime: normalizeDeclaredMime(declaredMimeHint),
+        fallbackType,
+        alt
+    });
+}
+
 function pushMedia(list, seen, entry) {
     if (!entry || typeof entry.url !== 'string') return;
     const url = entry.url.trim();
-    if (!isSafeMediaUri(url) || seen.has(url)) return;
-    seen.add(url);
-    const item = { type: entry.type || 'file', url };
-    if (typeof entry.mime === 'string' && entry.mime.trim()) item.mime = entry.mime.trim();
-    if (typeof entry.alt === 'string' && entry.alt.trim()) item.alt = entry.alt.trim();
-    list.push(item);
+    if (!isSafeMediaUri(url)) return;
+    recordValidatedMedia(list, seen, { type: entry.type, url, mime: entry.mime, alt: entry.alt });
+}
+
+function pushUrlOrDataMedia(list, seen, { type, url, mime, alt }) {
+    if (typeof url !== 'string') return;
+    const trimmed = url.trim();
+    if (!trimmed) return;
+    const dataUri = parsePureMediaDataUri(trimmed);
+    if (dataUri) {
+        pushBinaryMediaFromDataUri(list, seen, dataUri, mime || null, type || null, alt);
+        return;
+    }
+    pushMedia(list, seen, { type, url: trimmed, mime, alt });
+}
+
+function isStructuredContentArray(arr) {
+    return Array.isArray(arr) && arr.length > 0 && arr.every(
+        item => isPlainObject(item) && (
+            typeof item.type === 'string' ||
+            isPlainObject(item.inline_data) ||
+            isPlainObject(item.inlineData) ||
+            typeof item.b64_json === 'string'
+        )
+    );
 }
 
 function tryParseJsonStructure(rawText) {
@@ -169,28 +346,38 @@ function extractMediaFromContentArray(parts, mediaList, seen) {
         if (type === 'text' && typeof part.text === 'string') {
             textParts.push(part.text);
         } else if (type === 'image_url') {
+            // Slot 1: image_url (string or { url }), including FileOperator audio/video reuse.
             const url = isPlainObject(part.image_url) ? part.image_url.url : (part.image_url || part.url);
-            pushMedia(mediaList, seen, { type: 'image', url, alt: part.alt });
-        } else if (type === 'image' && typeof part.data === 'string' && part.data.trim()) {
-            const mime = typeof part.mimeType === 'string' && part.mimeType.trim()
-                ? part.mimeType.trim()
-                : 'image/png';
-            const dataUri = part.data.startsWith('data:')
-                ? part.data
-                : `data:${mime};base64,${part.data.trim()}`;
-            pushMedia(mediaList, seen, { type: 'image', url: dataUri, mime });
+            pushUrlOrDataMedia(mediaList, seen, { type: 'image', url, mime: getSiblingMimeHint(part.image_url) || getSiblingMimeHint(part), alt: part.alt });
+        } else if ((type === 'image' || type === 'audio' || type === 'video') && typeof part.data === 'string' && part.data.trim()) {
+            // Slot 2: MCP { type: 'image'|'audio'|'video', data, mimeType }
+            const hint = getSiblingMimeHint(part) || (type === 'image' ? 'image/png' : null);
+            pushBinaryMedia(mediaList, seen, part.data, hint, type, part.alt);
         } else if (type === 'audio_url' || type === 'audio') {
             const url = isPlainObject(part.audio_url) ? part.audio_url.url : (part.audio_url || part.url);
-            pushMedia(mediaList, seen, { type: 'audio', url, mime: part.mimeType });
+            pushUrlOrDataMedia(mediaList, seen, { type: 'audio', url, mime: getSiblingMimeHint(part), alt: part.alt });
         } else if (type === 'video_url' || type === 'video') {
             const url = isPlainObject(part.video_url) ? part.video_url.url : (part.video_url || part.url);
-            pushMedia(mediaList, seen, { type: 'video', url, mime: part.mimeType });
+            pushUrlOrDataMedia(mediaList, seen, { type: 'video', url, mime: getSiblingMimeHint(part), alt: part.alt });
         } else if ((type === 'file' || type === 'resource') && (part.url || part.resource?.uri)) {
-            pushMedia(mediaList, seen, {
+            pushUrlOrDataMedia(mediaList, seen, {
                 type: 'file',
                 url: part.url || part.resource.uri,
                 mime: part.mimeType || part.resource?.mimeType
             });
+        }
+
+        // Slot 3: inline_data / inlineData nested inside a content part
+        const inlineObj = isPlainObject(part.inline_data)
+            ? part.inline_data
+            : (isPlainObject(part.inlineData) ? part.inlineData : null);
+        if (inlineObj && typeof inlineObj.data === 'string' && inlineObj.data.trim()) {
+            pushBinaryMedia(mediaList, seen, inlineObj.data, getSiblingMimeHint(inlineObj), null, part.alt);
+        }
+
+        // Slot 4: b64_json nested inside a content part
+        if (typeof part.b64_json === 'string' && part.b64_json.trim()) {
+            pushBinaryMedia(mediaList, seen, part.b64_json, getSiblingMimeHint(part), null, part.alt);
         }
     }
     return textParts;
@@ -202,15 +389,53 @@ function extractTopLevelObjectMedia(obj, mediaList, seen) {
         if (!Object.hasOwn(obj, key)) continue;
         const val = obj[key];
         if (typeof val === 'string') {
-            pushMedia(mediaList, seen, { type, url: val });
+            pushUrlOrDataMedia(mediaList, seen, { type, url: val });
+        } else if (isPlainObject(val) && typeof val.url === 'string') {
+            pushUrlOrDataMedia(mediaList, seen, { type, url: val.url, mime: getSiblingMimeHint(val) || val.mime, alt: val.alt });
         } else if (Array.isArray(val)) {
             for (const item of val) {
                 if (typeof item === 'string') {
-                    pushMedia(mediaList, seen, { type, url: item });
+                    pushUrlOrDataMedia(mediaList, seen, { type, url: item });
                 } else if (isPlainObject(item) && typeof item.url === 'string') {
-                    pushMedia(mediaList, seen, { type, url: item.url, mime: item.mime, alt: item.alt });
+                    pushUrlOrDataMedia(mediaList, seen, { type, url: item.url, mime: getSiblingMimeHint(item) || item.mime, alt: item.alt });
                 }
             }
+        }
+    }
+
+    // Slot 3: inline_data / inlineData { data, mime_type / mimeType }
+    const inlineObj = isPlainObject(obj.inline_data)
+        ? obj.inline_data
+        : (isPlainObject(obj.inlineData) ? obj.inlineData : null);
+    if (inlineObj && typeof inlineObj.data === 'string' && inlineObj.data.trim()) {
+        pushBinaryMedia(mediaList, seen, inlineObj.data, getSiblingMimeHint(inlineObj), null, obj.alt);
+    }
+
+    // Slot 4: b64_json (top-level or OpenAI-style data: [{ b64_json }])
+    if (typeof obj.b64_json === 'string' && obj.b64_json.trim()) {
+        pushBinaryMedia(mediaList, seen, obj.b64_json, getSiblingMimeHint(obj), null, obj.alt);
+    }
+    if (Array.isArray(obj.data)) {
+        for (const item of obj.data) {
+            if (!isPlainObject(item)) continue;
+            if (typeof item.b64_json === 'string' && item.b64_json.trim()) {
+                pushBinaryMedia(mediaList, seen, item.b64_json, getSiblingMimeHint(item) || getSiblingMimeHint(obj), null, item.alt);
+            }
+            const nestedInline = isPlainObject(item.inline_data)
+                ? item.inline_data
+                : (isPlainObject(item.inlineData) ? item.inlineData : null);
+            if (nestedInline && typeof nestedInline.data === 'string' && nestedInline.data.trim()) {
+                pushBinaryMedia(mediaList, seen, nestedInline.data, getSiblingMimeHint(nestedInline), null, item.alt);
+            }
+        }
+    }
+
+    // Slot 5: Pure scalar full data URI properties (never scans embedded text)
+    for (const val of Object.values(obj)) {
+        if (typeof val !== 'string') continue;
+        const dataUri = parsePureMediaDataUri(val);
+        if (dataUri) {
+            pushBinaryMediaFromDataUri(mediaList, seen, dataUri, null, null);
         }
     }
 }
@@ -262,13 +487,34 @@ function normalizeToolResultEnvelope(rawResult) {
 
     if (rawResult === null || typeof rawResult !== 'object') {
         const strText = rawResult === null ? '' : String(rawResult);
+        const media = [];
+        const seenMedia = new Set();
+        const rootDataUri = typeof rawResult === 'string' ? parsePureMediaDataUri(rawResult) : null;
+        if (rootDataUri) {
+            pushBinaryMediaFromDataUri(media, seenMedia, rootDataUri, null, null);
+            return {
+                ok: true,
+                status: 'succeeded',
+                text: strText,
+                data: rawResult,
+                media,
+                meta
+            };
+        }
         const parsed = typeof rawResult === 'string' ? tryParseJsonStructure(rawResult) : { parsed: false };
+        if (parsed.parsed) {
+            if (isPlainObject(parsed.value)) {
+                extractTopLevelObjectMedia(parsed.value, media, seenMedia);
+            } else if (isStructuredContentArray(parsed.value)) {
+                extractMediaFromContentArray(parsed.value, media, seenMedia);
+            }
+        }
         return {
             ok: true,
             status: 'succeeded',
             text: strText,
             data: parsed.parsed ? parsed.value : rawResult,
-            media: [],
+            media,
             meta
         };
     }
@@ -277,10 +523,7 @@ function normalizeToolResultEnvelope(rawResult) {
     const seenMedia = new Set();
 
     if (Array.isArray(rawResult)) {
-        const isMcpArray = rawResult.length > 0 && rawResult.every(
-            item => isPlainObject(item) && typeof item.type === 'string'
-        );
-        if (isMcpArray) {
+        if (isStructuredContentArray(rawResult)) {
             const textParts = extractMediaFromContentArray(rawResult, media, seenMedia);
             return {
                 ok: true,
@@ -331,6 +574,10 @@ function normalizeToolResultEnvelope(rawResult) {
     }
 
     if (!isPlainObject(working)) {
+        const workingDataUri = typeof working === 'string' ? parsePureMediaDataUri(working) : null;
+        if (workingDataUri) {
+            pushBinaryMediaFromDataUri(media, seenMedia, workingDataUri, null, null);
+        }
         return {
             ok: true,
             status: 'succeeded',
@@ -383,9 +630,25 @@ function normalizeToolResultEnvelope(rawResult) {
     if (bodyKeys.length === 1 && bodyKeys[0] === 'original_plugin_output') {
         const inner = cleanBody.original_plugin_output;
         if (typeof inner === 'string') {
+            const innerDataUri = parsePureMediaDataUri(inner);
+            if (innerDataUri) {
+                pushBinaryMediaFromDataUri(media, seenMedia, innerDataUri, null, null);
+                return {
+                    ok: true,
+                    status: 'succeeded',
+                    text: inner,
+                    data: inner,
+                    media,
+                    meta
+                };
+            }
             const parsed = tryParseJsonStructure(inner);
-            if (parsed.parsed && isPlainObject(parsed.value)) {
-                extractTopLevelObjectMedia(parsed.value, media, seenMedia);
+            if (parsed.parsed) {
+                if (isPlainObject(parsed.value)) {
+                    extractTopLevelObjectMedia(parsed.value, media, seenMedia);
+                } else if (isStructuredContentArray(parsed.value)) {
+                    extractMediaFromContentArray(parsed.value, media, seenMedia);
+                }
             }
             return {
                 ok: true,
