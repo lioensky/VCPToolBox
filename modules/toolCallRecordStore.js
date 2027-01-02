@@ -8,6 +8,20 @@ function recordGuard() {
   return humanScope.current()?.allow ? ' AND human_record_allowed(tool_name, call_content_json) = 1' : '';
 }
 const { isInternalToolCall } = require('./toolCallRecordInternalFilter');
+const {
+  QUERY_REF_CARD_READ_CAP,
+  MAX_INLINE_IMAGE_READ_CHARS,
+  isValidQueryRef,
+  collapsePointerReturnContent,
+  normalizeMaxChars,
+  countCodePoints,
+  sliceByCodePoints,
+  sliceLastCodePoints,
+  foldBase64Payload,
+  formatOversizedImageNotice,
+  planHeadTailBudget,
+  formatTruncatedField
+} = require('./toolCallRecordQueryRef');
 
 const PROJECT_ROOT = path.join(__dirname, '..');
 const CONFIG_DIR = path.join(PROJECT_ROOT, 'config');
@@ -24,7 +38,7 @@ const DEFAULT_CONFIG = Object.freeze({
   captureMultimodal: true,
   summarizeLargePayloadsInList: true,
   listPayloadPreviewChars: 1200,
-  excludeTools: ['ToolCallRecordQuery'],
+  excludeTools: [],
   __description: {
     enabled: '工具调用记录总开关。开启后会记录工具名、调用者署名、发起/返回时间、调用内容、返回内容、成功失败与记录ID。',
     retentionDays: '记录保留天数。<=0 表示不按时间过期。',
@@ -35,7 +49,7 @@ const DEFAULT_CONFIG = Object.freeze({
     captureMultimodal: '是否保存包含 image_url/data URI 等多模态返回内容。关闭后会保存脱敏摘要。',
     summarizeLargePayloadsInList: '列表查询时是否对调用内容/返回内容做预览截断，详情查询不截断。',
     listPayloadPreviewChars: '列表查询预览截断字符数。',
-    excludeTools: '不记录的工具名列表，默认避免查询器自查询污染记录。'
+    excludeTools: '不记录的工具名列表。默认为空（ToolCallRecordQuery 以纯指针方式记录）。'
   }
 });
 
@@ -418,7 +432,7 @@ function finishRecord(recordHandle, { success, result = null, error = null }) {
   if (!recordHandle || !recordHandle.id) return null;
 
   const finishedDate = new Date();
-  let returnContent = result;
+  let returnContent = collapsePointerReturnContent(recordHandle.toolName, result);
   const hasReturnMultimodal = containsMultimodal(returnContent);
   if (hasReturnMultimodal && !config.captureMultimodal) {
     returnContent = redactMultimodal(returnContent);
@@ -698,49 +712,196 @@ function queryRecords(options = {}) {
   };
 }
 
-// Read at most one extra character per column. Never parse partial JSON.
-function getCardById(id) {
+// 仅用于识别大列表 ToolCallRecordQuery 的纯指针对象，有界读取上限 32KB。
+function getQueryRefPointerById(id) {
   initialize();
-  const n = Math.min(config.listPayloadPreviewChars, 8192);
   const row = initDb().prepare(`
-    SELECT id, tool_name, status, outcome_code, success, duration_ms, started_at, finished_at,
-           substr(call_content_json, 1, @cap) AS args,
-           substr(return_content_json, 1, @cap) AS result,
-           substr(error_text, 1, @cap) AS error
+    SELECT tool_name, substr(return_content_json, 1, @cap) AS result
     FROM tool_call_records WHERE id = @id${recordGuard()}
-  `).get({ id: String(id), cap: n + 1 });
-  if (!row) return null;
-  let truncated = false;
-  function project(text, json = true) {
-    if (text == null) return null;
-    const chars = Array.from(text);
-    if (chars.length <= n) return json ? parseJsonField(text) : text;
-    truncated = true;
-    return chars.slice(0, n).join('') + '…';
-  }
-  return {
-    id: row.id, toolName: row.tool_name, status: row.status, outcomeCode: row.outcome_code ?? null, success: row.success === 1,
-    durationMs: row.duration_ms, startedAt: row.started_at, finishedAt: row.finished_at,
-    callContent: project(row.args), returnContent: project(row.result),
-    errorText: project(row.error, false), truncated
-  };
+  `).get({ id: String(id || ''), cap: QUERY_REF_CARD_READ_CAP + 1 });
+  if (!row || row.tool_name !== 'ToolCallRecordQuery' || !row.result) return null;
+  if (sliceByCodePoints(row.result, QUERY_REF_CARD_READ_CAP).truncated) return null;
+  const parsed = parseJsonField(row.result);
+  if (!parsed || typeof parsed !== 'object' || !isValidQueryRef(parsed.queryRef)) return null;
+  return parsed;
 }
 
-function getRecordById(id, { includeDistributedTarget = false } = {}) {
+function getRecordById(id, { includeDistributedTarget = false, maxChars = undefined } = {}) {
   initialize();
-  const row = initDb().prepare('SELECT * FROM tool_call_records WHERE id = ?' + recordGuard()).get(String(id || ''));
-  if (!row) return null;
-  const record = rowToRecord(row, { detail: true });
+  const database = initDb();
+  const recordId = String(id || '');
+  const cap = normalizeMaxChars(maxChars);
+
+  if (cap === null) {
+    const row = database.prepare('SELECT * FROM tool_call_records WHERE id = ?' + recordGuard()).get(recordId);
+    if (!row) return null;
+    const record = rowToRecord(row, { detail: true });
+    if (includeDistributedTarget) {
+      record.distributedTarget = parseJsonField(row.distributed_target_json);
+    }
+    return record;
+  }
+
+  // 第一段（方案 C）：仅按主键读取元信息、三列长度/字节数与是否含内联图片（SQLite C 层完成）。
+  const hasImgExpr = (col) => (
+    `CASE WHEN length(${col}) > @cap THEN ` +
+    `CASE WHEN ${col} LIKE '%data:image/%;base64,%' THEN 1 ELSE 0 END ` +
+    `ELSE 0 END`
+  );
+  const metaCols = [
+    'id', 'tool_name', 'caller_signature', 'caller_type', 'request_ip', 'source_node',
+    'started_at', 'finished_at', 'duration_ms', 'status', 'outcome_code', 'success', 'has_multimodal',
+    'length(call_content_json) AS call_len',
+    'length(return_content_json) AS return_len',
+    'length(error_text) AS error_len',
+    'octet_length(call_content_json) AS call_bytes',
+    'octet_length(return_content_json) AS return_bytes',
+    'octet_length(error_text) AS error_bytes',
+    `${hasImgExpr('call_content_json')} AS call_has_img`,
+    `${hasImgExpr('return_content_json')} AS return_has_img`,
+    `${hasImgExpr('error_text')} AS error_has_img`
+  ];
+  if (includeDistributedTarget) metaCols.push('distributed_target_json');
+  const meta = database
+    .prepare(`SELECT ${metaCols.join(', ')} FROM tool_call_records WHERE id = @id${recordGuard()}`)
+    .get({ id: recordId, cap });
+  if (!meta) return null;
+
+  const selectParts = [];
+  const params = { id: recordId };
+  const plans = {};
+  const fields = [
+    { key: 'call', col: 'call_content_json', len: meta.call_len, bytes: meta.call_bytes, hasImg: meta.call_has_img === 1, isJson: true },
+    { key: 'return', col: 'return_content_json', len: meta.return_len, bytes: meta.return_bytes, hasImg: meta.return_has_img === 1, isJson: true },
+    { key: 'error', col: 'error_text', len: meta.error_len, bytes: meta.error_bytes, hasImg: meta.error_has_img === 1, isJson: false }
+  ];
+
+  for (const f of fields) {
+    if (f.len == null) {
+      plans[f.key] = { mode: 'null' };
+    } else if (f.len <= cap && f.bytes <= MAX_INLINE_IMAGE_READ_CHARS) {
+      plans[f.key] = { mode: 'full', isJson: f.isJson };
+      selectParts.push(`${f.col} AS ${f.key}_full`);
+    } else if (f.hasImg && f.bytes <= MAX_INLINE_IMAGE_READ_CHARS) {
+      plans[f.key] = { mode: 'strip_then_slice', isJson: f.isJson };
+      selectParts.push(`${f.col} AS ${f.key}_full`);
+    } else if (f.hasImg || (f.len <= cap && f.bytes > MAX_INLINE_IMAGE_READ_CHARS)) {
+      plans[f.key] = { mode: 'oversized', totalBytes: f.bytes, hasImage: f.hasImg };
+    } else {
+      const budget = planHeadTailBudget(f.len, cap);
+      plans[f.key] = { mode: 'sliced', totalLen: f.len, budget, isJson: f.isJson };
+      selectParts.push(`substr(${f.col}, 1, @${f.key}_head) AS ${f.key}_head`);
+      params[`${f.key}_head`] = budget.head;
+      if (budget.tail > 0) {
+        selectParts.push(`substr(${f.col}, -@${f.key}_tail) AS ${f.key}_tail`);
+        params[`${f.key}_tail`] = budget.tail;
+      }
+    }
+  }
+
+  const payload = selectParts.length > 0
+    ? database.prepare(`SELECT ${selectParts.join(', ')} FROM tool_call_records WHERE id = @id${recordGuard()}`).get(params)
+    : {};
+  if (selectParts.length > 0 && !payload) return null;
+
+  let truncated = false;
+  let sanitized = false;
+  function truncateInMemory(text, isJson, { skipBase64Fold = false } = {}) {
+    const totalCp = countCodePoints(text);
+    if (totalCp <= cap) {
+      return isJson ? parseJsonField(text) : text;
+    }
+    truncated = true;
+    const budget = planHeadTailBudget(totalCp, cap);
+    const head = sliceByCodePoints(text, budget.head).text;
+    const tail = budget.tail > 0 ? sliceLastCodePoints(text, budget.tail) : '';
+    const fieldMeta = { sanitized: false };
+    const formatted = formatTruncatedField(head, tail, {
+      totalLen: totalCp,
+      maxChars: cap,
+      budget,
+      isJson,
+      meta: fieldMeta,
+      skipBase64Fold
+    });
+    if (fieldMeta.sanitized) sanitized = true;
+    return formatted;
+  }
+
+  function materialize(key) {
+    const plan = plans[key];
+    if (plan.mode === 'null') return null;
+    if (plan.mode === 'oversized') {
+      truncated = true;
+      if (plan.hasImage) sanitized = true;
+      return formatOversizedImageNotice(plan.totalBytes, cap, { hasImage: plan.hasImage });
+    }
+    if (plan.mode === 'strip_then_slice') {
+      const raw = payload[`${key}_full`];
+      if (typeof raw !== 'string') return plan.isJson ? parseJsonField(raw) : raw;
+      const foldedRes = foldBase64Payload(raw);
+      if (foldedRes.folded) sanitized = true;
+      return truncateInMemory(foldedRes.text, plan.isJson, { skipBase64Fold: true });
+    }
+    if (plan.mode === 'full') {
+      const raw = payload[`${key}_full`];
+      if (!plan.isJson && typeof raw === 'string' && raw.length > cap) {
+        const foldedRes = foldBase64Payload(raw);
+        if (foldedRes.folded) sanitized = true;
+        return truncateInMemory(foldedRes.text, false, { skipBase64Fold: true });
+      }
+      return plan.isJson ? parseJsonField(raw) : raw;
+    }
+    truncated = true;
+    const head = payload[`${key}_head`] ?? '';
+    const tail = plan.budget.tail > 0 ? (payload[`${key}_tail`] ?? '') : '';
+    const fieldMeta = { sanitized: false };
+    const formatted = formatTruncatedField(head, tail, {
+      totalLen: plan.totalLen,
+      maxChars: cap,
+      budget: plan.budget,
+      isJson: plan.isJson,
+      meta: fieldMeta
+    });
+    if (fieldMeta.sanitized) sanitized = true;
+    return formatted;
+  }
+
+  const record = {
+    id: meta.id,
+    toolName: meta.tool_name,
+    callerSignature: meta.caller_signature,
+    callerType: meta.caller_type,
+    requestIp: meta.request_ip,
+    sourceNode: meta.source_node,
+    startedAt: meta.started_at,
+    finishedAt: meta.finished_at,
+    durationMs: meta.duration_ms,
+    status: meta.status,
+    outcomeCode: meta.outcome_code ?? null,
+    success: meta.success === 1,
+    callContent: materialize('call'),
+    returnContent: materialize('return'),
+    errorText: materialize('error'),
+    hasMultimodal: meta.has_multimodal === 1,
+    truncated
+  };
+  if (sanitized) {
+    record.sanitized = true;
+  }
   if (includeDistributedTarget) {
-    record.distributedTarget = parseJsonField(row.distributed_target_json);
+    record.distributedTarget = parseJsonField(meta.distributed_target_json);
   }
   return record;
 }
 
-function getRecordsByIds(rawIds) {
+function getRecordsByIds(rawIds, { maxChars = undefined } = {}) {
   initialize();
   const ids = normalizeIdList(rawIds);
   if (ids.length === 0) return [];
+  if (maxChars !== undefined && maxChars !== null) {
+    return ids.map(id => getRecordById(id, { maxChars })).filter(Boolean);
+  }
   if (ids.length === 1) {
     const single = getRecordById(ids[0]);
     return single ? [single] : [];
@@ -796,7 +957,7 @@ module.exports = {
   recordDistributedTarget,
   finishRecord: bestEffortWrite(finishRecord),
   queryRecords,
-  getCardById,
+  getQueryRefPointerById,
   getRecordById,
   getRecordsByIds,
   normalizeIdList,
