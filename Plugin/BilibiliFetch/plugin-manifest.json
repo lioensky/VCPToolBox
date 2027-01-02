@@ -16,7 +16,6 @@
   },
   "configSchema": {
     "BILIBILI_COOKIE": "string",
-    "USE_PUBLIC_URL": "string(可选)，是否使用公网地址返回图片/文件URL，true 使用 VarHttpsUrl（不带端口，适用于反代），false 使用 VarHttpUrl:端口（局域网），默认 false",
     "ASR_API_URL": "string(可选)，ASR 语音转写兜底接口地址（OpenAI 兼容 /v1/audio/transcriptions），默认 https://api.moark.com/v1/audio/transcriptions",
     "ASR_API_KEY": "string(可选)，ASR 接口 Bearer 密钥；未配置时静默跳过 ASR 兜底。仅写入插件目录 config.env（权限 600）或环境变量，绝不写入源码/日志/回执",
     "ASR_MODEL": "string(可选)，ASR 模型名，默认 SenseVoiceSmall（长音频免切片，稳落 180s 同步超时内；不建议 whisper-large-v3-turbo / GLM-ASR）",

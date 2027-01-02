@@ -475,39 +475,49 @@ function formatWeatherInfo(data, { cached = false, error = '' } = {}) {
   const days = Math.min(15, Math.max(1, parseInt(process.env.forecastDays, 10) || 7));
   const daily = data.daily.slice(0, days);
   const dayLine = d => `${d.fxDate}: 白天${value(d.textDay)}/夜间${value(d.textNight)}，气温 ${value(d.tempMin)}~${value(d.tempMax)}℃`;
-  const short = current + `\n【未来${Math.min(3, daily.length)}日预报】\n` + daily.slice(0, 3).map(dayLine).join('\n');
-  let full = current + '\n【未来逐小时天气预报】\n';
   const interval = Math.min(24, Math.max(1, parseInt(process.env.hourlyForecastInterval, 10) || 2));
   const count = Math.min(24, Math.max(1, parseInt(process.env.hourlyForecastCount, 10) || 12));
-  const hourly = data.hourly.filter(h => Date.parse(h.fxTime) >= Date.now());
-  if (!hourly.length) full += '逐小时预报暂不可用。\n';
+  const hourly = (data.hourly || []).filter(h => Date.parse(h.fxTime) >= Date.now());
+
+  let dailyBlock = `【未来${daily.length}日天气预报】\n`;
+  if (!daily.length) dailyBlock += '多日预报暂不可用。\n';
+  for (const d of daily) {
+    dailyBlock += dayLine(d) + `\n白天风力: ${wind(d.windDirDay, d.windScaleDay)}，夜间风力: ${wind(d.windDirNight, d.windScaleNight)}\n`;
+    if (d.sunrise || d.sunset) dailyBlock += `日出: ${value(d.sunrise)}，日落: ${value(d.sunset)}\n`;
+    if (d.precip != null) dailyBlock += `降水: ${d.precip} 毫米\n`;
+    if (d.uvIndex != null) dailyBlock += `紫外线指数: ${d.uvIndex}\n`;
+  }
+
+  let hourlyAndAstroBlock = '【未来逐小时天气预报】\n';
+  if (!hourly.length) hourlyAndAstroBlock += '逐小时预报暂不可用。\n';
   for (let i = 0; i < hourly.length && i < interval * count; i += interval) {
     const h = hourly[i];
-    full += `${time(h.fxTime)}: ${value(h.text)}，${value(h.temp)}℃，${wind(h.windDir, h.windScale)}，湿度 ${value(h.humidity)}%`;
-    if (h.pop != null) full += `，降水概率 ${h.pop}%`;
-    if (h.precip != null) full += `，降水量 ${h.precip} 毫米`;
-    full += '\n';
-  }
-  full += `\n【未来${daily.length}日天气预报】\n`;
-  if (!daily.length) full += '多日预报暂不可用。\n';
-  for (const d of daily) {
-    full += dayLine(d) + `\n白天风力: ${wind(d.windDirDay, d.windScaleDay)}，夜间风力: ${wind(d.windDirNight, d.windScaleNight)}\n`;
-    if (d.sunrise || d.sunset) full += `日出: ${value(d.sunrise)}，日落: ${value(d.sunset)}\n`;
-    if (d.precip != null) full += `降水: ${d.precip} 毫米\n`;
-    if (d.uvIndex != null) full += `紫外线指数: ${d.uvIndex}\n`;
+    hourlyAndAstroBlock += `${time(h.fxTime)}: ${value(h.text)}，${value(h.temp)}℃，${wind(h.windDir, h.windScale)}，湿度 ${value(h.humidity)}%`;
+    if (h.pop != null) hourlyAndAstroBlock += `，降水概率 ${h.pop}%`;
+    if (h.precip != null) hourlyAndAstroBlock += `，降水量 ${h.precip} 毫米`;
+    hourlyAndAstroBlock += '\n';
   }
   if (data.moon?.moonPhase?.length) {
-    full += `\n【今日月相】${data.moon.moonPhase[0].name}\n月升: ${value(data.moon.moonrise)}，月落: ${value(data.moon.moonset)}\n`;
+    hourlyAndAstroBlock += `\n【今日月相】${data.moon.moonPhase[0].name}\n月升: ${value(data.moon.moonrise)}，月落: ${value(data.moon.moonset)}\n`;
   }
   if (data.solarAngle) {
-    full += `\n【太阳角度】高度角: ${value(data.solarAngle.solarElevationAngle)}°，方位角: ${value(data.solarAngle.solarAzimuthAngle)}°\n`;
+    hourlyAndAstroBlock += `\n【太阳角度】高度角: ${value(data.solarAngle.solarElevationAngle)}°，方位角: ${value(data.solarAngle.solarAzimuthAngle)}°\n`;
   }
+
+  const currentTrimmed = current.trim();
+  const dailyTrimmed = dailyBlock.trim();
+  const hourlyTrimmed = hourlyAndAstroBlock.trim();
+  const fullReadable = [currentTrimmed, hourlyTrimmed, dailyTrimmed].filter(Boolean).join('\n\n');
   return {
-    readableText: full.trim(),
-    dynamicFoldText: JSON.stringify({ vcp_dynamic_fold: true,
+    readableText: fullReadable,
+    dynamicFoldText: JSON.stringify({
+      vcp_dynamic_fold: true,
       plugin_description: '天气、预报、空气质量与气象预警',
-      fold_blocks: [{ threshold: 0.65, content: full.trim() },
-        { threshold: 0.55, content: short.trim() }, { threshold: 0, content: current.trim() }],
+      fold_blocks: [
+        { threshold: 0, content: currentTrimmed },
+        { threshold: 0.55, content: dailyTrimmed },
+        { threshold: 0.65, content: hourlyTrimmed },
+      ],
     }, null, 2),
   };
 }
