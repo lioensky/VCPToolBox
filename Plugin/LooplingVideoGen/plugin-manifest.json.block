@@ -1,0 +1,153 @@
+{
+  "manifestVersion": "1.0.0",
+  "name": "LooplingVideoGen",
+  "version": "0.1.0",
+  "displayName": "loopling 视频生成",
+  "description": "通过 loopling 的视频 API 做文生视频和图生视频（Seedance、Kling、PixVerse 等模型），下单前先报价，费用由密钥所属的账户支付。",
+  "author": "samuelxiong630",
+  "pluginType": "synchronous",
+  "entryPoint": {
+    "type": "nodejs",
+    "command": "node LooplingVideoGen.js"
+  },
+  "communication": {
+    "protocol": "stdio",
+    "timeout": 600000
+  },
+  "configSchema": {
+    "LOOPLING_API_KEY": {
+      "type": "string",
+      "description": "loopling API 密钥，以 lpl_ 开头，在 https://loopling.ai/developers/keys?lang=zh 创建。留空时仍可查询模型和报价。",
+      "default": ""
+    },
+    "USE_PUBLIC_URL": {
+      "type": "boolean",
+      "description": "本地视频链接用公网地址（true，VarHttpsUrl）还是局域网地址（false，VarHttpUrl 加端口）。跟随主 config.env，无需单独填写。",
+      "default": false
+    }
+  },
+  "capabilities": {
+    "invocationCommands": [
+      {
+        "commandIdentifier": "submit",
+        "command": "submit",
+        "invocation": {
+          "routeKey": "command",
+          "command": "submit",
+          "injectCommand": true
+        },
+        "shortDescription": "给一段文生视频或图生视频报价，带上 max_cost 时下单并返回 task_id",
+        "description": "分两次调用：\n1. 先不带 max_cost，返回这段视频每秒的价格和总价，此时不下单、不收费。把价格告诉用户。\n2. 用户同意后，用相同的参数加上 max_cost（用户同意的最高金额）再调用一次，任务提交后返回 task_id。\n\n视频通常需要几分钟，之后用 query 取回。生成失败不收费。",
+        "example": "先报价：\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」LooplingVideoGen「末」,\ncommand:「始」submit「末」,\nprompt:「始」一只橘猫在雨后的巷子里慢慢走近镜头，电影感「末」,\nduration:「始」5「末」\n<<<[END_TOOL_REQUEST]>>>\n\n用户同意后下单，并让一张图片动起来：\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」LooplingVideoGen「末」,\ncommand:「始」submit「末」,\nprompt:「始」画面中的人转头微笑，镜头缓慢推近「末」,\nimage:「始」https://example.com/portrait.png「末」,\nduration:「始」5「末」,\nmax_cost:「始」0.40「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "parameters": {
+          "type": "object",
+          "required": [
+            "prompt"
+          ],
+          "properties": {
+            "prompt": {
+              "type": "string",
+              "description": "画面内容、主体动作、运镜和声音的描述"
+            },
+            "image": {
+              "type": "string",
+              "description": "首帧图片，只能一张：http(s) 链接、file:// 地址或 data:image Base64 数据"
+            },
+            "model": {
+              "type": "string",
+              "description": "模型。magi-2.5 和 magi-2 不接受首帧图片；价格和时长用 models 命令查看",
+              "enum": [
+                "seedance-2.6",
+                "seedance-2.6-flash",
+                "seedance-2.5",
+                "seedance-2.5-flash",
+                "seedance-2.0",
+                "seedance-2.0-fast",
+                "seedance-2.0-mini",
+                "kling-4.5",
+                "kling-4.0",
+                "pixverse-v7",
+                "omni-1.2-flash",
+                "happywan",
+                "wan-3.0",
+                "muse-video-2",
+                "magi-2.5",
+                "magi-2"
+              ],
+              "default": "seedance-2.6-flash"
+            },
+            "duration": {
+              "type": "integer",
+              "description": "视频时长（秒），范围因模型而异",
+              "default": 5
+            },
+            "resolution": {
+              "type": "string",
+              "description": "分辨率，可选值因模型而异。默认 720p，模型没有 720p 时为 1080p",
+              "enum": [
+                "480p",
+                "720p",
+                "1080p",
+                "2k",
+                "4k"
+              ]
+            },
+            "aspect_ratio": {
+              "type": "string",
+              "description": "画面比例，如 16:9、9:16、1:1。默认文生视频 16:9，图生视频跟随图片"
+            },
+            "max_cost": {
+              "type": "number",
+              "description": "用户同意的最高金额（美元）。带上它才会下单；价格高于它时不下单"
+            },
+            "idempotency_key": {
+              "type": "string",
+              "description": "上一次 submit 提示“不确定是否已经下单”时，填写提示中给出的值，找回那一单"
+            }
+          }
+        }
+      },
+      {
+        "commandIdentifier": "query",
+        "command": "query",
+        "invocation": {
+          "routeKey": "command",
+          "command": "query",
+          "injectCommand": true
+        },
+        "shortDescription": "按 task_id 查询进度，完成后保存视频并返回播放链接和实际收费",
+        "description": "用 submit 返回的 task_id 查询。还在生成时返回进度，过一两分钟再查；完成后视频存到本地 /files/ 路径，返回播放链接和实际收费。同一个 task_id 可以反复查询，不再收费。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」LooplingVideoGen「末」,\ncommand:「始」query「末」,\ntask_id:「始」vgen_YOUR_TASK_ID_HERE「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "parameters": {
+          "type": "object",
+          "required": [
+            "task_id"
+          ],
+          "properties": {
+            "task_id": {
+              "type": "string",
+              "description": "submit 返回的任务编号，以 vgen_ 开头"
+            }
+          }
+        }
+      },
+      {
+        "commandIdentifier": "models",
+        "command": "models",
+        "invocation": {
+          "routeKey": "command",
+          "command": "models",
+          "injectCommand": true
+        },
+        "shortDescription": "列出可用模型、每秒价格、时长范围和是否接受首帧图片",
+        "description": "实时读取 loopling 公开的模型列表，不需要密钥，不收费。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」LooplingVideoGen「末」,\ncommand:「始」models「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "parameters": {
+          "type": "object",
+          "properties": {}
+        }
+      }
+    ]
+  },
+  "infDescription": "核心契约: `submit` 不带 `max_cost` 时只报价；把价格告诉用户并得到同意后，用相同参数加上 `max_cost` 再次 `submit` 才下单。随后用返回的 `task_id` 调用 `query` 取回视频，可反复查询，每段视频只收费一次。"
+}
