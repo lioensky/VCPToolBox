@@ -440,6 +440,66 @@ class ToolCallParser {
     }
     return !!last && last.nextOffset === text.length && !!this.parseBlock(last.blockContent);
   }
+
+  /**
+   * 定位原始 content 中最后一个闭合且合法可解析的工具块末尾偏移量（不在思考块内）。
+   * 若不存在合法工具块则返回 -1。
+   */
+  static findLastValidToolBlockEnd(content) {
+    if (typeof content !== 'string' || !content) return -1;
+    const stripped = this.stripReasoningBlocks(content);
+    let offset = 0;
+    let lastValidRawSlice = null;
+    let validCount = 0;
+    while (offset < stripped.length) {
+      const block = this.extractNextToolBlock(stripped, offset);
+      if (!block) break;
+      if (this.parseBlock(block.blockContent)) {
+        validCount += 1;
+        lastValidRawSlice = stripped.slice(block.blockStart, block.nextOffset);
+      }
+      offset = block.nextOffset;
+    }
+    if (!validCount || !lastValidRawSlice) return -1;
+    const pos = content.lastIndexOf(lastValidRawSlice);
+    if (pos === -1) return -1;
+    return pos + lastValidRawSlice.length;
+  }
+
+  /**
+   * 判断最后一个完整工具块之后的尾部是否为退化噪声（大量连续空白或短周期重复）。
+   */
+  static isDegradedToolTail(tail) {
+    if (typeof tail !== 'string' || tail.length === 0) return false;
+    if (/^\s+$/.test(tail)) return tail.length >= 32;
+    if (/[ \t\r\n]{32,}/.test(tail)) return true;
+    const compact = tail.replace(/\s+/g, ' ').trim();
+    if (tail.length >= 128 && compact.length * 5 <= tail.length) return true;
+    if (tail.length >= 48 && /(.{1,24})\1{5,}/s.test(tail)) return true;
+    return false;
+  }
+
+  /**
+   * 在工具块已解析成功的前提下，剥离最后一个合法工具块之后的退化空白或异常重复尾巴，
+   * 保留多工具块、工具前正常说明与工具后正常简短文字 (#833)。
+   */
+  static sanitizeTrailingToolNoise(content) {
+    if (typeof content !== 'string' || !content) return { content, strippedChars: 0, degraded: false };
+    const endOffset = this.findLastValidToolBlockEnd(content);
+    if (endOffset <= 0 || endOffset >= content.length) {
+      return { content, strippedChars: 0, degraded: false };
+    }
+    const tail = content.slice(endOffset);
+    // 若尾部含有未闭合或新的思考块/工具块且非退化噪声，不误裁。
+    if (!this.isDegradedToolTail(tail)) {
+      return { content, strippedChars: 0, degraded: false };
+    }
+    return {
+      content: content.slice(0, endOffset),
+      strippedChars: tail.length,
+      degraded: true
+    };
+  }
   /**
    * 解析AI响应中的所有工具调用
    * @param {string} content - AI响应内容

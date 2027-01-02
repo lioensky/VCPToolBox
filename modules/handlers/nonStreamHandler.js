@@ -8,6 +8,8 @@ const { serializeRefreshParts } = require('../ragRefreshPolicy');
 const { NATIVE_CALL_ID, entriesOf, admitNativeCalls, rejectionNotice, buildNativeToolMessages } = require('../nativeToolLoop');
 const protocolCorrection = require('../vcpLoop/protocolCorrection');
 const { gateBusyAt } = require('../vcpLoop/breakpointCompaction');
+const { INCOMPLETE_REASONS } = require('../vcpIncomplete');
+const { stripConsumedHeavyInlineMedia } = require('../mediaPartUtils');
 
 const {
   buildClientVisibleContent,
@@ -141,6 +143,14 @@ async function readNonStreamResponseWithSemanticRetry({
       const code = error?.code;
       const errorCode = typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(code) ? code : undefined;
       timelineTrace?.emit('upstream_body_read_failed', { attempt: upstreamAttempt, errorCode });
+      const isExternalAbort = error?.name === 'AbortError' || error?.type === 'aborted';
+      if (!isExternalAbort && attempt < maxAttempts - 1 && typeof fetchResponse === 'function') {
+        const retryDelay = Number(delay) > 0 ? Math.min(30000, Math.round(Number(delay) * Math.pow(2, attempt))) : 0;
+        console.warn(`[NonStream BodyRead Retry] ${label}: 读取响应体中断 (${error.message || error})，将在 ${retryDelay}ms 后重试 (${attempt + 1}/${maxAttempts})`);
+        if (retryDelay > 0) await new Promise(resolve => setTimeout(resolve, retryDelay));
+        response = null;
+        continue;
+      }
       throw error;
     }
     responseText = Buffer.from(arrayBuffer).toString('utf-8');
@@ -350,21 +360,38 @@ class NonStreamHandler {
      */
     let delegationBudgetStop = null;
     const checkLoopBudget = (messages) => {
+      let roundStartIndex = messages.length;
+      for (let i = messages.length - 1; i >= 0; i--) {
+        if (messages[i]?.role === 'assistant') { roundStartIndex = i; break; }
+      }
+      if (roundStartIndex > 0) {
+        const annealed = stripConsumedHeavyInlineMedia(messages, { beforeIndex: roundStartIndex });
+        if (annealed.strippedCount > 0) {
+          messages.splice(0, messages.length, ...annealed.messages);
+        }
+      }
       if (!budgetGuard?.active) return null;
       const build = () => projectToolBatchForUpstream({ ...originalBody, messages, stream: false });
       let body = build();
       let check = budgetGuard.check(body, 'tool_loop', { silent: budgetGuard.enforcing });
       if (check.over && budgetGuard.enforcing) {
-        let roundStartIndex = messages.length;
-        for (let i = messages.length - 1; i >= 0; i--) {
-          if (messages[i]?.role === 'assistant') { roundStartIndex = i; break; }
-        }
         const slimmed = contextBudget.slimToFit(messages, roundStartIndex, () => budgetGuard.check(build(), 'tool_loop', { silent: true }).over);
         if (slimmed > 0) {
           body = build();
           const before = check.estimated;
           check = budgetGuard.check(body, 'tool_loop', { silent: true });
           console.warn(`[ContextBudget] 工具循环超预算，已压缩 ${slimmed} 条较早的工具结果: ${before} -> ${check.estimated} / ${check.limit}`);
+        }
+        if (check.over && typeof contextBudget.slimOversizedLatestToolResults === 'function') {
+          const latestSlimmed = contextBudget.slimOversizedLatestToolResults(
+            messages,
+            roundStartIndex,
+            () => budgetGuard.check(build(), 'tool_loop', { silent: true }).over
+          );
+          if (latestSlimmed > 0) {
+            body = build();
+            check = budgetGuard.check(body, 'tool_loop', { silent: true });
+          }
         }
       }
       if (check.over && budgetGuard.enforcing) {
@@ -958,6 +985,7 @@ class NonStreamHandler {
 
     if (delegationBudgetStop) {
       finalJsonResponse.vcp_incomplete = true;
+      finalJsonResponse.vcp_incomplete_reason = INCOMPLETE_REASONS.CONTEXT_BUDGET;
       finalJsonResponse.vcp_context_budget = delegationBudgetStop;
     }
     if (agentDelegation) {
@@ -974,7 +1002,10 @@ class NonStreamHandler {
       }
     }
 
-    if (invalidNativeTerminal) finalJsonResponse.vcp_incomplete = true;
+    if (invalidNativeTerminal) {
+      finalJsonResponse.vcp_incomplete = true;
+      finalJsonResponse.vcp_incomplete_reason = INCOMPLETE_REASONS.INVALID_NATIVE_TOOL_CALL_EXHAUSTED;
+    }
     if (writeChatLog) writeChatLog(originalBody, chatLogs);
     // OneRing 由主流程在整轮完成且响应发送完成后提交。
     if (!res.writableEnded && !res.destroyed) {

@@ -16,6 +16,8 @@ const { resolveNativeVcpTools } = require('./nativeToolDebug.js');
 
 const { createHandoffGate } = require('./vcpLoop/handoffGate.js');
 const { createLoopCompaction, consumeLoopCompactionPrompt, gateBusyAt } = require('./vcpLoop/breakpointCompaction.js');
+const { INCOMPLETE_REASONS, buildIncompleteFields } = require('./vcpIncomplete');
+const { stripConsumedHeavyInlineMedia, adaptMediaPartsForTargetModel } = require('./mediaPartUtils');
 const { createProjectHome } = require('./vcpLoop/projectHome.js');
 const fs = require('fs').promises;
 const path = require('path');
@@ -449,25 +451,57 @@ async function getRealAuthCode(debugMode = false) {
   }
 }
 
+function getConfiguredTextOnlyModelTags() {
+  const fromStore = multiModalConfigStore?.getConfig?.()?.MultiModalForceTranslateModels
+    ?? multiModalConfigStore?.getMultiModalForceTranslateModels?.();
+  if (Array.isArray(fromStore) && fromStore.length > 0) return fromStore;
+  const fromEnv = String(process.env.MultiModalForceTranslateModels || '').trim();
+  if (!fromEnv) return [];
+  return fromEnv.split(/[,，]/).map(s => s.trim()).filter(Boolean);
+}
+
 function applyModelFallbackForAttempt(options, candidates, attemptIndex, debugMode = false) {
-  if (!Array.isArray(candidates) || candidates.length === 0 || !options || typeof options.body !== 'string') {
+  if (!options || typeof options.body !== 'string') {
     return options;
   }
 
-  const selectedModel = candidates[Math.min(attemptIndex, candidates.length - 1)];
-  if (!selectedModel) return options;
+  const hasCandidates = Array.isArray(candidates) && candidates.length > 0;
+  const selectedModel = hasCandidates ? candidates[Math.min(attemptIndex, candidates.length - 1)] : null;
 
   try {
     const parsedBody = JSON.parse(options.body);
     if (!parsedBody || typeof parsedBody !== 'object') return options;
 
     const previousModel = parsedBody.model;
-    parsedBody.model = selectedModel;
+    const targetModel = selectedModel || previousModel;
+    let bodyChanged = false;
 
-    if (debugMode && previousModel !== selectedModel) {
-      console.log(`[SemanticModelRouter] 容灾切换上游模型: ${previousModel} -> ${selectedModel} (attempt=${attemptIndex + 1})`);
+    if (selectedModel && previousModel !== selectedModel) {
+      parsedBody.model = selectedModel;
+      bodyChanged = true;
+      if (debugMode) {
+        console.log(`[SemanticModelRouter] 容灾切换上游模型: ${previousModel} -> ${selectedModel} (attempt=${attemptIndex + 1})`);
+      }
     }
 
+    if (Array.isArray(parsedBody.messages) && targetModel) {
+      const textOnlyTags = getConfiguredTextOnlyModelTags();
+      const isTargetTextOnly = isTextOnlyModelByTag(targetModel, textOnlyTags);
+      const isFallbackAttempt = attemptIndex > 0 && Boolean(selectedModel && previousModel !== selectedModel);
+      const adapted = adaptMediaPartsForTargetModel(parsedBody.messages, targetModel, {
+        isTextOnly: isTargetTextOnly,
+        isFallbackAttempt
+      });
+      if (adapted.adaptedCount > 0) {
+        parsedBody.messages = adapted.messages;
+        bodyChanged = true;
+        if (debugMode) {
+          console.log(`[MediaAdapter] 目标模型 '${targetModel}' 已适配/降级 ${adapted.adaptedCount} 个多模态媒体部件 (fallback=${isFallbackAttempt}, textOnly=${isTargetTextOnly})`);
+        }
+      }
+    }
+
+    if (!bodyChanged) return options;
     return {
       ...options,
       body: JSON.stringify(parsedBody)
@@ -498,6 +532,28 @@ function createTimelineTrace(req, res) {
   });
   emit('toolbox_handler_entered');
   return { emit, nextAttempt: () => ++sequence, responses: new WeakMap() };
+}
+
+function computeRetryBackoffMs(baseDelay, attemptIndex, response = null) {
+  const configuredMax = Number(process.env.API_RETRY_MAX_DELAY_MS);
+  const maxDelayMs = Number.isFinite(configuredMax) && configuredMax > 0 ? configuredMax : 30000;
+  const retryAfterRaw = (response?.status === 429 || response?.status === 503)
+    ? response?.headers?.get?.('retry-after')
+    : null;
+  if (typeof retryAfterRaw === 'string' && retryAfterRaw.trim()) {
+    const trimmed = retryAfterRaw.trim();
+    const parsedMs = /^\d+$/.test(trimmed)
+      ? Number(trimmed) * 1000
+      : Date.parse(trimmed) - Date.now();
+    if (Number.isFinite(parsedMs) && parsedMs > 0) {
+      return Math.min(maxDelayMs, Math.ceil(parsedMs));
+    }
+  }
+  const numericBase = Number(baseDelay);
+  if (!Number.isFinite(numericBase) || numericBase <= 0) return 0;
+  const exp = Math.min(maxDelayMs, numericBase * Math.pow(2, attemptIndex));
+  const jitterFactor = 1 + Math.random() * 0.2;
+  return Math.min(maxDelayMs, Math.round(exp * jitterFactor));
 }
 
 // A helper function to handle fetch with retries for specific status codes
@@ -571,6 +627,10 @@ async function fetchWithRetry(
           try { Object.defineProperty(response, 'vcpAttemptModel', { value: attemptModel, configurable: true }); } catch (_) { }
         }
       }
+      try {
+        Object.defineProperty(response, 'vcpAttemptsUsed', { value: i + 1, configurable: true });
+        Object.defineProperty(response, 'vcpMaxAttempts', { value: maxAttempts, configurable: true });
+      } catch (_) { }
       if (timelineTrace) {
         timelineTrace.responses.set(response, attempt);
         timelineTrace.emit('upstream_headers_received', { attempt, status: response.status });
@@ -658,7 +718,7 @@ async function fetchWithRetry(
           }
           return response;
         }
-        const currentDelay = immediateModelSwitch ? 0 : delay * (i + 1);
+        const currentDelay = immediateModelSwitch ? 0 : computeRetryBackoffMs(delay, i, response);
         if (debugMode) {
           console.warn(
             `[Fetch Retry] Received status ${response.status}. Retrying in ${currentDelay}ms... (${i + 1}/${maxAttempts})`,
@@ -695,7 +755,8 @@ async function fetchWithRetry(
           if (onRetry) {
             await onRetry(i + 1, { status: 'TIMEOUT', message: msg });
           }
-          await new Promise(resolve => setTimeout(resolve, delay * (i + 1)));
+          const timeoutDelay = computeRetryBackoffMs(delay, i);
+          if (timeoutDelay > 0) await new Promise(resolve => setTimeout(resolve, timeoutDelay));
           continue;
         }
         // 外部中止（用户取消）→ 不重试
@@ -707,15 +768,16 @@ async function fetchWithRetry(
         console.error(`[Fetch Retry] All retries failed. Last error: ${error.message}`);
         throw error;
       }
+      const netDelay = computeRetryBackoffMs(delay, i);
       if (debugMode) {
         console.warn(
-          `[Fetch Retry] Fetch failed with error: ${error.message}. Retrying in ${delay}ms... (${i + 1}/${retries})`,
+          `[Fetch Retry] Fetch failed with error: ${error.message}. Retrying in ${netDelay}ms... (${i + 1}/${retries})`,
         );
       }
       if (onRetry) {
         await onRetry(i + 1, { status: 'NETWORK_ERROR', message: error.message });
       }
-      await new Promise(resolve => setTimeout(resolve, delay * (i + 1)));
+      if (netDelay > 0) await new Promise(resolve => setTimeout(resolve, netDelay));
     }
   }
   throw new Error('Fetch failed after all retries.');
@@ -1605,6 +1667,14 @@ class ChatCompletionHandler {
         throw new Error("VMP_TOOL_MODE_UNAVAILABLE");
       }
       originalBody = nativeTools.body;
+      const historyBoundaryIdx = contextBudget.lastRealUserIndex(originalBody.messages);
+      if (historyBoundaryIdx > 0) {
+        const annealedHistory = stripConsumedHeavyInlineMedia(originalBody.messages, { beforeIndex: historyBoundaryIdx });
+        if (annealedHistory.strippedCount > 0) {
+          originalBody = { ...originalBody, messages: annealedHistory.messages };
+          console.log(`[MediaLifecycle] 已退火历史轮次中 ${annealedHistory.strippedCount} 个超大内联音视频块，防止跨轮重传与压缩锚点后 400 死锁。`);
+        }
+      }
       let finalUpstreamBody = projectToolBatchForUpstream({ ...originalBody, stream: willStreamResponse });
       // 断点压缩：新的一句也是断点。过压缩线就和首轮一起发存档；过等待线先等存档拼好再发，消息改了就重建首轮请求。
       const compactedAtStart = await loopCompaction?.atRequestStart({
@@ -1860,7 +1930,7 @@ class ChatCompletionHandler {
                 object: 'chat.completion.chunk',
                 created: Math.floor(Date.now() / 1000),
                 model: originalBody.model || 'unknown',
-                vcp_incomplete: true,
+                ...buildIncompleteFields(INCOMPLETE_REASONS.CONTEXT_BUDGET),
                 vcp_context_budget: error.budget,
                 choices: [{ index: 0, delta: { content: `[ERROR] ${error.message}` }, finish_reason: 'stop' }],
               })}\n\n`);
@@ -1900,6 +1970,7 @@ class ChatCompletionHandler {
             object: 'chat.completion.chunk',
             created: Math.floor(Date.now() / 1000),
             model: originalBody.model || 'unknown',
+            ...buildIncompleteFields(INCOMPLETE_REASONS.UPSTREAM_CONNECT_ERROR, { retriesExhausted: true }),
             choices: [
               {
                 index: 0,
