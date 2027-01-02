@@ -98,6 +98,17 @@ function createDefaultRuntime(input = {}) {
     };
 }
 
+function cronSpec({ cronValue, timezone }) {
+    if (!timezone) return cronValue;
+    try {
+        new Intl.DateTimeFormat('en', { timeZone: timezone });
+        if (/^[+-]/.test(timezone)) throw new RangeError();
+    } catch {
+        throw new Error('无效的 IANA 时区，请使用 Asia/Shanghai 等时区名称');
+    }
+    return { rule: cronValue, tz: timezone };
+}
+
 function normalizeSchedule(input = {}) {
     // 支持模式: interval (间隔), once (定时一次), manual (手动), cron (CRON表达式)
     const mode = ['interval', 'once', 'manual', 'cron'].includes(input.mode) ? input.mode : 'interval';
@@ -106,6 +117,7 @@ function normalizeSchedule(input = {}) {
         intervalMinutes: Math.max(parseInt(input.intervalMinutes, 10) || 60, MIN_INTERVAL_MINUTES),
         runAt: input.runAt || null,
         cronValue: input.cronValue || null,
+        ...(mode === 'cron' && input.timezone ? { timezone: String(input.timezone).trim() } : {}),
         jitterSeconds: Math.max(parseInt(input.jitterSeconds, 10) || 0, 0)
     };
 }
@@ -454,7 +466,8 @@ async function executeTask(taskId, triggerSource = 'scheduler') {
                     console.log(`[TaskAssistant] Agent ${agentName} 派发成功 (HTTP ${dispatchResult.status})`);
                     dispatchResults.push({
                         agentName,
-                        status: dispatchResult.status
+                        status: dispatchResult.status,
+                        delegationId: dispatchResult.body?.delegationId ?? null
                     });
                 }
             } catch (agentErr) {
@@ -521,6 +534,9 @@ async function executeTask(taskId, triggerSource = 'scheduler') {
             durationMs: task.runtime.lastDurationMs,
             status: statusLabel,
             agents: dispatchResults.map(r => r.agentName),
+            ...(task.dispatch.taskDelegation ? {
+                delegations: dispatchResults.map(({ agentName, delegationId }) => ({ agentName, delegationId }))
+            } : {}),
             failedAgents: dispatchErrors.map(e => e.agentName),
             originalAgents: task.targets.agents,
             randomTag,
@@ -667,7 +683,7 @@ function scheduleTask(task) {
         } else if (mode === 'cron') {
             const cronValue = task.schedule.cronValue;
             if (cronValue) {
-                job = schedule.scheduleJob(cronValue, async () => {
+                job = schedule.scheduleJob(cronSpec(task.schedule), async () => {
                     try {
                         await executeTask(task.id, 'cron-scheduler');
                     } catch (e) {
@@ -749,6 +765,7 @@ function getTaskTemplate(type = 'forum_patrol') {
 
 function sanitizeTaskInput(input) {
     const task = normalizeTask(input);
+    if (task.schedule.mode === 'cron') cronSpec(task.schedule);
 
     if (!task.name) {
         throw new Error('任务名称不能为空');

@@ -841,7 +841,7 @@ async function processToolCall(args) {
 
         const successMessage = `委托任务 (ID: ${delegationId}) 已成功提交给 ${agent_name} 进行后台处理。\n您可以使用带有 \`query_delegation: "${delegationId}"\` 参数的工具调用来查询其进度。\n这是一个动态上下文占位符，当任务完全完成时，它会被自动替换为实际的最终报告。\n请在你的回复中包含以下占位符原文：{{VCP_ASYNC_RESULT::AgentAssistant::${delegationId}}}`;
 
-        return createTextResult(successMessage);
+        return { ...createTextResult(successMessage), delegationId };
     }
 
     // Handle immediate chat

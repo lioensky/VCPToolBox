@@ -35,7 +35,8 @@ function setup(t, { reply, delegationTimeout = 60000 }) {
         callbacks, archives,
         async submit(prompt = '整理资料') {
             const result = await assistant.processToolCall({ agent_name: '小测', prompt, maid: '甲', task_delegation: 'true' });
-            return result.content[0].text.match(/aa-delegation-\d+-[a-f0-9]+/)[0];
+            assert.equal(result.delegationId, result.content[0].text.match(/aa-delegation-\d+-[a-f0-9]+/)[0]);
+            return result.delegationId;
         },
         async finished(count = 1, ms = 15000) {
             for (const end = Date.now() + ms; Date.now() < end; await wait(20)) if (callbacks.length >= count) break;
