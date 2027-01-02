@@ -119,6 +119,8 @@ impl Ranker {
                 client
             }
         };
+        // Warm up cl100k BPE singleton outside per-request HTTP timeout budget (#819).
+        let _ = tiktoken_rs::cl100k_base_singleton();
         Ok(Self {
             client,
             url, keys, model, jev, decision, provider,

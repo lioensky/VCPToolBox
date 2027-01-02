@@ -14,13 +14,12 @@ async function setup(t, config = {}, classifier = null) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'vcp-semantic-'));
   const registry = new DynamicToolRegistry();
   await registry.initialize({ projectBasePath: root, watchConfigFiles: false, config: { classificationDebounceMs: 60000, classifierTimeoutMs: 500, useRagEmbeddings: false, ...config }, classifier });
-  t.after(async () => { clearTimeout(registry.classificationTimer); registry._closeConfigWatchers(); await registry.writePromise.catch(() => {}); await fs.rm(root, { recursive: true, force: true }); });
+  t.after(async () => { registry.destroy(); await registry.writePromise.catch(() => {}); await fs.rm(root, { recursive: true, force: true }); });
   return { registry, root };
 }
-function mainEnv(t) {
-  const oldUrl = process.env.API_URL, oldKey = process.env.API_Key;
-  process.env.API_URL = 'https://main.invalid/v1'; process.env.API_Key = 'main-secret';
-  t.after(() => { if (oldUrl === undefined) delete process.env.API_URL; else process.env.API_URL = oldUrl; if (oldKey === undefined) delete process.env.API_Key; else process.env.API_Key = oldKey; });
+function mainEnv(t, apiUrl = 'https://main.invalid/v1', apiKey = 'main-secret') {
+  const trustRuntime = require('../modules/trustRuntime');
+  t.mock.method(trustRuntime, 'upstream', () => Object.freeze({ apiUrl, apiKey }));
 }
 
 test('Chinese summaries preserve browser and complete punctuation-delimited phrases', async (t) => {
@@ -109,7 +108,20 @@ for (const status of [400, 401, 403, 429, 500]) test(`HTTP ${status} retry polic
 
 for (const phase of ['request', 'body']) test(`timeout aborts ${phase} under one total deadline`, async (t) => {
   mainEnv(t); const { registry } = await setup(t, { classifierTimeoutMs: 100, smallModel: { enabled: true, model: 'tiny', retryDelayMs: 0 } }); let signal;
-  t.mock.method(globalThis, 'fetch', async (_url, options) => { signal = options.signal; if (phase === 'request') return new Promise(() => {}); return { ok: true, json: () => new Promise(() => {}) }; });
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    signal = options.signal;
+    const waitAbort = () => new Promise((_, reject) => {
+      if (options.signal?.aborted) {
+        reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+        return;
+      }
+      options.signal?.addEventListener('abort', () => {
+        reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+      }, { once: true });
+    });
+    if (phase === 'request') return waitAbort();
+    return { ok: true, json: () => waitAbort() };
+  });
   const started = Date.now(); const result = await Promise.race([registry._classifyWithSmallModel(record(), 'timeout'), new Promise((resolve) => setTimeout(() => resolve('deadline missed'), 400))]);
   assert.equal(result, null); assert.equal(signal?.aborted, true); assert.ok(Date.now() - started < 600); assert.match(registry.lastError, /超时/);
 });
@@ -125,11 +137,11 @@ test('v1 migrates only enabled/model from env once; v2 save and reopen ignore st
   const configPath = path.join(root, 'ToolConfigs', 'dynamic_tool_bridge.config.json');
   await fs.writeFile(configPath, JSON.stringify({ version: 1, smallModel: { enabled: false, model: 'old', endpoint: 'https://private.invalid', apiKey: 'private-secret', useMainConfig: false } }));
   await fs.writeFile(path.join(root, 'Plugin', 'DynamicToolBridge', 'config.env'), 'SmallModel_Enabled=true\nSmallModel_Model=官方/deepseek-flash\nSmallModel_API_Key=env-secret');
-  const registry = new DynamicToolRegistry(); await registry.initialize({ projectBasePath: root, watchConfigFiles: false });
+  const registry = new DynamicToolRegistry(); t.after(() => registry.destroy()); await registry.initialize({ projectBasePath: root, watchConfigFiles: false });
   assert.equal(registry.config.version, 2); assert.equal(registry.config.smallModel.model, '官方/deepseek-flash');
   await registry.updateConfig({ smallModel: { enabled: false, model: 'saved' } });
   await registry.reloadConfigFromDisk(); assert.equal(registry.config.smallModel.model, 'saved'); assert.equal(registry.config.smallModel.enabled, false);
-  const reopened = new DynamicToolRegistry(); await reopened.initialize({ projectBasePath: root, watchConfigFiles: false });
+  const reopened = new DynamicToolRegistry(); t.after(() => reopened.destroy()); await reopened.initialize({ projectBasePath: root, watchConfigFiles: false });
   assert.equal(reopened.config.smallModel.model, 'saved'); assert.doesNotMatch(await fs.readFile(configPath, 'utf8'), /endpoint|apiKey|secret|useMainConfig/);
 });
 
@@ -190,12 +202,12 @@ test('retry delay and attempts share the single total classifier timeout', async
 });
 
 test('native fetch body timeout really disconnects local HTTP response', async (t) => {
-  mainEnv(t); const http = require('node:http'); let disconnected;
+  const http = require('node:http'); let disconnected;
   const closed = new Promise((resolve) => { disconnected = resolve; });
   const server = http.createServer((_req, res) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.write('{"choices":['); res.on('close', disconnected); });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   t.after(() => { server.closeAllConnections(); return new Promise((resolve) => server.close(resolve)); });
-  process.env.API_URL = `http://127.0.0.1:${server.address().port}`;
+  mainEnv(t, `http://127.0.0.1:${server.address().port}`);
   const { registry } = await setup(t, { classifierTimeoutMs: 100, smallModel: { enabled: true, model: 'tiny', retryDelayMs: 0 } });
   assert.equal(await registry._classifyWithSmallModel(record(), 'real-abort'), null);
   assert.equal(await Promise.race([closed.then(() => true), new Promise((resolve) => setTimeout(() => resolve(false), 500))]), true);
