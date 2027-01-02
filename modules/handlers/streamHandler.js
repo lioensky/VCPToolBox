@@ -1049,6 +1049,19 @@ class StreamHandler {
           check = budgetGuard.check(body, 'tool_loop', { silent: true });
           console.warn(`[ContextBudget] 工具循环超预算，已压缩 ${slimmed} 条较早的工具结果: requestId=${id || 'none'} ${before} -> ${check.estimated} / ${check.limit}`);
         }
+        if (check.over && typeof contextBudget.slimOversizedLatestToolResults === 'function') {
+          const latestSlimmed = contextBudget.slimOversizedLatestToolResults(
+            currentMessagesForLoop,
+            roundStartIndex,
+            () => budgetGuard.check(build(), 'tool_loop', { silent: true }).over
+          );
+          if (latestSlimmed > 0) {
+            body = build();
+            const beforeLatest = check.estimated;
+            check = budgetGuard.check(body, 'tool_loop', { silent: true });
+            console.warn(`[ContextBudget] 单步巨型最新工具结果触发宽裕兜底瘦身 (${latestSlimmed} 次): requestId=${id || 'none'} ${beforeLatest} -> ${check.estimated} / ${check.limit}`);
+          }
+        }
       }
       if (check.over && budgetGuard.enforcing) {
         console.warn(`[ContextBudget] 工具循环已停止: requestId=${id || 'none'} estimated=${check.estimated} limit=${check.limit}`);

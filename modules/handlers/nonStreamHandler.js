@@ -375,6 +375,17 @@ class NonStreamHandler {
           check = budgetGuard.check(body, 'tool_loop', { silent: true });
           console.warn(`[ContextBudget] 工具循环超预算，已压缩 ${slimmed} 条较早的工具结果: ${before} -> ${check.estimated} / ${check.limit}`);
         }
+        if (check.over && typeof contextBudget.slimOversizedLatestToolResults === 'function') {
+          const latestSlimmed = contextBudget.slimOversizedLatestToolResults(
+            messages,
+            roundStartIndex,
+            () => budgetGuard.check(build(), 'tool_loop', { silent: true }).over
+          );
+          if (latestSlimmed > 0) {
+            body = build();
+            check = budgetGuard.check(body, 'tool_loop', { silent: true });
+          }
+        }
       }
       if (check.over && budgetGuard.enforcing) {
         console.warn(`[ContextBudget] 工具循环已停止: estimated=${check.estimated} limit=${check.limit}`);

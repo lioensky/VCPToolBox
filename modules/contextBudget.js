@@ -116,11 +116,33 @@ function estimateTextTokens(text) {
     return Math.ceil((chinese + text.length) / ESTIMATED_TOKEN_CHAR_DIVISOR);
 }
 
+function inlineMediaMime(part) {
+    const url = part?.type === 'image_url' ? part.image_url?.url : null;
+    const match = typeof url === 'string' ? url.match(/^data:([^;,]+);base64,/i) : null;
+    return match ? match[1].toLowerCase() : '';
+}
+
+function isImageMediaPart(part) {
+    if (!part || typeof part !== 'object') return false;
+    if (part.type !== 'image_url' && part.type !== 'image' && part.type !== 'input_image') return false;
+    const mime = inlineMediaMime(part);
+    return !mime.startsWith('audio/') && !mime.startsWith('video/');
+}
+
 function estimatePartTokens(part) {
     if (typeof part === 'string') return estimateTextTokens(part);
     if (!part || typeof part !== 'object') return 0;
     if (typeof part.text === 'string') return estimateTextTokens(part.text);
-    if (part.type === 'image_url' || part.type === 'image' || part.type === 'input_image') return IMAGE_PART_TOKENS;
+    if (isImageMediaPart(part)) return IMAGE_PART_TOKENS;
+    const mime = inlineMediaMime(part);
+    if (mime.startsWith('audio/') || mime.startsWith('video/')) {
+        const url = part.image_url?.url || '';
+        const commaAt = url.indexOf(',');
+        const b64Len = commaAt >= 0 ? url.length - commaAt - 1 : 0;
+        const approxBytes = Math.floor((b64Len * 3) / 4);
+        const factor = mime.startsWith('video/') ? 4 : (/wav|pcm/.test(mime) ? 1.5 : 6);
+        return Math.max(OPAQUE_PART_TOKENS, Math.min(65536, Math.ceil((approxBytes / 1024) * factor)));
+    }
     return OPAQUE_PART_TOKENS;
 }
 
@@ -170,7 +192,7 @@ function countImageParts(body) {
     for (const message of Array.isArray(body?.messages) ? body.messages : []) {
         if (!Array.isArray(message?.content)) continue;
         for (const part of message.content) {
-            if (part && (part.type === 'image_url' || part.type === 'image' || part.type === 'input_image')) count++;
+            if (isImageMediaPart(part)) count++;
         }
     }
     return count;
@@ -440,6 +462,37 @@ function slimToFit(messages, roundStartIndex, isOver) {
     return slimmed;
 }
 
+const LATEST_GIGANTIC_TIERS = Object.freeze([
+    Object.freeze({ head: 24000, tail: 12000, min: 40000 }),
+    Object.freeze({ head: 15000, tail: 6000, min: 25000 }),
+]);
+
+/**
+ * 单步巨型最新工具结果的最后一道宽裕兜底闸 (#859)：
+ * 仅在常规 `slimToFit`（严格保护 >= roundStartIndex）执行后依然超预算时由调用方显式触发；
+ * 仅对 `[roundStartIndex, messages.length)` 中的超大工具结果槽位（>= 25,000 字符）做宽裕头尾保留，
+ * 绝不触碰普通尺寸最新结果（< 25,000 字符）及任何 system / 真实 user / assistant 正文。
+ */
+function slimOversizedLatestToolResults(messages, roundStartIndex, isOver) {
+    if (!Array.isArray(messages) || !Number.isInteger(roundStartIndex)) return 0;
+    const from = Math.max(0, roundStartIndex);
+    if (from >= messages.length) return 0;
+    let slimmed = 0;
+    for (const tier of LATEST_GIGANTIC_TIERS) {
+        let tierChanged = 0;
+        for (let i = from; i < messages.length; i++) {
+            const msg = messages[i];
+            if (!isToolResultMessage(msg)) continue;
+            tierChanged += slimEarlierToolResults(messages, i + 1, { from: i, sizes: tier });
+        }
+        slimmed += tierChanged;
+        if (tierChanged > 0 && typeof isOver === 'function' && !isOver()) {
+            return slimmed;
+        }
+    }
+    return slimmed;
+}
+
 /** 请求体各部分的本地估算（未校准），用于报错时说明体积花在哪。 */
 function estimateBreakdown(body) {
     const messages = Array.isArray(body?.messages) ? body.messages : [];
@@ -561,6 +614,7 @@ module.exports = {
     lastRealUserIndex,
     slimToolResultBlocks,
     slimToFit,
+    slimOversizedLatestToolResults,
     estimateBreakdown,
     estimateTextTokens,
     estimateMessageTokens,
