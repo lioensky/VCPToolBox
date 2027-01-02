@@ -1000,27 +1000,33 @@ class StreamHandler {
     // 过了压缩线就在旁边发存档；存档回来了，把切点之前的消息换成存档（原地改），本轮保护起点随之前移。
     const loopBreakpoint = async (roundStartIndex) => {
       const loopCompaction = this.context.loopCompaction;
-      if (!loopCompaction) return roundStartIndex;
-      loopCompaction.atBreakpoint({ kind: 'tool', gateBusy: gateBusyAt(this.context), messages: currentMessagesForLoop });
-      let compactionWaitHeartbeat = null;
-      let spliced;
-      try {
-        spliced = await loopCompaction.spliceAt(currentMessagesForLoop, {
-          onWait: () => {
-            if (compactionWaitHeartbeat) return;
-            compactionWaitHeartbeat = setInterval(() => {
-              touchRequestActivity?.();
-              if (!res.writableEnded && !res.destroyed) {
-                try { res.write(': vcp-compaction-keepalive\n\n'); } catch (_) {}
-              }
-            }, 5000);
-            compactionWaitHeartbeat.unref?.();
-          }
-        });
-      } finally {
-        if (compactionWaitHeartbeat) clearInterval(compactionWaitHeartbeat);
+      let nextRoundStart = roundStartIndex;
+      if (loopCompaction) {
+        loopCompaction.atBreakpoint({ kind: 'tool', gateBusy: gateBusyAt(this.context), messages: currentMessagesForLoop });
+        let compactionWaitHeartbeat = null;
+        let spliced;
+        try {
+          spliced = await loopCompaction.spliceAt(currentMessagesForLoop, {
+            onWait: () => {
+              if (compactionWaitHeartbeat) return;
+              compactionWaitHeartbeat = setInterval(() => {
+                touchRequestActivity?.();
+                if (!res.writableEnded && !res.destroyed) {
+                  try { res.write(': vcp-compaction-keepalive\n\n'); } catch (_) {}
+                }
+              }, 5000);
+              compactionWaitHeartbeat.unref?.();
+            }
+          });
+        } finally {
+          if (compactionWaitHeartbeat) clearInterval(compactionWaitHeartbeat);
+        }
+        nextRoundStart = spliced ? roundStartIndex - (spliced.replaced - (currentMessagesForLoop.length - spliced.kept)) : roundStartIndex;
       }
-      return spliced ? roundStartIndex - (spliced.replaced - (currentMessagesForLoop.length - spliced.kept)) : roundStartIndex;
+      if (typeof this.context.foldConsumedHeavyMedia === 'function' && nextRoundStart > 0) {
+        await this.context.foldConsumedHeavyMedia(currentMessagesForLoop, nextRoundStart);
+      }
+      return nextRoundStart;
     };
     // 记下每一轮实际发出的请求：存档用同一份请求体加一句指令发出，命中缓存。
     const noteLoopSend = (body, round) => this.context.loopCompaction?.noteSent({

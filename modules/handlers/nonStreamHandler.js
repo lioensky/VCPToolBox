@@ -437,9 +437,19 @@ class NonStreamHandler {
     // 过了压缩线就在旁边发存档；存档回来了，把切点之前的消息换成存档（原地改）。
     const loopBreakpoint = async () => {
       const loopCompaction = this.context.loopCompaction;
-      if (!loopCompaction) return;
-      loopCompaction.atBreakpoint({ kind: 'tool', gateBusy: gateBusyAt(this.context), messages: currentMessagesForNonStreamLoop });
-      await loopCompaction.spliceAt(currentMessagesForNonStreamLoop);
+      if (loopCompaction) {
+        loopCompaction.atBreakpoint({ kind: 'tool', gateBusy: gateBusyAt(this.context), messages: currentMessagesForNonStreamLoop });
+        await loopCompaction.spliceAt(currentMessagesForNonStreamLoop);
+      }
+      if (typeof this.context.foldConsumedHeavyMedia === 'function') {
+        let roundStartIndex = currentMessagesForNonStreamLoop.length;
+        for (let i = currentMessagesForNonStreamLoop.length - 1; i >= 0; i--) {
+          if (currentMessagesForNonStreamLoop[i]?.role === 'assistant') { roundStartIndex = i; break; }
+        }
+        if (roundStartIndex > 0) {
+          await this.context.foldConsumedHeavyMedia(currentMessagesForNonStreamLoop, roundStartIndex);
+        }
+      }
     };
     // 这一批的时间戳是这一轮存档的契约点（Chat 原样存进历史，下一句按它接续）。
     const noteToolBatch = content => {
