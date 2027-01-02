@@ -40,11 +40,17 @@ const TagConsistencyService = require('./modules/knowledgeBase/tagConsistencySer
 // 尝试加载 Rust Vexus 引擎
 let VexusIndex = null;
 let NativeKnowledgeRuntime = null;
+let vexusAbiStatus = null;
 try {
     const vexusModule = require('./rust-vexus-lite');
     VexusIndex = vexusModule.VexusIndex;
     NativeKnowledgeRuntime = vexusModule.NativeKnowledgeRuntime || null;
-    console.log('[KnowledgeBase] 🦀 Vexus-Lite Rust engine loaded');
+    vexusAbiStatus = vexusModule.abiStatus || null;
+    console.log(
+        vexusAbiStatus && !vexusAbiStatus.complete
+            ? `[KnowledgeBase] 🦀 Vexus-Lite Rust engine loaded (degraded ABI: ${vexusAbiStatus.notice})`
+            : '[KnowledgeBase] 🦀 Vexus-Lite Rust engine loaded'
+    );
 } catch (e) {
     console.error('[KnowledgeBase] ❌ Critical: Vexus-Lite not found.');
     process.exit(1);
@@ -2991,7 +2997,12 @@ this.tagMemoV10Engine = new TagMemoV10Engine(
                     : allowedFileIds,
                 globalK: finalK
             }),
-            diagnostics: { reason: 'memo-unavailable', retrievalEngine: 'warped_ann', degraded: true }
+            diagnostics: {
+                reason: 'memo-unavailable',
+                retrievalEngine: 'warped_ann',
+                degraded: true,
+                ...(vexusAbiStatus?.notice ? { abiNotice: vexusAbiStatus.notice } : {})
+            }
         });
         const isStaleMemo = error => /(?:MEMO_ARTIFACT_UNAVAILABLE|MEMO_RUNTIME_UNAVAILABLE|TAGMEMO_ARTIFACT_UNAVAILABLE|KNOWLEDGE_STORE_DERIVED_DEPENDENCY_CONFLICT|observation.*(?:not found|expired|unavailable|mismatch))/i
             .test(String(error.code || '') + ' ' + String(error.message || ''));

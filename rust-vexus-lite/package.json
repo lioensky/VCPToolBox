@@ -2,22 +2,23 @@
   "name": "vexus-lite",
   "version": "0.1.0",
   "description": "Lightweight Rust-powered vector index for TagVectorManager",
-  "main": "index.js",
+  "main": "entry.js",
+  "types": "index.d.ts",
   "scripts": {
     "build": "napi build --platform --release",
     "build:debug": "napi build target/debug/napi --platform",
     "artifacts": "napi artifacts"
   },
   "napi": {
-    "name": "vexus-lite",
-    "triples": {
-      "defaults": true,
-      "additional": [
-        "x86_64-pc-windows-msvc",
-        "x86_64-unknown-linux-gnu",
-        "aarch64-apple-darwin"
-      ]
-    }
+    "binaryName": "vexus-lite",
+    "targets": [
+      "x86_64-pc-windows-msvc",
+      "x86_64-unknown-linux-gnu",
+      "x86_64-unknown-linux-musl",
+      "aarch64-unknown-linux-gnu",
+      "aarch64-unknown-linux-musl",
+      "aarch64-apple-darwin"
+    ]
   },
   "devDependencies": {
     "@napi-rs/cli": "^2.16.0"

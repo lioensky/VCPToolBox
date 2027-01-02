@@ -705,9 +705,8 @@ test('classification uses RAG embedding fallback when no small model or classifi
 });
 
 test('small model migrates private model once but uses only main API credentials', async (t) => {
-  const oldUrl = process.env.API_URL, oldKey = process.env.API_Key;
-  process.env.API_URL = 'https://main.local'; process.env.API_Key = 'main-key';
-  t.after(() => { if (oldUrl === undefined) delete process.env.API_URL; else process.env.API_URL = oldUrl; if (oldKey === undefined) delete process.env.API_Key; else process.env.API_Key = oldKey; });
+  const trustRuntime = require('../modules/trustRuntime');
+  t.mock.method(trustRuntime, 'upstream', () => Object.freeze({ apiUrl: 'https://main.local', apiKey: 'main-key' }));
   const projectRoot = await makeProjectRoot();
   const privateConfigDir = path.join(projectRoot, 'Plugin', 'DynamicToolBridge');
   await fs.mkdir(privateConfigDir, { recursive: true });
@@ -745,9 +744,11 @@ test('small model migrates private model once but uses only main API credentials
     makeManifest('PrivateSearch', 'Search the web with a private classifier.')
   ]);
   const registry = new DynamicToolRegistry();
+  t.after(() => registry.destroy());
   await registry.initialize({
     pluginManager,
     projectBasePath: projectRoot,
+    watchConfigFiles: false,
     config: testConfig()
   });
 
@@ -784,16 +785,8 @@ test('small model can reuse main upstream config with only model name', async (t
     'SmallModel_Model=main-config-classifier'
   ].join('\n'), 'utf8');
 
-  const oldApiUrl = process.env.API_URL;
-  const oldApiKey = process.env.API_Key;
-  process.env.API_URL = 'https://upstream.local';
-  process.env.API_Key = 'main-upstream-key';
-  t.after(() => {
-    if (oldApiUrl === undefined) delete process.env.API_URL;
-    else process.env.API_URL = oldApiUrl;
-    if (oldApiKey === undefined) delete process.env.API_Key;
-    else process.env.API_Key = oldApiKey;
-  });
+  const trustRuntime = require('../modules/trustRuntime');
+  t.mock.method(trustRuntime, 'upstream', () => Object.freeze({ apiUrl: 'https://upstream.local', apiKey: 'main-upstream-key' }));
 
   const requests = [];
   t.mock.method(globalThis, 'fetch', async (url, options) => {
@@ -821,9 +814,11 @@ test('small model can reuse main upstream config with only model name', async (t
     makeManifest('MainConfigSearch', 'Search the web with the main upstream classifier.')
   ]);
   const registry = new DynamicToolRegistry();
+  t.after(() => registry.destroy());
   await registry.initialize({
     pluginManager,
     projectBasePath: projectRoot,
+    watchConfigFiles: false,
     config: testConfig()
   });
 
@@ -846,12 +841,8 @@ test('small model classification asks for compact briefs and clamps verbose resp
     'SmallModel_Model=compact-classifier'
   ].join('\n'), 'utf8');
 
-  const oldApiUrl = process.env.API_URL;
-  process.env.API_URL = 'https://upstream.local';
-  t.after(() => {
-    if (oldApiUrl === undefined) delete process.env.API_URL;
-    else process.env.API_URL = oldApiUrl;
-  });
+  const trustRuntime = require('../modules/trustRuntime');
+  t.mock.method(trustRuntime, 'upstream', () => Object.freeze({ apiUrl: 'https://upstream.local', apiKey: '' }));
 
   const requests = [];
   t.mock.method(globalThis, 'fetch', async (url, options) => {
@@ -879,9 +870,11 @@ test('small model classification asks for compact briefs and clamps verbose resp
     makeManifest('CompactSearch', 'Search the web with the main upstream classifier.')
   ]);
   const registry = new DynamicToolRegistry();
+  t.after(() => registry.destroy());
   await registry.initialize({
     pluginManager,
     projectBasePath: projectRoot,
+    watchConfigFiles: false,
     config: testConfig()
   });
 
@@ -896,9 +889,8 @@ test('small model classification asks for compact briefs and clamps verbose resp
 });
 
 test('small model ignores legacy independent endpoint even when reuse flag is false', async (t) => {
-  const oldUrl = process.env.API_URL, oldKey = process.env.API_Key;
-  process.env.API_URL = 'https://main.local'; process.env.API_Key = 'main-key';
-  t.after(() => { if (oldUrl === undefined) delete process.env.API_URL; else process.env.API_URL = oldUrl; if (oldKey === undefined) delete process.env.API_Key; else process.env.API_Key = oldKey; });
+  const trustRuntime = require('../modules/trustRuntime');
+  t.mock.method(trustRuntime, 'upstream', () => Object.freeze({ apiUrl: 'https://main.local', apiKey: 'main-key' }));
   const projectRoot = await makeProjectRoot();
   const privateConfigDir = path.join(projectRoot, 'Plugin', 'DynamicToolBridge');
   await fs.mkdir(privateConfigDir, { recursive: true });
@@ -936,9 +928,11 @@ test('small model ignores legacy independent endpoint even when reuse flag is fa
     makeManifest('IndependentSearch', 'Search the web with an independent classifier.')
   ]);
   const registry = new DynamicToolRegistry();
+  t.after(() => registry.destroy());
   await registry.initialize({
     pluginManager,
     projectBasePath: projectRoot,
+    watchConfigFiles: false,
     config: testConfig()
   });
 

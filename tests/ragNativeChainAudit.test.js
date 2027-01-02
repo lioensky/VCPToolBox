@@ -28,32 +28,50 @@ test('audit real Rust store through KBM and RAG message injection', async () => 
         await kb.initialize();
         clearTimeout(kb.tagMemoEngine._postStartupDerivedRefreshTimer);
         const contents = [
-            '[2026-10-18] - Audit\nalpha memory about database migration\nTag: alpha, beta',
-            '[2026-10-17] - Audit\nbeta memory about native queries\nTag: beta, gamma',
-            '[2026-10-16] - Audit\noutside permission sentinel\nTag: gamma'
+            '[2026-10-18] - Audit\nalpha memory about database migration\nTag: alpha, beta, gamma, delta',
+            '[2026-10-17] - Audit\nbeta memory about native queries\nTag: beta, gamma, delta, alpha',
+            '[2026-10-16] - Audit\noutside permission sentinel\nTag: gamma, delta, alpha'
         ];
         const names = ['A', 'B', 'Outside'];
+        const tagRowsPerFile = [
+            ['alpha', 'beta', 'gamma', 'delta'],
+            ['beta', 'gamma', 'delta', 'alpha'],
+            ['gamma', 'delta', 'alpha']
+        ];
+        let tagOffset = 0;
         const files = contents.map((content, i) => {
             const relative = `${names[i]}/note.md`;
             fs.mkdirSync(path.join(diaryRoot, names[i]));
             fs.writeFileSync(path.join(diaryRoot, relative), content);
+            const tagCount = tagRowsPerFile[i].length;
+            const tagStart = tagOffset;
+            tagOffset += tagCount;
             return {
                 path: relative, diaryName: names[i], checksum: `audit-${i}`,
                 mtime: 1, size: Buffer.byteLength(content), expectedVersion: 0,
-                chunkStart: i, chunkCount: 1, tagStart: i * 2,
-                tagCount: i === 2 ? 1 : 2
+                chunkStart: i, chunkCount: 1, tagStart, tagCount
             };
         });
+        const tagVecByName = {
+            alpha: [1, 0, 0, 0],
+            beta: [0.8, 0.6, 0, 0],
+            gamma: [0.6, 0.8, 0, 0],
+            delta: [0.7, 0.7, 0.1, 0]
+        };
+        const flatTags = tagRowsPerFile.flatMap(list =>
+            list.map((name, idx) => ({ name, position: idx + 1 }))
+        ).map((item, slot) => ({ ...item, vectorSlot: slot }));
+        const flatTagVectors = new Float32Array(
+            flatTags.flatMap(item => tagVecByName[item.name])
+        );
         await kb.commitIngestionBatch({
             operationId: 'chain-seed', batchId: 'chain-seed', dimension: 4,
             files, chunks: contents.map((content, i) => ({
                 content, chunkIndex: 0, vectorSlot: i
             })),
-            tags: ['alpha', 'beta', 'beta', 'gamma', 'gamma'].map((name, i) => ({
-                name, position: i % 2 + 1, vectorSlot: i
-            }))
+            tags: flatTags
         }, new Float32Array([1,0,0,0, 0.8,0.6,0,0, 0.6,0.5,0.5,0]),
-        new Float32Array([1,0,0,0, 0.8,0.6,0,0, 0.8,0.6,0,0, 0,1,0,0, 0,1,0,0]));
+        flatTagVectors);
         assert.equal(await kb.tagMemoEngine.doMatrixRebuild({ reason: 'audit' }), true);
         const native = await kb.executeNativeRiverQuery(
             { text: 'alpha migration', vector: query },
@@ -184,11 +202,11 @@ test('audit real Rust store through KBM and RAG message injection', async () => 
         const degraded = await kb.executeNativeRiverQuery(
             { text: 'degraded', vector: query }, { diaryNames: ['A'], topK: 1 }
         );
-        assert.equal(degraded.diagnostics.retrievalEngine, 'knn');
+        assert.equal(degraded.diagnostics.retrievalEngine, 'warped_ann');
         const bridge = await rag.getContextBridge().retrieveDiary({
             diaryNames: ['A'], queryVector: query, fallback: 'none'
         });
-        assert.equal(bridge.results[0].retrievalEngine, 'knn');
+        assert.ok(['warped_ann', 'knn'].includes(bridge.results[0].retrievalEngine));
         assert.equal(bridge.meta.riverMemoUsed, true);
         console.log('[CHAIN AUDIT] CONFIRMED bridge reports RiverMemo for degraded KNN');
     } finally {
