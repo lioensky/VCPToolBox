@@ -444,14 +444,17 @@ async function archiveFiles(urlList, newFilePath = '') {
             await assertSafePath(dailyNoteRootPath, sourcePath);
             if (!(await fs.lstat(sourcePath)).isFile()) throw Error('不是普通文件');
             const { name, ext } = path.parse(parts[1]);
+            const sourceSubDir = path.join(archiveDir, parts[0]);
+            await assertSafePath(dailyNoteRootPath, sourceSubDir);
+            await fs.mkdir(sourceSubDir, { recursive: true });
             for (let i = 1; ; i++) {
                 const destName = i === 1 ? parts[1] : `${name}(${i})${ext}`;
-                const destPath = path.join(archiveDir, destName);
+                const destPath = path.join(sourceSubDir, destName);
                 try { await fs.copyFile(sourcePath, destPath, fsConstants.COPYFILE_EXCL); }
                 catch (err) { if (err.code === 'EEXIST' && i < 1000) continue; throw err; }
                 try { await fs.unlink(sourcePath); }
                 catch (err) { await fs.unlink(destPath); throw err; }
-                moveResults.push({ url, status: 'success', sourcePath, archivedUrl: `${ARCHIVE_FOLDER}/${destName}` });
+                moveResults.push({ url, status: 'success', sourcePath, archivedUrl: `${ARCHIVE_FOLDER}/${parts[0]}/${destName}` });
                 break;
             }
         } catch (err) { moveResults.push({ url, status: 'error', message: err.message }); }
@@ -485,6 +488,75 @@ async function archiveFiles(urlList, newFilePath = '') {
         mutationPaths: {
             upserts: newFilePath ? [newFilePath] : [],
             deletes: deletedSourcePaths
+        }
+    };
+}
+
+async function restoreFiles(urlList, explicitTargetFolder = '') {
+    const cleanOverride = typeof explicitTargetFolder === 'string' ? explicitTargetFolder.trim() : '';
+    if (cleanOverride && (cleanOverride.includes('/') || cleanOverride.includes('\\') || [ARCHIVE_FOLDER, ...IGNORED_FOLDERS].some(f => f.toLowerCase() === cleanOverride.toLowerCase()))) {
+        return { status: 'error', error: '无效的 targetFolder：必须为单个常规日记文件夹名称。' };
+    }
+    const restoreResults = [];
+    for (const url of new Set(urlList)) {
+        try {
+            const parts = url.split('/');
+            const validNested = parts.length === 3 && parts[0] === ARCHIVE_FOLDER;
+            const validFlat = parts.length === 2 && parts[0] === ARCHIVE_FOLDER && Boolean(cleanOverride);
+            if ((!validNested && !validFlat) || url.includes('\\')) {
+                throw Error('需要 已整理/原文件夹/日记文件 相对路径（旧版扁平路径需配合 targetFolder）');
+            }
+            const fileName = parts[parts.length - 1];
+            const destFolder = cleanOverride || parts[1];
+            if ([ARCHIVE_FOLDER, ...IGNORED_FOLDERS].some(f => f.toLowerCase() === destFolder.toLowerCase()) || !/\.(md|txt)$/i.test(fileName)) {
+                throw Error('目标文件夹或文件扩展名不受支持');
+            }
+            const sourcePath = resolveSafePath(dailyNoteRootPath, url);
+            await assertSafePath(dailyNoteRootPath, sourcePath);
+            if (!(await fs.lstat(sourcePath)).isFile()) throw Error('不是普通文件');
+
+            const destRelUrl = `${destFolder}/${fileName}`;
+            const destDir = resolveSafePath(dailyNoteRootPath, destFolder, { singleSegment: true });
+            await assertSafePath(dailyNoteRootPath, destDir);
+            await fs.mkdir(destDir, { recursive: true });
+            const destPath = resolveSafePath(dailyNoteRootPath, destRelUrl);
+            await assertSafePath(dailyNoteRootPath, destPath);
+
+            try {
+                await fs.copyFile(sourcePath, destPath, fsConstants.COPYFILE_EXCL);
+            } catch (err) {
+                if (err.code === 'EEXIST') throw Error(`目标位置已存在同名日记 (${destRelUrl})，已拒绝覆盖`);
+                throw err;
+            }
+            try {
+                await fs.unlink(sourcePath);
+            } catch (err) {
+                await fs.unlink(destPath);
+                throw err;
+            }
+            restoreResults.push({ url, status: 'success', destPath, restoredUrl: destRelUrl });
+        } catch (err) {
+            restoreResults.push({ url, status: 'error', message: err.message });
+        }
+    }
+    const successCount = restoreResults.filter(r => r.status === 'success').length;
+    const failCount = restoreResults.filter(r => r.status === 'error').length;
+    const upsertedDestPaths = restoreResults.filter(r => r.status === 'success' && r.destPath).map(r => r.destPath);
+    let summaryMessage = `📦 恢复结果: ${successCount} 个归档文件恢复成功`;
+    if (failCount > 0) {
+        summaryMessage += `，${failCount} 个文件恢复失败\n失败详情:\n` +
+            restoreResults.filter(r => r.status === 'error').map(r => `  - ${r.url}: ${r.message}`).join('\n');
+    }
+    summaryMessage += `\n🧠 知识库索引将在后台更新。`;
+    if (!successCount) return { status: 'error', error: summaryMessage, items: restoreResults };
+    return {
+        items: restoreResults,
+        status: failCount > 0 ? 'partial' : 'success',
+        result: summaryMessage,
+        indexStatus: 'queued',
+        mutationPaths: {
+            upserts: upsertedDestPaths,
+            deletes: []
         }
     };
 }
@@ -694,12 +766,17 @@ async function processToolCall(args, context = {}) {
             if (!urls.length) return { status: 'error', error: '需要 urls（文件夹/日记文件，每行一个）。' };
             return queueDiaryMutation(command, () => archiveFiles(urls));
         }
+        case 'restore': {
+            const urls = typeof params.urls === 'string' ? params.urls.split('\n').map(s => s.trim()).filter(Boolean) : [];
+            if (!urls.length) return { status: 'error', error: '需要 urls（已整理/原文件夹/日记文件，每行一个）。' };
+            return queueDiaryMutation(command, () => restoreFiles(urls, params.targetFolder));
+        }
         case 'associate':
             return await handleAssociateCommand(params);
         default:
             return {
                 status: "error",
-                error: `未知命令: '${command}'。可用命令: list, organize, archive, associate。`
+                error: `未知命令: '${command}'。可用命令: list, organize, archive, restore, associate。`
             };
     }
 }

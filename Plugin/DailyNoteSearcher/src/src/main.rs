@@ -555,7 +555,7 @@ impl AppConfig {
             .ignored_folders
             .clone()
             .or_else(|| env::var("IGNORED_FOLDERS").ok())
-            .unwrap_or_else(|| "VectorStore,DebugLog".to_string());
+            .unwrap_or_else(|| "VectorStore,DebugLog,已整理".to_string());
 
         let ignored_folders = ignored_str
             .split(|ch| matches!(ch, ',' | '，' | '|'))

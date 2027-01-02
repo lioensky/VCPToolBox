@@ -9,7 +9,6 @@ const { execFileSync, spawn } = require('node:child_process');
 const REPO_ROOT = path.resolve(__dirname, '..');
 
 const TARGET_PLUGINS = [
-    { name: 'BilibiliFetch', files: ['BilibiliFetch.py'], manifest: 'plugin-manifest.json' },
     { name: 'UrlFetch', files: ['UrlFetch.js'], manifest: 'plugin-manifest.json' },
     { name: 'DailyNote', files: ['dailynote.js'], manifest: 'plugin-manifest.json' },
     { name: 'DMXDoubaoGen', files: ['DoubaoGen.js'], manifest: 'plugin-manifest.json' },
@@ -70,7 +69,7 @@ function runStdioPlugin(scriptPath, args, env) {
     });
 }
 
-test('all 21 built-in plugins declare USE_PUBLIC_URL in manifest and normalize base URLs without raw :PORT/pw= or VAR_HTTPS_URL/pw=', () => {
+test('all 20 built-in public-URL plugins declare USE_PUBLIC_URL in manifest and normalize base URLs without raw :PORT/pw= or VAR_HTTPS_URL/pw=', () => {
     const hardcodedPortPwPattern = /:\$\{[^}]*(?:PORT|port)[^}]*\}\/pw=|:\{server_port\}\/pw=/;
     const rawHttpsSlashPattern = /\$\{\s*VAR_HTTPS_URL\s*\}\/(?:pw=|images\/|files\/)/;
 
@@ -294,46 +293,41 @@ test('FileListGenerator respects USE_PUBLIC_URL=false (default) and USE_PUBLIC_U
     }
 });
 
-test('BilibiliFetch get_accessible_url respects USE_PUBLIC_URL=false (default) and USE_PUBLIC_URL=true', (t) => {
+test('BilibiliFetch get_accessible_url omits credentials/ports and rejects outside paths', (t) => {
     const pyBin = resolvePythonBin();
     if (!pyBin) {
         t.skip('Python interpreter not available');
         return;
     }
+    const manifestPath = path.join(REPO_ROOT, 'Plugin', 'BilibiliFetch', 'plugin-manifest.json');
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8').replace(/^\uFEFF/, ''));
+    assert.equal(Object.prototype.hasOwnProperty.call(manifest.configSchema || {}, 'USE_PUBLIC_URL'), false);
+
     const pyScript = `
 import os, sys, tempfile
 sys.path.insert(0, os.path.join(${JSON.stringify(REPO_ROOT)}, "Plugin", "BilibiliFetch"))
 import BilibiliFetch as bf
 
 with tempfile.TemporaryDirectory() as td:
-    img_dir = os.path.join(td, "image", "bili")
+    img_dir = os.path.join(td, "image", "bilibili", "sub")
     os.makedirs(img_dir, exist_ok=True)
-    img_path = os.path.join(img_dir, "snap.jpg")
+    img_path = os.path.join(img_dir, "snap 1.jpg")
     open(img_path, "wb").write(b"x")
+    outside_path = os.path.join(td, "image", "other.jpg")
+    open(outside_path, "wb").write(b"x")
 
     os.environ["PROJECT_BASE_PATH"] = td
-    os.environ["IMAGESERVER_IMAGE_KEY"] = "imgkey"
+    os.environ["IMAGESERVER_IMAGE_KEY"] = "secret_imgkey"
     os.environ["VarHttpUrl"] = "http://localhost/"
     os.environ["VarHttpsUrl"] = "https://example.com/"
     os.environ["SERVER_PORT"] = "6005"
 
-    os.environ.pop("USE_PUBLIC_URL", None)
-    u_default = bf.get_accessible_url(img_path)
-    assert u_default == "http://localhost:6005/pw=imgkey/images/bili/snap.jpg", u_default
-
-    os.environ["USE_PUBLIC_URL"] = "false"
-    u_false = bf.get_accessible_url(img_path)
-    assert u_false == "http://localhost:6005/pw=imgkey/images/bili/snap.jpg", u_false
-
-    os.environ["USE_PUBLIC_URL"] = "true"
-    u_true = bf.get_accessible_url(img_path)
-    assert u_true == "https://example.com/pw=imgkey/images/bili/snap.jpg", u_true
-
-    os.environ["VarHttpsUrl"] = ""
-    u_fallback = bf.get_accessible_url(img_path)
-    assert u_fallback == "http://localhost/pw=imgkey/images/bili/snap.jpg", u_fallback
-print("BILIBILI_PUBLIC_URL_OK")
+    snap_url = bf.get_accessible_url(img_path)
+    assert snap_url == "/images/bilibili/sub/snap%201.jpg", snap_url
+    assert "secret_imgkey" not in snap_url and "pw=" not in snap_url
+    assert bf.get_accessible_url(outside_path) is None
+print("BILIBILI_SAFE_SNAPSHOT_PATH_OK")
 `;
     const out = execFileSync(pyBin, ['-c', pyScript], { encoding: 'utf8' });
-    assert.match(out, /BILIBILI_PUBLIC_URL_OK/);
+    assert.match(out, /BILIBILI_SAFE_SNAPSHOT_PATH_OK/);
 });

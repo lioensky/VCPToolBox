@@ -3,7 +3,7 @@
   "name": "DailyNoteManager",
   "version": "2.1.0",
   "displayName": "日记整理器",
-  "description": "日记管理：list 列出，organize 合并后归档，archive 仅归档，associate 语义联想。",
+  "description": "日记管理：list 列出，organize 合并后归档，archive 仅归档，restore 从已整理恢复，associate 语义联想。",
   "author": "VCP",
   "pluginType": "hybridservice",
   "requiresJevClient": true,
@@ -113,7 +113,7 @@
       },
       {
         "commandIdentifier": "archive",
-        "description": "仅将指定日记移到已整理，不创建合并日记。不需要 maid、Date、Content 或 Tag。",
+        "description": "仅将指定日记移到已整理/<原文件夹>/ 冷冻归档（退出日常召回），不创建合并日记。不需要 maid、Date、Content 或 Tag。",
         "parameters": [
           {
             "name": "urls",
@@ -128,7 +128,32 @@
           "injectCommand": true
         },
         "command": "archive",
-        "shortDescription": "仅将指定日记移到已整理，不创建合并日记"
+        "shortDescription": "仅将指定日记移到已整理冷冻归档，退出日常召回"
+      },
+      {
+        "commandIdentifier": "restore",
+        "description": "将已整理目录中的归档日记恢复回原日记文件夹（重新进入索引召回）。遇到目标位置已有同名文件时拒绝覆盖以保护现行版本。",
+        "parameters": [
+          {
+            "name": "urls",
+            "type": "string",
+            "required": true,
+            "description": "已整理归档相对路径（如 已整理/原文件夹/文件名.md，或旧版扁平路径 已整理/文件名.md 配合 targetFolder），多个用换行分隔。"
+          },
+          {
+            "name": "targetFolder",
+            "type": "string",
+            "required": false,
+            "description": "可选目标日记文件夹名；仅当恢复旧版扁平路径（已整理/文件名.md）或需恢复至指定空位文件夹时使用。"
+          }
+        ],
+        "invocation": {
+          "routeKey": "command",
+          "command": "restore",
+          "injectCommand": true
+        },
+        "command": "restore",
+        "shortDescription": "从已整理恢复归档日记（同名拒绝覆盖）"
       },
       {
         "commandIdentifier": "associate",
