@@ -1392,7 +1392,8 @@ class RAGDiaryPlugin {
                     ghostTags, // 🌟 V6: 传递幽灵节点
                     collectedAttachments, // 🌟 V7: 传递附件收集器
                     isFreshTimeConversationStart, // 🌟 Time 新对话补充召回开关
-                    requestCache // 🌟 单轮请求级缓存
+                    requestCache, // 🌟 单轮请求级缓存
+                    systemMessage.role === 'system' ? pluginConfig?.diaryDelta : null
                 );
 
                 newMessages[index].content = this._replaceTextInContent(
@@ -1588,7 +1589,7 @@ class RAGDiaryPlugin {
     }
 
     // V3.0 新增: 处理单条 system 消息内容的辅助函数
-    async _processSingleSystemMessage(content, queryVector, userContent, aiContent, combinedQueryForDisplay, dynamicK, timeRanges, processedDiaries, isAIMemoLicensed, dynamicTagWeight = 0.15, tagTruncationRatio = 0.5, metrics = {}, historySegments = [], contextDiaryPrefixes = new Set(), messages = [], ghostTags = [], collectedAttachments = [], isFreshTimeConversationStart = false, requestCache = null) {
+    async _processSingleSystemMessage(content, queryVector, userContent, aiContent, combinedQueryForDisplay, dynamicK, timeRanges, processedDiaries, isAIMemoLicensed, dynamicTagWeight = 0.15, tagTruncationRatio = 0.5, metrics = {}, historySegments = [], contextDiaryPrefixes = new Set(), messages = [], ghostTags = [], collectedAttachments = [], isFreshTimeConversationStart = false, requestCache = null, diaryDelta = null) {
         if (!this.pushVcpInfo) {
             console.warn('[RAGDiaryPlugin] _processSingleSystemMessage: pushVcpInfo is null. Cannot broadcast RAG details.');
         }
@@ -1964,6 +1965,11 @@ class RAGDiaryPlugin {
                             isFreshTimeConversationStart, // 🌟 Time 新对话补充召回
                             requestCache
                         });
+                        // Register only ordinary, role-approved single diaries; never parse scopes from chat.
+                        if (diaryDelta && /^(?::\d+(?:\.\d+)?)?(?:::Truncate\d+(?:\.\d+)?)?$/.test(modifiers)) {
+                            diaryDelta.record({ dbName, modifiers, queryVector, userContent, aiContent,
+                                dynamicK, rendered: retrievedContent });
+                        }
                         return { placeholder, content: retrievedContent };
                     } catch (error) {
                         console.error(`[RAGDiaryPlugin] 处理占位符时出错 (${dbName}):`, error);
@@ -2870,6 +2876,53 @@ class RAGDiaryPlugin {
         return refreshedContent;
     }
 
+    // Preserve the first turn's user/assistant vector rather than embedding a receipt alone.
+    async retrieveDiaryDelta({ sources, evidence, signal }) {
+        const clue = this._stripEmoji(this._stripHtml(evidence)).trim();
+        if (!clue || signal.aborted) return [];
+        const vector = await this.getSingleEmbeddingCached(clue, { contextRole: 'tool', signal });
+        if (!vector || signal.aborted) return [];
+
+        const run = async () => {
+            const documents = new Map();
+            for (const source of sources) {
+                if (signal.aborted) return [];
+                const { dbName, modifiers, dynamicK, userContent, aiContent } = source;
+                if (!dbName || /[\\/:|]/.test(dbName) || dbName === '.' || dbName === '..') continue;
+                const queryVector = this._getWeightedAverageVector([source.queryVector, vector], [0.6, 0.4]);
+                if (!queryVector) continue;
+                const requestCache = this._createRequestCache();
+                requestCache.signal = signal;
+                const rows = await this._processRAGPlaceholder({
+                    dbName, modifiers, queryVector, dynamicK, userContent, aiContent,
+                    combinedQueryForDisplay: '[diary delta]', timeRanges: [], requestCache,
+                    returnRawResults: true, diaryDelta: true
+                });
+                if (!Array.isArray(rows) || signal.aborted) continue;
+                const threshold = this._extractTruncateThreshold(modifiers) || 0.6;
+                for (const row of rows) {
+                    if (signal.aborted) return [];
+                    const score = row?.rerank_score ?? row?.score;
+                    if (!Number.isFinite(score) || score < threshold || typeof row.fullPath !== 'string') continue;
+                    const parts = row.fullPath.split(/[\\/]/);
+                    if (parts.length < 2 || parts[0] !== dbName || parts.some(p => !p || p === '.' || p === '..' || p.includes(':'))) continue;
+                    if (documents.has(row.fullPath)) continue;
+                    try {
+                        const root = await fs.realpath(dailyNoteRootPath);
+                        const absolute = path.join(root, ...parts);
+                        if (await fs.realpath(absolute) !== absolute) continue;
+                        const text = await fs.readFile(absolute, { encoding: 'utf8', signal });
+                        if (text.trim()) documents.set(row.fullPath, { fullPath: row.fullPath, text, score });
+                    } catch {
+                        // Missing or redirected files never fall back to a partial chunk.
+                    }
+                }
+            }
+            return [...documents.values()].sort((a, b) => b.score - a.score);
+        };
+        return typeof this.vectorDBManager?.withMemoObservationScope === 'function'
+            ? this.vectorDBManager.withMemoObservationScope(run) : run();
+    }
     async _processRAGPlaceholder(options) {
         const {
             dbName,
@@ -2924,7 +2977,7 @@ class RAGDiaryPlugin {
 
         // 2️⃣ 尝试从缓存获取
         // River 元思考需要本轮原生观测，不能把历史正文缓存当作有效 Sense。
-        const cachedResult = requestCache?.riverThinking && /::RiverMemo(?=(?::\d+(?:\.\d+)?)?(?:$|::))/i.test(modifiers)
+        const cachedResult = options.diaryDelta || requestCache?.riverThinking && /::RiverMemo(?=(?::\d+(?:\.\d+)?)?(?:$|::))/i.test(modifiers)
             ? null : this._getCachedResult(cacheKey);
         if (cachedResult) {
             // 缓存命中时同步回灌同轮个人记忆桥 chunkId，防止 V3 日记桥在缓存命中轮次静默丢失
