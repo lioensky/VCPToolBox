@@ -27,10 +27,13 @@ const CONTINUATION_PROMPT = `[系统提示:][VCHAT上下文智能压缩块]
 {{context_checkpoint}}
 {{latest_diaries}}`;
 
-function continuationMessage(checkpoint) {
+function continuationMessage(checkpoint, latestDiaries = '') {
+    const diariesSection = typeof latestDiaries === 'string' && latestDiaries.trim()
+        ? latestDiaries.trim()
+        : '';
     const content = CONTINUATION_PROMPT
         .replace('{{context_checkpoint}}', () => checkpoint)
-        .replace('{{latest_diaries}}', () => '')
+        .replace('{{latest_diaries}}', () => diariesSection)
         .trimEnd();
     return { role: 'user', content };
 }
