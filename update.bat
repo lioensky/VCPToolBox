@@ -6,6 +6,16 @@ title VCPToolBox Global Updater
 REM Always run from the repository root where this script is located.
 cd /d "%~dp0" || goto :fail_directory
 
+set "NO_PAUSE=0"
+set "CHECK_ONLY=0"
+:parse_args
+if "%~1"=="" goto :args_done
+if /I "%~1"=="--no-pause" set "NO_PAUSE=1"
+if /I "%~1"=="--check-only" set "CHECK_ONLY=1"
+shift
+goto :parse_args
+:args_done
+
 echo ============================================================
 echo              VCPToolBox Global Updater
 echo ============================================================
@@ -15,23 +25,43 @@ call :check_command git "Git"
 if errorlevel 1 goto :fail
 call :check_command node "Node.js"
 if errorlevel 1 goto :fail
-call :check_command npm "npm"
-if errorlevel 1 goto :fail
-call :check_command cargo "Rust Cargo"
-if errorlevel 1 goto :fail
-call :check_command rustc "Rust compiler"
-if errorlevel 1 goto :fail
+if "%CHECK_ONLY%"=="0" (
+    call :check_command npm "npm"
+    if errorlevel 1 goto :fail
+    call :check_command cargo "Rust Cargo"
+    if errorlevel 1 goto :fail
+    call :check_command rustc "Rust compiler"
+    if errorlevel 1 goto :fail
+)
 
-git rev-parse --is-inside-work-tree >nul 2>&1
+echo [0/8] Running pre-update Git and Fork preflight check...
+node scripts\update_git_preflight.js
 if errorlevel 1 (
-    echo [ERROR] This script is not running inside a Git repository.
+    echo [ERROR] Pre-update Git and Fork preflight check failed.
     goto :fail
+)
+if "%CHECK_ONLY%"=="1" (
+    echo.
+    echo [OK] Preflight check passed ^(--check-only^). No changes were applied.
+    goto :success
+)
+echo.
+
+set "PULL_REMOTE="
+set "PULL_BRANCH="
+for /f "tokens=1,2" %%A in ('node scripts\update_git_preflight.js --no-fetch --print-pull-target 2^>nul') do (
+    set "PULL_REMOTE=%%A"
+    set "PULL_BRANCH=%%B"
 )
 
 REM Discard local tracked modifications in AdminPanel-Vue/dist before pulling
 git checkout -- AdminPanel-Vue/dist >nul 2>&1
 echo [1/8] Pulling latest source code with fast-forward only...
-git pull --ff-only
+if defined PULL_REMOTE (
+    git pull --ff-only "%PULL_REMOTE%" "%PULL_BRANCH%"
+) else (
+    git pull --ff-only
+)
 if errorlevel 1 (
     echo [ERROR] Git pull failed.
     echo         Resolve local changes, branch divergence, or network issues first.
@@ -135,9 +165,9 @@ echo.
 echo ============================================================
 echo [FAILED] Update stopped. Review the error message above.
 echo ============================================================
-if /I not "%~1"=="--no-pause" pause
+if "%NO_PAUSE%"=="0" pause
 exit /b 1
 
 :success
-if /I not "%~1"=="--no-pause" pause
+if "%NO_PAUSE%"=="0" pause
 exit /b 0

@@ -40,17 +40,32 @@ printf '%s\n' '         VCPToolBox Linux Server Global Updater'
 printf '%s\n' '============================================================'
 printf 'Repository: %s\n\n' "$SCRIPT_DIR"
 
+CHECK_ONLY=0
+for arg in "$@"; do
+    if [[ "$arg" == "--check-only" ]]; then
+        CHECK_ONLY=1
+    fi
+done
+
 CURRENT_STEP="checking required commands"
 check_command git "Git"
 check_command node "Node.js"
-check_command npm "npm"
-check_command cargo "Rust Cargo"
-check_command rustc "Rust compiler"
-
-if [[ ! -d .git ]] || ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    printf '[ERROR] This script is not running inside a Git repository.\n' >&2
-    exit 1
+if [[ "$CHECK_ONLY" -eq 0 ]]; then
+    check_command npm "npm"
+    check_command cargo "Rust Cargo"
+    check_command rustc "Rust compiler"
 fi
+
+CURRENT_STEP="running pre-update Git and Fork preflight check"
+printf '\n[0/7] Running pre-update Git and Fork preflight check...\n'
+node scripts/update_git_preflight.js
+
+if [[ "$CHECK_ONLY" -eq 1 ]]; then
+    printf '\n[OK] Preflight check passed (--check-only). No changes were applied.\n'
+    exit 0
+fi
+
+PULL_TARGET="$(node scripts/update_git_preflight.js --no-fetch --print-pull-target 2>/dev/null || true)"
 
 # Discard local tracked modifications in AdminPanel-Vue/dist before pulling
 if [[ -d AdminPanel-Vue/dist ]]; then
@@ -58,7 +73,12 @@ if [[ -d AdminPanel-Vue/dist ]]; then
 fi
 CURRENT_STEP="pulling latest source code"
 printf '\n[1/7] Pulling latest source code with fast-forward only...\n'
-git pull --ff-only
+if [[ -n "$PULL_TARGET" ]]; then
+    # shellcheck disable=SC2086
+    git pull --ff-only $PULL_TARGET
+else
+    git pull --ff-only
+fi
 printf '[OK] Source code updated.\n'
 
 CURRENT_STEP="installing root Node.js dependencies"
