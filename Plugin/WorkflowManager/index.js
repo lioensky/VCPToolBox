@@ -4,6 +4,7 @@ const defaultRecordStore = require('../../modules/toolCallRecordStore');
 const { referencesVault } = require('../../modules/protectedToolArgs');
 const { resolveRouteContract, normalizeCommandParameters } = require('../../modules/manifestContractCompiler');
 const { normalizeToolResultEnvelope } = require('../../modules/toolResultNormalizer');
+const { parseJsonPointer } = require('../../modules/toolCallRecordMedia');
 const {
     WorkflowValidationError,
     getSharedWorkflowEngine
@@ -306,6 +307,137 @@ function collectRecentCleanRecords(activeStore, {
         scannedCount,
         partial: matched.length < limit && !exhaustedSource
     };
+}
+
+// Strictly immutable: returns the original `root` reference when the pointer misses
+// and clones containers along the path when updated. Callers rely on reference identity.
+function setAtPointerValue(root, tokens, newValue) {
+    if (tokens.length === 0) return newValue;
+    const parents = [];
+    let cursor = root;
+    for (const token of tokens) {
+        if (Array.isArray(cursor)) {
+            if (!/^(?:0|[1-9]\d*)$/.test(token)) return root;
+            const idx = Number(token);
+            if (idx < 0 || idx >= cursor.length) return root;
+            parents.push({ container: cursor, key: idx, isArray: true });
+            cursor = cursor[idx];
+        } else if (isPlainObject(cursor)) {
+            if (!Object.prototype.hasOwnProperty.call(cursor, token)) return root;
+            parents.push({ container: cursor, key: token, isArray: false });
+            cursor = cursor[token];
+        } else {
+            return root;
+        }
+    }
+    let rebuilt = newValue;
+    for (let i = parents.length - 1; i >= 0; i--) {
+        const { container, key, isArray } = parents[i];
+        if (isArray) {
+            const copy = container.slice();
+            copy[key] = rebuilt;
+            rebuilt = copy;
+        } else {
+            rebuilt = { ...container, [key]: rebuilt };
+        }
+    }
+    return rebuilt;
+}
+
+/**
+ * Replace externalized media placeholder slots in a return payload with null
+ * before normalization/lineage indexing so human placeholders never create fake edges.
+ */
+function stripAssetsByPointer(payload, returnAssets) {
+    if (!Array.isArray(returnAssets) || returnAssets.length === 0) return payload;
+    let current = payload;
+    let serializeBack = false;
+
+    if (typeof payload === 'string') {
+        const trimmed = payload.trim();
+        if (trimmed && (trimmed[0] === '{' || trimmed[0] === '[')) {
+            try {
+                const parsed = JSON.parse(trimmed);
+                if (parsed !== null && typeof parsed === 'object') {
+                    current = parsed;
+                    serializeBack = true;
+                }
+            } catch {
+                // Leave plain text untouched if it is not valid JSON.
+            }
+        }
+    }
+
+    // Relies on setAtPointerValue being strictly immutable so `current === originalRoot`
+    // accurately detects whether any pointer actually mutated the parsed JSON tree.
+    const originalRoot = current;
+    for (const asset of returnAssets) {
+        if (!asset || typeof asset.jsonPath !== 'string') continue;
+        try {
+            const tokens = parseJsonPointer(asset.jsonPath);
+            current = setAtPointerValue(current, tokens, null);
+        } catch {
+            // Skip malformed pointer metadata without breaking distillation.
+        }
+    }
+
+    if (serializeBack) {
+        return current === originalRoot ? payload : JSON.stringify(current);
+    }
+    return current;
+}
+
+function collectCallAssetArgs(record, callAssets) {
+    const byArgKey = new Map();
+    if (!Array.isArray(callAssets) || callAssets.length === 0) return byArgKey;
+    const hasArgumentsWrapper = isPlainObject(record?.callContent?.arguments);
+
+    for (const asset of callAssets) {
+        if (!asset || typeof asset.jsonPath !== 'string') continue;
+        let tokens;
+        try {
+            tokens = parseJsonPointer(asset.jsonPath);
+        } catch {
+            continue;
+        }
+        if (tokens.length === 0) continue;
+        let argKey = null;
+        if (hasArgumentsWrapper) {
+            if (tokens[0] !== 'arguments' || tokens.length < 2) continue;
+            argKey = tokens[1];
+        } else {
+            argKey = tokens[0];
+        }
+        if (!argKey) continue;
+        let list = byArgKey.get(argKey);
+        if (!list) {
+            list = [];
+            byArgKey.set(argKey, list);
+        }
+        list.push(asset);
+    }
+    return byArgKey;
+}
+
+function formatAssetSummary(assets) {
+    return assets
+        .map(a => `${a.mime || a.declaredMime || a.mediaKind || 'media'}:${a.status || 'externalized'}`)
+        .join(', ');
+}
+
+function allocateInputKey(argKey, stepId, inputProperties) {
+    let inputKey = /^[A-Za-z_][A-Za-z0-9_-]*$/.test(argKey)
+        ? argKey
+        : toSnakeIdentifier(argKey, 'media_input');
+    if (Object.hasOwn(inputProperties, inputKey)) {
+        inputKey = `${stepId}_${inputKey}`;
+    }
+    let suffix = 2;
+    const baseKey = inputKey;
+    while (Object.hasOwn(inputProperties, inputKey)) {
+        inputKey = `${baseKey}_${suffix++}`;
+    }
+    return inputKey;
 }
 
 /**
@@ -630,6 +762,14 @@ function createWorkflowManagerService({
                         );
                     }
 
+                    let assetsByRecordId = new Map();
+                    if (typeof activeStore.getAssetsByRecordIds === 'function') {
+                        const queriedAssets = activeStore.getAssetsByRecordIds(orderedRecords.map(r => r.id));
+                        if (queriedAssets instanceof Map) {
+                            assetsByRecordId = queriedAssets;
+                        }
+                    }
+
                     const usedStepIds = new Set();
                     const priorSteps = [];
                     const compiledStepsMap = {};
@@ -640,6 +780,11 @@ function createWorkflowManagerService({
 
                     for (let i = 0; i < orderedRecords.length; i++) {
                         const rec = orderedRecords[i];
+                        const recAssets = assetsByRecordId.get(rec.id) || [];
+                        const callAssets = recAssets.filter(a => a && a.field === 'call');
+                        const returnAssets = recAssets.filter(a => a && a.field === 'return');
+                        const callAssetArgMap = collectCallAssetArgs(rec, callAssets);
+
                         const extracted = extractStepContractFromRecord(rec, engine.pluginManager || pluginManager);
                         let stepId = `step${i + 1}_${toSnakeIdentifier(extracted.toolName, 'tool')}`;
                         let suffix = 2;
@@ -650,6 +795,22 @@ function createWorkflowManagerService({
 
                         const stepArgs = {};
                         for (const [argKey, argVal] of Object.entries(extracted.args)) {
+                            // Never leak externalized call-domain placeholders into defaults, literals, or fake links.
+                            if (callAssetArgMap.has(argKey)) {
+                                const argAssets = callAssetArgMap.get(argKey);
+                                const schemaType = Array.isArray(argVal)
+                                    ? 'array'
+                                    : (isPlainObject(argVal) ? 'object' : 'string');
+                                const inputKey = allocateInputKey(argKey, stepId, inputProperties);
+                                inputProperties[inputKey] = {
+                                    type: schemaType,
+                                    description: `${extracted.toolName} 输入参数 ${argKey}（含已外置多模态资产 [${formatAssetSummary(argAssets)}]，请运行时传入真实数据）`
+                                };
+                                inputRequired.push(inputKey);
+                                stepArgs[argKey] = `$inputs.${inputKey}`;
+                                continue;
+                            }
+
                             if (i > 0) {
                                 const stitched = stitchValueAgainstUpstream(argVal, priorSteps);
                                 if (stitched.stitched) {
@@ -666,10 +827,7 @@ function createWorkflowManagerService({
                                 /^[A-Za-z_][A-Za-z0-9_-]*$/.test(argKey) &&
                                 (typeof argVal === 'string' || typeof argVal === 'number' || typeof argVal === 'boolean' || Array.isArray(argVal) || isPlainObject(argVal))
                             ) {
-                                let inputKey = argKey;
-                                if (Object.hasOwn(inputProperties, inputKey)) {
-                                    inputKey = `${stepId}_${argKey}`;
-                                }
+                                const inputKey = allocateInputKey(argKey, stepId, inputProperties);
                                 inputProperties[inputKey] = {
                                     ...inferJsonSchemaType(argVal),
                                     description: `${extracted.toolName} 输入参数 ${argKey}`
@@ -692,10 +850,13 @@ function createWorkflowManagerService({
                         orderedStepIds.push(stepId);
 
                         const rawOutput = rec.returnContent ?? rec.result ?? '';
+                        const outputForLineage = returnAssets.length > 0
+                            ? stripAssetsByPointer(rawOutput, returnAssets)
+                            : rawOutput;
                         priorSteps.push({
                             stepId,
                             recordId: rec.id,
-                            envelope: normalizeToolResultEnvelope(rawOutput)
+                            envelope: normalizeToolResultEnvelope(outputForLineage)
                         });
                     }
 

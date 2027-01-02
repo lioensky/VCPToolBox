@@ -1943,7 +1943,49 @@ class WorkflowEngine {
                     { stepId, code: 'PIN_EMPTY_PAYLOAD' }
                 );
             }
-            const rawOutput = hasReturn ? record.returnContent : record.result;
+
+            let rawOutput = hasReturn ? record.returnContent : record.result;
+            // Hydrate return-domain BLOBs on demand only after light-read checks pass.
+            if (hasReturn && record.hasMultimodal !== false) {
+                const effectiveId = record.id || tcrId;
+                let needsReturnHydration = false;
+                if (typeof this.recordStore.getAssetsByRecordIds === 'function') {
+                    const assetMap = this.recordStore.getAssetsByRecordIds([effectiveId]);
+                    const recAssets = assetMap instanceof Map ? (assetMap.get(effectiveId) || []) : [];
+                    needsReturnHydration = recAssets.some(a => a && a.field === 'return');
+                } else if (record.hasMultimodal === true) {
+                    needsReturnHydration = true;
+                }
+
+                if (needsReturnHydration) {
+                    let hydratedRecord;
+                    try {
+                        hydratedRecord = this.recordStore.getRecordById(tcrId, {
+                            hydrateBlobs: true,
+                            hydrateFields: ['return']
+                        });
+                    } catch (err) {
+                        const errCode = (err && typeof err.code === 'string' && err.code)
+                            ? err.code
+                            : 'PIN_HYDRATE_FAILED';
+                        throw new WorkflowStepError(
+                            `Failed to hydrate multimodal return payload for pinned ToolCallRecord "${tcrId}" (step "${stepId}") [${errCode}]: ${err?.message || String(err)}`,
+                            { stepId, code: errCode }
+                        );
+                    }
+                    if (!hydratedRecord || hydratedRecord.returnContent === undefined || hydratedRecord.returnContent === null) {
+                        const isMissing = !hydratedRecord;
+                        throw new WorkflowStepError(
+                            isMissing
+                                ? `Pinned ToolCallRecord "${tcrId}" for step "${stepId}" disappeared before media hydration.`
+                                : `Pinned ToolCallRecord "${tcrId}" for step "${stepId}" returned an empty payload after media hydration.`,
+                            { stepId, code: isMissing ? 'PIN_NOT_FOUND' : 'PIN_EMPTY_PAYLOAD' }
+                        );
+                    }
+                    rawOutput = hydratedRecord.returnContent;
+                }
+            }
+
             const normalized = normalizeToolResultEnvelope(rawOutput);
             if (!normalized.meta.tcrId) normalized.meta.tcrId = record.id || tcrId;
             if (!normalized.ok) {
