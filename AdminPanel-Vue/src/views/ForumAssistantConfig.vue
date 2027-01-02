@@ -275,6 +275,10 @@
             </UiField>
           </div>
 
+          <UiField v-if="task.scheduleMode === 'cron'" label="时区（IANA）" class="full-field">
+            <UiInput v-model.trim="task.timezone" placeholder="留空沿用服务器时区，例如 Asia/Shanghai" />
+          </UiField>
+
           <AppSwitch v-model="task.enabled" class="section-switch" label="启用该任务" />
 
           <AppSwitch v-model="task.taskDelegation" class="section-switch" label="异步高级委托" />
@@ -400,6 +404,9 @@
               {{ item.status || "unknown" }}
             </UiBadge>
           </div>
+          <p v-for="(ref, index) in item.delegations" :key="index">
+            {{ ref.agentName }} 已派发 · {{ ref.delegationId || "无委托编号" }}（完成状态请查委托记录）
+          </p>
           <p>{{ item.message || "无返回信息" }}</p>
           <div class="history-meta">
             <span>触发方式：{{ item.triggerSource || "unknown" }}</span>
@@ -464,6 +471,7 @@ interface ForumAssistantTaskDraft {
   scheduleMode: string;
   intervalMinutes: number;
   cronValue: string;
+  timezone: string;
   runAtLocal: string;
   promptTemplate: string;
   includeForumPostList: boolean;
@@ -765,6 +773,7 @@ function toTaskDraft(
     scheduleMode: task.schedule.mode,
     intervalMinutes: task.schedule.intervalMinutes,
     cronValue: task.schedule.cronValue || "",
+    timezone: task.schedule.timezone || "",
     runAtLocal: toDatetimeLocalValue(task.schedule.runAt),
     promptTemplate: task.payload.promptTemplate,
     includeForumPostList: task.payload.includeForumPostList !== false,
@@ -1090,6 +1099,7 @@ function buildTaskPayload(
         Math.trunc(draft.intervalMinutes || 0) || 60,
         10
       ),
+      timezone: scheduleMode === "cron" ? draft.timezone.trim() || null : null,
       cronValue: scheduleMode === "cron" ? draft.cronValue.trim() || null : null,
       runAt:
         scheduleMode === "once" ? fromDatetimeLocalValue(draft.runAtLocal) : null,

@@ -15,6 +15,7 @@ export interface ForumAssistantTaskSchedule {
   intervalMinutes: number;
   runAt: string | null;
   cronValue: string | null;
+  timezone?: string | null;
   jitterSeconds: number;
 }
 
@@ -86,6 +87,7 @@ export interface ForumAssistantConfigResponse {
 }
 
 export interface ForumAssistantHistoryItem {
+  delegations?: { agentName: string; delegationId: string | null }[];
   id: string;
   taskId: string;
   taskName: string;
@@ -226,6 +228,7 @@ function normalizeSchedule(value: unknown): ForumAssistantTaskSchedule {
     intervalMinutes: Math.max(asInteger(record.intervalMinutes, 60), 10),
     runAt: asNullableString(record.runAt),
     cronValue: asNullableString(record.cronValue),
+    timezone: asNullableString(record.timezone),
     jitterSeconds: Math.max(asInteger(record.jitterSeconds, 0), 0),
   };
 }
@@ -393,6 +396,12 @@ function normalizeHistoryItem(value: unknown): ForumAssistantHistoryItem | null 
     durationMs: value.durationMs == null ? null : asInteger(value.durationMs, 0),
     status: asString(value.status),
     agents: asStringArray(value.agents),
+    delegations: Array.isArray(value.delegations)
+      ? value.delegations.filter(isRecord).map((entry) => ({
+          agentName: asString(entry.agentName),
+          delegationId: asNullableString(entry.delegationId),
+        }))
+      : [],
     message: asString(value.message),
   };
 }

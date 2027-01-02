@@ -11,7 +11,7 @@ const sourcePath = path.join(__dirname, '../Plugin/VCPTaskAssistant/vcp-task-ass
 const TASK = { name: '示例任务', type: 'custom_prompt', enabled: false, schedule: { mode: 'manual' }, targets: { agents: ['小测'] }, payload: { promptTemplate: '示例' } };
 
 // 在临时目录中运行插件源码，依赖替换为空实现，不启动任何派发。
-async function fixture(t, files = {}) {
+async function fixture(t, files = {}, { assistant = {}, scheduleJob = () => {} } = {}) {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vcp-task-center-'));
     t.after(() => fs.rm(dir, { recursive: true, force: true }));
     const main = path.join(dir, 'task-center-data.json');
@@ -25,8 +25,8 @@ async function fixture(t, files = {}) {
         __dirname: dir, module: mod, exports: mod.exports, process, Buffer, URL,
         console: { log, warn() {}, error: log }, setTimeout, clearTimeout, setInterval, clearInterval,
         require: name => name === 'fs' ? { ...nodeFs, promises: io }
-            : name.endsWith('forum-engine') ? class {} : name.endsWith('AgentAssistant.js') ? {}
-                : name === 'node-schedule' ? { scheduleJob() {} } : require(name),
+            : name.endsWith('forum-engine') ? class {} : name.endsWith('AgentAssistant.js') ? assistant
+                : name === 'node-schedule' ? { scheduleJob } : require(name),
     }, { filename: sourcePath });
     mod.exports.initialize({});
     await initialized;
@@ -60,4 +60,43 @@ test('a damaged data file restored from the backup never replaces that backup', 
     await plugin.createTask(TASK);
     assert.equal((await read(main)).tasks.length, 2);
     assert.equal((await read(bak)).tasks.length, 1);
+});
+
+test('cron preserves the local default and rejects invalid zones before replacing timers', async t => {
+    const specs = [];
+    const { plugin, read, main } = await fixture(t, {}, {
+        scheduleJob(spec) {
+            specs.push(spec);
+            return { nextInvocation: () => new Date(), cancel() {} };
+        }
+    });
+    const schedule = { mode: 'cron', cronValue: '0 18 * * *' };
+    const task = { ...TASK, enabled: true, schedule };
+    await plugin.updateConfig({ globalEnabled: true, tasks: [task] });
+    assert.equal(specs[0], schedule.cronValue);
+    schedule.timezone = 'Asia/Shanghai';
+    await plugin.updateConfig({ globalEnabled: true, tasks: [task] });
+    assert.deepEqual({ ...specs[1] }, { rule: schedule.cronValue, tz: schedule.timezone });
+    schedule.timezone = 'Bad/Zone';
+    await assert.rejects(plugin.updateConfig({ globalEnabled: true, tasks: [task] }), /IANA/);
+    assert.equal(specs.length, 2);
+    assert.equal((await read(main)).tasks[0].schedule.timezone, 'Asia/Shanghai');
+});
+
+test('persist delegation IDs per accepted target, without saving response text', async t => {
+    const assistant = { processToolCall: async ({ agent_name }) => {
+        if (agent_name === 'broken') throw Error('offline');
+        return { content: [{ text: 'private reply' }], delegationId: agent_name === 'A' ? 'id-a' : undefined };
+    } };
+    const { plugin, read, main } = await fixture(t, {}, { assistant });
+    const task = await plugin.createTask({ ...TASK, targets: { agents: ['A', 'B', 'broken'] }, dispatch: { taskDelegation: true } });
+    await plugin.triggerTask(task.id);
+    const saved = await read(main);
+    const run = saved.history.at(-1);
+    assert.equal(run.status, 'partial_success');
+    assert.deepEqual(run.delegations, [{ agentName: 'A', delegationId: 'id-a' }, { agentName: 'B', delegationId: null }]);
+    assert.ok(!JSON.stringify(saved).includes('private reply'));
+    const sync = await plugin.createTask({ ...TASK, name: 'sync' });
+    await plugin.triggerTask(sync.id);
+    assert.equal((await read(main)).history.at(-1).delegations, undefined);
 });
