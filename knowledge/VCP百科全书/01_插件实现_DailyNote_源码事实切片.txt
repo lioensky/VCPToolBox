@@ -11,7 +11,7 @@
 - create 支持参数兼容：maid/maidName/Maid/MAID、Date/dateString、Content/contentText。
 - Tag 处理优先级：独立 Tag 字段优先；否则检测 Content 末行 Tag:；两者都无则抛错。
 - maid 支持 [文件夹]名字 语法，创建时会拆分 folder 与 actualMaidName。
-- update 有安全门槛：target 长度必须 >= 15，否则直接拒绝。
+- update 要求 target 至少包含一个非空白字符并在搜索范围内唯一命中。少于 15 个字符时逐字匹配，达到 15 个字符时也会统计宽松匹配。
 
 三、边界与错误模式
 - create 缺参数返回 Invalid input for create。
@@ -28,4 +28,4 @@ Content:「始」记录一次源码切片审计。
 Tag: DailyNote, create, 源码事实「末」
 <<<[END_TOOL_REQUEST]>>>
 
-Tag: DailyNote, dailynote.js, create, update, processTags, Tag优先级, target最小长度15, 参数兼容, 同步调用, 记忆写入
+Tag: DailyNote, dailynote.js, create, update, processTags, Tag优先级, target唯一匹配, 参数兼容, 同步调用, 记忆写入

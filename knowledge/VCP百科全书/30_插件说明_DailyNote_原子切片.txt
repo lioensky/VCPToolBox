@@ -34,10 +34,10 @@ Tag: DailyNote, 修正版, 幻觉修复, VCP开发「末」
 <<<[END_TOOL_REQUEST]>>>
 
 2. update（更新日记）
-功能：编辑已存在的日记内容（target 至少15字符）。
+功能：替换指定范围内唯一匹配的日记原文。
 参数：
 - `maid`（可选，字符串）：指定编辑哪个角色的日记本
-- `target`（必需，字符串）：要替换的旧内容（≥15字符）
+- `target`（必需，字符串）：要替换的非空原文，少于 15 个字符时逐字匹配
 - `replace`（必需，字符串）：替换后的新内容
 
 调用示例：
@@ -58,7 +58,7 @@ replace:「始」今天我完成了DailyNote插件说明的全面修正「末」
 - `maid is required`：未传 maid 参数
 - `Date is required`：未传 Date 参数
 - `Content is required`：未传 Content 参数
-- `Target too short`：update 时 target 少于15字符
+- `DAILY_NOTE_AMBIGUOUS_TARGET`：多处命中，请补充上下文或用 fileName 缩小范围
 
 六、最佳实践
 - 每条日记末尾必须包含 Tag 行
@@ -69,6 +69,6 @@ replace:「始」今天我完成了DailyNote插件说明的全面修正「末」
 七、RAG 标签建议（TagMemo V5）
 主体词元：DailyNote, 日记系统, 记忆写入
 动作词元：create, update, maid, Date, Content, Tag
-故障词元：Unknown command, 参数缺失, Target too short
+故障词元：Unknown command, 参数缺失, DAILY_NOTE_AMBIGUOUS_TARGET
 
 Tag: DailyNote, create, update, 日记写入, 记忆沉淀, maid, Date, Content, Tag, 参数修正, 调用方式, 常见报错, Tag规范, 原子切片

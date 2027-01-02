@@ -92,7 +92,7 @@ VCP 的“记忆”是由多种时间尺度、数据来源和检索方式协同�
 现行日记写入常驻服务插件为 [`Plugin/DailyNote/dailynote.js`](../Plugin/DailyNote/dailynote.js)，所有写入通过单一 FIFO 队列与 `KnowledgeBaseManager` 协调，支持两条核心命令：
 
 - **`create`**：创建新日记（支持独立 `folder`、`maid`、`Date`、`fileName`、`Content`、`Tag` 与 `preserveFileUrls`）。
-- **`update`**：在指定 `folder` 或 `maid` 前缀目录（可选配 `fileName` 子串筛选）内唯一定位长度不少于 15 个字符的 `target` 旧片段并替换为 `replace`。
+- **`update`**：在指定 `folder` 或 `maid` 前缀目录（可选配 `fileName` 子串筛选）内将唯一命中的 `target` 原文替换为 `replace`。`target` 至少包含一个非空白字符。少于 15 个字符时逐字匹配，区分大小写、空白和标点。达到 15 个字符时也会统计宽松匹配。
 
 创建示例：
 
