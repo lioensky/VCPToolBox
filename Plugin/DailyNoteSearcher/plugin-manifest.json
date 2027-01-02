@@ -47,7 +47,7 @@
     "IGNORED_FOLDERS": {
       "type": "string",
       "description": "搜索时需要忽略的文件夹列表，用逗号分隔（显式在 folder 中指定时自动豁免）。",
-      "default": "VectorStore,DebugLog"
+      "default": "VectorStore,DebugLog,已整理"
     },
     "ALLOWED_EXTENSIONS": {
       "type": "string",

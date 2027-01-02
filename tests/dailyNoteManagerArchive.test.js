@@ -4,6 +4,8 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const manager = require('../Plugin/DailyNoteManager/daily-note-manager');
+const searcher = require('../Plugin/DailyNoteSearcher/DailyNoteSearcher');
+const searcherManifest = require('../Plugin/DailyNoteSearcher/plugin-manifest.json');
 test('archive does not create a merged note or enqueue an upsert', async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'vscholar-'));
   const prev = process.env.KNOWLEDGEBASE_ROOT_PATH;
@@ -53,4 +55,33 @@ test('archive does not create a merged note or enqueue an upsert', async t => {
   assert.equal(merged.status, 'success');
   assert.equal(merged.mutationPaths.upserts.length, 1);
   assert.match(await fs.readFile(merged.mutationPaths.upserts[0], 'utf8'), /合并正文/);
+
+  // Archive the dated merged diary, then verify list("已整理") and list("已整理/V学术论文库") expose nested URLs ready for restore (#825).
+  const datedRelUrl = path.relative(root, merged.mutationPaths.upserts[0]).replace(/\\/g, '/');
+  const archivedDated = await call(datedRelUrl);
+  assert.equal(archivedDated.status, 'success');
+  const expectedArchivedUrl = `已整理/${datedRelUrl}`;
+
+  const listAllArchived = await manager.processToolCall({
+    command: 'list',
+    folder: '已整理',
+    startDate: '2026-12-01',
+    endDate: '2026-12-31'
+  });
+  assert.equal(listAllArchived.status, 'success');
+  assert.ok(listAllArchived.result.includes(`[${expectedArchivedUrl}]`), `expected nested archived URL in list output, got: ${listAllArchived.result}`);
+
+  const listSubArchived = await manager.processToolCall({
+    command: 'list',
+    folder: '已整理/V学术论文库',
+    startDate: '2026-12-01',
+    endDate: '2026-12-31'
+  });
+  assert.equal(listSubArchived.status, 'success');
+  assert.ok(listSubArchived.result.includes(`[${expectedArchivedUrl}]`));
+
+  // Verify DailyNoteSearcher manifest configSchema default does NOT shadow 已整理 ignore rule
+  assert.match(searcherManifest.configSchema.IGNORED_FOLDERS.default, /已整理/);
+  const payload = searcher.buildRequestPayloadWithEnvDefaults({ query: '测试' });
+  assert.match(payload.ignored_folders, /已整理/);
 });

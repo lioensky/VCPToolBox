@@ -211,8 +211,26 @@ async function handleListCommand(args, signal) {
         return { status: "error", error: `起始日期 ${startDate} 不能晚于结束日期 ${endDate}。` };
     }
 
-    const sanitizedFolder = sanitizePathComponent(folder);
-    const dirPath = path.join(dailyNoteRootPath, sanitizedFolder);
+    const rawFolder = String(folder).trim().replace(/\\/g, '/');
+    const rawSegments = rawFolder.split('/').filter(Boolean);
+    let sanitizedFolder = '';
+    let dirPath = '';
+    let expandArchiveSubfolders = false;
+
+    if (rawSegments.length === 2 && sanitizePathComponent(rawSegments[0]) === ARCHIVE_FOLDER) {
+        const subFolder = sanitizePathComponent(rawSegments[1]);
+        if (IGNORED_FOLDERS.includes(subFolder) || subFolder === ARCHIVE_FOLDER) {
+            return { status: "error", error: `不允许访问被忽略的文件夹: ${subFolder}` };
+        }
+        sanitizedFolder = `${ARCHIVE_FOLDER}/${subFolder}`;
+        dirPath = path.join(dailyNoteRootPath, ARCHIVE_FOLDER, subFolder);
+    } else if (rawSegments.length === 1) {
+        sanitizedFolder = sanitizePathComponent(rawSegments[0]);
+        dirPath = path.join(dailyNoteRootPath, sanitizedFolder);
+        expandArchiveSubfolders = sanitizedFolder === ARCHIVE_FOLDER;
+    } else {
+        return { status: "error", error: "安全错误：检测到无效的文件夹路径。" };
+    }
 
     if (!isPathWithinBase(dirPath, dailyNoteRootPath)) {
         return { status: "error", error: "安全错误：检测到无效的文件夹路径。" };
@@ -229,14 +247,37 @@ async function handleListCommand(args, signal) {
 
     try {
         if (jevPrompt) await assertSafePath(dailyNoteRootPath, dirPath);
-        const files = await fs.readdir(dirPath);
-        const diaryFiles = files
-            .filter(f => f.toLowerCase().endsWith('.txt') || f.toLowerCase().endsWith('.md'))
-            .sort();
+        const candidateFiles = [];
+        const topEntries = await fs.readdir(dirPath, { withFileTypes: true });
+        for (const entry of topEntries) {
+            const nameLower = entry.name.toLowerCase();
+            if (!entry.isDirectory() && (nameLower.endsWith('.txt') || nameLower.endsWith('.md'))) {
+                candidateFiles.push({
+                    file: entry.name,
+                    filePath: path.join(dirPath, entry.name),
+                    relativeUrl: `${sanitizedFolder}/${entry.name}`
+                });
+            } else if (expandArchiveSubfolders && entry.isDirectory() && !IGNORED_FOLDERS.includes(entry.name)) {
+                const subDirPath = path.join(dirPath, entry.name);
+                await assertSafePath(dailyNoteRootPath, subDirPath);
+                const subFiles = await fs.readdir(subDirPath, { withFileTypes: true });
+                for (const subEntry of subFiles) {
+                    const subLower = subEntry.name.toLowerCase();
+                    if (!subEntry.isDirectory() && (subLower.endsWith('.txt') || subLower.endsWith('.md'))) {
+                        candidateFiles.push({
+                            file: subEntry.name,
+                            filePath: path.join(subDirPath, subEntry.name),
+                            relativeUrl: `${ARCHIVE_FOLDER}/${entry.name}/${subEntry.name}`
+                        });
+                    }
+                }
+            }
+        }
+        candidateFiles.sort((a, b) => a.relativeUrl.localeCompare(b.relativeUrl));
 
         const results = [];
 
-        for (const file of diaryFiles) {
+        for (const { file, filePath, relativeUrl } of candidateFiles) {
             const dateStr = extractDateFromFilename(file);
             if (!dateStr) {
                 debugLog(`跳过无法解析日期的文件: ${file}`);
@@ -246,8 +287,6 @@ async function handleListCommand(args, signal) {
             const fileNum = parseDateToNum(dateStr);
             if (fileNum < startNum || fileNum > endNum) continue;
 
-            const filePath = path.join(dirPath, file);
-            const relativeUrl = path.join(sanitizedFolder, file).replace(/\\/g, '/');
             let content;
             try {
                 signal?.throwIfAborted();

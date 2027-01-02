@@ -23,7 +23,7 @@
         "parameters": [
           {
             "name": "folder",
-            "description": "日记文件夹名称，对应 dailynote/ 下的子文件夹名。",
+            "description": "日记文件夹名称，对应 dailynote/ 下的子文件夹名（也支持传「已整理」或「已整理/原文件夹」查阅归档箱以供 restore 恢复）。",
             "required": true,
             "type": "string"
           },
