@@ -306,6 +306,130 @@ function isTextOnlyModelByTag(modelName, tagList) {
   return false;
 }
 
+const INLINE_BASE64_MEDIA_RE = /^data:(image|audio|video)\/([^;,]+);base64,/i;
+const DEFAULT_HEAVY_AUDIO_VIDEO_BASE64_CHARS = 2 * 1024 * 1024;
+
+function getHeavyAudioVideoBase64Limit() {
+  const configured = Number(process.env.HeavyInlineMediaBase64Chars);
+  return Number.isFinite(configured) && configured > 0 ? Math.floor(configured) : DEFAULT_HEAVY_AUDIO_VIDEO_BASE64_CHARS;
+}
+
+function parseInlineMediaDataUri(part) {
+  if (!part || part.type !== 'image_url' || !part.image_url || typeof part.image_url.url !== 'string') return null;
+  const match = part.image_url.url.match(INLINE_BASE64_MEDIA_RE);
+  if (!match) return null;
+  return {
+    kind: match[1].toLowerCase(),
+    subtype: match[2].toLowerCase(),
+    url: part.image_url.url
+  };
+}
+
+function isInlineAudioVideoPart(part) {
+  const parsed = parseInlineMediaDataUri(part);
+  return Boolean(parsed && (parsed.kind === 'audio' || parsed.kind === 'video'));
+}
+
+function isHeavyInlineAudioVideoPart(part) {
+  const parsed = parseInlineMediaDataUri(part);
+  return Boolean(parsed && (parsed.kind === 'audio' || parsed.kind === 'video') && parsed.url.length > getHeavyAudioVideoBase64Limit());
+}
+
+function resolveMediaPreprocessorName(pm) {
+  if (!pm || !pm.messagePreprocessors) return null;
+  if (pm.messagePreprocessors.has('MultiModalProcessor')) return 'MultiModalProcessor';
+  if (pm.messagePreprocessors.has('ImageProcessor')) return 'ImageProcessor';
+  return null;
+}
+
+/**
+ * 复用既有 TransBase64 / ImageProcessor (multimodal_cache.sqlite + <VCP_MULTIMODAL_INFO>) 管线，
+ * 将指定消息范围内的目标内联媒体部分就地折叠为 <VCP_MULTIMODAL_INFO> 语义转写文本（不执行 + 模式还原）。
+ */
+async function foldMessagesMediaViaTfPlus(messages, {
+  pluginManager: pm,
+  requestPreprocessorConfig = {},
+  beforeIndex = Array.isArray(messages) ? messages.length : 0,
+  filterPart = isHeavyInlineAudioVideoPart
+} = {}) {
+  if (!Array.isArray(messages) || beforeIndex <= 0) return 0;
+  const upper = Math.min(messages.length, beforeIndex);
+  const processorName = resolveMediaPreprocessorName(pm);
+  let foldedCount = 0;
+
+  for (let i = 0; i < upper; i++) {
+    const msg = messages[i];
+    if (!msg || !Array.isArray(msg.content)) continue;
+    const targetMediaParts = [];
+    const textParts = [];
+    const keptOtherParts = [];
+    for (const part of msg.content) {
+      if (filterPart(part)) {
+        targetMediaParts.push(part);
+      } else if (part && part.type === 'text' && typeof part.text === 'string') {
+        textParts.push(part);
+      } else {
+        keptOtherParts.push(part);
+      }
+    }
+    if (targetMediaParts.length === 0) continue;
+
+    let translatedTextParts = null;
+    if (processorName && typeof pm.executeMessagePreprocessor === 'function') {
+      try {
+        const probeMessage = {
+          role: 'user',
+          content: JSON.parse(JSON.stringify([...textParts, ...targetMediaParts]))
+        };
+        const out = await pm.executeMessagePreprocessor(processorName, [probeMessage], {
+          ...requestPreprocessorConfig,
+          forRecall: false
+        });
+        const outContent = out?.[0]?.content;
+        if (Array.isArray(outContent) && !outContent.some(filterPart)) {
+          translatedTextParts = outContent.filter(p => !filterPart(p));
+        }
+      } catch (err) {
+        console.warn(`[TransBase64+] 复用 ${processorName} 转译内联媒体失败，执行安全兜底折叠: ${err.message}`);
+      }
+    }
+
+    if (!translatedTextParts) {
+      const clonedTexts = textParts.length > 0
+        ? JSON.parse(JSON.stringify(textParts))
+        : [{ type: 'text', text: '' }];
+      const fallbackBlock = '<VCP_MULTIMODAL_INFO>\n[多模态数据信息已提取:]\n[多模态转译服务未就绪，已省略不兼容或已消费的原始媒体字节]\n</VCP_MULTIMODAL_INFO>';
+      clonedTexts[0].text = (clonedTexts[0].text ? clonedTexts[0].text.trim() + '\n' : '') + fallbackBlock;
+      translatedTextParts = clonedTexts;
+    }
+
+    msg.content = [...translatedTextParts, ...keptOtherParts];
+    foldedCount += targetMediaParts.length;
+  }
+  return foldedCount;
+}
+
+function convertAudioImageUrlsToInputAudio(messages) {
+  let converted = 0;
+  for (const msg of Array.isArray(messages) ? messages : []) {
+    if (!msg || !Array.isArray(msg.content)) continue;
+    msg.content = msg.content.map(part => {
+      const parsed = parseInlineMediaDataUri(part);
+      if (!parsed || parsed.kind !== 'audio') return part;
+      const fmt = /wav|x-wav/.test(parsed.subtype) ? 'wav' : (/mp3|mpeg/.test(parsed.subtype) ? 'mp3' : null);
+      if (!fmt) return part;
+      const commaIdx = parsed.url.indexOf(',');
+      if (commaIdx < 0) return part;
+      converted++;
+      return {
+        type: 'input_audio',
+        input_audio: { data: parsed.url.slice(commaIdx + 1), format: fmt }
+      };
+    });
+  }
+  return converted;
+}
+
 /**
  * 检测一条消息（或其 content 数组）中是否包含 base64 多模态部分。
  * 仅用于 Force-Translate 触发判定，避免在没有图片/音视频的请求里空转翻译插件。
@@ -450,25 +574,43 @@ async function getRealAuthCode(debugMode = false) {
   }
 }
 
-function applyModelFallbackForAttempt(options, candidates, attemptIndex, debugMode = false) {
-  if (!Array.isArray(candidates) || candidates.length === 0 || !options || typeof options.body !== 'string') {
+async function applyModelFallbackForAttempt(options, candidates, attemptIndex, debugMode = false, prepareAttemptBodyForModel = null) {
+  if (!options || typeof options.body !== 'string') {
     return options;
   }
 
-  const selectedModel = candidates[Math.min(attemptIndex, candidates.length - 1)];
-  if (!selectedModel) return options;
+  const hasCandidates = Array.isArray(candidates) && candidates.length > 0;
+  const selectedModel = hasCandidates ? candidates[Math.min(attemptIndex, candidates.length - 1)] : null;
+  if (!selectedModel && typeof prepareAttemptBodyForModel !== 'function') {
+    return options;
+  }
 
   try {
     const parsedBody = JSON.parse(options.body);
     if (!parsedBody || typeof parsedBody !== 'object') return options;
 
     const previousModel = parsedBody.model;
-    parsedBody.model = selectedModel;
+    const targetModel = selectedModel || previousModel;
+    let bodyChanged = false;
 
-    if (debugMode && previousModel !== selectedModel) {
-      console.log(`[SemanticModelRouter] 容灾切换上游模型: ${previousModel} -> ${selectedModel} (attempt=${attemptIndex + 1})`);
+    if (selectedModel && previousModel !== selectedModel) {
+      parsedBody.model = selectedModel;
+      bodyChanged = true;
+      if (debugMode) {
+        console.log(`[SemanticModelRouter] 容灾切换上游模型: ${previousModel} -> ${selectedModel} (attempt=${attemptIndex + 1})`);
+      }
     }
 
+    if (typeof prepareAttemptBodyForModel === 'function' && targetModel && Array.isArray(parsedBody.messages)) {
+      const mediaChanged = await prepareAttemptBodyForModel(parsedBody, targetModel, {
+        attemptIndex,
+        previousModel,
+        isFallbackAttempt: attemptIndex > 0 && Boolean(selectedModel && previousModel !== selectedModel)
+      });
+      if (mediaChanged) bodyChanged = true;
+    }
+
+    if (!bodyChanged && !selectedModel) return options;
     return {
       ...options,
       body: JSON.stringify(parsedBody)
@@ -529,7 +671,7 @@ async function fetchWithRetry(
   url,
   options,
   { retries = 3, delay = 1000, debugMode = false, onRetry = null, connectionTimeout = 900000, modelFallbackCandidates = null, timelineTrace,
-    noteLoopDispatch = null } = {},
+    noteLoopDispatch = null, prepareAttemptBodyForModel = null } = {},
 ) {
   const { default: fetch } = await import('node-fetch');
   const maxAttempts = Math.max(
@@ -545,7 +687,7 @@ async function fetchWithRetry(
       // Always branch from the original context when switching fallback models.
       // Preparation errors are local: do not retry them as network failures.
       attemptOptions = await normalizeChatOptions(
-        applyModelFallbackForAttempt(options, modelFallbackCandidates, i, debugMode), model
+        await applyModelFallbackForAttempt(options, modelFallbackCandidates, i, debugMode, prepareAttemptBodyForModel), model
       );
       previousModel = model;
     }
@@ -1485,32 +1627,47 @@ class ChatCompletionHandler {
       if (DEBUG_MODE) await writeDebugLog('LogAfterPreprocessors', processedMessages);
 
       // --- TransBase64+ Cleanup & Restore ---
+      // 历史轮次 (< latestRealUserIdxForPlus) 中的 >2MB 大体积音视频不再还原原始 Base64，
+      // 直接留存 ImageProcessor 已提取的 <VCP_MULTIMODAL_INFO> 语义转写块 (#860)。
       if (shouldProcessMediaPlus) {
-        for (const msg of processedMessages) {
+        const latestRealUserIdxForPlus = contextBudget.lastRealUserIndex(processedMessages);
+        for (let msgIdx = 0; msgIdx < processedMessages.length; msgIdx++) {
+          const msg = processedMessages[msgIdx];
           if (msg.role === 'user') {
-            // Remove the info block
-            if (typeof msg.content === 'string') {
-              msg.content = msg.content.replace(/<VCP_MULTIMODAL_INFO>[\s\S]*?<\/VCP_MULTIMODAL_INFO>/g, '');
-            } else if (Array.isArray(msg.content)) {
-              for (const part of msg.content) {
-                if (part.type === 'text' && typeof part.text === 'string') {
-                  part.text = part.text.replace(/<VCP_MULTIMODAL_INFO>[\s\S]*?<\/VCP_MULTIMODAL_INFO>/g, '');
+            const isHistoricalTurn = latestRealUserIdxForPlus > 0 && msgIdx < latestRealUserIdxForPlus;
+            const backupList = Array.isArray(msg.__vcp_media_backup__) ? msg.__vcp_media_backup__ : [];
+            const hasHistoricalHeavyAudioVideo = isHistoricalTurn && backupList.some(isHeavyInlineAudioVideoPart);
+            const restorableBackup = hasHistoricalHeavyAudioVideo
+              ? backupList.filter(p => !isHeavyInlineAudioVideoPart(p))
+              : backupList;
+
+            if (!hasHistoricalHeavyAudioVideo) {
+              // Remove the info block
+              if (typeof msg.content === 'string') {
+                msg.content = msg.content.replace(/<VCP_MULTIMODAL_INFO>[\s\S]*?<\/VCP_MULTIMODAL_INFO>/g, '');
+              } else if (Array.isArray(msg.content)) {
+                for (const part of msg.content) {
+                  if (part.type === 'text' && typeof part.text === 'string') {
+                    part.text = part.text.replace(/<VCP_MULTIMODAL_INFO>[\s\S]*?<\/VCP_MULTIMODAL_INFO>/g, '');
+                  }
                 }
               }
             }
 
-            // Restore the backup
+            // Restore the backup (excluding historical >2MB audio/video that stays in <VCP_MULTIMODAL_INFO>)
             if (msg.__vcp_media_backup__) {
-              if (typeof msg.content === 'string') {
-                msg.content = [
-                  { type: 'text', text: msg.content },
-                  ...msg.__vcp_media_backup__
-                ];
-              } else if (Array.isArray(msg.content)) {
-                msg.content = [
-                  ...msg.content,
-                  ...msg.__vcp_media_backup__
-                ];
+              if (restorableBackup.length > 0) {
+                if (typeof msg.content === 'string') {
+                  msg.content = [
+                    { type: 'text', text: msg.content },
+                    ...restorableBackup
+                  ];
+                } else if (Array.isArray(msg.content)) {
+                  msg.content = [
+                    ...msg.content,
+                    ...restorableBackup
+                  ];
+                }
               }
               delete msg.__vcp_media_backup__;
             }
@@ -1634,6 +1791,20 @@ class ChatCompletionHandler {
         throw new Error("VMP_TOOL_MODE_UNAVAILABLE");
       }
       originalBody = nativeTools.body;
+      // 未显式开启 {{TransBase64+}} 时，历史轮次 (< latestRealUserIdx) 中的 >2MB 音视频同样复用
+      // ImageProcessor (multimodal_cache.sqlite) 折叠为 <VCP_MULTIMODAL_INFO>，破除压缩锚点后 400 死锁 (#860)。
+      const historyFoldBoundary = contextBudget.lastRealUserIndex(originalBody.messages);
+      if (historyFoldBoundary > 0) {
+        const foldedHistoryCount = await foldMessagesMediaViaTfPlus(originalBody.messages, {
+          pluginManager: toolScope || pluginManager,
+          requestPreprocessorConfig,
+          beforeIndex: historyFoldBoundary,
+          filterPart: isHeavyInlineAudioVideoPart
+        });
+        if (foldedHistoryCount > 0 && DEBUG_MODE) {
+          console.log(`[TransBase64+] 历史轮次已通过多模态缓存管线折叠 ${foldedHistoryCount} 个大体积内联音视频块。`);
+        }
+      }
       let finalUpstreamBody = projectToolBatchForUpstream({ ...originalBody, stream: willStreamResponse });
       // 断点压缩：新的一句也是断点。过压缩线就和首轮一起发存档；过等待线先等存档拼好再发，消息改了就重建首轮请求。
       const compactedAtStart = await loopCompaction?.atRequestStart({
@@ -1671,6 +1842,63 @@ class ChatCompletionHandler {
       throwIfRequestAborted();
       await writeDebugLog('LogOutputAfterProcessing', finalUpstreamBody);
 
+      const activeMediaPluginManager = toolScope || pluginManager;
+      const prepareAttemptBodyForModel = async (parsedBody, targetModel, { isFallbackAttempt } = {}) => {
+        if (!Array.isArray(parsedBody?.messages) || !messagesContainBase64Media(parsedBody.messages)) {
+          return false;
+        }
+        const storeTags = multiModalConfigStore?.getMultiModalForceTranslateModels?.();
+        const liveForceTranslateTags = [
+          ...(Array.isArray(storeTags) ? storeTags : []),
+          ...(Array.isArray(multiModalForceTranslateModels) ? multiModalForceTranslateModels : []),
+          ...(Array.isArray(configForceTranslateModels) ? configForceTranslateModels : [])
+        ];
+        const targetIsTextOnly = Array.isArray(liveForceTranslateTags) &&
+          liveForceTranslateTags.length > 0 &&
+          isTextOnlyModelByTag(targetModel, liveForceTranslateTags);
+
+        if (targetIsTextOnly) {
+          // 目标模型命中 MultiModalForceTranslateModels：直接复用 TransBase64/ImageProcessor 管线全量转写为 <VCP_MULTIMODAL_INFO>
+          const folded = await foldMessagesMediaViaTfPlus(parsedBody.messages, {
+            pluginManager: activeMediaPluginManager,
+            requestPreprocessorConfig,
+            beforeIndex: parsedBody.messages.length,
+            filterPart: part => Boolean(parseInlineMediaDataUri(part))
+          });
+          return folded > 0;
+        }
+
+        const hasInlineAudioVideo = parsedBody.messages.some(m => Array.isArray(m?.content) && m.content.some(isInlineAudioVideoPart));
+        if (!hasInlineAudioVideo) return false;
+
+        // OpenAI 原生音频路由（如 gpt-4o-audio-preview）：将 image_url 内的 wav/mp3 无损转为标准 input_audio (#821)
+        if (!/gemini/i.test(targetModel) && /audio/i.test(targetModel)) {
+          const converted = convertAudioImageUrlsToInputAudio(parsedBody.messages);
+          if (converted > 0 && !parsedBody.messages.some(m => Array.isArray(m?.content) && m.content.some(isInlineAudioVideoPart))) {
+            return true;
+          }
+        }
+
+        // 容灾切往不支持在 image_url 内直传 data:(audio|video)/* 的非 Gemini 备援模型：复用 tf+ 缓存管线转写音视频，保留正常图片 (#860)
+        if (isFallbackAttempt && !/gemini/i.test(targetModel)) {
+          const folded = await foldMessagesMediaViaTfPlus(parsedBody.messages, {
+            pluginManager: activeMediaPluginManager,
+            requestPreprocessorConfig,
+            beforeIndex: parsedBody.messages.length,
+            filterPart: isInlineAudioVideoPart
+          });
+          return folded > 0;
+        }
+        return false;
+      };
+
+      const foldConsumedHeavyMedia = (loopMessages, beforeIndex) => foldMessagesMediaViaTfPlus(loopMessages, {
+        pluginManager: activeMediaPluginManager,
+        requestPreprocessorConfig,
+        beforeIndex,
+        filterPart: isHeavyInlineAudioVideoPart
+      });
+
       const sendBoundUpstream = vmpReserved
         ? (_nativeUrl, options) => {
             throwIfRequestAborted();
@@ -1683,7 +1911,10 @@ class ChatCompletionHandler {
                 signal: options.signal ?? abortController.signal
             });
         }
-        : fetchUpstreamWithUsage;
+        : (url, options, retryOptions) => fetchUpstreamWithUsage(url, options, {
+            ...retryOptions,
+            prepareAttemptBodyForModel
+          });
       const sendUpstream = projectHome?.wrapFetch(sendBoundUpstream) || sendBoundUpstream;
       let firstAiAPIResponse = await sendUpstream(
         `${apiUrl}/v1/chat/completions`,
@@ -1851,7 +2082,8 @@ class ChatCompletionHandler {
         shouldProcessMedia,
         shouldProcessMediaPlus,
         isTextOnlyForceTranslateModel,
-        requestPreprocessorConfig
+        requestPreprocessorConfig,
+        foldConsumedHeavyMedia
       };
 
       responseHandlerStarted = true;
