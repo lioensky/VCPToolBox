@@ -4,7 +4,8 @@ const http = require('node:http');
 const fs = require('node:fs').promises;
 const { getFreshWeather, filterActiveWarnings, MAX_CACHE_AGE_MS, mergeWeatherCache } = require('./weather-data');
 const { normalizeUapiWeather, fetchUapiWeather } = require('./uapi-weather');
-const { requestWeather, getCachedWeather } = require('./weather-reporter');
+const { requestWeather, getCachedWeather, formatWeatherInfo } = require('./weather-reporter');
+const { resolveStaticFoldFull, resolveStaticFoldLite } = require('../../modules/messageProcessor');
 
 const NOW = Date.parse('2026-10-27T08:20:00+08:00');
 function response() {
@@ -201,4 +202,26 @@ test('the management weather endpoint refuses expired data and serves fresh norm
   const fresh = await fetch(url);
   assert.equal(fresh.status, 200);
   assert.equal((await fresh.json()).now.temp, '0');
+});
+
+test('orthogonal fold blocks prevent duplicate current/warning sections in Full, Lite, and Dynamic assembly (#820)', () => {
+  const futureHour = new Date(Date.now() + 2 * 3600_000).toISOString();
+  const data = {
+    ...getFreshWeather(weather(), NOW),
+    hourly: [{ fxTime: futureHour, text: '多云', temp: '25', windDir: '东风', windScale: '2', humidity: 60, pop: 10, precip: 0 }],
+    warning: [{ title: '高温黄色预警', pubTime: '2026-10-27T07:00+08:00', severityColor: 'Yellow', typeName: '高温', text: '注意防暑' }],
+  };
+  const formatted = formatWeatherInfo(data);
+  const foldObj = JSON.parse(formatted.dynamicFoldText);
+  assert.equal(foldObj.fold_blocks.length, 3);
+
+  const fullText = resolveStaticFoldFull(foldObj);
+  const liteText = resolveStaticFoldLite(foldObj);
+  assert.equal((fullText.match(/【当前天气】/g) || []).length, 1);
+  assert.equal((fullText.match(/【天气预警详情】/g) || []).length, 1);
+  assert.equal((fullText.match(/【未来逐小时天气预报】/g) || []).length, 1);
+  assert.equal((fullText.match(/【未来1日天气预报】/g) || []).length, 1);
+
+  assert.equal((liteText.match(/【当前天气】/g) || []).length, 1);
+  assert.equal(liteText.includes('【未来逐小时天气预报】'), false);
 });

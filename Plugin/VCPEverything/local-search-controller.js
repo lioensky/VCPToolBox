@@ -7,7 +7,8 @@ require('dotenv').config({ path: path.join(__dirname, '.env') });
 
 // --- 配置 ---
 // 新增：Everything HTTP服务器的端口配置
-const EVERYTHING_PORT = parseInt(process.env.EVERYTHING_PORT || '8025');
+const EVERYTHING_PORT = parseInt(process.env.EVERYTHING_PORT || '8025', 10);
+const EVERYTHING_TIMEOUT_MS = Math.max(500, parseInt(process.env.EVERYTHING_TIMEOUT_MS || '5000', 10) || 5000);
 const DEBUG_MODE = process.env.DEBUG_MODE === 'true';
 
 // --- 工具函数 ---
@@ -43,7 +44,8 @@ function searchWithEverythingHTTP(query, maxResults = 100) {
             hostname: '127.0.0.1', // 只在本地访问
             port: EVERYTHING_PORT,
             path: requestPath,
-            method: 'GET'
+            method: 'GET',
+            timeout: EVERYTHING_TIMEOUT_MS
         };
 
         debugLog('Making HTTP request to Everything server', options);
@@ -67,6 +69,10 @@ function searchWithEverythingHTTP(query, maxResults = 100) {
                     reject(new Error(`Failed to parse JSON response from Everything: ${e.message}`));
                 }
             });
+        });
+
+        req.setTimeout(EVERYTHING_TIMEOUT_MS, () => {
+            req.destroy(new Error(`Everything HTTP request timed out after ${EVERYTHING_TIMEOUT_MS}ms on port ${EVERYTHING_PORT}`));
         });
 
         req.on('error', (e) => {

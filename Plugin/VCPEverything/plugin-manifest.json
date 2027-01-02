@@ -3,7 +3,7 @@
   "displayName": "本地文件秒搜 (Everything)",
   "pluginType": "synchronous",
   "version": "1.1.0",
-  "description": "通过调用 Everything 命令行工具 (es.exe) 在本地计算机上实现毫秒级文件搜索。",
+  "description": "通过连接本地 Everything HTTP 服务在计算机上实现毫秒级文件搜索。",
   "author": "VCPToolBox Community",
   "license": "CC BY-NC-SA 4.0",
   "entryPoint": {
@@ -14,10 +14,15 @@
     "timeout": 30000
   },
   "configSchema": {
-    "EVERYTHING_ES_PATH": {
-      "type": "string",
-      "description": "Everything 命令行工具 (es.exe) 的绝对路径。",
-      "default": "C:\\Program Files (x86)\\Everything\\es.exe"
+    "EVERYTHING_PORT": {
+      "type": "integer",
+      "description": "本地 Everything HTTP 服务监听端口（需在 Everything 工具 -> 选项 -> HTTP 服务器中启用）。",
+      "default": 8025
+    },
+    "EVERYTHING_TIMEOUT_MS": {
+      "type": "integer",
+      "description": "连接本地 Everything HTTP 服务的超时时间（毫秒）。",
+      "default": 5000
     },
     "DEBUG_MODE": {
       "type": "boolean",
