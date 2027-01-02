@@ -535,6 +535,71 @@ function resolveStaticFoldFull(foldObj) {
         .join('\n\n---\n\n');
 }
 
+function isSkillBridgePlaceholder(placeholderKey) {
+    if (typeof placeholderKey !== 'string') return false;
+    return placeholderKey === 'VCPSkillBridge'
+        || placeholderKey.startsWith('VCPSkillBridge:')
+        || placeholderKey.startsWith('VCPSkillBridge：');
+}
+
+function buildSkillEntryPointerStub(entry) {
+    const content = String(entry?.content || '');
+    const nameMatch = content.match(/^-\s*Skill:\s*(.+?)\s*$/m);
+    const pathMatch = content.match(/^-\s*路径:\s*(.+?)\s*$/m);
+    const lines = [];
+    if (nameMatch) lines.push(`- Skill: ${nameMatch[1].trim()}`);
+    if (pathMatch) lines.push(`- 路径: ${pathMatch[1].trim()}`);
+    const desc = String(entry?.description || '').replace(/^《|》$/g, '').trim();
+    if (desc) lines.push(`- 摘要: ${desc}`);
+    return lines.join('\n') || content.slice(0, 240);
+}
+
+/**
+ * SkillBridge 在 JEV 二筛异常/超时不可用时的有界字符预算回退 (#830)：
+ * 保底暴露全部跨过初筛候选技能的完整描述与本地 `SKILL.md` 路径指针，剩余字符预算按初筛相似度由高到低贪心装入技能正文。
+ */
+function buildBoundedSkillFoldFallback(includedEntries, maxBudgetChars = 15000) {
+    const totalRawChars = includedEntries.reduce((sum, e) => sum + String(e?.content || '').length, 0);
+    if (totalRawChars <= maxBudgetChars) {
+        return {
+            contents: includedEntries.map(e => e.content).filter(Boolean),
+            omittedFullBodyCount: 0
+        };
+    }
+
+    const stubs = includedEntries.map((entry) => (
+        entry.description ? buildSkillEntryPointerStub(entry) : String(entry.content || '')
+    ));
+    let usedChars = stubs.reduce((sum, s) => sum + s.length + 7, 0);
+
+    const rankedDescIndices = includedEntries
+        .map((entry, idx) => ({ idx, sim: Number.isFinite(entry.sim) ? entry.sim : 0, hasDesc: Boolean(entry.description) }))
+        .filter(item => item.hasDesc)
+        .sort((a, b) => b.sim - a.sim);
+
+    const expandedSet = new Set();
+    for (const { idx } of rankedDescIndices) {
+        const fullText = String(includedEntries[idx].content || '');
+        const delta = fullText.length - stubs[idx].length;
+        if (delta <= 0 || usedChars + delta <= maxBudgetChars) {
+            usedChars += Math.max(0, delta);
+            expandedSet.add(idx);
+        }
+    }
+
+    let omittedFullBodyCount = 0;
+    const contents = includedEntries.map((entry, idx) => {
+        if (!entry.description || expandedSet.has(idx)) return entry.content;
+        omittedFullBodyCount += 1;
+        return stubs[idx];
+    }).filter(Boolean);
+
+    if (omittedFullBodyCount > 0) {
+        contents.push(`*(注：二次语义精筛暂不可用，已按 ${maxBudgetChars} 字符预算展开高相关技能正文；其余 ${omittedFullBodyCount} 个候选技能已保留完整描述与路径索引，可按需使用 ReadFile 读取对应 SKILL.md。)*`);
+    }
+    return { contents, omittedFullBodyCount };
+}
+
 function appendDynamicFoldHiddenHint(content, hiddenBlocksCount) {
     if (hiddenBlocksCount > 0 && content) {
         return `${content}\n\n*(提示：当前上下文中还隐藏收纳了另外 ${hiddenBlocksCount} 个工具模块分组，您可以通过明确提问或强调相关语境来获得展开。)*`;
@@ -786,7 +851,7 @@ async function resolveDynamicFoldProtocol(foldObj, context, placeholderKey) {
 
             if (!description) {
                 if (activeLegacyBlocks.has(block)) {
-                    includedEntries.push({ content, description: '' });
+                    includedEntries.push({ content, description: '', sim: Infinity });
                 } else {
                     hiddenBlocksCount += 1;
                 }
@@ -800,7 +865,7 @@ async function resolveDynamicFoldProtocol(foldObj, context, placeholderKey) {
             }
 
             if (sim >= threshold) {
-                includedEntries.push({ content, description });
+                includedEntries.push({ content, description, sim });
             } else {
                 hiddenBlocksCount += 1;
             }
@@ -811,6 +876,7 @@ async function resolveDynamicFoldProtocol(foldObj, context, placeholderKey) {
         // 任何失败（未配置/超时/网络/响应异常）都原样保留 embedding 的结果。
         // 注意：此处必须自行兜住异常，否则会冒泡到外层 catch 把整个折叠退化成 fallbackBlock。
         const droppedEntryIndices = new Set();
+        let jevDegradedUnexpectedly = false;
         const descEntries = includedEntries
             .map((entry, index) => ({ entry, index }))
             .filter(item => item.entry.description);
@@ -827,6 +893,12 @@ async function resolveDynamicFoldProtocol(foldObj, context, placeholderKey) {
                 if (!text || !text.trim()) continue;
                 recentMessages.unshift({ role: m.role, text: text.trim() });
             }
+            const skillGateEnv = isSkillBridgePlaceholder(placeholderKey) && process.env.JevFoldSkillGate !== undefined
+                ? Number(process.env.JevFoldSkillGate)
+                : undefined;
+            const foldGateOverride = Number.isFinite(foldObj?.jev_gate)
+                ? Number(foldObj.jev_gate)
+                : (Number.isFinite(skillGateEnv) ? skillGateEnv : undefined);
             try {
                 const decision = await jevFoldFilter.filterCandidates({
                     userContent,
@@ -835,6 +907,7 @@ async function resolveDynamicFoldProtocol(foldObj, context, placeholderKey) {
                         description: item.entry.description,
                         content: item.entry.content
                     })),
+                    ...(Number.isFinite(foldGateOverride) ? { gate: foldGateOverride } : {}),
                     signal: context?.signal,
                     debug: Boolean(context.DEBUG_MODE),
                     placeholderKey
@@ -853,8 +926,14 @@ async function resolveDynamicFoldProtocol(foldObj, context, placeholderKey) {
                             `${decision.cached ? ' / 复用本轮缓存' : ''}`
                         );
                     }
-                } else if (context.DEBUG_MODE && !decision.applied) {
-                    console.log(`[DynamicFold] ${placeholderKey} Jev 二次过滤未生效: ${decision.reason}`);
+                } else if (!decision.applied) {
+                    const reasonStr = String(decision.reason || '');
+                    if (/^(?:jev_error:|jev_client_unavailable|jev_signal_circuit_open)/.test(reasonStr)) {
+                        jevDegradedUnexpectedly = true;
+                    }
+                    if (context.DEBUG_MODE) {
+                        console.log(`[DynamicFold] ${placeholderKey} Jev 二次过滤未生效: ${decision.reason}`);
+                    }
                 }
             } catch (e) {
                 if (e?.name === 'AbortError' || context?.signal?.aborted) {
@@ -862,16 +941,26 @@ async function resolveDynamicFoldProtocol(foldObj, context, placeholderKey) {
                     throw e;
                 }
                 droppedEntryIndices.clear();
+                jevDegradedUnexpectedly = true;
                 if (context.DEBUG_MODE) {
                     console.log(`[DynamicFold] ${placeholderKey} Jev 二次过滤异常，保留 embedding 结果: ${e && e.message}`);
                 }
             }
         }
 
-        const keptContents = includedEntries
-            .filter((entry, index) => !droppedEntryIndices.has(index))
-            .map(entry => entry.content);
-        hiddenBlocksCount += droppedEntryIndices.size;
+        let keptContents;
+        if (jevDegradedUnexpectedly && (isSkillBridgePlaceholder(placeholderKey) || Number.isFinite(foldObj?.fallback_char_budget))) {
+            const configuredBudget = Number(foldObj?.fallback_char_budget)
+                || Number(process.env.SKILLBRIDGE_FALLBACK_MAX_CHARS)
+                || 15000;
+            const bounded = buildBoundedSkillFoldFallback(includedEntries, Math.max(1000, configuredBudget));
+            keptContents = bounded.contents;
+        } else {
+            keptContents = includedEntries
+                .filter((entry, index) => !droppedEntryIndices.has(index))
+                .map(entry => entry.content);
+            hiddenBlocksCount += droppedEntryIndices.size;
+        }
 
         let combinedContent = keptContents.filter(Boolean).join('\n\n---\n\n');
         if (!combinedContent) {

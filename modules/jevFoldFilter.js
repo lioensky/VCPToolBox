@@ -64,6 +64,7 @@ const DEFAULTS = Object.freeze({
     timeoutMs: 4000,
     maxUserChars: 1200,
     maxDescChars: 200,
+    maxQuestions: 32,
     // 近若干轮对话随请求附带：解决"第二个改成红色"这类指涉——embedding 那侧本来就
     // 用了 user+AI 混合向量，Jev 只看用户一句会在方向上系统性错砍。
     // 默认 1 轮（一问一答两条）：成本实测 4303 -> 约 4600 tokens（+7%），一轮多六分之一美分。
@@ -76,6 +77,8 @@ const blockQuestion = desc => `用户想完成的事情，是否会用到下面�
 
 // key(sha256(userContent)) -> { intent, probs: Map<normalizedDesc, number> }
 const turnCache = createTurnCache({ ttlMs: 120000, maxEntries: 32 });
+const inFlightRequests = new Map();
+const timedOutSignals = new WeakSet();
 
 function getConfig() {
     return {
@@ -85,7 +88,8 @@ function getConfig() {
         minChars: readNumber('JevFoldMinChars', DEFAULTS.minChars, 0, Number.MAX_SAFE_INTEGER),
         timeoutMs: readNumber('JevFoldTimeoutMs', DEFAULTS.timeoutMs, 200, 60000),
         maxUserChars: DEFAULTS.maxUserChars,
-        maxDescChars: DEFAULTS.maxDescChars,
+        maxDescChars: Math.round(readNumber('JevFoldMaxDescChars', DEFAULTS.maxDescChars, 80, 1000)),
+        maxQuestions: Math.round(readNumber('JevFoldMaxQuestions', DEFAULTS.maxQuestions, 4, 256)),
         dialogueRounds: Math.round(readNumber('JevFoldDialogueRounds', DEFAULTS.dialogueRounds, 0, 6)),
         dialogueMsgChars: Math.round(readNumber('JevFoldDialogueMsgChars', DEFAULTS.dialogueMsgChars, 40, 2000))
     };
@@ -230,38 +234,91 @@ function awaitJevWithCallerDetach(promise, signal) {
     });
 }
 
-async function askJev({ client, stateText, descs, cfg, debug, placeholderKey }) {
+async function askJev({ client, stateText, descs, cfg, debug, placeholderKey, includeIntent = true }) {
     const state = { user_message: stateText };
-    const questions = {
-        turn_intent: { type: 'noul', instructions: INTENT_QUESTION }
-    };
-    descs.forEach((d, i) => {
-        questions[`blk_${i}`] = {
-            type: 'noul',
-            instructions: blockQuestion(truncate(d, cfg.maxDescChars))
-        };
-    });
+    const maxQ = Math.max(4, Number(cfg.maxQuestions) || 32);
+    const totalQuestions = (includeIntent ? 1 : 0) + descs.length;
 
-    const { answers, latencyMs } = await askNouls({
-        client,
-        state,
-        questions,
-        timeoutMs: cfg.timeoutMs,
-        debug,
-        label: `JevFold ${placeholderKey || '-'}`
-    });
+    if (totalQuestions <= maxQ) {
+        const questions = {};
+        if (includeIntent) {
+            questions.turn_intent = { type: 'noul', instructions: INTENT_QUESTION };
+        }
+        descs.forEach((d, i) => {
+            questions[`blk_${i}`] = {
+                type: 'noul',
+                instructions: blockQuestion(truncate(d, cfg.maxDescChars))
+            };
+        });
 
-    // 意图缺失时取 1：宁可少折叠，不可因缺字段而误判成闲聊把候选全砍
-    const intentRaw = probabilityOf(answers, 'turn_intent');
-    const intent = intentRaw === null ? 1 : intentRaw;
+        const { answers, latencyMs } = await askNouls({
+            client,
+            state,
+            questions,
+            timeoutMs: cfg.timeoutMs,
+            debug,
+            label: `JevFold ${placeholderKey || '-'}`
+        });
 
+        const intentRaw = includeIntent ? probabilityOf(answers, 'turn_intent') : 1;
+        const intent = intentRaw === null ? 1 : intentRaw;
+
+        const probs = new Map();
+        descs.forEach((d, i) => {
+            const p = probabilityOf(answers, `blk_${i}`);
+            if (p !== null) probs.set(d, p);
+        });
+
+        return { intent, probs, latencyMs };
+    }
+
+    // 超出单请求题数上限（如 32 题）时自动并发拆批，全部成功才原子合并 (#793)
+    const shards = [];
+    const firstCap = includeIntent ? maxQ - 1 : maxQ;
+    shards.push({ includeIntent, slice: descs.slice(0, firstCap), offset: 0 });
+    for (let cursor = firstCap; cursor < descs.length; cursor += maxQ) {
+        shards.push({ includeIntent: false, slice: descs.slice(cursor, cursor + maxQ), offset: cursor });
+    }
+
+    const shardResults = await Promise.all(shards.map((shard, shardIdx) => {
+        const questions = {};
+        if (shard.includeIntent) {
+            questions.turn_intent = { type: 'noul', instructions: INTENT_QUESTION };
+        }
+        shard.slice.forEach((d, idx) => {
+            questions[`blk_${shard.offset + idx}`] = {
+                type: 'noul',
+                instructions: blockQuestion(truncate(d, cfg.maxDescChars))
+            };
+        });
+        return askNouls({
+            client,
+            state,
+            questions,
+            timeoutMs: cfg.timeoutMs,
+            debug,
+            label: `JevFold ${placeholderKey || '-'}#${shardIdx + 1}/${shards.length}`
+        }).then(res => ({ shard, res }));
+    }));
+
+    let intent = 1;
+    let maxLatencyMs = 0;
     const probs = new Map();
-    descs.forEach((d, i) => {
-        const p = probabilityOf(answers, `blk_${i}`);
-        if (p !== null) probs.set(d, p);
-    });
+    for (const { shard, res } of shardResults) {
+        if (typeof res.latencyMs === 'number' && res.latencyMs > maxLatencyMs) {
+            maxLatencyMs = res.latencyMs;
+        }
+        if (shard.includeIntent) {
+            const intentRaw = probabilityOf(res.answers, 'turn_intent');
+            intent = intentRaw === null ? 1 : intentRaw;
+        }
+        shard.slice.forEach((d, idx) => {
+            const p = probabilityOf(res.answers, `blk_${shard.offset + idx}`);
+            if (p !== null) probs.set(d, p);
+        });
+    }
 
-    return { intent, probs, latencyMs };
+    return { intent, probs, latencyMs: maxLatencyMs };
 }
 
 /**
@@ -309,6 +366,10 @@ async function filterCandidates(p = {}) {
         throw abortErr;
     }
 
+    if (p.signal && typeof p.signal === 'object' && timedOutSignals.has(p.signal)) {
+        return { applied: false, reason: 'jev_signal_circuit_open', totalChars };
+    }
+
     try {
         const client = p.client || require('./jevClient');
         if (!client || typeof client.decide !== 'function') {
@@ -323,35 +384,50 @@ async function filterCandidates(p = {}) {
             if (totalChars < cfg.minChars) {
                 return { applied: false, reason: 'below_min_chars', totalChars };
             }
-            const inflightTask = askJev({
-                client,
-                stateText,
-                descs: [...needed],
-                cfg,
-                debug: p.debug,
-                placeholderKey: p.placeholderKey
-            }).then(result => {
-                const cachedEntry = { intent: result.intent, probs: result.probs };
-                turnCache.set(cacheKey, cachedEntry);
-                return cachedEntry;
-            });
+            const flightKey = `init:${cacheKey}`;
+            let inflightTask = p.client ? null : inFlightRequests.get(flightKey);
+            if (!inflightTask) {
+                inflightTask = askJev({
+                    client,
+                    stateText,
+                    descs: [...needed],
+                    cfg,
+                    debug: p.debug,
+                    placeholderKey: p.placeholderKey
+                }).then(result => {
+                    const cachedEntry = { intent: result.intent, probs: result.probs };
+                    turnCache.set(cacheKey, cachedEntry);
+                    return cachedEntry;
+                }).finally(() => {
+                    if (!p.client) inFlightRequests.delete(flightKey);
+                });
+                if (!p.client) inFlightRequests.set(flightKey, inflightTask);
+            }
             entry = await awaitJevWithCallerDetach(inflightTask, p.signal);
         } else {
             // 命中缓存但缺某些 desc（例如随后才出现的插件折叠块）：只补问缺的那些
             const missing = [...needed].filter(d => !entry.probs.has(d));
             if (missing.length > 0) {
-                const inflightExtra = askJev({
-                    client,
-                    stateText,
-                    descs: missing,
-                    cfg,
-                    debug: p.debug,
-                    placeholderKey: p.placeholderKey
-                }).then(extra => {
-                    extra.probs.forEach((v, k) => entry.probs.set(k, v));
-                    turnCache.touch(cacheKey);
-                    return extra;
-                });
+                const flightKey = `extra:${cacheKey}:${sha256(missing.slice().sort().join('\n'))}`;
+                let inflightExtra = p.client ? null : inFlightRequests.get(flightKey);
+                if (!inflightExtra) {
+                    inflightExtra = askJev({
+                        client,
+                        stateText,
+                        descs: missing,
+                        cfg,
+                        debug: p.debug,
+                        placeholderKey: p.placeholderKey,
+                        includeIntent: false
+                    }).then(extra => {
+                        extra.probs.forEach((v, k) => entry.probs.set(k, v));
+                        turnCache.touch(cacheKey);
+                        return extra;
+                    }).finally(() => {
+                        if (!p.client) inFlightRequests.delete(flightKey);
+                    });
+                    if (!p.client) inFlightRequests.set(flightKey, inflightExtra);
+                }
                 await awaitJevWithCallerDetach(inflightExtra, p.signal);
             } else {
                 turnCache.touch(cacheKey);
@@ -363,6 +439,10 @@ async function filterCandidates(p = {}) {
             abortErr.name = 'AbortError';
             throw abortErr;
         }
+        const isTimeoutErr = e?.code === 'ETIMEDOUT' || e?.code === 'JEV_TIMEOUT' || /timeout|timed out/i.test(String(e?.message || ''));
+        if (isTimeoutErr && p.signal && typeof p.signal === 'object') {
+            timedOutSignals.add(p.signal);
+        }
         // 热路径铁律：Jev 出任何问题都退回 embedding 的原结果，绝不因过滤失败而少给工具文档
         if (p.debug) {
             console.log(`[JevFold] 跳过过滤（${(e && e.code) || ''} ${(e && e.message) || e}）`);
@@ -370,6 +450,7 @@ async function filterCandidates(p = {}) {
         return { applied: false, reason: `jev_error:${(e && (e.code || e.message)) || 'unknown'}`, totalChars };
     }
 
+    const effectiveGate = Number.isFinite(p.gate) && p.gate >= 0 && p.gate <= 1 ? p.gate : cfg.gate;
     const lowIntent = entry.intent < cfg.intentGate;
     const droppedIndices = [];
     const probabilities = [];
@@ -380,7 +461,7 @@ async function filterCandidates(p = {}) {
         probabilities.push(prob);
         // 没有概率的（不在提问集里）一律保留——保守优先
         if (prob === null) return;
-        if (lowIntent || prob < cfg.gate) droppedIndices.push(i);
+        if (lowIntent || prob < effectiveGate) droppedIndices.push(i);
     });
 
     return {
@@ -389,7 +470,7 @@ async function filterCandidates(p = {}) {
         droppedIndices,
         probabilities,
         intent: entry.intent,
-        gate: cfg.gate,
+        gate: effectiveGate,
         intentGate: cfg.intentGate,
         cached: wasCached,
         totalChars
@@ -398,6 +479,7 @@ async function filterCandidates(p = {}) {
 
 function clearTurnCache() {
     turnCache.clear();
+    inFlightRequests.clear();
 }
 
 module.exports = {
