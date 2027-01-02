@@ -193,7 +193,8 @@ class SemanticModelRouter {
             description: asNonEmptyString(route.description),
             // failoverPool: 当此模型被语义命中后失败时，是否允许把其他 routes 也作为容灾尝试，
             // 以及它自身是否会被列为其他模型失败时的容灾候选。默认 true。
-            // 设为 false 表示该模型只在语义命中时使用，命中后失败直接走 defaultModel + fallbackModels。
+            // 设为 false 表示该模型只在语义命中时使用，命中后失败直接走 route.fallbackModels + defaultModel + preset.fallbackModels。
+            fallbackModels: uniqueStrings(route.fallbackModels),
             failoverPool: route.failoverPool !== false,
             enabled: route.enabled !== false
           }))
@@ -374,6 +375,11 @@ class SemanticModelRouter {
       const primary = rankedRoutes[0];
       if (primary && primary.model) models.push(primary.model);
 
+      // 每条 route 可选声明专属 fallbackModels（例如跨渠道同档位容灾），优先级高于其他路由与预设级 fallbackModels。
+      if (primary && Array.isArray(primary.fallbackModels) && primary.fallbackModels.length > 0) {
+        models.push(...primary.fallbackModels);
+      }
+
       // 只有当首选模型允许进入容灾池时，才把其他语义命中的 routes 按相似度顺序追加进容灾链
       if (primary && primary.failoverPool !== false) {
         for (let i = 1; i < rankedRoutes.length; i++) {
@@ -462,6 +468,7 @@ class SemanticModelRouter {
           name: route.name,
           model: route.model,
           description: route.description,
+          fallbackModels: Array.isArray(route.fallbackModels) ? route.fallbackModels : [],
           failoverPool: route.failoverPool !== false,
           similarity
         });

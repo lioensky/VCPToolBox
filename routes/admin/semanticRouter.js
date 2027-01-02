@@ -80,6 +80,7 @@ function normalizeConfig(rawConfig) {
                     name: asNonEmptyString(route.name, route.model || 'unnamed'),
                     model: asNonEmptyString(route.model),
                     description: asNonEmptyString(route.description),
+                    fallbackModels: uniqueStrings(route.fallbackModels),
                     failoverPool: route.failoverPool !== false,
                     enabled: route.enabled !== false
                 }))
