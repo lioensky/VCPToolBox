@@ -3,6 +3,7 @@
 const { Readable } = require('node:stream');
 const { randomUUID } = require('node:crypto');
 const { PlanProtocolError } = require('./planProtocol');
+const { createToolTailGuard } = require('./planToolTail');
 
 // The host's generic stream handler ends a stream that delivers no chunk for
 // 90 s by default. A long reasoning phase can stay silent for longer.
@@ -94,9 +95,17 @@ function encodeChunk(identity, delta, finishReason = null, usage = null) {
     return Buffer.from('data: ' + JSON.stringify(payload) + '\n\n', 'utf8');
 }
 
-// No end marker may precede an independently confirmed upstream completion.
+function logToolTail(identity, chars) {
+    console.warn(`[VMPChatGPT][tool-tail] model=${identity.model} stopped after ${chars} chars of blank or repeated output following a complete tool block`);
+}
+
+// No end marker may precede an independently confirmed upstream completion,
+// except when the output after a complete tool block has degenerated: that
+// response is closed at the tool block without a terminal frame or usage.
 // Text fragments remain provisional until that point.
 async function* encodeEvents(identity, events, signal) {
+    const findToolTail = createToolTailGuard();
+    let stopped = false;
     let terminal = null;
     let sentRole = false;
     let sentText = false;
@@ -120,14 +129,28 @@ async function* encodeEvents(identity, events, signal) {
             if (typeof event.text !== 'string') {
                 throw new PlanProtocolError('INVALID_PLAN_TEXT_DELTA');
             }
-            if (!event.text.length) continue;
-            const delta = sentRole
-                ? { content: event.text }
-                : { role: 'assistant', content: event.text };
-            sentRole = true;
-            sentText = true;
-            sentContent += event.text;
-            yield encodeChunk(identity, delta);
+            let text = event.text;
+            if (!text.length) continue;
+            const received = sentContent + text;
+            const toolEnd = findToolTail(received);
+            if (toolEnd >= 0) {
+                logToolTail(identity, received.length - toolEnd);
+                stopped = true;
+                // Text already sent cannot be taken back; send only what is
+                // still missing from the tool block.
+                text = received.slice(sentContent.length, toolEnd);
+            }
+            if (text) {
+                const delta = sentRole
+                    ? { content: text }
+                    : { role: 'assistant', content: text };
+                sentRole = true;
+                sentText = true;
+                sentContent += text;
+                yield encodeChunk(identity, delta);
+            }
+            // Leaving the loop closes the upstream request.
+            if (stopped) break;
         } else if (event?.type === 'completed') {
             terminal = completedResponse(identity, event);
         } else {
@@ -135,6 +158,11 @@ async function* encodeEvents(identity, events, signal) {
         }
     }
     signal.throwIfAborted();
+    if (stopped) {
+        yield encodeChunk(identity, {}, 'stop');
+        yield Buffer.from('data: [DONE]\n\n', 'utf8');
+        return;
+    }
     if (!terminal) {
         throw new PlanProtocolError('PLAN_MISSING_COMPLETION');
     }
@@ -316,7 +344,10 @@ async function createVcpPlanResponse({ model, stream, signal, openText } = {}) {
         }
 
         if (!stream) {
+            const findToolTail = createToolTailGuard();
             let terminal = null;
+            let text = '';
+            let reasoning = '';
             for await (const event of events) {
                 active.throwIfAborted();
                 if (terminal !== null) {
@@ -329,6 +360,18 @@ async function createVcpPlanResponse({ model, stream, signal, openText } = {}) {
                     typeof event.text !== 'string'
                 ) {
                     throw new PlanProtocolError('INVALID_PLAN_EVENT');
+                } else if (event.type === 'reasoning') {
+                    reasoning += event.text;
+                } else {
+                    text += event.text;
+                    const toolEnd = findToolTail(text);
+                    if (toolEnd >= 0) {
+                        logToolTail(identity, text.length - toolEnd);
+                        terminal = completedResponse(identity, {
+                            type: 'completed', text: text.slice(0, toolEnd), reasoning
+                        });
+                        break;
+                    }
                 }
             }
             active.throwIfAborted();
