@@ -398,8 +398,10 @@ function buildRequestPayloadWithEnvDefaults(args = {}) {
     if (payload.root_path === undefined && envCfg.DAILY_NOTE_ROOT) {
         payload.root_path = envCfg.DAILY_NOTE_ROOT;
     }
-    if (payload.ignored_folders === undefined && envCfg.IGNORED_FOLDERS !== undefined) {
-        payload.ignored_folders = envCfg.IGNORED_FOLDERS;
+    if (payload.ignored_folders === undefined) {
+        payload.ignored_folders = envCfg.IGNORED_FOLDERS !== undefined
+            ? envCfg.IGNORED_FOLDERS
+            : 'VectorStore,DebugLog,已整理';
     }
     if (payload.allowed_extensions === undefined && envCfg.ALLOWED_EXTENSIONS) {
         payload.allowed_extensions = envCfg.ALLOWED_EXTENSIONS;
