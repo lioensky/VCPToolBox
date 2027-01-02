@@ -39,6 +39,11 @@
       "description": "允许操作的最大文件大小（字节），默认 20971520（20MB）。",
       "default": 20971520
     },
+    "MAX_TEXT_RETURN_CHARS": {
+      "type": "integer",
+      "description": "ReadFile 单次返回纯文本的最大字符数上限，防止超长单行/压缩文件打爆上下文，默认 120000。",
+      "default": 120000
+    },
     "MAX_DIRECTORY_ITEMS": {
       "type": "integer",
       "description": "目录列表返回的最大项目数。",

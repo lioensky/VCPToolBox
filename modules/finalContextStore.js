@@ -144,7 +144,32 @@ function summarizeContentPart(part) {
   if (part.type === 'image_url') {
     const url = part.image_url?.url;
     const mimeMatch = typeof url === 'string' ? url.match(/^data:([^;]+);base64,/) : null;
-    const mediaType = mimeMatch ? mimeMatch[1] : 'image';
+    const mediaType = mimeMatch ? mimeMatch[1].toLowerCase() : 'image';
+    if (mediaType.startsWith('audio/')) {
+      const byteLength = getBase64ByteLength(url);
+      const isWav = /wav|pcm/.test(mediaType);
+      const tokenCount = byteLength > 0 ? Math.max(64, Math.min(32768, Math.ceil((byteLength / 1024) * (isWav ? 1.5 : 6)))) : 256;
+      return {
+        type: 'image_url',
+        mediaType,
+        tokenCount,
+        tokenMethod: 'multimodal-estimate:audio-by-size',
+        byteLength,
+        note: '[多模态附件：音频]'
+      };
+    }
+    if (mediaType.startsWith('video/')) {
+      const byteLength = getBase64ByteLength(url);
+      const tokenCount = byteLength > 0 ? Math.max(256, Math.min(65536, Math.ceil((byteLength / 1024) * 4))) : 256;
+      return {
+        type: 'image_url',
+        mediaType,
+        tokenCount,
+        tokenMethod: 'multimodal-estimate:video-by-size',
+        byteLength,
+        note: '[多模态附件：视频]'
+      };
+    }
     const tokenEstimate = estimateImageTokens(part, mediaType);
     return {
       type: 'image_url',

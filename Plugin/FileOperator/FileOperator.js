@@ -24,6 +24,7 @@ const ALLOWED_DIRECTORIES = (process.env.ALLOWED_DIRECTORIES || '')
 // The canvas directory is no longer automatically added to the allowed list.
 // It can be added manually to config.env if needed for a specific setup.
 const MAX_FILE_SIZE = parseInt(process.env.MAX_FILE_SIZE) || 20971520; // 20MB default
+const MAX_TEXT_RETURN_CHARS = Math.max(4000, parseInt(process.env.MAX_TEXT_RETURN_CHARS, 10) || 120000);
 const MAX_DIRECTORY_ITEMS = parseInt(process.env.MAX_DIRECTORY_ITEMS) || 1000;
 const MAX_SEARCH_RESULTS = parseInt(process.env.MAX_SEARCH_RESULTS) || 100;
 const DEBUG_MODE = process.env.DEBUG_MODE === 'true';
@@ -619,6 +620,36 @@ async function readFile(filePath, encoding = 'utf8', lines) {
     const isDataUriCheck = typeof content === 'string' && content.startsWith('data:');
     const encodingInfo = (!isExtracted && !isDataUriCheck) ? detectEncoding(fileBuffer) : null;
 
+    let textTruncation = null;
+    if (!isDataUriCheck && typeof content === 'string' && content.length > MAX_TEXT_RETURN_CHARS) {
+      const originalChars = content.length;
+      const selMode = lineSelection?.mode || 'full';
+      let headLen;
+      let tailLen;
+      if (selMode === 'tail') {
+        headLen = Math.min(8000, Math.floor(MAX_TEXT_RETURN_CHARS * 0.1));
+        tailLen = MAX_TEXT_RETURN_CHARS - headLen;
+      } else if (selMode === 'head') {
+        headLen = MAX_TEXT_RETURN_CHARS;
+        tailLen = 0;
+      } else {
+        headLen = Math.floor(MAX_TEXT_RETURN_CHARS * 0.6);
+        tailLen = MAX_TEXT_RETURN_CHARS - headLen;
+      }
+      const omittedChars = originalChars - (headLen + tailLen);
+      const notice = `\n\n[…文件内容过长：原始 ${originalChars} 字符超过单次返回上限 ${MAX_TEXT_RETURN_CHARS} 字符，中间已省略 ${omittedChars} 字符；请使用更精确的 lines 行范围或搜索工具分段读取…]\n\n`;
+      content = tailLen > 0
+        ? content.slice(0, headLen) + notice + content.slice(originalChars - tailLen)
+        : content.slice(0, headLen) + notice;
+      textTruncation = {
+        truncated: true,
+        mode: selMode,
+        originalChars,
+        omittedChars,
+        limitChars: MAX_TEXT_RETURN_CHARS,
+      };
+    }
+
     const returnData = {
       size: stats.size,
       sizeFormatted: formatFileSize(stats.size),
@@ -627,13 +658,17 @@ async function readFile(filePath, encoding = 'utf8', lines) {
       isExtracted: isExtracted,
       fileName: path.basename(filePath),
       lines: lineSelectionMetadata,
+      ...(textTruncation ? { textTruncation } : {}),
       detectedEncoding: encodingInfo
     };
 
     const lineInfoText = lineSelectionMetadata && !lineSelectionMetadata.skipped
       ? ` 行范围: ${lineSelectionMetadata.selectedLines > 0 ? `${lineSelectionMetadata.actualStartLine}-${lineSelectionMetadata.actualEndLine}` : '空结果'}/${lineSelectionMetadata.totalLines}。`
       : (lineSelectionMetadata && lineSelectionMetadata.skipped ? ` 行范围参数已忽略: ${lineSelectionMetadata.reason}` : '');
-    const headerText = `已读取文件 '${returnData.fileName}' (${returnData.sizeFormatted})。${lineInfoText}`;
+    const truncInfoText = textTruncation
+      ? ` [已按上限 ${textTruncation.limitChars} 字符截断，省略 ${textTruncation.omittedChars} 字符]`
+      : '';
+    const headerText = `已读取文件 '${returnData.fileName}' (${returnData.sizeFormatted})。${lineInfoText}${truncInfoText}`;
 
     if (isExtracted && content.startsWith('data:image')) {
       returnData.content = [
