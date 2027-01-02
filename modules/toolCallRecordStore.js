@@ -1,6 +1,7 @@
 // modules/toolCallRecordStore.js
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const chokidar = require('chokidar');
 const Database = require('better-sqlite3');
 const humanScope = require('./humanScope');
@@ -8,6 +9,18 @@ function recordGuard() {
   return humanScope.current()?.allow ? ' AND human_record_allowed(tool_name, call_content_json) = 1' : '';
 }
 const { isInternalToolCall } = require('./toolCallRecordInternalFilter');
+const {
+  DEFAULT_MAX_BLOB_BYTES,
+  DEFAULT_MAX_HYDRATE_BYTES,
+  MEDIA_ERROR_CODES,
+  createMediaError,
+  mimeToMediaKind,
+  isSafeRasterMime,
+  sniffMediaMime,
+  extractStructuredMedia,
+  restoreStructuredMedia,
+  applyFailedFallback
+} = require('./toolCallRecordMedia');
 const {
   QUERY_REF_CARD_READ_CAP,
   MAX_INLINE_IMAGE_READ_CHARS,
@@ -27,6 +40,9 @@ const PROJECT_ROOT = path.join(__dirname, '..');
 const CONFIG_DIR = path.join(PROJECT_ROOT, 'config');
 const CONFIG_PATH = process.env.VCP_TOOL_CALL_RECORDS_CONFIG_PATH || path.join(CONFIG_DIR, 'tool-call-records.config.json');
 const DB_PATH = process.env.VCP_TOOL_CALL_RECORDS_DB_PATH || path.join(CONFIG_DIR, 'tool-call-records.sqlite3');
+
+const DEFAULT_CLEANUP_BATCH_SIZE = 200;
+const ID_CHUNK_SIZE = 200;
 
 const DEFAULT_CONFIG = Object.freeze({
   enabled: false,
@@ -57,8 +73,38 @@ let db = null;
 let config = { ...DEFAULT_CONFIG };
 let watcher = null;
 let cleanupTimer = null;
+let cleanupInFlight = null;
 let initialized = false;
+let mode = 'none'; // 'none' | 'ro' | 'rw'
+let roUnavailable = false;
+let roSchemaCaps = { hasAssetsTables: false, hasDistributedTarget: false, hasOutcomeCode: false };
+let lifecycleGen = 0;
 let lastLoadError = null;
+
+function createReadOnlyError(opName) {
+  const err = new Error(`[ToolCallRecordStore] Store is in read-only mode; "${opName}" is not permitted.`);
+  err.code = 'TCR_STORE_READ_ONLY';
+  return err;
+}
+
+function assertWritable(opName) {
+  if (mode === 'ro') {
+    throw createReadOnlyError(opName);
+  }
+}
+
+function isSqliteLockError(error) {
+  if (!error) return false;
+  const code = String(error.code || '');
+  const msg = String(error.message || '');
+  return (
+    code === 'SQLITE_BUSY' ||
+    code === 'SQLITE_LOCKED' ||
+    code.startsWith('SQLITE_BUSY_') ||
+    code.startsWith('SQLITE_LOCKED_') ||
+    /database is locked|SQLITE_BUSY|SQLITE_LOCKED/i.test(msg)
+  );
+}
 
 function ensureConfigDir() {
   fs.mkdirSync(CONFIG_DIR, { recursive: true });
@@ -101,6 +147,22 @@ function normalizeConfig(raw) {
   return next;
 }
 
+function readConfigFromDiskReadOnly() {
+  try {
+    if (!fs.existsSync(CONFIG_PATH)) {
+      config = { ...DEFAULT_CONFIG };
+      lastLoadError = null;
+      return;
+    }
+    const raw = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
+    config = normalizeConfig(raw);
+    lastLoadError = null;
+  } catch (error) {
+    lastLoadError = error;
+    config = { ...DEFAULT_CONFIG };
+  }
+}
+
 function loadConfig() {
   writeDefaultConfigIfMissing();
   try {
@@ -119,6 +181,7 @@ function loadConfig() {
 }
 
 function saveConfig(patchOrFullConfig) {
+  assertWritable('saveConfig');
   const merged = normalizeConfig({ ...config, ...(patchOrFullConfig || {}) });
   config = merged;
   ensureConfigDir();
@@ -134,6 +197,9 @@ function getConfig() {
 function getStatus() {
   return {
     initialized,
+    mode,
+    roUnavailable,
+    roSchemaCaps: { ...roSchemaCaps },
     enabled: config.enabled === true,
     configPath: CONFIG_PATH,
     dbPath: DB_PATH,
@@ -145,22 +211,44 @@ function getStatus() {
   };
 }
 
+function probeSchemaCaps(database) {
+  const tables = new Set(
+    database
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('tool_call_records', 'tool_call_record_blobs', 'tool_call_record_assets')")
+      .all()
+      .map(row => row.name)
+  );
+  if (!tables.has('tool_call_records')) {
+    return { hasMainTable: false, hasAssetsTables: false, hasDistributedTarget: false, hasOutcomeCode: false };
+  }
+  const cols = database.pragma('table_info(tool_call_records)');
+  const hasDistributedTarget = cols.some(column => column.name === 'distributed_target_json');
+  const hasOutcomeCode = cols.some(column => column.name === 'outcome_code');
+  const hasAssetsTables = tables.has('tool_call_record_blobs') && tables.has('tool_call_record_assets');
+  return { hasMainTable: true, hasAssetsTables, hasDistributedTarget, hasOutcomeCode };
+}
+
+function hasAssetsTablesAvailable() {
+  if (mode === 'ro') return roSchemaCaps.hasAssetsTables;
+  return Boolean(db);
+}
+
+function hasDistributedTargetAvailable() {
+  if (mode === 'ro') return roSchemaCaps.hasDistributedTarget;
+  return Boolean(db);
+}
+
+function hasOutcomeCodeAvailable() {
+  if (mode === 'ro') return roSchemaCaps.hasOutcomeCode;
+  return Boolean(db);
+}
+
 function initDb() {
+  assertWritable('initDb');
   fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
   if (db) return db;
 
   db = new Database(DB_PATH);
-  try {
-    configureDatabase(db);
-  } catch (error) {
-    db.close();
-    db = null;
-    throw error;
-  }
-  return db;
-}
-
-function configureDatabase(db) {
   db.function('human_record_allowed', (name, raw) => humanScope.canReadRecord(name, raw) ? 1 : 0);
   db.pragma('journal_mode = WAL');
   db.pragma('foreign_keys = ON');
@@ -179,6 +267,7 @@ function configureDatabase(db) {
       finished_at_ms INTEGER,
       duration_ms INTEGER,
       status TEXT NOT NULL,
+      outcome_code TEXT,
       success INTEGER NOT NULL DEFAULT 0,
       call_content_json TEXT NOT NULL,
       return_content_json TEXT,
@@ -193,16 +282,57 @@ function configureDatabase(db) {
     CREATE INDEX IF NOT EXISTS idx_tool_call_records_caller_signature ON tool_call_records(caller_signature);
     CREATE INDEX IF NOT EXISTS idx_tool_call_records_status ON tool_call_records(status);
     CREATE INDEX IF NOT EXISTS idx_tool_call_records_success ON tool_call_records(success);
+
+    CREATE TABLE IF NOT EXISTS tool_call_record_blobs (
+      sha256 TEXT PRIMARY KEY,
+      mime_type TEXT NOT NULL,
+      bytes INTEGER NOT NULL CHECK(bytes >= 0),
+      created_at_ms INTEGER NOT NULL,
+      data BLOB NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS tool_call_record_assets (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      record_id TEXT NOT NULL REFERENCES tool_call_records(id) ON DELETE CASCADE,
+      field TEXT NOT NULL CHECK(field IN ('call','return')),
+      slot_index INTEGER NOT NULL,
+      json_path TEXT NOT NULL,
+      encoding TEXT NOT NULL CHECK(encoding IN ('data_uri','raw_base64')),
+      declared_mime TEXT,
+      media_kind TEXT NOT NULL CHECK(media_kind IN ('image','audio','video')),
+      status TEXT NOT NULL CHECK(status IN ('stored','redacted','oversized','failed')),
+      sha256 TEXT REFERENCES tool_call_record_blobs(sha256) ON DELETE RESTRICT,
+      bytes INTEGER,
+      UNIQUE(record_id, field, slot_index),
+      CHECK (
+        (status = 'stored' AND sha256 IS NOT NULL AND bytes IS NULL) OR
+        (status = 'oversized' AND sha256 IS NULL AND bytes IS NOT NULL AND bytes >= 0) OR
+        (status IN ('redacted', 'failed') AND sha256 IS NULL)
+      )
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_assets_sha256 ON tool_call_record_assets(sha256) WHERE sha256 IS NOT NULL;
   `);
-  db.transaction(() => {
-    if (!db.pragma('table_info(tool_call_records)').some(column => column.name === 'distributed_target_json')) {
-      db.exec('ALTER TABLE tool_call_records ADD COLUMN distributed_target_json TEXT');
-    }
-    if (!db.pragma('table_info(tool_call_records)').some(column => column.name === 'outcome_code')) {
-      db.exec('ALTER TABLE tool_call_records ADD COLUMN outcome_code TEXT');
-    }
-    db.exec('CREATE INDEX IF NOT EXISTS idx_tool_call_outcome ON tool_call_records(outcome_code, started_at_ms) WHERE outcome_code IS NOT NULL');
-  }).immediate();
+
+  // Always check legacy distributed_target_json column independently of user_version (required for VM sandboxes).
+  try {
+    db.transaction(() => {
+      const cols = db.pragma('table_info(tool_call_records)');
+      if (!cols.some(column => column.name === 'distributed_target_json')) {
+        db.exec('ALTER TABLE tool_call_records ADD COLUMN distributed_target_json TEXT');
+      }
+      if (!cols.some(column => column.name === 'outcome_code')) {
+        db.exec('ALTER TABLE tool_call_records ADD COLUMN outcome_code TEXT');
+      }
+      db.exec('CREATE INDEX IF NOT EXISTS idx_tool_call_outcome ON tool_call_records(outcome_code, started_at_ms) WHERE outcome_code IS NOT NULL');
+    }).immediate();
+  } catch (error) {
+    db.close();
+    db = null;
+    throw error;
+  }
+
+  return db;
 }
 
 function startWatcher() {
@@ -227,21 +357,77 @@ function startWatcher() {
   watcher.on('error', error => console.error('[ToolCallRecordStore] watcher error:', error.message));
 }
 
-function initialize() {
-  if (initialized) return getStatus();
+function initialize({ skipInitialCleanup = false } = {}) {
+  assertWritable('initialize');
+  if (mode === 'rw' && initialized) return getStatus();
   writeDefaultConfigIfMissing();
   loadConfig();
   initDb();
   startWatcher();
+  mode = 'rw';
+  roUnavailable = false;
+  roSchemaCaps = { hasAssetsTables: true, hasDistributedTarget: true, hasOutcomeCode: true };
   initialized = true;
-  if (config.autoCleanupEnabled) {
+  if (config.autoCleanupEnabled && !skipInitialCleanup) {
     cleanupExpired().catch(error => console.error('[ToolCallRecordStore] Initial cleanup failed:', error.message));
   }
   console.log(`[ToolCallRecordStore] Initialized. db=${DB_PATH}, config=${CONFIG_PATH}, enabled=${config.enabled}`);
   return getStatus();
 }
 
+function initializeReadOnly() {
+  if (mode === 'rw' || mode === 'ro') {
+    return getStatus();
+  }
+
+  mode = 'ro';
+  initialized = true;
+  roUnavailable = false;
+  roSchemaCaps = { hasAssetsTables: false, hasDistributedTarget: false, hasOutcomeCode: false };
+  readConfigFromDiskReadOnly();
+
+  let opened = null;
+  try {
+    opened = new Database(DB_PATH, { readonly: true, fileMustExist: true });
+    opened.function('human_record_allowed', (name, raw) => humanScope.canReadRecord(name, raw) ? 1 : 0);
+    const caps = probeSchemaCaps(opened);
+    if (!caps.hasMainTable) {
+      opened.close();
+      opened = null;
+      roUnavailable = true;
+      lastLoadError = new Error('tool_call_records table does not exist');
+      return getStatus();
+    }
+    db = opened;
+    roSchemaCaps = {
+      hasAssetsTables: caps.hasAssetsTables,
+      hasDistributedTarget: caps.hasDistributedTarget,
+      hasOutcomeCode: caps.hasOutcomeCode
+    };
+    return getStatus();
+  } catch (error) {
+    if (opened) {
+      try { opened.close(); } catch (_) {}
+    }
+    db = null;
+    roUnavailable = true;
+    roSchemaCaps = { hasAssetsTables: false, hasDistributedTarget: false, hasOutcomeCode: false };
+    lastLoadError = error;
+    return getStatus();
+  }
+}
+
+function ensureReadableDb() {
+  if (mode === 'ro') {
+    return roUnavailable ? null : db;
+  }
+  initialize();
+  return db;
+}
+
 function shutdown() {
+  lifecycleGen += 1;
+  cleanupInFlight = null;
   if (cleanupTimer) {
     clearInterval(cleanupTimer);
     cleanupTimer = null;
@@ -255,9 +441,13 @@ function shutdown() {
     db = null;
   }
   initialized = false;
+  mode = 'none';
+  roUnavailable = false;
+  roSchemaCaps = { hasAssetsTables: false, hasDistributedTarget: false, hasOutcomeCode: false };
 }
 
 function scheduleCleanup() {
+  if (mode === 'ro') return;
   if (cleanupTimer) {
     clearInterval(cleanupTimer);
     cleanupTimer = null;
@@ -281,7 +471,6 @@ function nowIso(date = new Date()) {
 }
 
 function createId() {
-  const crypto = require('crypto');
   return `tcr-${Date.now()}-${crypto.randomUUID()}`;
 }
 
@@ -296,47 +485,49 @@ function safeJsonStringify(value) {
   }
 }
 
-function containsMultimodal(value) {
-  const seen = new WeakSet();
-  const visit = (node) => {
-    if (!node || typeof node !== 'object') {
-      return typeof node === 'string' && /^data:image\//i.test(node);
+function insertBlobsAndAssets(database, recordId, field, blobs, assets, nowMs) {
+  if (Array.isArray(blobs) && blobs.length > 0) {
+    const insertBlob = database.prepare(`
+      INSERT OR IGNORE INTO tool_call_record_blobs (sha256, mime_type, bytes, created_at_ms, data)
+      VALUES (@sha256, @mimeType, @bytes, @createdAtMs, @data)
+    `);
+    for (const blob of blobs) {
+      insertBlob.run({
+        sha256: blob.sha256,
+        mimeType: blob.mimeType,
+        bytes: blob.bytes,
+        createdAtMs: nowMs,
+        data: blob.data
+      });
     }
-    if (seen.has(node)) return false;
-    seen.add(node);
+  }
 
-    if (node.type === 'image_url' || node.image_url) return true;
-    if (typeof node.url === 'string' && /^data:image\//i.test(node.url)) return true;
-
-    if (Array.isArray(node)) return node.some(visit);
-    return Object.values(node).some(visit);
-  };
-  return visit(value);
-}
-
-function redactMultimodal(value) {
-  const seen = new WeakSet();
-  const redact = (node) => {
-    if (typeof node === 'string') {
-      if (/^data:image\//i.test(node)) return '[Multimodal data URI omitted by tool-call-records config]';
-      return node;
+  if (Array.isArray(assets) && assets.length > 0) {
+    const insertAsset = database.prepare(`
+      INSERT INTO tool_call_record_assets (
+        record_id, field, slot_index, json_path, encoding,
+        declared_mime, media_kind, status, sha256, bytes
+      ) VALUES (
+        @recordId, @field, @slotIndex, @jsonPath, @encoding,
+        @declaredMime, @mediaKind, @status, @sha256, @bytes
+      )
+    `);
+    for (const asset of assets) {
+      const status = asset.status;
+      insertAsset.run({
+        recordId,
+        field,
+        slotIndex: asset.slotIndex,
+        jsonPath: asset.jsonPath,
+        encoding: asset.encoding,
+        declaredMime: asset.declaredMime || null,
+        mediaKind: asset.mediaKind,
+        status,
+        sha256: status === 'stored' ? asset.sha256 : null,
+        bytes: status === 'oversized' ? asset.bytes : null
+      });
     }
-    if (!node || typeof node !== 'object') return node;
-    if (seen.has(node)) return '[Circular]';
-    seen.add(node);
-
-    if (Array.isArray(node)) return node.map(redact);
-    const next = {};
-    for (const [key, child] of Object.entries(node)) {
-      if ((key === 'url' || key === 'image_url') && typeof child === 'string' && /^data:image\//i.test(child)) {
-        next[key] = '[Multimodal data URI omitted by tool-call-records config]';
-      } else {
-        next[key] = redact(child);
-      }
-    }
-    return next;
-  };
-  return redact(value);
+  }
 }
 
 function shouldRecord(toolName, args = {}) {
@@ -355,6 +546,29 @@ function detectCaller(args = {}) {
   return { callerSignature: null, callerType: null };
 }
 
+function extractMediaSafely(payload, captureMultimodal) {
+  try {
+    return {
+      extracted: extractStructuredMedia(payload, {
+        captureMultimodal,
+        maxBlobBytes: DEFAULT_MAX_BLOB_BYTES
+      }),
+      error: null
+    };
+  } catch (error) {
+    console.warn('[ToolCallRecordStore] Structured media extraction failed:', error.message);
+    return {
+      extracted: {
+        rewrittenPayload: payload,
+        hasMultimodal: false,
+        assets: [],
+        blobs: []
+      },
+      error
+    };
+  }
+}
+
 // 只隔离执行旁路的审计写入；查询、权限过滤和显式初始化仍向调用方报告异常。
 function bestEffortWrite(write) {
   return (...params) => {
@@ -368,9 +582,12 @@ function bestEffortWrite(write) {
 }
 
 function beginRecord({ toolName, args, requestIp = null, sourceNode = null }) {
+  assertWritable('beginRecord');
   if (!shouldRecord(toolName, args)) return null;
 
   const startedDate = new Date();
+  const startedAt = nowIso(startedDate);
+  const startedAtMs = startedDate.getTime();
   const id = createId();
   const { callerSignature, callerType } = detectCaller(args);
   const callContent = {
@@ -385,8 +602,10 @@ function beginRecord({ toolName, args, requestIp = null, sourceNode = null }) {
     callContent.injected = { river_context: { omitted: true, count: Array.isArray(river) ? river.length : null } };
   }
 
+  const { extracted } = extractMediaSafely(callContent, config.captureMultimodal);
   const database = initDb();
-  database.prepare(`
+
+  const insertStmt = database.prepare(`
     INSERT INTO tool_call_records (
       id, tool_name, caller_signature, caller_type, request_ip, source_node,
       started_at, started_at_ms, status, success, call_content_json, has_multimodal, created_at, updated_at
@@ -394,28 +613,46 @@ function beginRecord({ toolName, args, requestIp = null, sourceNode = null }) {
       @id, @toolName, @callerSignature, @callerType, @requestIp, @sourceNode,
       @startedAt, @startedAtMs, 'running', 0, @callContentJson, @hasMultimodal, @startedAt, @startedAt
     )
-  `).run({
-    id,
-    toolName,
-    callerSignature,
-    callerType,
-    requestIp,
-    sourceNode,
-    startedAt: nowIso(startedDate),
-    startedAtMs: startedDate.getTime(),
-    callContentJson: safeJsonStringify(callContent),
-    hasMultimodal: containsMultimodal(callContent) ? 1 : 0
-  });
+  `);
+
+  const commitCall = (mediaResult) => {
+    database.transaction(() => {
+      insertStmt.run({
+        id,
+        toolName,
+        callerSignature,
+        callerType,
+        requestIp,
+        sourceNode,
+        startedAt,
+        startedAtMs,
+        callContentJson: safeJsonStringify(mediaResult.rewrittenPayload),
+        hasMultimodal: mediaResult.hasMultimodal ? 1 : 0
+      });
+      insertBlobsAndAssets(database, id, 'call', mediaResult.blobs, mediaResult.assets, startedAtMs);
+    }).immediate();
+  };
+
+  try {
+    commitCall(extracted);
+  } catch (error) {
+    if (isSqliteLockError(error) || !extracted.assets.some(a => a.status === 'stored')) {
+      throw error;
+    }
+    console.warn('[ToolCallRecordStore] Call media externalization failed, falling back atomically:', error.message);
+    commitCall(applyFailedFallback(extracted));
+  }
 
   return {
     id,
     toolName,
-    startedAt: nowIso(startedDate),
-    startedAtMs: startedDate.getTime()
+    startedAt,
+    startedAtMs
   };
 }
 
 function recordDistributedTarget(recordHandle, target) {
+  assertWritable('recordDistributedTarget');
   if (!recordHandle?.id) return;
   try {
     initDb().prepare(`
@@ -429,47 +666,71 @@ function recordDistributedTarget(recordHandle, target) {
 }
 
 function finishRecord(recordHandle, { success, result = null, error = null }) {
+  assertWritable('finishRecord');
   if (!recordHandle || !recordHandle.id) return null;
 
   const finishedDate = new Date();
-  let returnContent = collapsePointerReturnContent(recordHandle.toolName, result);
-  const hasReturnMultimodal = containsMultimodal(returnContent);
-  if (hasReturnMultimodal && !config.captureMultimodal) {
-    returnContent = redactMultimodal(returnContent);
-  }
+  const finishedAt = nowIso(finishedDate);
+  const finishedAtMs = finishedDate.getTime();
+  // Pointer collapse must run strictly BEFORE media extraction and has_multimodal detection.
+  const collapsedReturn = collapsePointerReturnContent(recordHandle.toolName, result);
+  const { extracted } = extractMediaSafely(collapsedReturn, config.captureMultimodal);
 
   const status = success ? 'success' : 'failure';
   const errorText = error ? (error instanceof Error ? error.message : String(error)) : null;
-  const durationMs = finishedDate.getTime() - recordHandle.startedAtMs;
+  const durationMs = finishedAtMs - recordHandle.startedAtMs;
 
   const database = initDb();
-  database.prepare(`
+  const updateStmt = database.prepare(`
     UPDATE tool_call_records
     SET finished_at = @finishedAt,
         finished_at_ms = @finishedAtMs,
         duration_ms = @durationMs,
         status = @status,
-        success = @success,
         outcome_code = @outcomeCode,
+        success = @success,
         return_content_json = @returnContentJson,
         error_text = @errorText,
         has_multimodal = CASE WHEN has_multimodal = 1 OR @hasMultimodal = 1 THEN 1 ELSE 0 END,
         updated_at = @finishedAt
-    WHERE id = @id
-  `).run({
-    id: recordHandle.id,
-    finishedAt: nowIso(finishedDate),
-    finishedAtMs: finishedDate.getTime(),
-    durationMs,
-    status,
-    success: success ? 1 : 0,
-    outcomeCode: recordHandle.outcomeCode || (success ? 'completed' : 'failed'),
-    returnContentJson: safeJsonStringify(returnContent),
-    errorText,
-    hasMultimodal: hasReturnMultimodal ? 1 : 0
-  });
+    WHERE id = @id AND status = 'running'
+  `);
 
-  return recordHandle.id;
+  const commitFinish = (mediaResult) => {
+    return database.transaction(() => {
+      const info = updateStmt.run({
+        id: recordHandle.id,
+        finishedAt,
+        finishedAtMs,
+        durationMs,
+        status,
+        outcomeCode: recordHandle.outcomeCode || (success ? 'completed' : 'failed'),
+        success: success ? 1 : 0,
+        returnContentJson: safeJsonStringify(mediaResult.rewrittenPayload),
+        errorText,
+        hasMultimodal: mediaResult.hasMultimodal ? 1 : 0
+      });
+      if (info.changes !== 1) {
+        return false;
+      }
+      insertBlobsAndAssets(database, recordHandle.id, 'return', mediaResult.blobs, mediaResult.assets, finishedAtMs);
+      return true;
+    }).immediate();
+  };
+
+  let updated = false;
+  try {
+    updated = commitFinish(extracted);
+  } catch (err) {
+    // Do NOT attempt secondary fallback write on SQLITE_BUSY / lock timeout errors.
+    if (isSqliteLockError(err) || !extracted.assets.some(a => a.status === 'stored')) {
+      throw err;
+    }
+    console.warn('[ToolCallRecordStore] Return media externalization failed, falling back atomically:', err.message);
+    updated = commitFinish(applyFailedFallback(extracted));
+  }
+
+  return updated ? recordHandle.id : null;
 }
 
 function parseJsonField(value) {
@@ -620,8 +881,12 @@ function buildWhere(options = {}) {
   }
   const outcome = options.outcomeCode ?? options.outcome_code;
   if (outcome) {
-    clauses.push('outcome_code = @outcomeCode');
-    params.outcomeCode = String(outcome);
+    if (hasOutcomeCodeAvailable()) {
+      clauses.push('outcome_code = @outcomeCode');
+      params.outcomeCode = String(outcome);
+    } else {
+      clauses.push('0');
+    }
   }
   if (options.status) {
     clauses.push('status = @status');
@@ -689,11 +954,20 @@ function rowToRecord(row, { detail = false } = {}) {
 }
 
 function queryRecords(options = {}) {
-  initialize();
   const normalized = normalizeQueryOptions(options);
+  const database = ensureReadableDb();
+  if (!database) {
+    return {
+      status: 'success',
+      total: 0,
+      limit: normalized.limit,
+      offset: normalized.offset,
+      records: []
+    };
+  }
+
   const { whereSql, params } = buildWhere(normalized);
   const order = String(normalized.order || 'desc').toLowerCase() === 'asc' ? 'ASC' : 'DESC';
-  const database = initDb();
 
   const total = database.prepare(`SELECT COUNT(*) AS count FROM tool_call_records ${whereSql}`).get(params).count;
   const rows = database.prepare(`
@@ -714,8 +988,9 @@ function queryRecords(options = {}) {
 
 // 仅用于识别大列表 ToolCallRecordQuery 的纯指针对象，有界读取上限 32KB。
 function getQueryRefPointerById(id) {
-  initialize();
-  const row = initDb().prepare(`
+  const database = ensureReadableDb();
+  if (!database) return null;
+  const row = database.prepare(`
     SELECT tool_name, substr(return_content_json, 1, @cap) AS result
     FROM tool_call_records WHERE id = @id${recordGuard()}
   `).get({ id: String(id || ''), cap: QUERY_REF_CARD_READ_CAP + 1 });
@@ -726,42 +1001,146 @@ function getQueryRefPointerById(id) {
   return parsed;
 }
 
-function getRecordById(id, { includeDistributedTarget = false, maxChars = undefined } = {}) {
-  initialize();
-  const database = initDb();
-  const recordId = String(id || '');
-  const cap = normalizeMaxChars(maxChars);
+function hydrateRecordInSnapshot(database, record, recordId, { hydrateFields, maxHydrateBytes }) {
+  if (!hasAssetsTablesAvailable()) return record;
 
-  if (cap === null) {
-    const row = database.prepare('SELECT * FROM tool_call_records WHERE id = ?' + recordGuard()).get(recordId);
-    if (!row) return null;
-    const record = rowToRecord(row, { detail: true });
-    if (includeDistributedTarget) {
-      record.distributedTarget = parseJsonField(row.distributed_target_json);
+  const validFields = Array.isArray(hydrateFields)
+    ? [...new Set(hydrateFields.filter(f => f === 'call' || f === 'return'))]
+    : ['call', 'return'];
+  if (validFields.length === 0) return record;
+
+  const limit = Number.isFinite(Number(maxHydrateBytes)) && Number(maxHydrateBytes) >= 0
+    ? Math.floor(Number(maxHydrateBytes))
+    : DEFAULT_MAX_HYDRATE_BYTES;
+
+  const placeholders = validFields.map(() => '?').join(', ');
+  const rows = database.prepare(`
+    SELECT
+      a.id, a.record_id, a.field, a.slot_index, a.json_path, a.encoding,
+      a.declared_mime, a.media_kind, a.status, a.sha256, a.bytes AS asset_bytes,
+      b.mime_type AS blob_mime_type, b.bytes AS blob_bytes
+    FROM tool_call_record_assets a
+    LEFT JOIN tool_call_record_blobs b ON a.sha256 = b.sha256
+    WHERE a.record_id = ? AND a.field IN (${placeholders})
+    ORDER BY a.field, a.slot_index
+  `).all(recordId, ...validFields);
+
+  if (rows.length === 0) return record;
+
+  // Validate statuses and cumulative byte budget BEFORE loading any BLOB data into memory.
+  let plannedBytes = 0;
+  const neededShas = new Set();
+  const assetsByField = { call: [], return: [] };
+
+  for (const row of rows) {
+    if (row.status === 'redacted') {
+      throw createMediaError(MEDIA_ERROR_CODES.ASSET_REDACTED, `Cannot hydrate redacted asset at ${row.json_path}`);
     }
-    return record;
+    if (row.status === 'oversized') {
+      throw createMediaError(MEDIA_ERROR_CODES.ASSET_OVERSIZED, `Cannot hydrate oversized asset at ${row.json_path}`);
+    }
+    if (row.status === 'failed') {
+      throw createMediaError(MEDIA_ERROR_CODES.ASSET_FAILED, `Cannot hydrate failed asset at ${row.json_path}`);
+    }
+    if (row.status !== 'stored') {
+      throw createMediaError(MEDIA_ERROR_CODES.ASSET_FAILED, `Cannot hydrate asset with status "${row.status}"`);
+    }
+    if (!row.sha256 || row.blob_bytes == null) {
+      throw createMediaError(MEDIA_ERROR_CODES.BLOB_MISSING, `Missing BLOB metadata for sha256=${String(row.sha256 || '')}`);
+    }
+
+    plannedBytes += row.blob_bytes;
+    if (plannedBytes > limit) {
+      throw createMediaError(
+        MEDIA_ERROR_CODES.HYDRATE_LIMIT_EXCEEDED,
+        `Hydrated media bytes (${plannedBytes}) exceeded limit (${limit})`
+      );
+    }
+
+    neededShas.add(row.sha256);
+    assetsByField[row.field].push({
+      id: row.id,
+      recordId: row.record_id,
+      field: row.field,
+      slotIndex: row.slot_index,
+      jsonPath: row.json_path,
+      encoding: row.encoding,
+      declaredMime: row.declared_mime,
+      mime: row.blob_mime_type || row.declared_mime || 'application/octet-stream',
+      mediaKind: row.media_kind,
+      isSafeRaster: isSafeRasterMime(row.blob_mime_type),
+      status: row.status,
+      sha256: row.sha256,
+      bytes: row.blob_bytes
+    });
   }
 
-  // 第一段（方案 C）：仅按主键读取元信息、三列长度/字节数与是否含内联图片（SQLite C 层完成）。
-  const hasImgExpr = (col) => (
+  const blobMap = new Map();
+  const shaList = Array.from(neededShas);
+  const selectBlob = database.prepare('SELECT sha256, mime_type, bytes, data FROM tool_call_record_blobs WHERE sha256 = ?');
+  for (const sha of shaList) {
+    const bRow = selectBlob.get(sha);
+    if (!bRow || bRow.data == null) {
+      throw createMediaError(MEDIA_ERROR_CODES.BLOB_MISSING, `Missing BLOB payload for sha256=${sha}`);
+    }
+    blobMap.set(sha, {
+      mime: bRow.mime_type,
+      bytes: bRow.bytes,
+      data: Buffer.isBuffer(bRow.data) ? bRow.data : Buffer.from(bRow.data)
+    });
+  }
+
+  let nextCall = record.callContent;
+  let nextReturn = record.returnContent;
+  let remaining = limit;
+
+  if (assetsByField.call.length > 0) {
+    nextCall = restoreStructuredMedia(nextCall, assetsByField.call, blobMap, {
+      fields: ['call'],
+      maxHydrateBytes: remaining
+    });
+    for (const a of assetsByField.call) remaining -= blobMap.get(a.sha256).data.length;
+  }
+  if (assetsByField.return.length > 0) {
+    nextReturn = restoreStructuredMedia(nextReturn, assetsByField.return, blobMap, {
+      fields: ['return'],
+      maxHydrateBytes: Math.max(0, remaining)
+    });
+  }
+
+  return {
+    ...record,
+    callContent: nextCall,
+    returnContent: nextReturn
+  };
+}
+
+function readRecordSlicedInSnapshot(database, recordId, cap, includeDistributedTarget) {
+  // 第一段：仅按主键读取元信息、三列长度/字节数与是否含内联多媒体（image/audio/video）。
+  const hasMediaExpr = (col) => (
     `CASE WHEN length(${col}) > @cap THEN ` +
-    `CASE WHEN ${col} LIKE '%data:image/%;base64,%' THEN 1 ELSE 0 END ` +
+    `CASE WHEN ${col} LIKE '%data:image/%;base64,%' ` +
+    `OR ${col} LIKE '%data:audio/%;base64,%' ` +
+    `OR ${col} LIKE '%data:video/%;base64,%' ` +
+    `THEN 1 ELSE 0 END ` +
     `ELSE 0 END`
   );
+  const canReadDist = includeDistributedTarget && hasDistributedTargetAvailable();
   const metaCols = [
     'id', 'tool_name', 'caller_signature', 'caller_type', 'request_ip', 'source_node',
-    'started_at', 'finished_at', 'duration_ms', 'status', 'outcome_code', 'success', 'has_multimodal',
+    'started_at', 'finished_at', 'duration_ms', 'status', 'success', 'has_multimodal',
     'length(call_content_json) AS call_len',
     'length(return_content_json) AS return_len',
     'length(error_text) AS error_len',
     'octet_length(call_content_json) AS call_bytes',
     'octet_length(return_content_json) AS return_bytes',
     'octet_length(error_text) AS error_bytes',
-    `${hasImgExpr('call_content_json')} AS call_has_img`,
-    `${hasImgExpr('return_content_json')} AS return_has_img`,
-    `${hasImgExpr('error_text')} AS error_has_img`
+    `${hasMediaExpr('call_content_json')} AS call_has_img`,
+    `${hasMediaExpr('return_content_json')} AS return_has_img`,
+    `${hasMediaExpr('error_text')} AS error_has_img`
   ];
-  if (includeDistributedTarget) metaCols.push('distributed_target_json');
+  if (canReadDist) metaCols.push('distributed_target_json');
+  if (hasOutcomeCodeAvailable()) metaCols.push('outcome_code');
   const meta = database
     .prepare(`SELECT ${metaCols.join(', ')} FROM tool_call_records WHERE id = @id${recordGuard()}`)
     .get({ id: recordId, cap });
@@ -890,65 +1269,329 @@ function getRecordById(id, { includeDistributedTarget = false, maxChars = undefi
     record.sanitized = true;
   }
   if (includeDistributedTarget) {
-    record.distributedTarget = parseJsonField(meta.distributed_target_json);
+    record.distributedTarget = canReadDist ? parseJsonField(meta.distributed_target_json) : null;
   }
   return record;
 }
 
-function getRecordsByIds(rawIds, { maxChars = undefined } = {}) {
-  initialize();
-  const ids = normalizeIdList(rawIds);
-  if (ids.length === 0) return [];
-  if (maxChars !== undefined && maxChars !== null) {
-    return ids.map(id => getRecordById(id, { maxChars })).filter(Boolean);
-  }
-  if (ids.length === 1) {
-    const single = getRecordById(ids[0]);
-    return single ? [single] : [];
+function getRecordById(id, {
+  includeDistributedTarget = false,
+  maxChars = undefined,
+  hydrateBlobs = false,
+  hydrateFields = undefined,
+  maxHydrateBytes = DEFAULT_MAX_HYDRATE_BYTES
+} = {}) {
+  const cap = normalizeMaxChars(maxChars);
+  if (hydrateBlobs === true && cap !== null) {
+    const err = new Error('[ToolCallRecordStore] Options "maxChars" and "hydrateBlobs: true" are mutually exclusive.');
+    err.code = 'TCR_INVALID_OPTION';
+    throw err;
   }
 
-  const database = initDb();
-  const byId = new Map();
-  const CHUNK_SIZE = 200;
-  for (let i = 0; i < ids.length; i += CHUNK_SIZE) {
-    const chunk = ids.slice(i, i + CHUNK_SIZE);
+  const database = ensureReadableDb();
+  if (!database) return null;
+  const recordId = String(id || '');
+
+  return database.transaction(() => {
+    if (cap !== null) {
+      return readRecordSlicedInSnapshot(database, recordId, cap, includeDistributedTarget);
+    }
+
+    const row = database.prepare('SELECT * FROM tool_call_records WHERE id = ?' + recordGuard()).get(recordId);
+    if (!row) return null;
+    let record = rowToRecord(row, { detail: true });
+    if (includeDistributedTarget) {
+      record.distributedTarget = hasDistributedTargetAvailable()
+        ? parseJsonField(row.distributed_target_json)
+        : null;
+    }
+    if (hydrateBlobs === true) {
+      record = hydrateRecordInSnapshot(database, record, recordId, { hydrateFields, maxHydrateBytes });
+    }
+    return record;
+  }).deferred();
+}
+
+function getRecordsByIds(rawIds, { maxChars = undefined } = {}) {
+  const ids = normalizeIdList(rawIds);
+  if (ids.length === 0) return [];
+
+  const database = ensureReadableDb();
+  if (!database) return [];
+  const cap = normalizeMaxChars(maxChars);
+
+  return database.transaction(() => {
+    if (cap !== null) {
+      const out = [];
+      for (const id of ids) {
+        const rec = readRecordSlicedInSnapshot(database, id, cap, false);
+        if (rec) out.push(rec);
+      }
+      return out;
+    }
+
+    const byId = new Map();
+    for (let i = 0; i < ids.length; i += ID_CHUNK_SIZE) {
+      const chunk = ids.slice(i, i + ID_CHUNK_SIZE);
+      const placeholders = chunk.map(() => '?').join(', ');
+      const rows = database
+        .prepare(`SELECT * FROM tool_call_records WHERE id IN (${placeholders})${recordGuard()}`)
+        .all(...chunk);
+      for (const row of rows) {
+        byId.set(row.id, rowToRecord(row, { detail: true }));
+      }
+    }
+    return ids.map(id => byId.get(id)).filter(Boolean);
+  }).deferred();
+}
+
+function getAssetsByRecordIds(recordIds) {
+  const result = new Map();
+  const database = ensureReadableDb();
+  if (!database || !hasAssetsTablesAvailable()) return result;
+
+  const ids = normalizeIdList(recordIds);
+  if (ids.length === 0) return result;
+
+  for (let i = 0; i < ids.length; i += ID_CHUNK_SIZE) {
+    const chunk = ids.slice(i, i + ID_CHUNK_SIZE);
     const placeholders = chunk.map(() => '?').join(', ');
-    const rows = database
-      .prepare(`SELECT * FROM tool_call_records WHERE id IN (${placeholders})${recordGuard()}`)
-      .all(...chunk);
+    // Never select b.data here — metadata lookup stays off BLOB overflow pages.
+    const rows = database.prepare(`
+      SELECT
+        a.id,
+        a.record_id,
+        a.field,
+        a.slot_index,
+        a.json_path,
+        a.encoding,
+        a.declared_mime,
+        a.media_kind,
+        a.status,
+        a.sha256,
+        a.bytes AS asset_bytes,
+        b.mime_type AS blob_mime_type,
+        b.bytes AS blob_bytes
+      FROM tool_call_record_assets a
+      LEFT JOIN tool_call_record_blobs b ON a.sha256 = b.sha256
+      WHERE a.record_id IN (${placeholders})
+      ORDER BY a.record_id, a.field, a.slot_index
+    `).all(...chunk);
+
     for (const row of rows) {
-      byId.set(row.id, rowToRecord(row, { detail: true }));
+      const isStored = row.status === 'stored';
+      const mime = isStored
+        ? (row.blob_mime_type || row.declared_mime || 'application/octet-stream')
+        : (row.declared_mime || `${row.media_kind}/unknown`);
+      const bytes = isStored
+        ? (row.blob_bytes != null ? row.blob_bytes : null)
+        : (row.asset_bytes != null ? row.asset_bytes : null);
+      const isSafeRaster = isStored && row.blob_mime_type != null
+        ? isSafeRasterMime(row.blob_mime_type)
+        : false;
+
+      const entry = {
+        id: row.id,
+        recordId: row.record_id,
+        field: row.field,
+        slotIndex: row.slot_index,
+        jsonPath: row.json_path,
+        encoding: row.encoding,
+        declaredMime: row.declared_mime,
+        mime,
+        mediaKind: row.media_kind,
+        isSafeRaster,
+        status: row.status,
+        sha256: row.sha256,
+        bytes
+      };
+
+      let list = result.get(row.record_id);
+      if (!list) {
+        list = [];
+        result.set(row.record_id, list);
+      }
+      list.push(entry);
     }
   }
 
-  return ids.map(id => byId.get(id)).filter(Boolean);
+  return result;
 }
 
-async function cleanupExpired() {
-  initialize();
-  const retentionDays = Number(config.retentionDays);
-  if (!Number.isFinite(retentionDays) || retentionDays <= 0) {
-    return { status: 'success', deleted: 0, skipped: true, reason: 'retentionDays<=0' };
+function getBlobBySha256(sha256, { includeData = false } = {}) {
+  const database = ensureReadableDb();
+  if (!database || !hasAssetsTablesAvailable()) return null;
+
+  const key = typeof sha256 === 'string' ? sha256.trim().toLowerCase() : '';
+  if (!key) return null;
+
+  if (includeData !== true) {
+    // Strictly omit `data` column so HEAD / 304 checks incur zero BLOB I/O.
+    const row = database.prepare(`
+      SELECT sha256, mime_type, bytes
+      FROM tool_call_record_blobs
+      WHERE sha256 = ?
+    `).get(key);
+    if (!row) return null;
+    return {
+      sha256: row.sha256,
+      mime: row.mime_type,
+      mediaKind: mimeToMediaKind(row.mime_type),
+      isSafeRaster: isSafeRasterMime(row.mime_type),
+      bytes: row.bytes
+    };
   }
 
-  const cutoffMs = Date.now() - retentionDays * 24 * 60 * 60 * 1000;
-  const info = initDb().prepare('DELETE FROM tool_call_records WHERE started_at_ms < ?').run(cutoffMs);
+  const row = database.prepare(`
+    SELECT sha256, mime_type, bytes, data
+    FROM tool_call_record_blobs
+    WHERE sha256 = ?
+  `).get(key);
+  if (!row) return null;
+
+  const buf = Buffer.isBuffer(row.data) ? row.data : Buffer.from(row.data);
+  const sniffed = sniffMediaMime(buf, row.mime_type);
   return {
-    status: 'success',
-    deleted: info.changes || 0,
-    cutoff: new Date(cutoffMs).toISOString(),
-    retentionDays
+    sha256: row.sha256,
+    mime: sniffed.mime,
+    mediaKind: sniffed.mediaKind,
+    isSafeRaster: sniffed.isSafeRaster,
+    bytes: row.bytes,
+    data: buf
   };
 }
 
+function hasRecordAsset(recordId, sha256) {
+  const database = ensureReadableDb();
+  if (!database || !hasAssetsTablesAvailable()) return false;
+
+  const recKey = typeof recordId === 'string' ? recordId.trim() : '';
+  const shaKey = typeof sha256 === 'string' ? sha256.trim().toLowerCase() : '';
+  if (!recKey || !shaKey) return false;
+
+  const row = database.prepare(`
+    SELECT 1 AS found
+    FROM tool_call_record_assets
+    WHERE record_id = ? AND sha256 = ? AND status = 'stored'
+    LIMIT 1
+  `).get(recKey, shaKey);
+  return Boolean(row);
+}
+
+function runCleanupBatch(database, cutoffMs, batchSize) {
+  return database.transaction(() => {
+    const idRows = database.prepare(`
+      SELECT id FROM tool_call_records
+      WHERE started_at_ms < ?
+      ORDER BY started_at_ms ASC
+      LIMIT ?
+    `).all(cutoffMs, batchSize);
+    if (idRows.length === 0) {
+      return { deleted: 0, blobsDeleted: 0, done: true };
+    }
+
+    const ids = idRows.map(row => row.id);
+    const idPlaceholders = ids.map(() => '?').join(', ');
+
+    const candidateShas = database.prepare(`
+      SELECT DISTINCT sha256
+      FROM tool_call_record_assets
+      WHERE record_id IN (${idPlaceholders}) AND sha256 IS NOT NULL
+    `).all(...ids).map(row => row.sha256);
+
+    const delInfo = database
+      .prepare(`DELETE FROM tool_call_records WHERE id IN (${idPlaceholders})`)
+      .run(...ids);
+
+    let blobsDeleted = 0;
+    for (let i = 0; i < candidateShas.length; i += ID_CHUNK_SIZE) {
+      const shaChunk = candidateShas.slice(i, i + ID_CHUNK_SIZE);
+      const shaPlaceholders = shaChunk.map(() => '?').join(', ');
+      const blobInfo = database.prepare(`
+        DELETE FROM tool_call_record_blobs
+        WHERE sha256 IN (${shaPlaceholders})
+          AND NOT EXISTS (
+            SELECT 1 FROM tool_call_record_assets a
+            WHERE a.sha256 = tool_call_record_blobs.sha256
+          )
+      `).run(...shaChunk);
+      blobsDeleted += blobInfo.changes || 0;
+    }
+
+    return {
+      deleted: delInfo.changes || 0,
+      blobsDeleted,
+      done: idRows.length < batchSize
+    };
+  }).immediate();
+}
+
+function cleanupExpired({ batchSize = DEFAULT_CLEANUP_BATCH_SIZE } = {}) {
+  if (mode === 'ro') return Promise.reject(createReadOnlyError('cleanupExpired'));
+  if (cleanupInFlight) return cleanupInFlight;
+
+  const myGen = lifecycleGen;
+  const run = async () => {
+    initialize({ skipInitialCleanup: true });
+    const retentionDays = Number(config.retentionDays);
+    if (!Number.isFinite(retentionDays) || retentionDays <= 0) {
+      return { status: 'success', deleted: 0, blobsDeleted: 0, skipped: true, reason: 'retentionDays<=0' };
+    }
+
+    const cutoffMs = Date.now() - retentionDays * 24 * 60 * 60 * 1000;
+    const effectiveBatchSize = normalizeInteger(batchSize, DEFAULT_CLEANUP_BATCH_SIZE, 1);
+    let totalDeleted = 0;
+    let totalBlobsDeleted = 0;
+    let batches = 0;
+
+    while (true) {
+      if (myGen !== lifecycleGen || mode !== 'rw' || !db) {
+        break;
+      }
+      const res = runCleanupBatch(db, cutoffMs, effectiveBatchSize);
+      batches += 1;
+      totalDeleted += res.deleted;
+      totalBlobsDeleted += res.blobsDeleted;
+      if (res.done) break;
+      // Yield the event loop and write lock between batches.
+      await new Promise(resolve => setImmediate(resolve));
+    }
+
+    return {
+      status: 'success',
+      deleted: totalDeleted,
+      blobsDeleted: totalBlobsDeleted,
+      batches,
+      cutoff: new Date(cutoffMs).toISOString(),
+      retentionDays
+    };
+  };
+
+  const promise = run().finally(() => {
+    if (cleanupInFlight === promise) {
+      cleanupInFlight = null;
+    }
+  });
+  cleanupInFlight = promise;
+  return promise;
+}
+
 async function clearAll() {
+  assertWritable('clearAll');
   initialize();
-  const info = initDb().prepare('DELETE FROM tool_call_records').run();
-  return { status: 'success', deleted: info.changes || 0 };
+  const database = initDb();
+  const deleted = database.transaction(() => {
+    database.prepare('DELETE FROM tool_call_record_assets').run();
+    database.prepare('DELETE FROM tool_call_record_blobs').run();
+    const info = database.prepare('DELETE FROM tool_call_records').run();
+    return info.changes || 0;
+  }).immediate();
+  return { status: 'success', deleted };
 }
 
 module.exports = {
   initialize,
+  initializeReadOnly,
   shutdown,
   getConfig,
   saveConfig,
@@ -960,6 +1603,9 @@ module.exports = {
   getQueryRefPointerById,
   getRecordById,
   getRecordsByIds,
+  getAssetsByRecordIds,
+  getBlobBySha256,
+  hasRecordAsset,
   normalizeIdList,
   cleanupExpired,
   clearAll,
