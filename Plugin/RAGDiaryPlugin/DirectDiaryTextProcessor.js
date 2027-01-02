@@ -290,7 +290,12 @@ class DirectDiaryTextProcessor {
             '就是', '但是', '没有', '完全', '可能', '作为', '一个', '必须', '不能', '本来',
             '晚上', '产品', '发布', '感觉', '理解', '错误', '大量', '基于', '始终', '实力',
             '有没有', '一下手', '不至于', '上下文', '冷嘲热讽', '装模作样', '领会到',
-            'the', 'and', 'or', 'not', 'with', 'from', 'this', 'that', 'have', 'has'
+            'the', 'and', 'or', 'not', 'with', 'from', 'this', 'that', 'have', 'has',
+            // 常见媒体/文档扩展名及 URL 协议与通用路径噪音词，避免含图/含链接消息触发全库预筛膨胀
+            'jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'svg', 'ico', 'avif', 'heic',
+            'mp3', 'mp4', 'wav', 'ogg', 'webm', 'mov', 'avi', 'mkv',
+            'pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'zip', 'rar', 'txt', 'html', 'htm',
+            'http', 'https', 'www', 'com', 'net', 'org', 'localhost', 'img', 'image', 'images'
         ]);
         if (weakTerms.has(value) || this.stopWords.has(value)) return false;
 
@@ -560,6 +565,16 @@ class DirectDiaryTextProcessor {
             .replace(/《《.*?》》/gs, ' ')
             .replace(/(?:<<<\[?TOOL_REQUEST_ESCAPE\]?>>>[\s\S]*?<<<\[?END_TOOL_REQUEST_ESCAPE\]?>>>|<<<\[?TOOL_REQUEST\]?>>>[\s\S]*?<<<\[?END_TOOL_REQUEST\]?>>>)/gi, ' ')
             .replace(/(?:「始ESCAPE」[\s\S]*?「末ESCAPE」|「始」[\s\S]*?「末」)/gi, ' ')
+            .replace(/!\[([^\]]*)\]\([^)\r\n]+\)/g, (_, alt) => {
+                const cleanedAlt = String(alt || '').trim();
+                if (!cleanedAlt || /^[^\s/\\]+\.(?:jpe?g|png|gif|webp|bmp|svg|ico|avif|heic)$/i.test(cleanedAlt)) {
+                    return ' ';
+                }
+                return ` ${cleanedAlt} `;
+            })
+            .replace(/\[([^\]]+)\]\((?:https?:\/\/|file:\/\/|\/|\.\.?\/)[^)\r\n]+\)/gi, ' $1 ')
+            .replace(/(?:https?|file):\/\/[^\s<>"')\]}]+/gi, ' ')
+            .replace(/(?:^|[\s([{"'`:：])(?:[a-z]:)?(?:[\\/][^\s\\/<>"')\]}]+)+\.(?:jpe?g|png|gif|webp|bmp|svg|ico|avif|heic|mp3|mp4|wav|ogg|webm|mov|avi|mkv|pdf|docx?|xlsx?|pptx?|zip|rar|txt|html?)\b/gi, ' ')
             .replace(/\s+/g, ' ')
             .trim();
     }
