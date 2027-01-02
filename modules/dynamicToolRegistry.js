@@ -140,6 +140,7 @@ class DynamicToolRegistry {
         this._configMutationPromise = Promise.resolve();
         this.configGeneration = 0;
         this._activeClassifierControllers = new Set();
+        this.upstreamResolver = null;
     }
 
     async initialize(options = {}) {
@@ -149,6 +150,7 @@ class DynamicToolRegistry {
             debugMode = false,
             config = {},
             classifier = null,
+            upstreamResolver = null,
             watchConfigFiles = true
         } = options;
 
@@ -161,6 +163,7 @@ class DynamicToolRegistry {
         this.privateConfigPath = path.join(this.projectBasePath, PRIVATE_CONFIG_RELATIVE_PATH);
         this.pluginManager = pluginManager || this.pluginManager;
         this.classifier = classifier || null;
+        this.upstreamResolver = typeof upstreamResolver === 'function' ? upstreamResolver : null;
 
         await fs.mkdir(this.toolConfigsDir, { recursive: true });
         const fileConfig = await this._readConfigFile();
@@ -1100,7 +1103,10 @@ class DynamicToolRegistry {
 
     _resolveSmallModelRequestConfig(smallModel = {}) {
         if (!smallModel.enabled || !smallModel.model) return null;
-        const { apiUrl, apiKey } = require('./trustRuntime').upstream();
+        const upstreamSource = typeof this.upstreamResolver === 'function'
+            ? this.upstreamResolver()
+            : require('./trustRuntime').upstream();
+        const { apiUrl, apiKey } = upstreamSource || {};
         const endpoint = normalizeOpenAIChatEndpoint(apiUrl);
         if (!endpoint) return null;
         return { endpoint, apiKey: apiKey || '', model: smallModel.model };
@@ -1533,6 +1539,14 @@ class DynamicToolRegistry {
             clearTimeout(this.classificationTimer);
             this.classificationTimer = null;
         }
+        if (this._configReloadTimer) {
+            clearTimeout(this._configReloadTimer);
+            this._configReloadTimer = null;
+        }
+        for (const controller of this._activeClassifierControllers) {
+            try { controller.abort(); } catch (_) {}
+        }
+        this._activeClassifierControllers.clear();
         if (this._boundPluginManager && typeof this._boundPluginManager.removeListener === 'function') {
             if (this._toolsChangedHandler) this._boundPluginManager.removeListener('tools_changed', this._toolsChangedHandler);
             if (this._distributedOfflineHandler) this._boundPluginManager.removeListener('distributed_tools_offline', this._distributedOfflineHandler);
