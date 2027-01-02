@@ -212,8 +212,13 @@ function parseConfig(env = process.env, override = null, prompt = null) {
     // 改成“多久没收到数据”判断卡住，总时限只兜底。
     const timeoutMs = integer(env, 'LoopCompactionTimeoutMs', 900000, 1, 2_147_483_647);
     const idleMs = integer(env, 'LoopCompactionIdleMs', 120000, 1, 2_147_483_647);
+    const hasExplicitFirstByte = env.LoopCompactionFirstByteMs !== undefined && String(env.LoopCompactionFirstByteMs).trim() !== '';
+    const firstByteMs = hasExplicitFirstByte
+        ? integer(env, 'LoopCompactionFirstByteMs', idleMs, 1, 2_147_483_647)
+        : null;
     const maxFailures = integer(env, 'LoopCompactionMaxFailures', 2, 1, 20);
     const config = { mode, H, W, maxPerReply, maxOutputTokens, timeoutMs, idleMs, maxFailures };
+    if (firstByteMs !== null) config.firstByteMs = firstByteMs;
     if (chat) config.fromChat = { ...(chat.mode ? { mode: chat.mode } : {}), ...(chat.hardLine ? { H: chat.hardLine } : {}),
         ...(chat.waitLine ? { W: chat.waitLine } : {}) };
     if (prompt) config.fromPrompt = { mode: prompt.mode, ...(prompt.hardLine ? { H: prompt.hardLine } : {}),
@@ -368,7 +373,22 @@ async function readCheckpointStream(body, progress = {}) {
     return { content: text.join(''), toolCalls, usage, finishReason };
 }
 
-function checkpointResult({ content, toolCalls, finishReason }) {
+function salvageUnclosedCheckpoint(content) {
+    if (typeof content !== 'string') return null;
+    const trimmed = content.trim();
+    if (trimmed.length < 400) return null;
+    const openIdx = trimmed.indexOf('<context_checkpoint>');
+    const body = openIdx >= 0 ? trimmed.slice(openIdx + '<context_checkpoint>'.length).trim() : trimmed;
+    if (body.includes('</context_checkpoint>')) return null;
+    const hasSection1 = /^###\s*1\./m.test(body);
+    const sec4Match = body.match(/^###\s*4\.[^\r\n]*\r?\n([\s\S]+)$/m);
+    if (!hasSection1 || !sec4Match || sec4Match[1].trim().length < 40) return null;
+    const prefix = openIdx > 0 ? trimmed.slice(0, openIdx) : '';
+    return `${prefix}<context_checkpoint>\n${body}\n</context_checkpoint>`;
+}
+
+function checkpointResult(output) {
+    const { content, toolCalls, finishReason } = output;
     if (toolCalls.length || finishReason === 'tool_calls') return 'tool_calls';
     if (!content.trim()) return 'empty';
     try {
@@ -377,28 +397,35 @@ function checkpointResult({ content, toolCalls, finishReason }) {
         return 'no_checkpoint';
     }
     const checkpoint = content.match(/<context_checkpoint>([\s\S]*?)<\/context_checkpoint>/);
-    return checkpoint?.[1].trim() ? 'success' : 'no_checkpoint';
+    if (checkpoint?.[1].trim()) return 'success';
+    const salvaged = salvageUnclosedCheckpoint(content);
+    if (salvaged) {
+        output.content = salvaged;
+        output.salvaged = true;
+        return 'success';
+    }
+    return 'no_checkpoint';
 }
 
-// 卡住按“多久没收到数据”判断（idleMs），总时限（timeoutMs）只兜底。
+// 卡住按“多久没收到数据”判断（首字节前用 firstByteMs，首字节后用 idleMs），总时限（timeoutMs）只兜底。
 // 失败时记下收到了多少字，分得清是卡住还是写得慢。
 // 存档是旁路的异步请求，不跟这条回复的“停止”或打断一起取消：写完了下一句照样接着用。
-async function sendCheckpoint(upstream, body, { timeoutMs, idleMs = timeoutMs }, fetchCheckpoint, now = Date.now) {
+async function sendCheckpoint(upstream, body, { timeoutMs, idleMs = timeoutMs, firstByteMs = idleMs }, fetchCheckpoint, now = Date.now) {
     const timeout = new AbortController();
     const signal = timeout.signal;
     const startedAt = now();
     const progress = { chars: 0, firstByteMs: null, stalled: false };
     const timer = setTimeout(() => timeout.abort(), timeoutMs);
     let idle = null;
-    const armIdle = () => {
+    const armIdle = (windowMs) => {
         clearTimeout(idle);
-        idle = setTimeout(() => { progress.stalled = true; timeout.abort(); }, idleMs);
+        idle = setTimeout(() => { progress.stalled = true; timeout.abort(); }, windowMs);
     };
     progress.onData = () => {
         if (progress.firstByteMs === null) progress.firstByteMs = now() - startedAt;
-        armIdle();
+        armIdle(idleMs);
     };
-    armIdle();
+    armIdle(firstByteMs);
     let phase = 'await_headers';
     const fail = result => ({ result, phase, chars: progress.chars, firstByteMs: progress.firstByteMs });
 
@@ -424,7 +451,8 @@ async function sendCheckpoint(upstream, body, { timeoutMs, idleMs = timeoutMs },
         phase = 'read_stream';
         const output = await readCheckpointStream(response.body, progress);
         signal.throwIfAborted();
-        return { ...output, phase: 'validate', result: checkpointResult(output), chars: progress.chars, firstByteMs: progress.firstByteMs };
+        const validatedResult = checkpointResult(output);
+        return { ...output, phase: 'validate', result: validatedResult, chars: progress.chars, firstByteMs: progress.firstByteMs };
     } catch (error) {
         return {
             ...fail(!timeout.signal.aborted ? 'network' : progress.stalled ? 'stalled' : 'timeout'),
@@ -493,6 +521,59 @@ function isRequestBlock(message, chatFingerprints) {
     return text.startsWith('[系统提示:]') && !text.startsWith(CHAT_CHECKPOINT) && !chatFingerprints.has(fingerprint(message));
 }
 
+function extractSessionDiaryLedger(messages) {
+    if (!Array.isArray(messages) || messages.length === 0) return '';
+    const entries = new Set();
+    const diaryPathPattern = /(?:dailynote[\\/]+|新日记已保存[:：]\s*|日记已(?:保存|创建|更新)[:：]?\s*)([^\s"'`<>|,*?]+?\.(?:md|txt))/gi;
+    for (const msg of messages) {
+        const text = normalizedContent(msg?.content);
+        if (text && (text.includes('DailyNote') || text.includes('dailynote') || text.includes('日记已'))) {
+            for (const match of text.matchAll(diaryPathPattern)) {
+                const cleaned = match[1].replace(/\\/g, '/').replace(/^.*dailynote\//i, '').trim();
+                if (cleaned && entries.size < 20) entries.add(cleaned);
+            }
+        }
+        if (Array.isArray(msg?.tool_calls)) {
+            for (const call of msg.tool_calls) {
+                const fn = call?.function ?? call;
+                if (!/DailyNote/i.test(String(fn?.name ?? ''))) continue;
+                try {
+                    const args = typeof fn?.arguments === 'string' ? JSON.parse(fn.arguments) : fn?.arguments;
+                    const folder = String(args?.folder || args?.maid || '').trim();
+                    const label = String(args?.fileName || args?.target || args?.Date || '').trim();
+                    if ((folder || label) && entries.size < 20) {
+                        entries.add([folder, label].filter(Boolean).join('/'));
+                    }
+                } catch (_) {}
+            }
+        }
+    }
+    if (entries.size === 0) return '';
+    return '[宿主保留的本会话已落盘日记索引清单（如需全文请按需读取）]\n' +
+        [...entries].map(item => `- ${item}`).join('\n');
+}
+
+function measureAnchorRetention(sourceMessages, checkpointText) {
+    if (!Array.isArray(sourceMessages) || typeof checkpointText !== 'string' || !checkpointText) return null;
+    const anchors = new Set();
+    const recentSlice = sourceMessages.slice(-20);
+    const pattern = /\b(?:[0-9a-f]{7,12}|https?:\/\/[^\s"'`<>)]{6,80}|[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+){1,5}\.(?:js|ts|py|rs|vue|json|md))\b/g;
+    for (const msg of recentSlice) {
+        const text = normalizedContent(msg?.content);
+        if (!text) continue;
+        for (const m of text.matchAll(pattern)) {
+            if (anchors.size >= 24) break;
+            anchors.add(m[0]);
+        }
+    }
+    if (anchors.size === 0) return null;
+    let kept = 0;
+    for (const a of anchors) {
+        if (checkpointText.includes(a)) kept++;
+    }
+    return { total: anchors.size, kept, rate: Number((kept / anchors.size).toFixed(3)) };
+}
+
 // 返回 { prefix } 或 { reason }。prefix 取代 messages[0, B)。blocks 是这一句的伪系统块指纹，留在存档之后、引用的那句之前。
 function buildSplice(messages, { B, headFingerprints, content }, blocks = new Set()) {
     if (!Number.isInteger(B) || B <= 0 || messages.length < B) return { reason: 'short' };
@@ -505,9 +586,10 @@ function buildSplice(messages, { B, headFingerprints, content }, blocks = new Se
     const quote = before.slice(heads.length)
         .findLast(message => isRealUserMessage(message) && !batchAnchors(normalizedContent(message.content)).length);
     const kept = before.slice(heads.length).filter(message => blocks.has(fingerprint(message)));
-    const prefix = [...heads, continuationMessage(content), ...kept, ...(quote ? [quote] : [])];
+    const diaryLedger = extractSessionDiaryLedger(before.slice(heads.length));
+    const prefix = [...heads, continuationMessage(content, diaryLedger), ...kept, ...(quote ? [quote] : [])];
     if (!pairsIntact([...prefix, ...messages.slice(B)])) return { reason: 'unpaired' };
-    return { prefix, quoteKept: Boolean(quote) };
+    return { prefix, quoteKept: Boolean(quote), diaryEntriesKept: diaryLedger ? diaryLedger.split('\n').length - 1 : 0 };
 }
 
 // 契约点在这份消息里的切点：契约点所在那条及之前都换成存档。关了角色拆分时批次嵌在消息中间，
@@ -685,9 +767,12 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
         if (job) job.done = true;
 
         if (!success) failures++;
+        const anchorAudit = success ? measureAnchorRetention(body?.messages, content) : null;
         emit('checkpoint', {
             k, B, model: observedModel, upstreamModel: checkpointModel ?? null, elapsedMs, result, attemptResults, attemptChars, attemptDetails,
             firstByteMs: output.firstByteMs ?? null, saved,
+            ...(output.salvaged ? { salvaged: true } : {}),
+            ...(anchorAudit ? { anchorRetention: anchorAudit } : {}),
             prompt, cached, completion,
             reasoning: tokens(usage?.completion_tokens_details?.reasoning_tokens)
                 ?? tokens(usage?.output_tokens_details?.reasoning_tokens) ?? tokens(usage?.reasoning_tokens),
@@ -1003,12 +1088,13 @@ function createLoopCompaction({ env = process.env, model = null, requestId, chat
         },
         // 工具断点上，用量越过硬线且存档在路上就等它；有回来的存档就把 B 之前的消息换成存档（原地改 messages）。
         // 返回给 Chat 的拼接摘要，或 null。只在 on 模式下做事。
-        async spliceAt(messages) {
+        async spliceAt(messages, { onWait } = {}) {
             if (!splices || !Array.isArray(messages)) return null;
             const k = lastRound?.k ?? 0;
             const used = lastRound ? lastRound.prompt + lastRound.completion : null;
             if (pending && used !== null && used >= config.W) {
                 const startedAt = now();
+                onWait?.();
                 await untilStopped(pending);
                 emit('wait', { k, used, H: config.H, W: config.W, waitedMs: now() - startedAt, ready: ready !== null });
             }

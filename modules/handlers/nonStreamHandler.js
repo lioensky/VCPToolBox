@@ -8,6 +8,7 @@ const { serializeRefreshParts } = require('../ragRefreshPolicy');
 const { NATIVE_CALL_ID, entriesOf, admitNativeCalls, rejectionNotice, buildNativeToolMessages } = require('../nativeToolLoop');
 const protocolCorrection = require('../vcpLoop/protocolCorrection');
 const { gateBusyAt } = require('../vcpLoop/breakpointCompaction');
+const { INCOMPLETE_REASONS } = require('../vcpIncomplete');
 
 const {
   buildClientVisibleContent,
@@ -141,6 +142,14 @@ async function readNonStreamResponseWithSemanticRetry({
       const code = error?.code;
       const errorCode = typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(code) ? code : undefined;
       timelineTrace?.emit('upstream_body_read_failed', { attempt: upstreamAttempt, errorCode });
+      const isExternalAbort = error?.name === 'AbortError' || error?.type === 'aborted';
+      if (!isExternalAbort && attempt < maxAttempts - 1 && typeof fetchResponse === 'function') {
+        const retryDelay = Number(delay) > 0 ? Math.min(30000, Math.round(Number(delay) * Math.pow(2, attempt))) : 0;
+        console.warn(`[NonStream BodyRead Retry] ${label}: 读取响应体中断 (${error.message || error})，将在 ${retryDelay}ms 后重试 (${attempt + 1}/${maxAttempts})`);
+        if (retryDelay > 0) await new Promise(resolve => setTimeout(resolve, retryDelay));
+        response = null;
+        continue;
+      }
       throw error;
     }
     responseText = Buffer.from(arrayBuffer).toString('utf-8');
@@ -958,6 +967,7 @@ class NonStreamHandler {
 
     if (delegationBudgetStop) {
       finalJsonResponse.vcp_incomplete = true;
+      finalJsonResponse.vcp_incomplete_reason = INCOMPLETE_REASONS.CONTEXT_BUDGET;
       finalJsonResponse.vcp_context_budget = delegationBudgetStop;
     }
     if (agentDelegation) {
@@ -974,7 +984,10 @@ class NonStreamHandler {
       }
     }
 
-    if (invalidNativeTerminal) finalJsonResponse.vcp_incomplete = true;
+    if (invalidNativeTerminal) {
+      finalJsonResponse.vcp_incomplete = true;
+      finalJsonResponse.vcp_incomplete_reason = INCOMPLETE_REASONS.INVALID_NATIVE_TOOL_CALL_EXHAUSTED;
+    }
     if (writeChatLog) writeChatLog(originalBody, chatLogs);
     // OneRing 由主流程在整轮完成且响应发送完成后提交。
     if (!res.writableEnded && !res.destroyed) {
