@@ -5,6 +5,8 @@ const { createLocalHumanTool } = require('./modules/localHumanTool');
 const { getSharedWorkflowEngine } = require('./modules/workflowEngine');
 const { once } = require('node:events');
 trust.bootstrapTrust(__dirname);
+trust.initTcrAssetKey();
+const { isTcrAssetRequestPath, createSignedAssetRouter } = require('./modules/tcrAssetRoutes');
 const express = require('express');
 const { PAYLOAD_LIMIT_BYTES } = require('./modules/payloadLimits');
 const schedule = require('node-schedule');
@@ -609,7 +611,11 @@ function lifecycleGate(req, res, next) {
 }
 app.use(lifecycleGate);
 app.set('trust proxy', true); // 新增：信任代理，以便正确解析 X-Forwarded-For 头，解决本地IP识别为127.0.0.1的问题
-app.use(cors({ origin: '*' })); // 启用 CORS，允许所有来源的跨域请求，方便本地文件调试
+const globalCors = cors({ origin: '*' });
+app.use((req, res, next) => {
+    if (isTcrAssetRequestPath(req.path)) return next();
+    return globalCors(req, res, next);
+}); // 启用 CORS，允许所有来源的跨域请求，方便本地文件调试（资产双轨路由严禁放行 CORS）
 
 // 在路由决策之前解析请求体，以便 req.body 可用
 app.use(express.json({ limit: PAYLOAD_LIMIT_BYTES }));
@@ -829,6 +835,11 @@ app.use('/AdminPanel', adminAuth('panel'), (req, res) => {
 
 
 // Image server logic is now handled by the ImageServer plugin.
+
+app.use('/tcr-assets', createSignedAssetRouter({
+    store: toolCallRecordStore,
+    getHmacKey: () => trust.getTcrAssetKey()
+}));
 
 
 {

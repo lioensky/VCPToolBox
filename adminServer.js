@@ -11,6 +11,7 @@ const { promises: fs, existsSync } = require("fs");
 const http = require("http");
 const basicAuth = require("basic-auth");
 const cors = require("cors");
+const { isTcrAssetRequestPath } = require("./modules/tcrAssetRoutes");
 
 const MAIN_PORT = parseInt(process.env.PORT) || 3000;
 const ADMIN_PORT = MAIN_PORT + 1;
@@ -139,7 +140,11 @@ const NO_CREDENTIAL_BLOCK_DURATION = 15 * 60 * 1000; // 无凭据DDoS触发封�
 // ============================================================
 const app = express();
 app.set("trust proxy", true);
-app.use(cors({ origin: "*" }));
+const globalCors = cors({ origin: "*" });
+app.use((req, res, next) => {
+  if (isTcrAssetRequestPath(req.path)) return next();
+  return globalCors(req, res, next);
+});
 app.use(express.json({ limit: PAYLOAD_LIMIT_BYTES }));
 app.use(express.urlencoded({ limit: PAYLOAD_LIMIT_BYTES, extended: true }));
 app.use(express.text({ limit: PAYLOAD_LIMIT_BYTES, type: "text/plain" }));
@@ -950,7 +955,12 @@ app.use("/admin_api", (req, res, next) => {
     res.status(proxyRes.statusCode);
     // 复制响应头
     for (const [key, value] of Object.entries(proxyRes.headers)) {
-      if (!["transfer-encoding", "connection"].includes(key.toLowerCase())) {
+      const lowerKey = key.toLowerCase();
+      if (
+        lowerKey !== "transfer-encoding" &&
+        lowerKey !== "connection" &&
+        !lowerKey.startsWith("access-control-")
+      ) {
         res.setHeader(key, value);
       }
     }

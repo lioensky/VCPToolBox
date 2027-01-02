@@ -8,7 +8,7 @@ const { isHumanToolToken } = require('./humanToolToken');
 const { containsProtectedCredentials } = require('./toolResultPrivacyGuard');
 const protectedHumanToolTokens = new WeakMap();
 
-const { VAULT_BASENAME } = require('./protectedToolArgs');
+const { VAULT_BASENAME, TCR_ASSET_KEY_BASENAME } = require('./protectedToolArgs');
 const DEFAULT_VAULT_DIR = 'VCPSafe';
 const CORE_FIELDS = Object.freeze(['API_URL', 'API_Key', 'Key', 'AdminUsername', 'AdminPassword', 'VCP_Key']);
 const BY_CASE = new Map(CORE_FIELDS.map(key => [key.toLowerCase(), key]));
@@ -431,8 +431,58 @@ function containsVaultCredentials(vault, result) {
     ]);
 }
 
+const TCR_ASSET_KEY_PATTERN = /^[\x21-\x7e]{32,256}$/;
+
+function readValidatedTcrAssetKey(target) {
+    const st = fs.lstatSync(target);
+    if (!st.isFile() || st.nlink !== 1 || st.size === 0 || st.size > 1024) throw fail('INVALID_TCR_ASSET_KEY');
+    assertPosixOwnerOnly(st);
+    const key = fs.readFileSync(target, 'ascii').replace(/\r?\n$/, '');
+    if (!TCR_ASSET_KEY_PATTERN.test(key)) throw fail('INVALID_TCR_ASSET_KEY');
+    return key;
+}
+
+function readOrCreateTcrAssetKey(vaultDir) {
+    if (typeof vaultDir !== 'string' || !path.isAbsolute(vaultDir)) throw fail('ABSOLUTE_PATHS_REQUIRED');
+    const dir = path.resolve(vaultDir);
+    const dirStat = fs.lstatSync(dir);
+    if (!dirStat.isDirectory()) throw fail('INVALID_VAULT_DIR');
+    assertPosixOwnerOnly(dirStat);
+    const real = fs.realpathSync(dir);
+    if (path.relative(dir, real) !== '') throw fail('INVALID_VAULT_DIR');
+
+    const target = path.join(real, TCR_ASSET_KEY_BASENAME);
+    try {
+        return readValidatedTcrAssetKey(target);
+    } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+    }
+
+    const generated = randomBytes(24).toString('base64url'); // 32 ASCII bytes (192-bit entropy)
+    const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW || 0);
+    let fd;
+    try {
+        fd = fs.openSync(target, flags, 0o600);
+    } catch (error) {
+        if (error.code === 'EEXIST') return readValidatedTcrAssetKey(target);
+        throw error;
+    }
+
+    try {
+        fs.writeFileSync(fd, generated, 'ascii');
+        fs.fsyncSync(fd);
+    } catch (error) {
+        try { fs.closeSync(fd); } catch { /* preserve primary failure */ }
+        try { fs.unlinkSync(target); } catch { /* preserve primary failure */ }
+        throw error;
+    }
+    fs.closeSync(fd);
+    syncDirectory(real);
+    return readValidatedTcrAssetKey(target);
+}
+
 function resolveLocalTrustDirectory({ vaultDir, configPath }) {
     return path.dirname(applicationVaultTarget(vaultDir, configPath).target);
 }
 
-module.exports = { CORE_FIELDS, VAULT_BASENAME, partitionConfig, readConfig, readLocalTrust, initializeLocalTrust, migrateLocalTrust, verifyAdmin, verifyAdminAsync, containsVaultCredentials, resolveLocalTrustDirectory, assertContainerMounts };
+module.exports = { CORE_FIELDS, VAULT_BASENAME, TCR_ASSET_KEY_BASENAME, partitionConfig, readConfig, readLocalTrust, initializeLocalTrust, migrateLocalTrust, verifyAdmin, verifyAdminAsync, containsVaultCredentials, resolveLocalTrustDirectory, readOrCreateTcrAssetKey, assertContainerMounts };

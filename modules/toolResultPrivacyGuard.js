@@ -8,7 +8,7 @@ const DEFAULT_CONFIG = {
     minHighEntropyLength: 32
 };
 
-const SENSITIVE_KEY_PATTERN = /(?:^|[_\-\s.])(?:api[_\-\s]?key|apikey|secret|token|access[_\-\s]?token|refresh[_\-\s]?token|auth[_\-\s]?token|bearer|password|passwd|pwd|credential|credentials|private[_\-\s]?key|client[_\-\s]?secret|webhook[_\-\s]?secret)(?:$|[_\-\s.])/i;
+const SENSITIVE_KEY_PATTERN = /(?:^|[_\-\s.])(?:api[_\-\s]?key|apikey|hmac[_\-\s]?key|tcr[_\-\s]?asset[_\-\s]?hmac[_\-\s]?key|secret|token|access[_\-\s]?token|refresh[_\-\s]?token|auth[_\-\s]?token|bearer|password|passwd|pwd|credential|credentials|private[_\-\s]?key|client[_\-\s]?secret|webhook[_\-\s]?secret)(?:$|[_\-\s.])/i;
 
 const ENV_ASSIGNMENT_PATTERN = /^(\s*(?:export\s+)?[A-Za-z_][A-Za-z0-9_.-]*\s*=\s*)(["']?)([^\r\n]*?)(\2)(\s*(?:#.*)?$)/;
 const DATA_BASE64_URI_PATTERN = /\bdata:[A-Za-z0-9][A-Za-z0-9.+-]*\/[A-Za-z0-9][A-Za-z0-9.+-]*(?:;[A-Za-z0-9.+-]+=[A-Za-z0-9.+/_-]+)*;base64,[A-Za-z0-9+/=\r\n]+/gi;
@@ -184,17 +184,42 @@ function sanitizeValue(value, config, depth, seen, keyHint = '') {
     return value;
 }
 
-function containsProtectedCredentials(result, credentials) {
+function addCredentialEncodingVariants(markers, caseInsensitiveMarkers, credential) {
+    const urlEncoded = encodeURIComponent(credential);
+    if (urlEncoded !== credential) {
+        caseInsensitiveMarkers.add(urlEncoded.toLowerCase());
+    }
+    const rawBuf = Buffer.from(credential, 'utf8');
+    const b64 = rawBuf.toString('base64');
+    markers.add(b64);
+    const b64NoPad = b64.replace(/=+$/, '');
+    if (b64NoPad !== b64) markers.add(b64NoPad);
+    const b64Url = rawBuf.toString('base64url');
+    if (b64Url !== b64NoPad) markers.add(b64Url);
+    caseInsensitiveMarkers.add(rawBuf.toString('hex'));
+}
+
+function containsProtectedCredentials(result, credentials, { includeEncodings = false } = {}) {
     const markers = new Set();
+    const caseInsensitiveMarkers = new Set();
     for (const credential of credentials) {
         if (typeof credential !== 'string' || !credential.length) continue;
         markers.add(credential);
         markers.add(JSON.stringify(credential).slice(1, -1));
+        if (includeEncodings && credential.length >= 16) {
+            addCredentialEncodingVariants(markers, caseInsensitiveMarkers, credential);
+        }
     }
     if (!markers.size) return false;
     return containsProtectedText(result, text => {
         for (const marker of markers) {
             if (text.includes(marker)) return true;
+        }
+        if (caseInsensitiveMarkers.size) {
+            const lower = text.toLowerCase();
+            for (const marker of caseInsensitiveMarkers) {
+                if (lower.includes(marker)) return true;
+            }
         }
         return false;
     });

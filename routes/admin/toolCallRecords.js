@@ -1,6 +1,7 @@
 const express = require('express');
 const toolCallRecordStore = require('../../modules/toolCallRecordStore');
 const { hydrateRecordForRead } = require('../../modules/toolCallRecordQueryRef');
+const { handleAdminAssetRequest, applyBaseSecurityHeaders } = require('../../modules/tcrAssetRoutes');
 
 module.exports = function() {
     const router = express.Router();
@@ -79,7 +80,20 @@ module.exports = function() {
         }
     });
 
+    router.all('/tool-call-records/assets/:sha256', (req, res) => {
+        return handleAdminAssetRequest(req, res, toolCallRecordStore);
+    });
+
+    router.all('/tool-call-records/assets', (_req, res) => {
+        applyBaseSecurityHeaders(res);
+        return res.status(404).json({ status: 'error', error: 'Asset not found.' });
+    });
+
     router.get('/tool-call-records/:id', (req, res) => {
+        if (String(req.params.id || '').trim().toLowerCase() === 'assets') {
+            applyBaseSecurityHeaders(res);
+            return res.status(404).json({ status: 'error', error: 'Asset not found.' });
+        }
         try {
             toolCallRecordStore.initialize();
             const rawRecord = toolCallRecordStore.getRecordById(req.params.id, {

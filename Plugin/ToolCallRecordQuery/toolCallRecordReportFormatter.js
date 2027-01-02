@@ -1,40 +1,48 @@
-const fs = require('fs');
-const path = require('path');
-const crypto = require('crypto');
-const { isValidQueryRef } = require('../../modules/toolCallRecordQueryRef');
+'use strict';
 
-const PROJECT_BASE_PATH = process.env.PROJECT_BASE_PATH || path.join(__dirname, '..', '..');
+const { foldInlineBase64, isValidQueryRef } = require('../../modules/toolCallRecordQueryRef');
+const { buildSignedAssetPath } = require('../../modules/tcrAssetRoutes');
+
 const SERVER_PORT = process.env.SERVER_PORT || process.env.PORT || '';
-const IMAGESERVER_IMAGE_KEY = process.env.IMAGESERVER_IMAGE_KEY || '';
 const VAR_HTTP_URL = process.env.VarHttpUrl || process.env.VAR_HTTP_URL || 'http://127.0.0.1';
 const VAR_HTTPS_URL = process.env.VarHttpsUrl || process.env.VAR_HTTPS_URL || '';
 
+const MAX_ASSETS_PER_RECORD = 8;
+const MAX_ASSETS_TOTAL = 20;
+
 const DEFAULT_OPTIONS = Object.freeze({
-  migrateMultimodal: true,
   includeRaw: false,
   maxTextChars: 4000,
   maxJsonChars: 6000,
-  maxRecords: 20
+  maxRecords: 20,
+  maxAssetsPerRecord: MAX_ASSETS_PER_RECORD,
+  maxAssetsTotal: MAX_ASSETS_TOTAL
 });
 
-const DATA_IMAGE_URI_PATTERN = /^data:(image\/[A-Za-z0-9.+-]+);base64,([\s\S]+)$/i;
-const EMBEDDED_DATA_IMAGE_URI_PATTERN = /data:(image\/[A-Za-z0-9.+-]+);base64,([A-Za-z0-9+/=\r\n]+)/gi;
+function normalizeInteger(value, fallback, min = 0, max = Infinity) {
+  if (
+    value === undefined ||
+    value === null ||
+    typeof value === 'boolean' ||
+    (typeof value === 'string' && value.trim() === '')
+  ) {
+    return fallback;
+  }
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.min(max, Math.max(min, Math.floor(parsed)));
+}
 
 function normalizeOptions(options = {}) {
   return {
     hostImageOptions: options.hostImageOptions,
-    migrateMultimodal: options.migrateMultimodal !== false && options.migrate_multimodal !== false,
     includeRaw: options.includeRaw === true || options.include_raw === true || String(options.includeRaw || options.include_raw || '').toLowerCase() === 'true',
     maxTextChars: normalizeInteger(options.maxTextChars || options.max_text_chars, DEFAULT_OPTIONS.maxTextChars, 500),
     maxJsonChars: normalizeInteger(options.maxJsonChars || options.max_json_chars, DEFAULT_OPTIONS.maxJsonChars, 1000),
-    maxRecords: normalizeInteger(options.maxRecords || options.max_records || options.limit, DEFAULT_OPTIONS.maxRecords, 1)
+    maxRecords: normalizeInteger(options.maxRecords || options.max_records || options.limit, DEFAULT_OPTIONS.maxRecords, 1),
+    maxAssetsPerRecord: normalizeInteger(options.maxAssetsPerRecord ?? options.max_assets_per_record, DEFAULT_OPTIONS.maxAssetsPerRecord, 0, 50),
+    maxAssetsTotal: normalizeInteger(options.maxAssetsTotal ?? options.max_assets_total, DEFAULT_OPTIONS.maxAssetsTotal, 0, 100)
   };
-}
-
-function normalizeInteger(value, fallback, min = 0) {
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed)) return fallback;
-  return Math.max(min, Math.floor(parsed));
 }
 
 function truncateText(value, maxChars) {
@@ -75,141 +83,131 @@ function tryParseNestedJson(value, depth = 0) {
   return value;
 }
 
-function getImageExtension(mimeType) {
-  const normalized = String(mimeType || '').toLowerCase();
-  if (normalized.includes('jpeg')) return 'jpg';
-  if (normalized.includes('png')) return 'png';
-  if (normalized.includes('webp')) return 'webp';
-  if (normalized.includes('gif')) return 'gif';
-  if (normalized.includes('bmp')) return 'bmp';
-  if (normalized.includes('svg')) return 'svg';
-  return 'png';
-}
-
-function buildImageUrl(relativePath, host) {
-  const normalizedRelativePath = String(relativePath || '').replace(/\\/g, '/');
-  const imageKey = host?.getKey?.() || process.env.IMAGESERVER_IMAGE_KEY || IMAGESERVER_IMAGE_KEY;
-  if (!imageKey) {
-    return `image/${normalizedRelativePath}`;
-  }
+function resolveServerBaseUrl(host) {
   const usePublicUrl = ['true', '1'].includes(String(host?.usePublicUrl ?? process.env.USE_PUBLIC_URL ?? 'false').trim().toLowerCase());
   const httpBase = String(process.env.VarHttpUrl ?? process.env.VAR_HTTP_URL ?? VAR_HTTP_URL ?? '').trim().replace(/\/+$/, '');
   const httpsBase = String(process.env.VarHttpsUrl ?? process.env.VAR_HTTPS_URL ?? VAR_HTTPS_URL ?? '').trim().replace(/\/+$/, '');
   const port = process.env.SERVER_PORT || process.env.PORT || SERVER_PORT;
-  const serverBaseUrl = usePublicUrl
-    ? (httpsBase || httpBase)
-    : (port && httpBase ? `${httpBase}:${port}` : '');
-  if (!serverBaseUrl) {
-    return `image/${normalizedRelativePath}`;
+  if (usePublicUrl) {
+    return httpsBase || httpBase || '';
   }
-  return `${serverBaseUrl}/pw=${imageKey}/images/${normalizedRelativePath}`;
+  return (port && httpBase) ? `${httpBase}:${port}` : '';
 }
 
-function persistDataImage(dataUri, recordId, index, host) {
-  const match = String(dataUri || '').trim().match(DATA_IMAGE_URI_PATTERN);
-  if (!match) return null;
+function getAssetListFromSource(assetsByRecordId, recordId) {
+  if (!assetsByRecordId || !recordId) return [];
+  if (assetsByRecordId instanceof Map) {
+    const list = assetsByRecordId.get(recordId);
+    return Array.isArray(list) ? list : [];
+  }
+  if (typeof assetsByRecordId === 'object') {
+    const list = assetsByRecordId[recordId];
+    return Array.isArray(list) ? list : [];
+  }
+  return [];
+}
 
-  const mimeType = match[1];
-  const base64Payload = match[2].replace(/\s+/g, '');
-  const buffer = Buffer.from(base64Payload, 'base64');
-  if (!buffer.length) return null;
+function projectSingleAsset(asset, recordId, hmacKey, serverBaseUrl) {
+  const effectiveRecordId = asset?.recordId || recordId || null;
+  const isStored = asset?.status === 'stored' && Boolean(asset?.sha256);
+  const adminPath = isStored ? `/admin_api/tool-call-records/assets/${asset.sha256}` : null;
+  let url = null;
+  let signed = false;
 
-  const hash = crypto.createHash('sha256').update(buffer).digest('hex').slice(0, 24);
-  const extension = getImageExtension(mimeType);
-  const safeRecordId = String(recordId || 'unknown-record').replace(/[^\w.-]+/g, '_').slice(0, 120);
-  const fileName = `${String(index).padStart(2, '0')}-${hash}.${extension}`;
-  const relativePath = path.join('tool-call-records', safeRecordId, fileName).replace(/\\/g, '/');
-  const absolutePath = path.join(host?.projectRoot || PROJECT_BASE_PATH, 'image', relativePath);
-
-  fs.mkdirSync(path.dirname(absolutePath), { recursive: true });
-  if (!fs.existsSync(absolutePath)) {
-    fs.writeFileSync(absolutePath, buffer);
+  if (isStored && hmacKey && effectiveRecordId) {
+    try {
+      const signedPath = buildSignedAssetPath(effectiveRecordId, asset.sha256, hmacKey);
+      url = serverBaseUrl ? `${serverBaseUrl}${signedPath}` : signedPath;
+      signed = true;
+    } catch (_) {
+      url = null;
+      signed = false;
+    }
   }
 
   return {
-    type: 'image',
-    mimeType,
-    bytes: buffer.length,
-    fileName,
-    relativePath: `image/${relativePath}`,
-    url: buildImageUrl(relativePath, host)
+    id: asset?.id ?? null,
+    recordId: effectiveRecordId,
+    field: asset?.field ?? null,
+    slotIndex: asset?.slotIndex ?? null,
+    jsonPath: asset?.jsonPath ?? null,
+    mime: asset?.mime || 'application/octet-stream',
+    mediaKind: asset?.mediaKind || null,
+    isSafeRaster: Boolean(asset?.isSafeRaster),
+    status: asset?.status || 'unknown',
+    sha256: asset?.sha256 || null,
+    bytes: asset?.bytes ?? null,
+    adminPath,
+    url,
+    signed
   };
 }
 
-function migrateMultimodal(value, context) {
-  if (!context.options.migrateMultimodal) {
-    return value;
-  }
+function projectAssetsForRecords(records = [], assetsByRecordId = null, rawOptions = {}) {
+  const options = normalizeOptions(rawOptions);
+  const hmacKey = options.hostImageOptions?.getTcrAssetKey?.() || process.env.TCR_ASSET_HMAC_KEY || '';
+  const serverBaseUrl = resolveServerBaseUrl(options.hostImageOptions);
 
-  if (typeof value === 'string') {
-    const trimmed = value.trim();
-    if (DATA_IMAGE_URI_PATTERN.test(trimmed)) {
-      DATA_IMAGE_URI_PATTERN.lastIndex = 0;
-      const asset = persistDataImage(trimmed, context.recordId, ++context.assetIndex, context.options.hostImageOptions);
-      if (asset) {
-        context.assets.push(asset);
-        return asset.url;
-      }
-      return '[图片数据迁移失败]';
+  const byRecordId = new Map();
+  const flatAssets = [];
+  let totalAssets = 0;
+
+  for (const record of records) {
+    const recordId = record?.id;
+    const rawList = getAssetListFromSource(assetsByRecordId, recordId);
+    totalAssets += rawList.length;
+
+    const remainingTotal = Math.max(0, options.maxAssetsTotal - flatAssets.length);
+    const takeCount = Math.min(rawList.length, options.maxAssetsPerRecord, remainingTotal);
+    const items = [];
+    for (let i = 0; i < takeCount; i += 1) {
+      const projected = projectSingleAsset(rawList[i], recordId, hmacKey, serverBaseUrl);
+      items.push(projected);
+      flatAssets.push(projected);
     }
 
-    EMBEDDED_DATA_IMAGE_URI_PATTERN.lastIndex = 0;
-    return value.replace(EMBEDDED_DATA_IMAGE_URI_PATTERN, (match) => {
-      const asset = persistDataImage(match, context.recordId, ++context.assetIndex, context.options.hostImageOptions);
-      if (asset) {
-        context.assets.push(asset);
-        return asset.url;
-      }
-      return '[图片数据迁移失败]';
+    byRecordId.set(recordId, {
+      items,
+      total: rawList.length,
+      omitted: Math.max(0, rawList.length - items.length)
     });
   }
 
-  if (Array.isArray(value)) {
-    return value.map(item => migrateMultimodal(item, context));
-  }
-
-  if (value && typeof value === 'object') {
-    if (
-      value.type === 'image_url' &&
-      value.image_url &&
-      typeof value.image_url === 'object' &&
-      typeof value.image_url.url === 'string'
-    ) {
-      const migratedUrl = migrateMultimodal(value.image_url.url, context);
-      return {
-        ...value,
-        image_url: {
-          ...value.image_url,
-          url: migratedUrl
-        }
-      };
+  return {
+    byRecordId,
+    flatAssets,
+    assetsMeta: {
+      total: totalAssets,
+      returned: flatAssets.length,
+      omitted: Math.max(0, totalAssets - flatAssets.length),
+      perRecordCap: options.maxAssetsPerRecord,
+      totalCap: options.maxAssetsTotal,
+      signedUrlsEnabled: Boolean(hmacKey)
     }
-
-    const next = {};
-    for (const [key, child] of Object.entries(value)) {
-      next[key] = migrateMultimodal(child, context);
-    }
-    return next;
-  }
-
-  return value;
+  };
 }
 
-function prepareRecord(record, options) {
-  const context = {
-    recordId: record?.id || 'unknown-record',
-    options,
-    assets: [],
-    assetIndex: 0
+function prepareRecordForRead(record, { parseNestedJson = true, assetCount = 0 } = {}) {
+  const stats = { folded: false };
+  const foldField = (val, shouldParse) => {
+    const firstPass = foldInlineBase64(val, new WeakSet(), 0, stats);
+    if (!shouldParse) return firstPass;
+    const parsed = tryParseNestedJson(firstPass);
+    return foldInlineBase64(parsed, new WeakSet(), 0, stats);
   };
 
   const prepared = {
     ...record,
-    callContent: migrateMultimodal(tryParseNestedJson(record?.callContent), context),
-    returnContent: migrateMultimodal(tryParseNestedJson(record?.returnContent), context)
+    callContent: foldField(record?.callContent, parseNestedJson),
+    returnContent: foldField(record?.returnContent, parseNestedJson),
+    errorText: foldField(record?.errorText, false)
   };
-
-  prepared.__migratedAssets = context.assets;
+  if (stats.folded || record?.sanitized === true) {
+    prepared.sanitized = true;
+  }
+  if (assetCount > 0) {
+    prepared.assetCount = assetCount;
+  }
   return prepared;
 }
 
@@ -260,23 +258,52 @@ function formatQueryLine(query = {}) {
   return entries.length > 0 ? entries.join(', ') : '无筛选条件';
 }
 
-function formatAssetSection(assets = []) {
-  if (!assets.length) return '无';
-  return assets.map((asset, index) => {
-    return [
-      `### 图片 ${index + 1}`,
-      `- URL: ${asset.url}`,
-      `- 本地路径: ${asset.relativePath}`,
-      `- 类型: ${asset.mimeType}`,
-      `- 大小: ${asset.bytes} bytes`,
-      `- 预览: <img src="${asset.url}" alt="工具调用记录图片 ${index + 1}" width="300">`
-    ].join('\n');
-  }).join('\n\n');
+function formatMediaLabel(mediaKind) {
+  if (mediaKind === 'audio') return '音频';
+  if (mediaKind === 'video') return '视频';
+  return '图片';
 }
 
-function formatRecordBrief(record, index, options) {
+function formatAssetEntryMarkdown(asset, index) {
+  const label = formatMediaLabel(asset.mediaKind);
+  const sizeText = asset.bytes != null ? `${asset.bytes} bytes` : '未知';
+  const lines = [
+    `#### ${label} ${index + 1}`,
+    `- 状态: ${asset.status}`,
+    `- 类型: ${asset.mime}`,
+    `- 大小: ${sizeText}`
+  ];
+  if (asset.field || asset.jsonPath) {
+    lines.push(`- 位置: ${asset.field || 'unknown'}${asset.jsonPath ? ` (${asset.jsonPath})` : ''}`);
+  }
+  if (asset.status === 'stored') {
+    if (asset.url) {
+      lines.push(`- URL: ${asset.url}`);
+      if (asset.isSafeRaster) {
+        lines.push(`- 预览: <img src="${asset.url}" alt="工具调用记录${label} ${index + 1}" width="300">`);
+      }
+    } else if (asset.adminPath) {
+      lines.push(`- 管理端地址: ${asset.adminPath} (需管理端鉴权；未注入签名密钥)`);
+    }
+  }
+  return lines.join('\n');
+}
+
+function formatRecordAssetSection(assetSlice) {
+  if (!assetSlice || assetSlice.total === 0) return '无';
+  if (assetSlice.items.length === 0) {
+    return `共 ${assetSlice.total} 个外置资产（已达本次展示上限，全部省略）`;
+  }
+  const blocks = assetSlice.items.map((asset, index) => formatAssetEntryMarkdown(asset, index));
+  if (assetSlice.omitted > 0) {
+    blocks.push(`> ...其余 ${assetSlice.omitted} 个资产已省略（共 ${assetSlice.total} 个）`);
+  }
+  return blocks.join('\n\n');
+}
+
+function formatRecordBrief(record, index, options, assetSlice) {
   const summary = summarizeRecord(record, options);
-  const assets = record.__migratedAssets || [];
+  const assetTotal = assetSlice?.total || 0;
   const lines = [
     `## ${index + 1}. ${record.toolName || 'UnknownTool'} / ${record.status || 'unknown'}`,
     ...(record.outcomeCode ? [`- 结果分类: ${record.outcomeCode}`] : []),
@@ -286,23 +313,29 @@ function formatRecordBrief(record, index, options) {
     `- 结束: ${record.finishedAt || '未知'}`,
     `- 耗时: ${record.durationMs ?? '未知'}ms`,
     `- 成功: ${record.success ? '是' : '否'}`,
-    `- 多模态: ${record.hasMultimodal || assets.length > 0 ? '是' : '否'}`,
+    `- 多模态: ${record.hasMultimodal || assetTotal > 0 ? '是' : '否'}`,
     `- 摘要: ${summary}`
   ];
 
-  if (assets.length > 0) {
-    lines.push('- 图片资源:');
-    assets.forEach((asset, assetIndex) => {
-      lines.push(`  - 图片 ${assetIndex + 1}: ${asset.url}`);
+  if (assetTotal > 0) {
+    lines.push(`- 外置资产 (${assetTotal}):`);
+    assetSlice.items.forEach((asset, assetIndex) => {
+      const label = formatMediaLabel(asset.mediaKind);
+      const target = asset.url || asset.adminPath || `[${asset.status}]`;
+      const suffix = (!asset.url && asset.adminPath) ? ' (需管理端鉴权)' : '';
+      lines.push(`  - ${label} ${assetIndex + 1} (${asset.mime}): ${target}${suffix}`);
     });
+    if (assetSlice.omitted > 0) {
+      lines.push(`  - ...其余 ${assetSlice.omitted} 个资产已省略`);
+    }
   }
 
   return lines.join('\n');
 }
 
-function formatRecordDetailBody(record, options, { headingPrefix = '##', includeAssetsWhenEmpty = true, includeGuidance = true } = {}) {
+function formatRecordDetailBody(record, options, assetSlice, { headingPrefix = '##', includeAssetsWhenEmpty = true, includeGuidance = true } = {}) {
   const summary = summarizeRecord(record, options);
-  const assets = record.__migratedAssets || [];
+  const assetTotal = assetSlice?.total || 0;
   const lines = [
     `${headingPrefix} 基本信息`,
     `- 记录ID: ${record.id}`,
@@ -316,14 +349,14 @@ function formatRecordDetailBody(record, options, { headingPrefix = '##', include
     `- 开始: ${record.startedAt || '未知'}`,
     `- 结束: ${record.finishedAt || '未知'}`,
     `- 耗时: ${record.durationMs ?? '未知'}ms`,
-    `- 多模态: ${record.hasMultimodal || assets.length > 0 ? '是' : '否'}`,
+    `- 多模态: ${record.hasMultimodal || assetTotal > 0 ? '是' : '否'}`,
     '',
     `${headingPrefix} 返回摘要`,
     truncateText(summary, options.maxTextChars)
   ];
 
-  if (includeAssetsWhenEmpty || assets.length > 0) {
-    lines.push('', `${headingPrefix} 多模态资源`, formatAssetSection(assets));
+  if (includeAssetsWhenEmpty || assetTotal > 0) {
+    lines.push('', `${headingPrefix} 多模态资源`, formatRecordAssetSection(assetSlice));
   }
 
   lines.push(
@@ -353,11 +386,11 @@ function formatRecordDetailBody(record, options, { headingPrefix = '##', include
   return lines.join('\n');
 }
 
-function formatRecordDetail(record, options) {
+function formatRecordDetail(record, options, assetSlice) {
   return [
     '# 工具调用记录详情',
     '',
-    formatRecordDetailBody(record, options, {
+    formatRecordDetailBody(record, options, assetSlice, {
       headingPrefix: '##',
       includeAssetsWhenEmpty: true,
       includeGuidance: true
@@ -365,11 +398,14 @@ function formatRecordDetail(record, options) {
   ].join('\n');
 }
 
-function formatQueryReport(result, query = {}, rawOptions = {}) {
+function formatQueryReport(result, query = {}, rawOptions = {}, assetsByRecordId = null) {
   const options = normalizeOptions(rawOptions);
-  const records = Array.isArray(result?.records) ? result.records.slice(0, options.maxRecords) : [];
-  const preparedRecords = records.map(record => prepareRecord(record, options));
-  const allAssets = preparedRecords.flatMap(record => record.__migratedAssets || []);
+  const rawRecords = Array.isArray(result?.records) ? result.records.slice(0, options.maxRecords) : [];
+  const projection = projectAssetsForRecords(rawRecords, assetsByRecordId, options);
+  const preparedRecords = rawRecords.map(record => {
+    const slice = projection.byRecordId.get(record?.id);
+    return prepareRecordForRead(record, { parseNestedJson: true, assetCount: slice?.total || 0 });
+  });
 
   const lines = [
     '# 工具调用记录查询报告',
@@ -379,9 +415,9 @@ function formatQueryReport(result, query = {}, rawOptions = {}) {
     `- Limit: ${result?.limit ?? '未知'}`,
     `- Offset: ${result?.offset ?? 0}`,
     `- 查询条件: ${formatQueryLine(query)}`,
-    `- 已迁移多模态资源: ${allAssets.length}`,
+    `- 外置多模态资产: ${projection.assetsMeta.returned}/${projection.assetsMeta.total}${projection.assetsMeta.omitted > 0 ? `（已省略 ${projection.assetsMeta.omitted} 个）` : ''}`,
     '',
-    '以下为 AI 友好摘要；大型 JSON 和 base64 图片已被摘要或迁移，避免上下文膨胀。',
+    '以下为只读摘要；大型 JSON 和内联 base64 已折叠，外置多模态资产来自数据库索引。',
     ''
   ];
 
@@ -389,12 +425,8 @@ function formatQueryReport(result, query = {}, rawOptions = {}) {
     lines.push('未找到匹配的工具调用记录。');
   } else {
     preparedRecords.forEach((record, index) => {
-      lines.push(formatRecordBrief(record, index, options), '');
+      lines.push(formatRecordBrief(record, index, options, projection.byRecordId.get(record?.id)), '');
     });
-  }
-
-  if (allAssets.length > 0) {
-    lines.push('## 本次查询迁移出的图片资源', formatAssetSection(allAssets), '');
   }
 
   if (options.includeRaw) {
@@ -404,41 +436,57 @@ function formatQueryReport(result, query = {}, rawOptions = {}) {
   return {
     markdown: lines.join('\n').trim(),
     records: preparedRecords,
-    assets: allAssets
+    assets: projection.flatAssets,
+    assetsMeta: projection.assetsMeta
   };
 }
 
-function formatDetailReport(record, rawOptions = {}) {
+function formatDetailReport(record, rawOptions = {}, assetsByRecordId = null) {
   const options = normalizeOptions(rawOptions);
   if (!record) {
     return {
       markdown: '未找到指定工具调用记录。',
       record: null,
-      assets: []
+      assets: [],
+      assetsMeta: {
+        total: 0,
+        returned: 0,
+        omitted: 0,
+        perRecordCap: options.maxAssetsPerRecord,
+        totalCap: options.maxAssetsTotal,
+        signedUrlsEnabled: Boolean(options.hostImageOptions?.getTcrAssetKey?.() || process.env.TCR_ASSET_HMAC_KEY)
+      }
     };
   }
 
-  const preparedRecord = prepareRecord(record, options);
+  const projection = projectAssetsForRecords([record], assetsByRecordId, options);
+  const assetSlice = projection.byRecordId.get(record?.id);
+  const preparedRecord = prepareRecordForRead(record, { parseNestedJson: true, assetCount: assetSlice?.total || 0 });
   return {
-    markdown: formatRecordDetail(preparedRecord, options),
+    markdown: formatRecordDetail(preparedRecord, options, assetSlice),
     record: preparedRecord,
-    assets: preparedRecord.__migratedAssets || []
+    assets: projection.flatAssets,
+    assetsMeta: projection.assetsMeta
   };
 }
 
-function formatBatchDetailReport(records = [], meta = {}, rawOptions = {}) {
+function formatBatchDetailReport(records = [], meta = {}, rawOptions = {}, assetsByRecordId = null) {
   const options = normalizeOptions(rawOptions);
   const requestedIds = Array.isArray(meta.requestedIds) ? meta.requestedIds : [];
   const missingIds = Array.isArray(meta.missingIds) ? meta.missingIds : [];
-  const preparedRecords = (Array.isArray(records) ? records : []).map(record => prepareRecord(record, options));
-  const allAssets = preparedRecords.flatMap(record => record.__migratedAssets || []);
+  const safeRecords = Array.isArray(records) ? records : [];
+  const projection = projectAssetsForRecords(safeRecords, assetsByRecordId, options);
+  const preparedRecords = safeRecords.map(record => {
+    const slice = projection.byRecordId.get(record?.id);
+    return prepareRecordForRead(record, { parseNestedJson: true, assetCount: slice?.total || 0 });
+  });
 
   const lines = [
     '# 工具调用记录批量详情',
     '',
     `- 请求记录数: ${requestedIds.length || (preparedRecords.length + missingIds.length)}`,
     `- 命中记录: ${preparedRecords.length}`,
-    `- 已迁移多模态资源: ${allAssets.length}`
+    `- 外置多模态资产: ${projection.assetsMeta.returned}/${projection.assetsMeta.total}${projection.assetsMeta.omitted > 0 ? `（已省略 ${projection.assetsMeta.omitted} 个）` : ''}`
   ];
 
   if (missingIds.length > 0) {
@@ -449,11 +497,12 @@ function formatBatchDetailReport(records = [], meta = {}, rawOptions = {}) {
     lines.push('', '未找到任何匹配的工具调用记录。');
   } else {
     preparedRecords.forEach((record, index) => {
+      const assetSlice = projection.byRecordId.get(record?.id);
       lines.push(
         '',
         `## 记录 ${index + 1}/${preparedRecords.length}: ${record.toolName || 'UnknownTool'} (${record.id})`,
         '',
-        formatRecordDetailBody(record, options, {
+        formatRecordDetailBody(record, options, assetSlice, {
           headingPrefix: '###',
           includeAssetsWhenEmpty: false,
           includeGuidance: false
@@ -467,11 +516,17 @@ function formatBatchDetailReport(records = [], meta = {}, rawOptions = {}) {
     markdown: lines.join('\n').trim(),
     records: preparedRecords,
     missingIds,
-    assets: allAssets
+    assets: projection.flatAssets,
+    assetsMeta: projection.assetsMeta
   };
 }
 
 module.exports = {
+  MAX_ASSETS_PER_RECORD,
+  MAX_ASSETS_TOTAL,
+  resolveServerBaseUrl,
+  projectAssetsForRecords,
+  prepareRecordForRead,
   formatQueryReport,
   formatDetailReport,
   formatBatchDetailReport,
